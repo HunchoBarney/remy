@@ -51,6 +51,13 @@ export interface LiveStatus {
   capped: boolean;
 }
 
+/** A person, signed in with Google; installs on any of their Macs link to it. */
+export interface Account {
+  id: string;
+  email: string;
+  trialUsed: boolean;
+}
+
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS installs (
     id TEXT PRIMARY KEY,
@@ -88,6 +95,17 @@ export const SCHEMA = [
     seconds REAL NOT NULL,
     cents REAL NOT NULL,
     updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    tier TEXT,
+    trial_used INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS install_accounts (
+    install_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL
   )`,
 ];
 
@@ -204,6 +222,45 @@ export class Ledger {
   }
 
   /**
+   * Links an install to an account, creating the account on its first
+   * sign-in and keeping its email current. From then on the install's tier
+   * and monthly Live usage are the account's, on every Mac it signs in on.
+   */
+  linkAccount(input: { installID: string; accountID: string; email: string; now: number }): Account | null {
+    if (this.sql.all("SELECT id FROM installs WHERE id = ?", input.installID).length === 0) return null;
+    this.sql.all(
+      "INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET email = excluded.email",
+      input.accountID, input.email, input.now);
+    this.sql.all(
+      "INSERT INTO install_accounts (install_id, account_id) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET account_id = excluded.account_id",
+      input.installID, input.accountID);
+    return this.account(input.installID);
+  }
+
+  /** Signs an install out; its usage and tier are its own again. */
+  unlinkAccount(input: { installID: string }): void {
+    this.sql.all("DELETE FROM install_accounts WHERE install_id = ?", input.installID);
+  }
+
+  /** The account an install is signed in to, or null. */
+  account(installID: string): Account | null {
+    const row = this.sql.all<{ id: string; email: string; trial_used: number }>(
+      "SELECT a.id, a.email, a.trial_used FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?",
+      installID)[0];
+    return row ? { id: row.id, email: row.email, trialUsed: row.trial_used !== 0 } : null;
+  }
+
+  /** Whose usage and tier an install draws on: its account's when signed in, else its own. */
+  private subject(installID: string): { key: string; tier?: string } {
+    const linked = this.sql.all<{ id: string; tier: string | null }>(
+      "SELECT a.id, a.tier FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?",
+      installID)[0];
+    if (linked) return { key: `account:${linked.id}`, tier: linked.tier ?? undefined };
+    const tier = this.sql.all<{ tier: string }>("SELECT tier FROM install_tiers WHERE install_id = ?", installID)[0]?.tier;
+    return { key: installID, tier };
+  }
+
+  /**
    * Records a metered Live session's totals so far, in weighted seconds and
    * cents. Only the increase since the session's last report is added to the
    * install's usage for the month and to the day's spend, so a replayed
@@ -225,7 +282,7 @@ export class Ledger {
     if (seconds > prior.seconds) {
       this.sql.all(
         "INSERT INTO live_usage (install_id, period, seconds) VALUES (?, ?, ?) ON CONFLICT (install_id, period) DO UPDATE SET seconds = seconds + excluded.seconds",
-        installID, utcPeriod(now), seconds - prior.seconds);
+        this.subject(installID).key, utcPeriod(now), seconds - prior.seconds);
     }
     this.charge({ installID, cents: cents - prior.cents, now });
     const status = this.liveStatus(installID, now);
@@ -233,12 +290,13 @@ export class Ledger {
   }
 
   liveStatus(installID: string, now: number): LiveStatus {
-    const stored = this.sql.all<{ tier: string }>("SELECT tier FROM install_tiers WHERE install_id = ?", installID)[0]?.tier;
+    const subject = this.subject(installID);
+    const stored = subject.tier;
     const name = stored !== undefined && Object.hasOwn(this.plans.tiers, stored) ? stored : this.plans.defaultTier;
     const tier = this.plans.tiers[name];
     const period = utcPeriod(now);
     const used = this.sql.all<{ seconds: number }>(
-      "SELECT seconds FROM live_usage WHERE install_id = ? AND period = ?", installID, period)[0]?.seconds ?? 0;
+      "SELECT seconds FROM live_usage WHERE install_id = ? AND period = ?", subject.key, period)[0]?.seconds ?? 0;
     const limit = tier.liveMinutes === null ? null : tier.liveMinutes * 60;
     return {
       tier: name,
@@ -311,6 +369,7 @@ export class Ledger {
 
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
-  [K in "register" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"]:
+  [K in "register" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
+    | "linkAccount" | "unlinkAccount" | "account"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
 };

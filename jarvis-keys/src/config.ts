@@ -25,6 +25,8 @@ export interface Config {
     responsesOutputCentsPerMTok: number;
     jevCallCents: number;
   };
+  /** Sign in with Google; null until GOOGLE_CLIENT_ID and the GOOGLE_CLIENT_SECRET secret are both set. */
+  google: { clientID: string; clientSecret: string } | null;
   metering: Plans & {
     enabled: boolean;
     standbyWeight: number;
@@ -124,6 +126,9 @@ export function loadConfig(env: Record<string, unknown>): Config {
       responsesOutputCentsPerMTok: number("RESPONSES_OUTPUT_CENTS_PER_MTOK", 800),
       jevCallCents: number("JEV_CALL_CENTS", 0.5),
     },
+    google: text("GOOGLE_CLIENT_ID") && text("GOOGLE_CLIENT_SECRET")
+      ? { clientID: text("GOOGLE_CLIENT_ID"), clientSecret: text("GOOGLE_CLIENT_SECRET") }
+      : null,
     metering: {
       enabled: text("LIVE_METERING") === "1",
       ...loadPlans(env),

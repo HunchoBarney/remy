@@ -22,6 +22,7 @@ function harness(vars: Record<string, string> = {}) {
   const ledger = Object.fromEntries(
     ([
       "register", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
+      "linkAccount", "unlinkAccount", "account",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
   ) as LedgerClient;
   const meters: { sessionID: string; installID: string }[] = [];
@@ -47,7 +48,10 @@ function harness(vars: Record<string, string> = {}) {
     clientIP: () => ip,
     startMeter: (session) => { meters.push(session); },
     upstream: async (url, init) => {
-      const call = { url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) };
+      const text = String(init.body);
+      let parsed: any;
+      try { parsed = JSON.parse(text); } catch { parsed = Object.fromEntries(new URLSearchParams(text)); }
+      const call = { url, headers: init.headers as Record<string, string>, body: parsed };
       calls.push(call);
       return reply(call);
     },
@@ -712,5 +716,118 @@ describe("Live metering and tiers", () => {
     expect(() => loadConfig({ ...secrets, DEFAULT_TIER: "gold" })).toThrow(/DEFAULT_TIER/);
     expect(() => loadConfig({ ...secrets, STANDBY_WEIGHT: "1.5" })).toThrow(/STANDBY_WEIGHT/);
     expect(loadConfig({ ...secrets, LIVE_METERING: "1" }).metering.enabled).toBe(true);
+  });
+});
+
+describe("sign in with Google (KAR-105)", () => {
+  const GOOGLE = { GOOGLE_CLIENT_ID: "client.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "google-secret-fixture" };
+  const VERIFIER = "v".repeat(43);
+  const b64 = (value: unknown) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const idToken = (claims: Record<string, unknown>) => `${b64({ alg: "RS256" })}.${b64(claims)}.sig`;
+  const claims = (h: ReturnType<typeof harness>, extra: Record<string, unknown> = {}) => ({
+    iss: "https://accounts.google.com", aud: GOOGLE.GOOGLE_CLIENT_ID, exp: Math.floor(h.now() / 1000) + 3600,
+    sub: "1234567890", email: "owner@example.com", email_verified: true, ...extra,
+  });
+  const google = (h: ReturnType<typeof harness>, token: Record<string, unknown> | number) => h.setReply((call) =>
+    call.url === "https://oauth2.googleapis.com/token"
+      ? typeof token === "number" ? Response.json({ error: "invalid_grant" }, { status: token })
+        : Response.json({ id_token: idToken(token), access_token: "unused" })
+      : Response.json({}));
+  const signIn = (h: ReturnType<typeof harness>, token: string) =>
+    h.request("/v1/auth/google", { token, body: { code: "4/code-fixture", codeVerifier: VERIFIER } });
+
+  it("sends the browser to Google with the app's challenge and back to the app with the code", async () => {
+    const h = harness(GOOGLE);
+    const start = await h.request(`/v1/auth/google/start?code_challenge=${"c".repeat(43)}&state=${"s".repeat(16)}`, { method: "GET" });
+    expect(start.status).toBe(302);
+    const to = new URL(start.headers.get("location")!);
+    expect(to.origin + to.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(Object.fromEntries(to.searchParams)).toEqual({
+      client_id: GOOGLE.GOOGLE_CLIENT_ID, redirect_uri: "http://localhost/v1/auth/google/callback", response_type: "code",
+      scope: "openid email", code_challenge: "c".repeat(43), code_challenge_method: "S256", state: "s".repeat(16),
+      prompt: "select_account",
+    });
+    expect(to.toString()).not.toContain(GOOGLE.GOOGLE_CLIENT_SECRET);
+    const back = await h.request("/v1/auth/google/callback?code=4%2Fabc&state=xyz&scope=email", { method: "GET" });
+    expect(back.status).toBe(302);
+    expect(back.headers.get("location")).toBe("remy-auth://google?code=4%2Fabc&state=xyz");
+    const bad = await h.request("/v1/auth/google/start?code_challenge=short&state=x", { method: "GET" });
+    expect(bad.status).toBe(400);
+  });
+
+  it("is unavailable until the client id and secret are both set", async () => {
+    for (const vars of [{}, { GOOGLE_CLIENT_ID: GOOGLE.GOOGLE_CLIENT_ID }] as Record<string, string>[]) {
+      const h = harness(vars);
+      const { token } = await h.register();
+      expect((await body(await h.request(`/v1/auth/google/start?code_challenge=${"c".repeat(43)}&state=${"s".repeat(16)}`, { method: "GET" }))).error.code)
+        .toBe("sign_in_unavailable");
+      expect((await body(await signIn(h, token))).error.code).toBe("sign_in_unavailable");
+    }
+  });
+
+  it("exchanges the code with the secret and verifier, links the install and reports the plan", async () => {
+    const h = harness(GOOGLE);
+    const { installID, token } = await h.register();
+    google(h, claims(h));
+    const response = await signIn(h, token);
+    expect(response.status).toBe(200);
+    const exchange = h.calls.find((call) => call.url === "https://oauth2.googleapis.com/token")!;
+    expect(exchange.body).toEqual({
+      code: "4/code-fixture", code_verifier: VERIFIER, client_id: GOOGLE.GOOGLE_CLIENT_ID,
+      client_secret: GOOGLE.GOOGLE_CLIENT_SECRET, redirect_uri: "http://localhost/v1/auth/google/callback",
+      grant_type: "authorization_code",
+    });
+    const account = {
+      id: "1234567890", email: "owner@example.com",
+      plan: { kind: "jarvis", liveMinutes: 300, liveMinutesUsed: 0, endsAt: "2026-12-01T00:00:00.000Z", trialAvailable: true },
+    };
+    expect(await body(response)).toEqual({ account });
+    expect(await body(await h.request("/v1/account", { method: "GET", token }))).toEqual({ account });
+    expect(await h.local.account(installID)).toEqual({ id: "google:1234567890", email: "owner@example.com", trialUsed: false });
+  });
+
+  it("shares one month of Live usage across the account's Macs, and signing out separates them again", async () => {
+    const h = harness({ ...GOOGLE, LIVE_METERING: "1" });
+    const first = await h.register();
+    const second = await h.register();
+    google(h, claims(h));
+    for (const install of [first, second]) expect((await signIn(h, install.token)).status).toBe(200);
+    await h.local.addLiveUsage({ installID: first.installID, sessionID: "live_a", weightedSeconds: 600, cents: 50, now: h.now() });
+    const usage = async (token: string) => body(await h.request("/v1/usage", { method: "GET", token }));
+    expect((await usage(second.token)).liveSeconds).toBe(600);
+    expect((await body(await h.request("/v1/account", { method: "GET", token: second.token }))).account.plan.liveMinutesUsed).toBe(10);
+    expect(await body(await h.request("/v1/account/sign-out", { token: second.token }))).toEqual({ account: null });
+    expect((await usage(second.token)).liveSeconds).toBe(0);
+    expect(await body(await h.request("/v1/account", { method: "GET", token: second.token }))).toEqual({ account: null });
+    expect((await usage(first.token)).liveSeconds).toBe(600);
+  });
+
+  it("reports no Live minutes used while metering is off, as /v1/usage does", async () => {
+    const h = harness(GOOGLE);
+    const { installID, token } = await h.register();
+    google(h, claims(h));
+    expect((await signIn(h, token)).status).toBe(200);
+    await h.local.addLiveUsage({ installID, sessionID: "live_a", weightedSeconds: 600, cents: 50, now: h.now() });
+    expect((await body(await h.request("/v1/account", { method: "GET", token }))).account.plan.liveMinutesUsed).toBe(0);
+    expect((await body(await h.request("/v1/usage", { method: "GET", token }))).liveSeconds).toBe(0);
+  });
+
+  it("refuses a sign-in Google didn't issue for this app, one that expired, or an unverified email", async () => {
+    const h = harness(GOOGLE);
+    const { installID, token } = await h.register();
+    for (const bad of [{ aud: "other.apps.googleusercontent.com" }, { iss: "https://evil.example" },
+      { exp: Math.floor(h.now() / 1000) - 1 }, { sub: "" }, { email_verified: false }]) {
+      google(h, claims(h, bad));
+      const response = await signIn(h, token);
+      expect(response.status).toBe(401);
+      expect((await body(response)).error.code).toBe("sign_in_rejected");
+    }
+    google(h, 400);
+    expect((await body(await signIn(h, token))).error.code).toBe("sign_in_rejected");
+    h.setReply(() => Response.json({ id_token: "not-a-jwt" }));
+    expect((await body(await signIn(h, token))).error.code).toBe("sign_in_rejected");
+    expect(await h.local.account(installID)).toBeNull();
+    expect((await body(await signIn(h, "jv1_" + "A".repeat(43)))).error.code).toBe("unknown_install");
+    expect((await h.request("/v1/auth/google", { token, body: { code: "x", codeVerifier: "short" } })).status).toBe(400);
   });
 });

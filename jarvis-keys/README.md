@@ -48,6 +48,11 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no tools or streaming |
 | `POST /v1/jev` | install token | TypeSafe System One, allowed models only |
 | `GET /v1/usage` | install token | Not charged: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is weighted; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
+| `GET /v1/auth/google/start?code_challenge&state` | none | Redirects to Google with the app's PKCE S256 challenge, scope `openid email` |
+| `GET /v1/auth/google/callback` | none | Hands Google's `code`, `state` or `error` to the app at `remy-auth://google` |
+| `POST /v1/auth/google` | install token | `{ code, codeVerifier }`: exchanges the code with the client secret, checks the ID token's issuer, audience, expiry and verified email, and links this install to the Google account → `{ account }` |
+| `GET /v1/account` | install token | `{ account: { id, email, plan: { kind, liveMinutes, liveMinutesUsed, endsAt, trialAvailable } } }`, or `{ account: null }` when signed out. A signed-in install uses its account's tier and shares its monthly Live usage with the account's other Macs |
+| `POST /v1/account/sign-out` | install token | Unlinks this install; its usage and tier are its own again |
 | `GET /admin/usage` | admin token | Today's spend, installs, top spenders |
 | `POST /admin/pause`, `/admin/resume` | admin token | Kill switch for every install |
 | `POST /admin/installs/:id/revoke`, `/restore` | admin token | Turn one install off or on |
@@ -57,7 +62,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `rate_limited`, `daily_limit`, `service_daily_limit`, `registration_limited`,
-`live_limit`, `unknown_tier`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
+`live_limit`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
 
 ## Configuration
@@ -67,12 +72,14 @@ three are set every request answers 503 `not_configured`.
 
 - `OPENAI_API_KEY`, `TYPESAFE_API_KEY`
 - `ADMIN_TOKEN`: a long random string for the admin endpoints
+- `GOOGLE_CLIENT_SECRET`: optional. With the `GOOGLE_CLIENT_ID` variable it turns on Google sign-in; without both, the sign-in routes answer 503 `sign_in_unavailable`
 
 Variables (defaults in [src/config.ts](src/config.ts)):
 
 | Name | Default | Meaning |
 | --- | --- | --- |
 | `PAUSED` | `0` | `1` refuses every `/v1` request |
+| `GOOGLE_CLIENT_ID` | none | The Web application OAuth client whose redirect URI is this Worker's `/v1/auth/google/callback` |
 | `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1) |
 | `GLOBAL_DAILY_CENTS` | 500 | Estimated spend across all installs per day ($5) |
 | `REALTIME_PER_MINUTE` / `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 6 / 20 / 120 | Requests per install per minute |

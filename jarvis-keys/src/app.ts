@@ -206,6 +206,121 @@ export function createApp(deps: Deps) {
     });
   });
 
+  const installOf = async (c: Context): Promise<{ installID: string } | Denial> => {
+    const token = bearer(c);
+    if (!TOKEN.test(token)) return UNKNOWN_INSTALL;
+    return ledger.lookup({ tokenHash: await sha256Hex(token) });
+  };
+
+  const accountJSON = async (installID: string) => {
+    const account = await ledger.account(installID);
+    if (!account) return null;
+    const status = await ledger.liveStatus(installID, now());
+    const tier = config.metering.tiers[status.tier];
+    return {
+      id: account.id.replace(/^google:/, ""),
+      email: account.email,
+      plan: {
+        kind: status.tier,
+        liveMinutes: tier.liveMinutes,
+        liveMinutesUsed: config.metering.enabled ? Math.floor(status.liveSeconds / 60) : 0,
+        endsAt: status.periodEnds,
+        trialAvailable: !account.trialUsed,
+      },
+    };
+  };
+
+  /**
+   * Sign in with Google (KAR-105), for the Mac's ASWebAuthenticationSession.
+   * `start` sends the browser to Google with the app's PKCE challenge and
+   * this service's client id; Google returns to `callback`, which hands the
+   * code to the app at `remy-auth://google`. The app then posts the code
+   * with its verifier and install token, and the service exchanges it with
+   * the client secret, so the secret never leaves the Worker.
+   */
+  const SIGN_IN_UNAVAILABLE: Denial = { status: 503, code: "sign_in_unavailable", message: "Sign-in isn't set up on this service yet." };
+  const PKCE = /^[A-Za-z0-9._~-]{43,128}$/;
+  const STATE = /^[A-Za-z0-9._~-]{16,128}$/;
+  const callbackURL = (c: Context) => `${new URL(c.req.url).origin}/v1/auth/google/callback`;
+
+  app.get("/v1/auth/google/start", (c) => {
+    if (!config.google) return fail(c, SIGN_IN_UNAVAILABLE);
+    const challenge = c.req.query("code_challenge") ?? "";
+    const state = c.req.query("state") ?? "";
+    if (!PKCE.test(challenge) || !STATE.test(state)) {
+      return fail(c, { status: 400, code: "bad_request", message: "A PKCE challenge and a state are required." });
+    }
+    const google = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    for (const [name, value] of Object.entries({
+      client_id: config.google.clientID, redirect_uri: callbackURL(c), response_type: "code", scope: "openid email",
+      code_challenge: challenge, code_challenge_method: "S256", state, prompt: "select_account",
+    })) google.searchParams.set(name, value);
+    return c.redirect(google.toString(), 302);
+  });
+
+  app.get("/v1/auth/google/callback", (c) => {
+    const back = new URL("remy-auth://google");
+    for (const name of ["code", "state", "error"]) {
+      const value = c.req.query(name);
+      if (value) back.searchParams.set(name, value.slice(0, 2048));
+    }
+    return c.redirect(back.toString(), 302);
+  });
+
+  app.post("/v1/auth/google", async (c) => {
+    if (!config.google) return fail(c, SIGN_IN_UNAVAILABLE);
+    const found = await installOf(c);
+    if ("status" in found) return fail(c, found);
+    const parsed = await readJSON(c, 8 * 1024);
+    if ("denial" in parsed) return fail(c, parsed.denial);
+    const { code, codeVerifier } = parsed.value;
+    if (typeof code !== "string" || !code || typeof codeVerifier !== "string" || !PKCE.test(codeVerifier)) {
+      return fail(c, { status: 400, code: "bad_request", message: "A code and its PKCE verifier are required." });
+    }
+    const rejected = (message: string) => fail(c, { status: 401, code: "sign_in_rejected", message });
+    const exchange = await upstream("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code, code_verifier: codeVerifier, client_id: config.google.clientID, client_secret: config.google.clientSecret,
+        redirect_uri: callbackURL(c), grant_type: "authorization_code",
+      }).toString(),
+    });
+    if (!exchange.ok) return rejected("Google didn't accept that sign-in. Try again.");
+    const idToken = ((await exchange.json().catch(() => ({}))) as { id_token?: unknown }).id_token;
+    // The ID token comes straight from Google's token endpoint over TLS, so
+    // its claims are checked but its signature need not be (OIDC Core 3.1.3.7).
+    let claims: Record<string, unknown> = {};
+    try {
+      const payload = String(idToken).split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      claims = JSON.parse(atob(payload.padEnd(Math.ceil(payload.length / 4) * 4, "=")));
+    } catch {
+      return rejected("Google sent an unreadable sign-in.");
+    }
+    const { iss, aud, exp, sub, email, email_verified: verified } = claims;
+    if (!["accounts.google.com", "https://accounts.google.com"].includes(String(iss)) || aud !== config.google.clientID
+      || typeof exp !== "number" || exp * 1000 <= now() || typeof sub !== "string" || !sub) {
+      return rejected("Google sent a sign-in for a different app or one that expired.");
+    }
+    if (typeof email !== "string" || verified !== true) return rejected("Your Google account's email isn't verified.");
+    await ledger.linkAccount({ installID: found.installID, accountID: `google:${sub}`, email, now: now() });
+    return c.json({ account: await accountJSON(found.installID) });
+  });
+
+  /** The account this install is signed in to, with its plan; null when signed out. */
+  app.get("/v1/account", async (c) => {
+    const found = await installOf(c);
+    if ("status" in found) return fail(c, found);
+    return c.json({ account: await accountJSON(found.installID) });
+  });
+
+  app.post("/v1/account/sign-out", async (c) => {
+    const found = await installOf(c);
+    if ("status" in found) return fail(c, found);
+    await ledger.unlinkAccount({ installID: found.installID });
+    return c.json({ account: null });
+  });
+
   /**
    * Admits an install for one call: reserves `reserveCents` before the
    * handler runs, then settles to what the handler recorded in
