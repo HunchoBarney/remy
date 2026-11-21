@@ -592,7 +592,7 @@ describe("Live metering and tiers", () => {
     await h.local.addLiveUsage({ installID, sessionID: "live_a", weightedSeconds: 99_999, cents: 0, now: h.now() });
     expect(await usage(h, token)).toEqual({
       metering: false, tier: "jarvis", period: "2026-11", periodEnds: "2026-12-01T00:00:00.000Z",
-      liveSeconds: 0, liveSecondsLimit: null, warnAt: 0.8, capped: false, tasksLimit: 100,
+      liveSeconds: 0, liveSecondsLimit: null, warnAt: 0.8, capped: false, tasksLimit: 60,
     });
     expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
     expect(h.meters).toEqual([]);
@@ -603,10 +603,10 @@ describe("Live metering and tiers", () => {
     const h = harness({ LIVE_METERING: "1" });
     const { installID, token } = await h.register();
     expect(await h.local.addLiveUsage({ installID, sessionID: "live_a", weightedSeconds: 600, cents: 50, now: h.now() }))
-      .toEqual({ used: 600, limit: 18_000, capped: false });
+      .toEqual({ used: 600, limit: 12_000, capped: false });
     expect(await usage(h, token)).toEqual({
       metering: true, tier: "jarvis", period: "2026-11", periodEnds: "2026-12-01T00:00:00.000Z",
-      liveSeconds: 600, liveSecondsLimit: 18_000, warnAt: 0.8, capped: false, tasksLimit: 100,
+      liveSeconds: 600, liveSecondsLimit: 12_000, warnAt: 0.8, capped: false, tasksLimit: 60,
     });
     expect(await spent(h)).toBe(50);
     expect(h.calls).toHaveLength(0);
@@ -699,8 +699,8 @@ describe("Live metering and tiers", () => {
     expect(loadConfig(secrets).metering).toEqual({
       enabled: false,
       tiers: {
-        jarvis: { liveMinutes: 300, tasks: 100, priceUSD: 30 },
-        pro: { liveMinutes: 1000, tasks: 400, priceUSD: 100 },
+        jarvis: { liveMinutes: 200, tasks: 60, priceUSD: 30 },
+        pro: { liveMinutes: 700, tasks: 300, priceUSD: 100 },
       },
       defaultTier: "jarvis",
       standbyWeight: 0.4,
@@ -779,7 +779,7 @@ describe("sign in with Google (KAR-105)", () => {
     });
     const account = {
       id: "1234567890", email: "owner@example.com",
-      plan: { kind: "jarvis", liveMinutes: 300, liveMinutesUsed: 0, endsAt: "2026-12-01T00:00:00.000Z", trialAvailable: true },
+      plan: { kind: "jarvis", liveMinutes: 200, liveMinutesUsed: 0, endsAt: "2026-12-01T00:00:00.000Z", trialAvailable: true },
     };
     expect(await body(response)).toEqual({ account });
     expect(await body(await h.request("/v1/account", { method: "GET", token }))).toEqual({ account });

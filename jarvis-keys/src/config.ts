@@ -38,8 +38,8 @@ export interface Config {
 }
 
 export const DEFAULT_TIERS: Record<string, Tier> = {
-  jarvis: { liveMinutes: 300, tasks: 100, priceUSD: 30 },
-  pro: { liveMinutes: 1000, tasks: 400, priceUSD: 100 },
+  jarvis: { liveMinutes: 200, tasks: 60, priceUSD: 30 },
+  pro: { liveMinutes: 700, tasks: 300, priceUSD: 100 },
 };
 
 /** Reads TIERS and DEFAULT_TIER. Throws when either is malformed. */
