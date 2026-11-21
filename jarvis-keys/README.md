@@ -1,7 +1,7 @@
-# Jarvis credential service
+# Remy credential service
 
 A Cloudflare Worker that holds the owner's OpenAI and TypeSafe keys so people
-using Jarvis never see or paste one. Each install registers for an anonymous
+using Remy never see or paste one. Each install registers for an anonymous
 token, kept in the Mac's Keychain. With it the app:
 
 - mints a short-lived OpenAI Realtime client secret (`ek_…`, 60 s to start a

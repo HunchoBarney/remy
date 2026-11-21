@@ -97,7 +97,7 @@ const MINUTE = 60_000;
 export const PAUSED: Denial = {
   status: 503,
   code: "paused",
-  message: "Jarvis's service is paused by its owner.",
+  message: "Remy's service is paused by its owner.",
   retryAfter: 300,
 };
 
@@ -156,7 +156,7 @@ export class Ledger {
       return {
         status: 503,
         code: "service_daily_limit",
-        message: "Jarvis's service reached its daily limit. It resets at midnight UTC.",
+        message: "Remy's service reached its daily limit. It resets at midnight UTC.",
         retryAfter: untilTomorrow(now),
       };
     }
@@ -189,7 +189,7 @@ export class Ledger {
       return { status: 401, code: "unknown_install", message: "This install isn't registered." };
     }
     if (install.revoked_at !== null) {
-      return { status: 403, code: "revoked", message: "This Mac's access to Jarvis's service was turned off." };
+      return { status: 403, code: "revoked", message: "This Mac's access to Remy's service was turned off." };
     }
     return { installID: install.id };
   }

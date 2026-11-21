@@ -51,7 +51,7 @@ function liveLimit(periodEnds: string, now: number): Denial {
   return {
     status: 429,
     code: "live_limit",
-    message: `This month's Live voice is used up. Jarvis keeps working in basic voice until ${until}.`,
+    message: `This month's Live voice is used up. Remy keeps working in basic voice until ${until}.`,
     retryAfter: Math.ceil((Date.parse(periodEnds) - now) / 1000),
   };
 }

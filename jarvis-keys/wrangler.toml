@@ -1,4 +1,4 @@
-# Jarvis credential service. Secrets (OPENAI_API_KEY, TYPESAFE_API_KEY,
+# Remy credential service. Secrets (OPENAI_API_KEY, TYPESAFE_API_KEY,
 # ADMIN_TOKEN) are set with `wrangler secret put`, never in this file.
 name = "jarvis-keys"
 main = "src/worker.ts"

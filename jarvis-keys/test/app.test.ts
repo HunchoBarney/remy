@@ -648,7 +648,7 @@ describe("Live metering and tiers", () => {
     expect(refused.status).toBe(429);
     expect(await body(refused)).toEqual({ error: {
       code: "live_limit",
-      message: "This month's Live voice is used up. Jarvis keeps working in basic voice until December 1.",
+      message: "This month's Live voice is used up. Remy keeps working in basic voice until December 1.",
     } });
     expect(h.calls).toHaveLength(0);
     expect(h.meters).toHaveLength(0);
