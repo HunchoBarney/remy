@@ -467,6 +467,11 @@ export class Ledger {
        WHERE a.stripe_customer = ?`, customer)[0]?.subscription ?? null;
   }
 
+  /** Counts one Live session that starts talking for the install's Mac today; false, without counting, past `perDay`. */
+  countSpeaksFirst(input: { installID: string; now: number; perDay: number }): boolean {
+    return this.hit(`speaks_first:${this.spendScope(input.installID)}`, Math.floor(input.now / DAY), input.perDay);
+  }
+
   /** Counts one crash report for the install today; false, without counting, past `perDay`. */
   countCrashReport(input: { installID: string; now: number; perDay: number }): boolean {
     return this.hit(`crash:${input.installID}`, Math.floor(input.now / DAY), input.perDay);
@@ -667,6 +672,6 @@ export class Ledger {
 export type LedgerClient = {
   [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
-    | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "noteWebhookFailure" | "dueAlerts"]:
+    | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
 };

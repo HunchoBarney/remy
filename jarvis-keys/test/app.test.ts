@@ -26,7 +26,7 @@ function harness(vars: Record<string, string> = {}, options: {
     ([
       "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setCustomer", "applyBilling", "setAccountTier",
-      "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport", "noteWebhookFailure", "dueAlerts",
+      "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
   ) as LedgerClient;
   const meters: { sessionID: string; installID: string }[] = [];
@@ -258,6 +258,44 @@ describe("Live sessions", () => {
       "session.close", "session.instructions.append", "session.thinking.append", "session.commentary.append",
       "session.input_audio.mute", "session.input_audio.unmute",
     ]);
+  });
+
+  it("starts a speaks_first session talking, with no wake policy, and has the meter close it after its limit", async () => {
+    const h = harness({ LIVE_METERING: "1" });
+    const { installID, token } = await h.register();
+    expect((await h.request("/v1/live/sessions", { token, body: { ...live, speaks_first: true } })).status).toBe(201);
+    const talking: Record<string, unknown> = { ...fixed(await hash(installID)) };
+    delete talking.idle_timeout_s;
+    delete talking.wake_policy;
+    expect(h.calls[0].body.session).toEqual(talking);
+    expect(h.meters).toEqual([{ sessionID: "live_fixture", installID, maxSeconds: 120 }]);
+    expect((await h.request("/v1/live/sessions", { token, body: { ...live, speaks_first: false } })).status).toBe(201);
+    expect(h.calls[1].body.session).toEqual(fixed(await hash(installID)));
+    expect(h.meters[1]).toEqual({ sessionID: "live_fixture", installID });
+  });
+
+  it("bounds speaks_first: a boolean only, never with a wait for speech, only metered, and so many a day per Mac", async () => {
+    const h = harness({ LIVE_METERING: "1", LIVE_SPEAKS_FIRST_PER_DAY: "1" });
+    const { token } = await h.register();
+    for (const extra of [{ speaks_first: "yes" }, { speaks_first: true, idle_timeout_s: 8 }, { speaks_first: true, vad_threshold: 0.5 }]) {
+      const refused = await h.request("/v1/live/sessions", { token, body: { ...live, ...extra } });
+      expect(refused.status).toBe(400);
+      expect((await body(refused)).error.code).toBe("bad_request");
+    }
+    expect((await h.request("/v1/live/sessions", { token, body: { ...live, speaks_first: true } })).status).toBe(201);
+    const limited = await h.request("/v1/live/sessions", { token, body: { ...live, speaks_first: true } });
+    expect(limited.status).toBe(429);
+    expect((await body(limited)).error.code).toBe("speaks_first_limit");
+    expect(h.calls).toHaveLength(1);
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
+    h.advance(86_400_000);
+    expect((await h.request("/v1/live/sessions", { token, body: { ...live, speaks_first: true } })).status).toBe(201);
+
+    const unmetered = harness();
+    const other = await unmetered.register();
+    const refused = await unmetered.request("/v1/live/sessions", { token: other.token, body: { ...live, speaks_first: true } });
+    expect(refused.status).toBe(400);
+    expect(unmetered.calls).toHaveLength(0);
   });
 
   it("refuses fields the service decides and malformed ones, without calling upstream or charging", async () => {
@@ -769,6 +807,8 @@ describe("Live metering and tiers", () => {
       warnFraction: 0.8,
       activeCentsPerMinute: 5,
       graceSeconds: 60,
+      speaksFirstPerDay: 30,
+      speaksFirstMaxSeconds: 120,
     });
     for (const tiers of ["not json", "[]", "{}", '{"a":{"liveMinutes":-1,"tasks":1,"priceUSD":1}}', '{"a":{"tasks":1,"priceUSD":1}}',
       '{"a":{"liveMinutes":1,"tasks":1.5,"priceUSD":1}}']) {

@@ -59,7 +59,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | Method and path | Auth | What it does |
 | --- | --- | --- |
 | `POST /v1/installs` | none | `{ device? }` → `{ installID, token }`. `device` is the app's 32-hex-character device id; apps before it send no body |
-| `POST /v1/live/sessions` | install token | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through |
+| `POST /v1/live/sessions` | install token | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold?, speaks_first? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through. `speaks_first: true` starts inference at once, with no wake policy, so Remy can say a line before anyone speaks. GPT-Live's standby exists only under the speech wake policy, so such a session stays active until it closes: it needs Live metering, takes no `idle_timeout_s` or `vad_threshold`, counts against `LIVE_SPEAKS_FIRST_PER_DAY` per Mac (`speaks_first_limit` past it), and its meter closes it after `LIVE_SPEAKS_FIRST_MAX_SECONDS` |
 | `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no tools or streaming |
 | `POST /v1/jev` | install token | TypeSafe System One, allowed models only |
 | `GET /v1/usage` | install token | Not charged: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is OpenAI's billed seconds, in which a Standby second counts 0.4; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
@@ -84,7 +84,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `rate_limited`, `daily_limit`, `service_daily_limit`, `registration_limited`,
-`live_limit`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
+`live_limit`, `speaks_first_limit`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
 `crash_reports_unavailable`, `alert_not_delivered`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
 `billing_unavailable`, `signed_out`, `already_subscribed`, `trial_used`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
@@ -129,6 +129,7 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `LIVE_WARN_FRACTION` | 0.8 | Reported as `warnAt` |
 | `LIVE_ACTIVE_CENTS_PER_MINUTE` | 5 | Price of a billed Live second, per minute (OpenAI's $0.05), charged to the daily spend |
 | `CAP_GRACE_SECONDS` | 60 | Longest a capped session runs on without a pause |
+| `LIVE_SPEAKS_FIRST_PER_DAY` / `LIVE_SPEAKS_FIRST_MAX_SECONDS` | 30 / 120 | `speaks_first` sessions per Mac per UTC day, and how long one runs before its meter closes it |
 | `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
 | `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |
 

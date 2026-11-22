@@ -42,6 +42,10 @@ export interface Config {
     warnFraction: number;
     activeCentsPerMinute: number;
     graceSeconds: number;
+    /** Live sessions that start talking (`speaks_first`) per Mac per UTC day. */
+    speaksFirstPerDay: number;
+    /** How long such a session may run before the meter closes it, since it never returns to Standby. */
+    speaksFirstMaxSeconds: number;
   };
 }
 
@@ -158,6 +162,8 @@ export function loadConfig(env: Record<string, unknown>): Config {
       warnFraction: fraction("LIVE_WARN_FRACTION", 0.8),
       activeCentsPerMinute: number("LIVE_ACTIVE_CENTS_PER_MINUTE", 5),
       graceSeconds: number("CAP_GRACE_SECONDS", 60),
+      speaksFirstPerDay: number("LIVE_SPEAKS_FIRST_PER_DAY", 30),
+      speaksFirstMaxSeconds: number("LIVE_SPEAKS_FIRST_MAX_SECONDS", 120),
     },
   };
 }

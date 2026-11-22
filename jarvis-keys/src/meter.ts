@@ -4,6 +4,12 @@ export interface MeterSettings {
   graceSeconds: number;
   /** What a session that ends before its sideband ever attaches costs: no minutes, only this. */
   unattachedCents?: number;
+  /**
+   * The longest the session may run, by clock time from its start or by
+   * billed seconds; then the meter closes it at once. Set for sessions that
+   * start talking (`speaks_first`), which never return to Standby.
+   */
+  maxSeconds?: number;
 }
 
 export interface SidebandSocket {
@@ -70,7 +76,8 @@ const amount = (value: unknown) =>
  * session is gone, or a day has passed; then the time from the last snapshot
  * to the drop is billed at the active rate. A session whose sideband never
  * attached can't be told apart from one that never connected, so it costs
- * `unattachedCents` and no minutes.
+ * `unattachedCents` and no minutes. A session with `maxSeconds` is closed
+ * once it has run that long.
  */
 export class Meter {
   readonly state: MeterState;
@@ -219,11 +226,21 @@ export class Meter {
     this.socket = null;
   }
 
+  /** When a session with `maxSeconds` must close by the clock; null without one. */
+  private get closesAt(): number | null {
+    const { maxSeconds } = this.settings;
+    return maxSeconds === undefined || this.state.startedAt === null ? null : this.state.startedAt + maxSeconds * 1000;
+  }
+
   private checkClose(): void {
     const { state, socket } = this;
-    if (!state.cap || state.closeSent || state.done || !socket) return;
+    if (state.closeSent || state.done || !socket) return;
+    const { maxSeconds } = this.settings;
+    const overMax = maxSeconds !== undefined
+      && (state.seconds >= maxSeconds || (this.closesAt !== null && this.host.now() >= this.closesAt));
+    if (!state.cap && !overMax) return;
     const grace = this.settings.graceSeconds;
-    if (state.cap.paused || state.seconds >= state.cap.seconds + grace || this.host.now() >= state.cap.at + grace * 1000) {
+    if (overMax || state.cap!.paused || state.seconds >= state.cap!.seconds + grace || this.host.now() >= state.cap!.at + grace * 1000) {
       socket.send(JSON.stringify({ type: "session.close" }));
       state.closeSent = true;
     }
@@ -232,7 +249,11 @@ export class Meter {
   private async schedule(): Promise<void> {
     const { state } = this;
     const now = this.host.now();
-    const due = [state.retryAt, state.cap && !state.closeSent && this.socket ? state.cap.at + this.settings.graceSeconds * 1000 : null]
+    const due = [
+      state.retryAt,
+      state.cap && !state.closeSent && this.socket ? state.cap.at + this.settings.graceSeconds * 1000 : null,
+      !state.closeSent && this.socket ? this.closesAt : null,
+    ]
       .filter((at): at is number => at !== null);
     const at = state.done ? null
       : due.length ? Math.min(...due)

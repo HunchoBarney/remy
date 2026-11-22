@@ -139,6 +139,29 @@ describe("the cap", () => {
     expect(r.sent).toHaveLength(1);
   });
 
+  it("closes a session with maxSeconds once it has run that long by the clock", async () => {
+    const r = rig({}, ["ok"], { maxSeconds: 120 });
+    await r.meter.start();
+    await r.event(0, "session.resumed", "r1");
+    await r.usage(30_000, 30);
+    expect(r.wake()).toBe(120_000);
+    await r.advanceTo(119_999);
+    expect(r.sent).toEqual([]);
+    await r.advanceTo(120_000);
+    expect(r.sent).toEqual([{ type: "session.close" }]);
+    await r.advanceTo(200_000);
+    expect(r.sent).toHaveLength(1);
+  });
+
+  it("closes a session with maxSeconds at once when its billed seconds reach the limit", async () => {
+    const r = rig({}, ["ok"], { maxSeconds: 120 });
+    await r.meter.start();
+    await r.usage(10_000, 119);
+    expect(r.sent).toEqual([]);
+    await r.usage(11_000, 120);
+    expect(r.sent).toEqual([{ type: "session.close" }]);
+  });
+
   it("closes once the grace period of session time has passed by snapshot", async () => {
     const r = rig({ TIERS: TINY, DEFAULT_TIER: "tiny", CAP_GRACE_SECONDS: "60" });
     await r.meter.start();

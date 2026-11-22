@@ -16,6 +16,8 @@ interface Env {
 interface MeteredSession {
   sessionID: string;
   installID: string;
+  /** Set for a session that starts talking: the meter closes it after this long. */
+  maxSeconds?: number;
 }
 
 const ledgerOf = (env: Env) => env.LEDGER.get(env.LEDGER.idFromName("ledger")) as unknown as LedgerClient;
@@ -58,6 +60,7 @@ export class LedgerObject extends DurableObject<Env> {
   settleDuplicate(input: Parameters<Ledger["settleDuplicate"]>[0]) { return this.ledger.settleDuplicate(input); }
   keptSubscription(customer: string) { return this.ledger.keptSubscription(customer); }
   countCrashReport(input: Parameters<Ledger["countCrashReport"]>[0]) { return this.ledger.countCrashReport(input); }
+  countSpeaksFirst(input: Parameters<Ledger["countSpeaksFirst"]>[0]) { return this.ledger.countSpeaksFirst(input); }
   noteWebhookFailure(now: number) { return this.ledger.noteWebhookFailure(now); }
   dueAlerts(input: Parameters<Ledger["dueAlerts"]>[0]) { return this.ledger.dueAlerts(input); }
 }
@@ -155,7 +158,7 @@ export class LiveMeter extends DurableObject<Env> {
     if (!session) return undefined;
     const config = loadConfig(this.env);
     const ledger = ledgerOf(this.env);
-    this.meter = new Meter({ ...config.metering, unattachedCents: config.prices.liveSessionCents }, {
+    this.meter = new Meter({ ...config.metering, unattachedCents: config.prices.liveSessionCents, maxSeconds: session.maxSeconds }, {
       now: Date.now,
       attach: (handlers) => attachSideband(config, session.sessionID, handlers),
       report: (usage) => ledger.addLiveUsage({

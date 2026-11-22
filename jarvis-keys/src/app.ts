@@ -9,7 +9,7 @@ export interface Deps {
   upstream: (url: string, init: RequestInit) => Promise<Response>;
   clientIP: (c: Context) => string | undefined;
   /** Starts metering a created Live session, without delaying the reply. */
-  startMeter: (session: { sessionID: string; installID: string }) => void;
+  startMeter: (session: { sessionID: string; installID: string; maxSeconds?: number }) => void;
   /** Where crash reports go: the R2 bucket, absent until it is bound. */
   crashReports?: CrashStore;
   /** Cloudflare's rate limiter, keyed by the caller's network; absent means no per-IP limit. */
@@ -43,7 +43,7 @@ const RESPONSES_FIELDS_ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store", "stream",
   "metadata", "temperature", "top_p", "truncation", "prompt_cache_key", "safety_identifier", "user",
 ]);
-const LIVE_FIELDS_ALLOWED = new Set(["sdp", "instructions", "input", "voice", "idle_timeout_s", "vad_threshold"]);
+const LIVE_FIELDS_ALLOWED = new Set(["sdp", "instructions", "input", "voice", "idle_timeout_s", "vad_threshold", "speaks_first"]);
 const LIVE_INPUT_ROLES = new Set(["developer", "user", "assistant"]);
 const MAX_SDP_BYTES = 64 * 1024;
 /** The tiers an account can be sold; anything else reads as no plan. */
@@ -745,7 +745,9 @@ export function createApp(deps: Deps) {
     const field = Object.keys(request).find((name) => !LIVE_FIELDS_ALLOWED.has(name));
     if (field) return fail(c, { status: 400, code: "field_not_allowed", message: `\`${field}\` isn't allowed.` });
     const invalid = (message: string) => fail(c, { status: 400, code: "bad_request", message });
-    const { sdp, instructions, input, voice, idle_timeout_s: idleTimeout = 8, vad_threshold: vadThreshold } = request;
+    const {
+      sdp, instructions, input, voice, idle_timeout_s: idleTimeout = 8, vad_threshold: vadThreshold, speaks_first: speaksFirst = false,
+    } = request;
     if (typeof sdp !== "string" || !sdp.trim()) return invalid("An SDP offer is required in `sdp`.");
     if (new TextEncoder().encode(sdp).byteLength > MAX_SDP_BYTES) {
       return fail(c, { status: 413, code: "too_large", message: "The SDP offer is too large." });
@@ -762,12 +764,30 @@ export function createApp(deps: Deps) {
     if (vadThreshold !== undefined && !(typeof vadThreshold === "number" && vadThreshold >= 0 && vadThreshold <= 1)) {
       return invalid("`vad_threshold` must be a number from 0 to 1.");
     }
+    if (typeof speaksFirst !== "boolean") return invalid("`speaks_first` must be true or false.");
+    if (speaksFirst) {
+      if (request.idle_timeout_s !== undefined || vadThreshold !== undefined) {
+        return invalid("A `speaks_first` session starts talking and never waits for speech, so it takes no `idle_timeout_s` or `vad_threshold`.");
+      }
+      if (!config.metering.enabled) return invalid("`speaks_first` needs Live metering, which closes the session after its time limit.");
+      const counted = await ledger.countSpeaksFirst({
+        installID: c.get("installID"), now: now(), perDay: config.metering.speaksFirstPerDay,
+      });
+      if (!counted) {
+        return fail(c, {
+          status: 429, code: "speaks_first_limit", message: "Remy has started talking first too many times today on this Mac.",
+          retryAfter: Math.ceil((86_400_000 - (now() % 86_400_000)) / 1000),
+        });
+      }
+    }
     const session: Record<string, unknown> = {
       model: config.liveModel,
       delegation: { type: "client" },
       store: false,
-      idle_timeout_s: idleTimeout,
-      wake_policy: vadThreshold === undefined ? { type: "speech" } : { type: "speech", vad_threshold: vadThreshold },
+      ...(speaksFirst ? {} : {
+        idle_timeout_s: idleTimeout,
+        wake_policy: vadThreshold === undefined ? { type: "speech" } : { type: "speech", vad_threshold: vadThreshold },
+      }),
       safety_identifier: await sha256Hex(c.get("installID")),
       client: { data_channel: { allowed_client_events: LIVE_CLIENT_EVENTS } },
     };
@@ -789,7 +809,11 @@ export function createApp(deps: Deps) {
     if (typeof sessionID !== "string" || typeof created?.transport?.sdp !== "string") {
       return fail(c, { status: 502, code: "upstream_error", message: "The model provider returned no SDP answer." });
     }
-    if (config.metering.enabled) deps.startMeter({ sessionID, installID: c.get("installID") });
+    if (config.metering.enabled) {
+      deps.startMeter({
+        sessionID, installID: c.get("installID"), ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
+      });
+    }
     else c.set("spentCents", config.prices.liveSessionCents);
     return c.body(text, 201, { "content-type": "application/json" });
   });
