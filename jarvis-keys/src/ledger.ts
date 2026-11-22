@@ -17,6 +17,15 @@ export interface Denial {
 
 export type SqlValue = string | number | null;
 
+/** An operator alert: the day's global spend near or at its cap, or failing Stripe webhooks. */
+export interface Alert {
+  kind: "global_warning" | "global_cap" | "webhook_failures";
+  day: string;
+  globalCents: number;
+  globalDailyCents: number;
+  webhookFailures: number;
+}
+
 export interface Sql {
   all<Row = Record<string, SqlValue>>(query: string, ...params: SqlValue[]): Row[];
 }
@@ -174,12 +183,15 @@ export class Ledger {
   }
 
   /**
-   * Checks the kill switch, the install, its budget and its rate, then
-   * charges `reserveCents` at once, so requests in flight together can't
-   * spend past a cap. The caller settles the difference with `charge`.
+   * Checks the kill switch, the install, its budget and its rate and its
+   * account's rate, then charges `reserveCents` at once, so requests in
+   * flight together can't spend past a cap. The caller settles the
+   * difference with `charge`. A `live` request (metered Live) is bounded by
+   * the tier's monthly minutes, so it skips the install's daily cap and its
+   * spend is booked apart from it; the global cap still applies.
    */
-  admit(input: { tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number }): { installID: string } | Denial {
-    const { route, reserveCents, limits, now } = input;
+  admit(input: { tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean }): { installID: string } | Denial {
+    const { route, reserveCents, limits, now, live = false } = input;
     const found = this.lookup(input);
     if ("status" in found) return found;
     const install = { id: found.installID };
@@ -196,7 +208,7 @@ export class Ledger {
         retryAfter: untilTomorrow(now),
       };
     }
-    if (overCap(install.id, limits.installDailyCents)) {
+    if (!live && overCap(install.id, limits.installDailyCents)) {
       return {
         status: 429,
         code: "daily_limit",
@@ -204,7 +216,11 @@ export class Ledger {
         retryAfter: untilTomorrow(now),
       };
     }
-    if (!this.hit(`rate:${install.id}:${route}`, Math.floor(now / MINUTE), limits.perMinute[route])) {
+    const minute = Math.floor(now / MINUTE);
+    const account = this.sql.all<{ account_id: string }>(
+      "SELECT account_id FROM install_accounts WHERE install_id = ?", install.id)[0]?.account_id;
+    if (!this.hit(`rate:${install.id}:${route}`, minute, limits.perMinute[route])
+      || (account !== undefined && !this.hit(`rate:account:${account}:${route}`, minute, limits.perMinute[route]))) {
       return {
         status: 429,
         code: "rate_limited",
@@ -212,7 +228,7 @@ export class Ledger {
         retryAfter: Math.ceil((MINUTE - (now % MINUTE)) / 1000),
       };
     }
-    this.charge({ installID: install.id, cents: reserveCents, now });
+    this.charge({ installID: install.id, cents: reserveCents, now, live });
     return { installID: install.id };
   }
 
@@ -381,14 +397,23 @@ export class Ledger {
    * Records a metered Live session's totals so far, in weighted seconds and
    * cents. Only the increase since the session's last report is added to the
    * install's usage for the month and to the day's spend, so a replayed
-   * report counts once.
+   * report counts once. An increase whose window, from the last report (or
+   * `startedAt`) to now, spans a UTC month boundary is split between the two
+   * months in proportion to the time on each side. Live spend counts toward
+   * the global cap but not the install's daily cap. `capped` is true once
+   * the month's minutes are used up or the day's global spend reaches
+   * `globalDailyCents`, so the meter hangs up in either case.
    */
-  addLiveUsage(input: { installID: string; sessionID: string; weightedSeconds: number; cents: number; now: number }): {
+  addLiveUsage(input: {
+    installID: string; sessionID: string; weightedSeconds: number; cents: number; now: number;
+    startedAt?: number; globalDailyCents?: number;
+  }): {
     used: number; limit: number | null; capped: boolean;
   } {
     const { installID, sessionID, now } = input;
-    const prior = this.sql.all<{ seconds: number; cents: number }>(
-      "SELECT seconds, cents FROM live_sessions WHERE session_id = ?", sessionID)[0] ?? { seconds: 0, cents: 0 };
+    const prior = this.sql.all<{ seconds: number; cents: number; updated_at: number }>(
+      "SELECT seconds, cents, updated_at FROM live_sessions WHERE session_id = ?", sessionID)[0]
+      ?? { seconds: 0, cents: 0, updated_at: input.startedAt ?? now };
     const total = (value: number, before: number) => (Number.isFinite(value) ? Math.max(value, before) : before);
     const seconds = total(input.weightedSeconds, prior.seconds);
     const cents = total(input.cents, prior.cents);
@@ -397,13 +422,23 @@ export class Ledger {
       "INSERT INTO live_sessions (session_id, seconds, cents, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET seconds = excluded.seconds, cents = excluded.cents, updated_at = excluded.updated_at",
       sessionID, seconds, cents, now);
     if (seconds > prior.seconds) {
-      this.sql.all(
-        "INSERT INTO live_usage (install_id, period, seconds) VALUES (?, ?, ?) ON CONFLICT (install_id, period) DO UPDATE SET seconds = seconds + excluded.seconds",
-        this.subject(installID).key, utcPeriod(now), seconds - prior.seconds);
+      const key = this.subject(installID).key;
+      const add = (period: string, amount: number) => {
+        if (amount <= 0) return;
+        this.sql.all(
+          "INSERT INTO live_usage (install_id, period, seconds) VALUES (?, ?, ?) ON CONFLICT (install_id, period) DO UPDATE SET seconds = seconds + excluded.seconds",
+          key, period, amount);
+      };
+      const since = Math.min(prior.updated_at, now);
+      const boundary = Date.parse(`${utcPeriod(now)}-01T00:00:00Z`);
+      const before = since < boundary ? (boundary - since) / (now - since) : 0;
+      add(utcPeriod(since), (seconds - prior.seconds) * before);
+      add(utcPeriod(now), (seconds - prior.seconds) * (1 - before));
     }
-    this.charge({ installID, cents: cents - prior.cents, now });
+    this.charge({ installID, cents: cents - prior.cents, now, live: true });
     const status = this.liveStatus(installID, now);
-    return { used: status.liveSeconds, limit: status.liveSecondsLimit, capped: status.capped };
+    const overGlobal = input.globalDailyCents !== undefined && this.spent("global", utcDay(now)) >= input.globalDailyCents;
+    return { used: status.liveSeconds, limit: status.liveSecondsLimit, capped: status.capped || overGlobal };
   }
 
   liveStatus(installID: string, now: number): LiveStatus {
@@ -426,11 +461,15 @@ export class Ledger {
     };
   }
 
-  /** Adds `cents` to the install's and the global spend for the day; negative refunds. */
-  charge(input: { installID: string; cents: number; now: number }): void {
+  /**
+   * Adds `cents` to the install's and the global spend for the day; negative
+   * refunds. `live` spend is booked as `live:<install>`, outside the
+   * install's daily cap.
+   */
+  charge(input: { installID: string; cents: number; now: number; live?: boolean }): void {
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
-    for (const scope of [input.installID, "global"]) {
+    for (const scope of [input.live ? `live:${input.installID}` : input.installID, "global"]) {
       this.sql.all(
         "INSERT INTO spend (scope, day, cents) VALUES (?, ?, ?) ON CONFLICT (scope, day) DO UPDATE SET cents = cents + excluded.cents",
         scope, day, input.cents);
@@ -464,6 +503,32 @@ export class Ledger {
     };
   }
 
+  /** Counts a Stripe webhook the service answered with a 5xx, for the day's alert. */
+  noteWebhookFailure(now: number): void {
+    this.hit("webhook_failures", Math.floor(now / DAY), Number.MAX_SAFE_INTEGER);
+  }
+
+  /**
+   * The alerts due now, each returned once per UTC day: the day's global
+   * spend at `warnFraction` of the cap, at the cap (the kill switch has
+   * tripped), and the first Stripe webhook answered with a 5xx.
+   */
+  dueAlerts(input: { now: number; globalDailyCents: number; warnFraction: number }): Alert[] {
+    const { now, globalDailyCents: cap } = input;
+    const day = utcDay(now);
+    const globalCents = this.spent("global", day);
+    const failures = this.sql.all<{ bucket: number; count: number }>(
+      "SELECT bucket, count FROM counters WHERE key = 'webhook_failures'")[0];
+    const webhookFailures = failures?.bucket === Math.floor(now / DAY) ? failures.count : 0;
+    const due: Alert["kind"][] = [];
+    if (globalCents >= cap) due.push("global_cap");
+    else if (globalCents >= cap * input.warnFraction) due.push("global_warning");
+    if (webhookFailures > 0) due.push("webhook_failures");
+    return due.filter((kind) => this.sql.all(
+      "INSERT INTO settings (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING RETURNING key", `alert:${day}:${kind}`).length > 0)
+      .map((kind) => ({ kind, day, globalCents, globalDailyCents: cap, webhookFailures }));
+  }
+
   private paused(): boolean {
     return this.sql.all<{ value: string }>("SELECT value FROM settings WHERE key = 'paused'")[0]?.value === "1";
   }
@@ -488,6 +553,6 @@ export class Ledger {
 export type LedgerClient = {
   [K in "register" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
-    | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport"]:
+    | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "noteWebhookFailure" | "dueAlerts"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
 };

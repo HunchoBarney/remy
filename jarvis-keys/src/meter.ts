@@ -3,6 +3,8 @@ export interface MeterSettings {
   activeCentsPerMinute: number;
   pausedCentsPerMinute: number;
   graceSeconds: number;
+  /** What a session that ends before its sideband ever attaches costs: no minutes, only this. */
+  unattachedCents?: number;
 }
 
 export interface SidebandSocket {
@@ -21,7 +23,7 @@ export interface MeterHost {
   /** Opens the session's sideband: a socket, "gone" when the session no longer exists, or "failed" to retry. */
   attach(handlers: SidebandHandlers): Promise<SidebandSocket | "gone" | "failed">;
   /** Records the session's totals so far; the ledger counts only what it hasn't counted for this session. */
-  report(usage: { weightedSeconds: number; cents: number; now: number }): Promise<{ capped: boolean }>;
+  report(usage: { weightedSeconds: number; cents: number; now: number; startedAt: number }): Promise<{ capped: boolean }>;
   wakeAt(at: number | null): unknown;
   save(state: MeterState): unknown;
 }
@@ -59,12 +61,15 @@ const amount = (value: unknown) =>
  * out-of-order events can't double-count. Seconds the snapshot doesn't split
  * into active and paused count as active. It reports session totals, so a
  * report replayed after a restart counts once. Once the ledger says the
- * install is capped, the current turn finishes: the meter sends
+ * install is capped (its month used up, or the service's daily spend at
+ * its cap), the current turn finishes: the meter sends
  * `session.close` at the next `session.paused` (or at once if Live is
  * already in Standby), or after the grace period of session time or clock
  * time. A dropped sideband is reattached with backoff until OpenAI says the
  * session is gone, or a day has passed; then the time from the last snapshot
- * to the drop is billed at the active rate.
+ * to the drop is billed at the active rate. A session whose sideband never
+ * attached can't be told apart from one that never connected, so it costs
+ * `unattachedCents` and no minutes.
  */
 export class Meter {
   readonly state: MeterState;
@@ -186,20 +191,25 @@ export class Meter {
     await this.bill();
   }
 
-  private async bill(): Promise<void> {
+  private async bill(floorCents = 0): Promise<void> {
     const { state, settings } = this;
     const active = state.active + Math.max(0, state.seconds - state.active - state.paused);
     const weighted = active + settings.standbyWeight * state.paused;
-    const cents = (active * settings.activeCentsPerMinute + state.paused * settings.pausedCentsPerMinute) / 60;
+    const cents = Math.max(floorCents, (active * settings.activeCentsPerMinute + state.paused * settings.pausedCentsPerMinute) / 60);
     if (weighted <= state.billed.weighted && cents <= state.billed.cents) return;
     const now = this.host.now();
-    const { capped } = await this.host.report({ weightedSeconds: weighted, cents, now });
+    const { capped } = await this.host.report({ weightedSeconds: weighted, cents, now, startedAt: state.startedAt ?? now });
     state.billed = { weighted: Math.max(weighted, state.billed.weighted), cents: Math.max(cents, state.billed.cents) };
     if (capped && !state.cap) state.cap = { at: now, seconds: state.seconds, paused: state.standby };
+    if (!capped && !state.closeSent) state.cap = null;
   }
 
   private async endedWhileDetached(): Promise<void> {
     const { state } = this;
+    if (state.droppedAt === null && state.snapshotAt === null) {
+      await this.bill(this.settings.unattachedCents ?? 0);
+      return this.finish();
+    }
     const from = state.snapshotAt ?? state.startedAt;
     const extra = state.droppedAt !== null && from !== null ? Math.max(0, state.droppedAt - from) / 1000 : 0;
     state.seconds += extra;

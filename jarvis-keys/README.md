@@ -21,9 +21,13 @@ monthly tier (the UTC calendar month). Each created session gets a
 sideband (`/v1/live/sessions/{id}/attach`) and reads the cumulative
 `session.usage.updated` and `session.closed` usage. It keeps the largest
 snapshot, so replays and out-of-order events never double-count, and charges
-real cents to the daily spend as usage arrives instead of the flat
-`LIVE_SESSION_CENTS`. A Standby second counts `STANDBY_WEIGHT` of a Live
-second. Once an install is capped the current turn finishes: the meter sends
+real cents to the global daily spend as usage arrives instead of the flat
+`LIVE_SESSION_CENTS` (not to the install's daily cap, which the monthly
+minutes replace for Live). A Standby second counts `STANDBY_WEIGHT` of a
+Live second. Usage reported across midnight UTC at a month's end is split
+between the two months in proportion to the time on each side. Once an
+install is capped, or the day's global spend reaches `GLOBAL_DAILY_CENTS`,
+the current turn finishes: the meter sends
 `session.close` at the next `session.paused` (at once if Live is already in
 Standby), or after `CAP_GRACE_SECONDS` more session or clock time. New
 sessions then get 429 `live_limit` and the app falls back to basic voice
@@ -31,7 +35,9 @@ until the month ends. The meter reports session totals, and the ledger
 counts only each session's increase, so a report replayed after a restart
 counts once. A dropped sideband is reattached with backoff (1 s doubling to
 30 s) until OpenAI says the session is gone, or a day has passed; then the
-time from the last snapshot to the drop is billed at the active rate. With
+time from the last snapshot to the drop is billed at the active rate. A
+session whose sideband never attached can't be told apart from one that
+never connected, so it costs `LIVE_SESSION_CENTS` and no minutes. With
 metering off, Live behaves as before.
 
 Built on [Hono](https://hono.dev) 4.13 (MIT) and a SQLite-backed Durable
@@ -48,7 +54,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no tools or streaming |
 | `POST /v1/jev` | install token | TypeSafe System One, allowed models only |
 | `GET /v1/usage` | install token | Not charged: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is weighted; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
-| `GET /v1/auth/google/start?code_challenge&state` | none | Redirects to Google with the app's PKCE S256 challenge, scope `openid email` |
+| `GET /v1/auth/google/start?code_challenge&state` | none | Redirects to Google with the app's PKCE S256 challenge, scope `openid email`; until sign-in is set up, back to `remy-auth://google?error=sign_in_unavailable` |
 | `GET /v1/auth/google/callback` | none | Hands Google's `code`, `state` or `error` to the app at `remy-auth://google` |
 | `POST /v1/auth/google` | install token | `{ code, codeVerifier }`: exchanges the code with the client secret, checks the ID token's issuer, audience, expiry and verified email, and links this install to the Google account → `{ account }` |
 | `GET /v1/account` | install token | `{ account: { id, email, plan: { kind, liveMinutes, liveMinutesUsed, endsAt, trialAvailable } } }`, or `{ account: null }` when signed out. A signed-in install uses its account's tier and shares its monthly Live usage with the account's other Macs |
@@ -91,9 +97,9 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `STRIPE_PRICE_JARVIS` / `STRIPE_PRICE_PRO` | none | The $30 and $100 monthly prices on the Remy product, whose tax code must be eligible for Managed Payments |
 | `STRIPE_PORTAL_CONFIGURATION` | none | The Customer Portal configuration (cancel at period end, switch between the two prices); none uses the account's default |
 | `GOOGLE_CLIENT_ID` | none | The Web application OAuth client whose redirect URI is this Worker's `/v1/auth/google/callback` |
-| `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1) |
-| `GLOBAL_DAILY_CENTS` | 500 | Estimated spend across all installs per day ($5) |
-| `REALTIME_PER_MINUTE` / `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 6 / 20 / 120 | Requests per install per minute |
+| `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1). Metered Live isn't counted: the tier's monthly minutes bound it |
+| `GLOBAL_DAILY_CENTS` | 500 | Estimated spend across all installs per day ($5), metered Live included. At the cap new paid calls are refused and Live calls hang up like a capped month |
+| `REALTIME_PER_MINUTE` / `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 6 / 20 / 120 | Requests per install per minute, and per signed-in account across its Macs. The `IP_LIMITER` binding also allows 300 `/v1` requests per network per minute |
 | `REGISTRATIONS_PER_IP_PER_DAY` / `REGISTRATIONS_PER_DAY` | 5 / 500 | New installs |
 | `REALTIME_SESSION_CENTS` | 5 | Charged per Realtime secret (the socket goes straight to OpenAI, so this is an estimate) |
 | `LIVE_SESSION_CENTS` | 8 | Charged per GPT-Live session (an estimate: a 0.8-minute conversation plus the 90 s Standby tail, until metering replaces it) |
@@ -115,6 +121,8 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `LIVE_WARN_FRACTION` | 0.8 | Reported as `warnAt` |
 | `LIVE_ACTIVE_CENTS_PER_MINUTE` / `LIVE_PAUSED_CENTS_PER_MINUTE` | 5 / 2 | Metered Live cost, charged to the daily spend |
 | `CAP_GRACE_SECONDS` | 60 | Longest a capped session runs on without a pause |
+| `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
+| `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |
 
 ## Develop
 

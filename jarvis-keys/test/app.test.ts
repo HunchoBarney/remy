@@ -13,7 +13,7 @@ const body = (response: Response): Promise<any> => response.json();
 
 interface Call { url: string; method: string; headers: Record<string, string>; body: any }
 
-function harness(vars: Record<string, string> = {}, options: { crashStore?: boolean } = {}) {
+function harness(vars: Record<string, string> = {}, options: { crashStore?: boolean; ipLimit?: number } = {}) {
   const config = loadConfig({
     OPENAI_API_KEY: OPENAI_KEY, TYPESAFE_API_KEY: TYPESAFE_KEY, ADMIN_TOKEN: ADMIN, ...vars,
   });
@@ -24,7 +24,7 @@ function harness(vars: Record<string, string> = {}, options: { crashStore?: bool
     ([
       "register", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setCustomer", "applyBilling", "setAccountTier",
-      "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport",
+      "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport", "noteWebhookFailure", "dueAlerts",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
   ) as LedgerClient;
   const meters: { sessionID: string; installID: string }[] = [];
@@ -44,9 +44,16 @@ function harness(vars: Record<string, string> = {}, options: { crashStore?: bool
   };
   let clock = Date.UTC(2026, 10, 20, 12, 0, 0);
   let ip = "203.0.113.7";
+  const ipHits = new Map<string, number>();
   const app = createApp({
     config,
     ledger,
+    ipLimiter: options.ipLimit === undefined ? undefined : {
+      limit: async ({ key }) => {
+        ipHits.set(key, (ipHits.get(key) ?? 0) + 1);
+        return { success: ipHits.get(key)! <= options.ipLimit! };
+      },
+    },
     now: () => clock,
     clientIP: () => ip,
     startMeter: (session) => { meters.push(session); },
@@ -764,14 +771,35 @@ describe("sign in with Google (KAR-105)", () => {
     expect(bad.status).toBe(400);
   });
 
-  it("is unavailable until the client id and secret are both set", async () => {
+  it("is unavailable until the client id and secret are both set, sending the sheet straight back to the app", async () => {
     for (const vars of [{}, { GOOGLE_CLIENT_ID: GOOGLE.GOOGLE_CLIENT_ID }] as Record<string, string>[]) {
       const h = harness(vars);
       const { token } = await h.register();
-      expect((await body(await h.request(`/v1/auth/google/start?code_challenge=${"c".repeat(43)}&state=${"s".repeat(16)}`, { method: "GET" }))).error.code)
-        .toBe("sign_in_unavailable");
+      const start = await h.request(`/v1/auth/google/start?code_challenge=${"c".repeat(43)}&state=${"s".repeat(16)}`, { method: "GET" });
+      expect(start.status).toBe(302);
+      expect(start.headers.get("location")).toBe(`remy-auth://google?error=sign_in_unavailable&state=${"s".repeat(16)}`);
+      const bare = await h.request("/v1/auth/google/start", { method: "GET" });
+      expect(bare.headers.get("location")).toBe("remy-auth://google?error=sign_in_unavailable");
       expect((await body(await signIn(h, token))).error.code).toBe("sign_in_unavailable");
     }
+  });
+
+  it("gives a fresh account no Live minutes with DEFAULT_TIER=none until a trial or plan (KAR-107)", async () => {
+    const h = harness({ ...GOOGLE, LIVE_METERING: "1", DEFAULT_TIER: "none" });
+    const { token } = await h.register();
+    google(h, claims(h, { sub: "fresh-1", email: "fresh@example.com" }));
+    expect((await signIn(h, token)).status).toBe(200);
+    expect(await body(await h.request("/v1/usage", { method: "GET", token }))).toMatchObject({
+      metering: true, tier: "none", liveSeconds: 0, liveSecondsLimit: 0, capped: true, tasksLimit: 0,
+    });
+    expect((await body(await h.request("/v1/account", { method: "GET", token }))).account.plan)
+      .toMatchObject({ kind: "none", liveMinutes: 0, trialAvailable: true });
+    const calls = h.calls.length;
+    const refused = await h.request("/v1/live/sessions", { token, body: live });
+    expect(refused.status).toBe(429);
+    expect((await body(refused)).error.code).toBe("live_limit");
+    expect(h.calls).toHaveLength(calls);
+    expect(h.meters).toEqual([]);
   });
 
   it("exchanges the code with the secret and verifier, links the install and reports the plan", async () => {
@@ -1143,6 +1171,19 @@ describe("Stripe subscriptions (KAR-105)", () => {
       .toEqual(["https://api.stripe.com/v1/subscriptions/sub_9", "https://api.stripe.com/v1/subscriptions/sub_9"]);
   });
 
+  it("counts each webhook answered with a 5xx toward the day's operator alert, and nothing else (KAR-107)", async () => {
+    const { h, send, checkout, subscription } = await stripeHarness();
+    const alerts = () => h.local.dueAlerts({ now: h.now(), globalDailyCents: 500, warnFraction: 0.8 });
+    await checkout("jarvis");
+    expect((await send("customer.subscription.created", subscription("active", "price_pro", { id: "sub_9", created: 200 }))).status).toBe(200);
+    expect((await send("customer.subscription.created", subscription("active"), { secret: "whsec_wrong" })).status).toBe(400);
+    expect(alerts()).toEqual([]);
+    const late = subscription("active", "price_jarvis", { id: "sub_1", created: 100 });
+    expect((await send("customer.subscription.created", late)).status).toBe(502);
+    expect((await send("customer.subscription.created", late)).status).toBe(502);
+    expect(alerts()).toEqual([expect.objectContaining({ kind: "webhook_failures", webhookFailures: 2 })]);
+  });
+
   it("still records billing while the service is paused", async () => {
     const h = harness({ ...STRIPE, PAUSED: "1" });
     h.db.prepare("INSERT INTO accounts (id, email, created_at, stripe_customer) VALUES ('google:1', 'owner@example.com', 0, 'cus_1')").run();
@@ -1234,3 +1275,105 @@ describe("crash reports (KAR-110)", () => {
   });
 });
 
+
+describe("backend hardening (KAR-107)", () => {
+  const spent = async (h: ReturnType<typeof harness>) => body(await h.admin("/admin/usage", "GET"));
+
+  it("leaves metered Live out of the install's daily cap but not the global one", async () => {
+    const h = harness({ LIVE_METERING: "1", INSTALL_DAILY_CENTS: "10", GLOBAL_DAILY_CENTS: "1000" });
+    const { installID, token } = await h.register();
+    await h.local.addLiveUsage({ installID, sessionID: "live_a", weightedSeconds: 1_200, cents: 100, now: h.now() });
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    const usage = await spent(h);
+    expect(usage.globalCents).toBeCloseTo(100.5, 6);
+    expect(usage.top).toEqual([{ installID: `live:${installID}`, cents: 100 }, { installID, cents: 0.5 }]);
+    for (let i = 0; i < 19; i++) await h.request("/v1/jev", { token, body: jev });
+    const over = await h.request("/v1/jev", { token, body: jev });
+    expect((await body(over)).error.code).toBe("daily_limit");
+  });
+
+  it("still counts Live toward the install's cap with metering off", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "10", LIVE_SESSION_CENTS: "8" });
+    const { token } = await h.register();
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
+    expect((await body(await h.request("/v1/live/sessions", { token, body: live }))).error.code).toBe("daily_limit");
+  });
+
+  it("caps a metered session once the day's global spend reaches GLOBAL_DAILY_CENTS", async () => {
+    const h = harness({ LIVE_METERING: "1", GLOBAL_DAILY_CENTS: "100" });
+    const { installID } = await h.register();
+    const report = (cents: number) => h.local.addLiveUsage({
+      installID, sessionID: "live_a", weightedSeconds: cents * 12, cents, now: h.now(), globalDailyCents: 100,
+    });
+    expect(report(99).capped).toBe(false);
+    expect(report(100).capped).toBe(true);
+    h.advance(86_400_000);
+    expect(report(101).capped).toBe(false);
+  });
+
+  it("splits usage reported across a month's end between the two months by time", async () => {
+    const h = harness({ LIVE_METERING: "1" });
+    const { installID, token } = await h.register();
+    const startedAt = Date.UTC(2026, 10, 30, 23, 59, 0);
+    h.setClock(Date.UTC(2026, 11, 1, 0, 1, 0));
+    await h.local.addLiveUsage({ installID, sessionID: "live_a", weightedSeconds: 120, cents: 10, now: h.now(), startedAt });
+    h.advance(60_000);
+    await h.local.addLiveUsage({ installID, sessionID: "live_a", weightedSeconds: 180, cents: 15, now: h.now() });
+    const months = h.db.prepare("SELECT period, seconds FROM live_usage ORDER BY period").all();
+    expect(months).toEqual([{ period: "2026-11", seconds: 60 }, { period: "2026-12", seconds: 120 }]);
+    expect((await body(await h.request("/v1/usage", { method: "GET", token }))).liveSeconds).toBe(120);
+  });
+
+  it("limits requests per signed-in account across its Macs", async () => {
+    const h = harness({ JEV_PER_MINUTE: "2" });
+    const a = await h.register();
+    const b = await h.register();
+    for (const { installID } of [a, b]) {
+      await h.local.linkAccount({ installID, accountID: "google:1", email: "owner@example.com", now: h.now() });
+    }
+    expect((await h.request("/v1/jev", { token: a.token, body: jev })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token: b.token, body: jev })).status).toBe(200);
+    const third = await h.request("/v1/jev", { token: b.token, body: jev });
+    expect(third.status).toBe(429);
+    expect((await body(third)).error.code).toBe("rate_limited");
+    const solo = await h.register();
+    expect((await h.request("/v1/jev", { token: solo.token, body: jev })).status).toBe(200);
+    h.advance(60_000);
+    expect((await h.request("/v1/jev", { token: a.token, body: jev })).status).toBe(200);
+  });
+
+  it("limits /v1 requests per network, but never the Stripe webhook", async () => {
+    const h = harness({}, { ipLimit: 2 });
+    h.setIP("2001:db8:1:2::1");
+    await h.register();
+    h.setIP("2001:db8:1:2::9");
+    const { token } = await h.register();
+    const limited = await h.request("/v1/jev", { token, body: jev });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("60");
+    expect((await body(limited)).error.code).toBe("rate_limited");
+    expect((await h.request("/v1/stripe/webhook", { body: "{}" })).status).toBe(503);
+    expect((await h.request("/health", { method: "GET" })).status).toBe(200);
+    h.setIP("198.51.100.4");
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+  });
+
+  it("raises each operator alert once per UTC day", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100" });
+    const due = () => h.local.dueAlerts({ now: h.now(), globalDailyCents: 100, warnFraction: 0.8 }).map((alert) => alert.kind);
+    expect(due()).toEqual([]);
+    h.local.charge({ installID: "i", cents: 80, now: h.now() });
+    expect(due()).toEqual(["global_warning"]);
+    expect(due()).toEqual([]);
+    h.local.charge({ installID: "i", cents: 20, now: h.now() });
+    h.local.noteWebhookFailure(h.now());
+    expect(h.local.dueAlerts({ now: h.now(), globalDailyCents: 100, warnFraction: 0.8 })).toEqual([
+      { kind: "global_cap", day: "2026-11-20", globalCents: 100, globalDailyCents: 100, webhookFailures: 1 },
+      { kind: "webhook_failures", day: "2026-11-20", globalCents: 100, globalDailyCents: 100, webhookFailures: 1 },
+    ]);
+    expect(due()).toEqual([]);
+    h.advance(86_400_000);
+    expect(due()).toEqual([]);
+  });
+});

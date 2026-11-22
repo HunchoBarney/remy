@@ -28,6 +28,24 @@ new_sqlite_classes = ["LiveMeter"]
 binding = "CRASH_REPORTS"
 bucket_name = "remy-crash-reports"
 
+# Requests per network per minute across /v1 (the Stripe webhook excluded).
+# Workers Rate Limiting: free, per Cloudflare location, best effort.
+[[ratelimits]]
+name = "IP_LIMITER"
+namespace_id = "1071"
+simple = { limit = 300, period = 60 }
+
+# Operator alerts (KAR-107), emailed from ALERT_FROM to the ALERT_EMAIL secret.
+# Free while ALERT_EMAIL is a verified Email Routing destination address;
+# until then each alert is only logged.
+[[send_email]]
+name = "ALERTS"
+
+# Every five minutes: email today's spend warning (LIVE_WARN_FRACTION of
+# GLOBAL_DAILY_CENTS), the cap, and failing Stripe webhooks, once a day each.
+[triggers]
+crons = ["*/5 * * * *"]
+
 # Every value below is optional; these are the defaults in src/config.ts.
 # Change one with `wrangler deploy --var NAME:value` or edit it here.
 [vars]
@@ -56,3 +74,5 @@ LIVE_WARN_FRACTION = "0.8"
 LIVE_ACTIVE_CENTS_PER_MINUTE = "5"
 LIVE_PAUSED_CENTS_PER_MINUTE = "2"
 CAP_GRACE_SECONDS = "60"
+# Must be on a zone with Email Routing enabled.
+ALERT_FROM = "remy-alerts@gokayakusa.com"

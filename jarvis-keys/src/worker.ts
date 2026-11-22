@@ -1,13 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
-import { createApp, type CrashStore } from "./app.ts";
+import { createApp, type CrashStore, type RateLimiter } from "./app.ts";
 import { type Config, loadConfig, loadPlans } from "./config.ts";
-import { Ledger, type LedgerClient, type Sql } from "./ledger.ts";
+import { type Alert, Ledger, type LedgerClient, type Sql } from "./ledger.ts";
 import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } from "./meter.ts";
 
 interface Env {
   LEDGER: DurableObjectNamespace;
   LIVE_METER: DurableObjectNamespace;
   CRASH_REPORTS?: CrashStore;
+  IP_LIMITER?: RateLimiter;
+  ALERTS?: { send(message: { to: string; from: string; subject: string; text: string }): Promise<unknown> };
   [name: string]: unknown;
 }
 
@@ -55,6 +57,52 @@ export class LedgerObject extends DurableObject<Env> {
   settleDuplicate(input: Parameters<Ledger["settleDuplicate"]>[0]) { return this.ledger.settleDuplicate(input); }
   keptSubscription(customer: string) { return this.ledger.keptSubscription(customer); }
   countCrashReport(input: Parameters<Ledger["countCrashReport"]>[0]) { return this.ledger.countCrashReport(input); }
+  noteWebhookFailure(now: number) { return this.ledger.noteWebhookFailure(now); }
+  dueAlerts(input: Parameters<Ledger["dueAlerts"]>[0]) { return this.ledger.dueAlerts(input); }
+}
+
+const ALERT_TEXT: Record<Alert["kind"], (alert: Alert) => [string, string]> = {
+  global_warning: (a) => [
+    `Remy service at ${Math.round((100 * a.globalCents) / a.globalDailyCents)}% of today's spend cap`,
+    `Today's (${a.day} UTC) spend is ${(a.globalCents / 100).toFixed(2)} USD of the ${(a.globalDailyCents / 100).toFixed(2)} USD GLOBAL_DAILY_CENTS cap.`,
+  ],
+  global_cap: (a) => [
+    "Remy service hit today's spend cap",
+    `Today's (${a.day} UTC) spend is ${(a.globalCents / 100).toFixed(2)} USD, at the ${(a.globalDailyCents / 100).toFixed(2)} USD cap. New paid calls are refused and Live calls hang up until midnight UTC.`,
+  ],
+  webhook_failures: (a) => [
+    "Remy service: Stripe webhook failures",
+    `The Stripe webhook answered with a 5xx ${a.webhookFailures} time(s) today (${a.day} UTC). Stripe retries, but check the Worker logs and the webhook's deliveries in the Stripe Dashboard.`,
+  ],
+};
+
+/**
+ * Emails the alerts due now to ALERT_EMAIL through the send_email binding.
+ * Delivery never fails anything: until the address is verified in Email
+ * Routing (or while it is unset), each alert is only logged.
+ */
+async function sendAlerts(env: Env, config: Config) {
+  const alerts = await ledgerOf(env).dueAlerts({
+    now: Date.now(), globalDailyCents: config.limits.globalDailyCents, warnFraction: config.metering.warnFraction,
+  });
+  const to = typeof env.ALERT_EMAIL === "string" ? env.ALERT_EMAIL.trim() : "";
+  const from = typeof env.ALERT_FROM === "string" ? env.ALERT_FROM.trim() : "";
+  for (const alert of alerts) {
+    const [subject, text] = ALERT_TEXT[alert.kind](alert);
+    let delivered = false;
+    let reason: string | undefined;
+    if (!env.ALERTS || !to || !from) {
+      reason = "not_configured";
+    } else {
+      try {
+        await env.ALERTS.send({ to, from, subject, text });
+        delivered = true;
+      } catch (error) {
+        reason = String((error as { code?: unknown }).code ?? (error as Error).message ?? error);
+      }
+    }
+    console.log(JSON.stringify({ event: "alert", kind: alert.kind, day: alert.day, globalCents: alert.globalCents, delivered, reason }));
+  }
 }
 
 /** Opens a session's sideband with the owner's key. "gone" when OpenAI no longer has the session. */
@@ -102,10 +150,12 @@ export class LiveMeter extends DurableObject<Env> {
     if (!session) return undefined;
     const config = loadConfig(this.env);
     const ledger = ledgerOf(this.env);
-    this.meter = new Meter(config.metering, {
+    this.meter = new Meter({ ...config.metering, unattachedCents: config.prices.liveSessionCents }, {
       now: Date.now,
       attach: (handlers) => attachSideband(config, session.sessionID, handlers),
-      report: (usage) => ledger.addLiveUsage({ installID: session.installID, sessionID: session.sessionID, ...usage }),
+      report: (usage) => ledger.addLiveUsage({
+        installID: session.installID, sessionID: session.sessionID, globalDailyCents: config.limits.globalDailyCents, ...usage,
+      }),
       wakeAt: (at) => (at === null ? storage.deleteAlarm() : storage.setAlarm(at)),
       save: (state) => (state.done ? storage.deleteAll() : storage.put("state", state)),
     }, (await storage.get("state")) as MeterState | undefined);
@@ -126,6 +176,7 @@ export default {
       ledger: ledgerOf(env),
       upstream: (url, init) => fetch(url, init),
       crashReports: env.CRASH_REPORTS,
+      ipLimiter: env.IP_LIMITER,
       clientIP: (c) => c.req.header("cf-connecting-ip"),
       startMeter: (session) => {
         const meter = env.LIVE_METER.get(env.LIVE_METER.idFromName(session.sessionID)) as unknown as LiveMeter;
@@ -133,5 +184,17 @@ export default {
       },
     });
     return app.fetch(request, env, ctx as never);
+  },
+
+  async scheduled(_controller: unknown, env: Env, ctx: ExecutionContext) {
+    let config;
+    try {
+      config = loadConfig(env);
+    } catch {
+      return;
+    }
+    ctx.waitUntil(sendAlerts(env, config).catch((error) => {
+      console.log(JSON.stringify({ event: "alert_check_failed", message: String((error as Error).message ?? error) }));
+    }));
   },
 };

@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { Ledger, type Sql } from "../src/ledger.ts";
-import { Meter, type MeterHost, type SidebandHandlers } from "../src/meter.ts";
+import { Meter, type MeterHost, type MeterSettings, type SidebandHandlers } from "../src/meter.ts";
 
 const START = Date.UTC(2026, 10, 20, 12, 0, 0);
 const INSTALL = "install-fixture";
@@ -25,7 +25,7 @@ const fixtures: [string, Fixture][] = readdirSync(dir).filter((file) => file.end
   .map((file) => [file, JSON.parse(readFileSync(new URL(file, dir), "utf8"))]);
 
 /** A meter on a fake clock and fake sideband, reporting to a real ledger on Node's SQLite. */
-function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"]) {
+function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], settings: Partial<MeterSettings> = {}) {
   const config = loadConfig({ OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", ...vars });
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { all: (query, ...params) => db.prepare(query).all(...params) as any };
@@ -52,12 +52,15 @@ function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"]) {
     },
     report: async (usage) => {
       reports.push(usage.weightedSeconds);
-      return ledger.addLiveUsage({ installID: INSTALL, sessionID: "live_fixture", ...usage });
+      return ledger.addLiveUsage({
+        installID: INSTALL, sessionID: "live_fixture",
+        globalDailyCents: vars.GLOBAL_DAILY_CENTS ? config.limits.globalDailyCents : undefined, ...usage,
+      });
     },
     wakeAt: (at) => { wake = at; },
     save: () => {},
   };
-  const meter = new Meter(config.metering, host);
+  const meter = new Meter({ ...config.metering, ...settings }, host);
   const advanceTo = async (at: number) => {
     for (let i = 0; i < 10_000 && wake !== null && wake <= START + at; i++) {
       clock = Math.max(clock, wake);
@@ -189,6 +192,31 @@ describe("the cap", () => {
   });
 });
 
+describe("the global daily cap (KAR-107)", () => {
+  it("hangs up like a capped month once the day's spend reaches GLOBAL_DAILY_CENTS", async () => {
+    const r = rig({ GLOBAL_DAILY_CENTS: "1" });
+    await r.meter.start();
+    await r.usage(6_000, 6);
+    expect(r.meter.state.cap).toBeNull();
+    await r.usage(12_000, 12);
+    expect(r.meter.state.cap).toEqual({ at: START + 12_000, seconds: 12, paused: false });
+    expect(r.liveSeconds()).toBe(12);
+    await r.event(15_000, "session.paused", "p1");
+    expect(r.sent).toEqual([{ type: "session.close" }]);
+  });
+
+  it("stops the hangup when a new UTC day lifts the cap before it lands", async () => {
+    const r = rig({ GLOBAL_DAILY_CENTS: "1", CAP_GRACE_SECONDS: "86400" });
+    await r.meter.start();
+    await r.usage(12_000, 12);
+    expect(r.meter.state.cap).not.toBeNull();
+    await r.usage(12 * 3_600_000 + 1_000, 13);
+    expect(r.meter.state.cap).toBeNull();
+    await r.event(12 * 3_600_000 + 2_000, "session.paused", "p1");
+    expect(r.sent).toEqual([]);
+  });
+});
+
 describe("billing", () => {
   it("bills snapshots that gain or lose the active/paused split without double-counting", async () => {
     const r = rig();
@@ -219,6 +247,18 @@ describe("reattaching", () => {
     expect(r.meter.state.seconds).toBe(12);
     expect(r.liveSeconds()).toBe(12);
     expect(r.wake()).toBeNull();
+  });
+
+  it("charges only LIVE_SESSION_CENTS, and no minutes, for a session gone before its sideband ever attached", async () => {
+    for (const attaches of [["gone"], ["failed", "failed", "gone"]] as Attach[][]) {
+      const r = rig({}, attaches, { unattachedCents: 8 });
+      await r.meter.start();
+      await r.advanceTo(600_000);
+      expect(r.meter.state.done).toBe(true);
+      expect(r.liveSeconds()).toBe(0);
+      expect(r.cents()).toBe(8);
+      expect(r.reports).toEqual([0]);
+    }
   });
 
   it("gives up a day after the drop when the sideband never comes back, billing to the drop", async () => {

@@ -12,7 +12,14 @@ export interface Deps {
   startMeter: (session: { sessionID: string; installID: string }) => void;
   /** Where crash reports go: the R2 bucket, absent until it is bound. */
   crashReports?: CrashStore;
+  /** Cloudflare's rate limiter, keyed by the caller's network; absent means no per-IP limit. */
+  ipLimiter?: RateLimiter;
   now?: () => number;
+}
+
+/** The part of a Workers Rate Limiting binding the service uses. */
+export interface RateLimiter {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
 /** The part of an R2 bucket crash reports use. */
@@ -264,6 +271,10 @@ export function createApp(deps: Deps) {
 
   // Registered ahead of the /v1 pause check: a paused service still records
   // cancellations and failed payments, rather than leaving Stripe to retry.
+  app.use("/v1/stripe/webhook", async (c, next) => {
+    await next();
+    if (c.res.status >= 500) await ledger.noteWebhookFailure(now());
+  });
   app.post("/v1/stripe/webhook", async (c) => {
     if (!config.stripe) return fail(c, BILLING_UNAVAILABLE);
     const payload = await c.req.text();
@@ -334,6 +345,10 @@ export function createApp(deps: Deps) {
 
   app.use("/v1/*", async (c, next) => {
     if (config.paused) return fail(c, PAUSED);
+    const ip = deps.clientIP(c);
+    if (deps.ipLimiter && ip && !(await deps.ipLimiter.limit({ key: network(ip) })).success) {
+      return fail(c, { status: 429, code: "rate_limited", message: "Too many requests from this network. Try again in a minute.", retryAfter: 60 });
+    }
     await next();
   });
 
@@ -406,7 +421,9 @@ export function createApp(deps: Deps) {
    * this service's client id; Google returns to `callback`, which hands the
    * code to the app at `remy-auth://google`. The app then posts the code
    * with its verifier and install token, and the service exchanges it with
-   * the client secret, so the secret never leaves the Worker.
+   * the client secret, so the secret never leaves the Worker. Until sign-in
+   * is set up, `start` sends the browser straight back with
+   * `error=sign_in_unavailable`, so the sheet closes instead of showing JSON.
    */
   const SIGN_IN_UNAVAILABLE: Denial = { status: 503, code: "sign_in_unavailable", message: "Sign-in isn't set up on this service yet." };
   const PKCE = /^[A-Za-z0-9._~-]{43,128}$/;
@@ -414,9 +431,14 @@ export function createApp(deps: Deps) {
   const callbackURL = (c: Context) => `${new URL(c.req.url).origin}/v1/auth/google/callback`;
 
   app.get("/v1/auth/google/start", (c) => {
-    if (!config.google) return fail(c, SIGN_IN_UNAVAILABLE);
     const challenge = c.req.query("code_challenge") ?? "";
     const state = c.req.query("state") ?? "";
+    if (!config.google) {
+      const back = new URL("remy-auth://google");
+      back.searchParams.set("error", SIGN_IN_UNAVAILABLE.code);
+      if (STATE.test(state)) back.searchParams.set("state", state);
+      return c.redirect(back.toString(), 302);
+    }
     if (!PKCE.test(challenge) || !STATE.test(state)) {
       return fail(c, { status: 400, code: "bad_request", message: "A PKCE challenge and a state are required." });
     }
@@ -627,8 +649,9 @@ export function createApp(deps: Deps) {
     const token = bearer(c);
     if (!TOKEN.test(token)) return fail(c, UNKNOWN_INSTALL);
     const admittedAt = now();
+    const live = route === "live" && config.metering.enabled;
     const result = await ledger.admit({
-      tokenHash: await sha256Hex(token), route, reserveCents, limits: config.limits, now: admittedAt,
+      tokenHash: await sha256Hex(token), route, reserveCents, limits: config.limits, now: admittedAt, live,
     });
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
@@ -636,7 +659,7 @@ export function createApp(deps: Deps) {
     try {
       await next();
     } finally {
-      await ledger.charge({ installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt });
+      await ledger.charge({ installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live });
     }
   };
 
