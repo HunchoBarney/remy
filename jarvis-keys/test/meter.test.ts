@@ -14,8 +14,6 @@ interface Step { at: number; event?: Record<string, unknown>; drop?: true }
 interface Fixture {
   name: string;
   finalSeconds: number;
-  finalActiveSeconds?: number;
-  finalPausedSeconds?: number;
   attaches: Attach[];
   timeline: Step[];
 }
@@ -108,13 +106,10 @@ describe("Live usage fixtures", () => {
       expect(r.meter.state.done).toBe(true);
       expect(r.pending).toEqual([]);
       expect(Math.abs(r.meter.state.seconds - fixture.finalSeconds) / fixture.finalSeconds).toBeLessThanOrEqual(0.02);
-      const active = fixture.finalActiveSeconds ?? fixture.finalSeconds;
-      const paused = fixture.finalPausedSeconds ?? 0;
-      const weighted = active + 0.4 * paused;
-      expect(Math.abs(r.liveSeconds() - weighted) / weighted).toBeLessThanOrEqual(0.02);
+      expect(Math.abs(r.liveSeconds() - fixture.finalSeconds) / fixture.finalSeconds).toBeLessThanOrEqual(0.02);
       expect(r.liveSeconds()).toBeCloseTo(r.meter.state.billed.weighted, 6);
       expect(r.reports.every((seconds) => seconds > 0)).toBe(true);
-      const cents = (active * 5 + paused * 2) / 60;
+      const cents = (fixture.finalSeconds * 5) / 60;
       expect(Math.abs(r.cents() - cents) / cents).toBeLessThanOrEqual(0.02);
       expect(r.sent).toEqual([]);
     });
@@ -217,21 +212,52 @@ describe("the global daily cap (KAR-107)", () => {
   });
 });
 
+interface BenchSession {
+  scenario: string;
+  finalSeconds: number;
+  snapshots: { t: number; active_seconds: number; paused_seconds: number; seconds: number; final?: true }[];
+}
+
+/** Real GPT-Live sessions from JARA-47's cost bench: every usage snapshot OpenAI sent, and the seconds it billed. */
+const bench: BenchSession[] = JSON.parse(readFileSync(new URL("./fixtures/live-bench-jara47.json", import.meta.url), "utf8"));
+
 describe("billing", () => {
-  it("bills snapshots that gain or lose the active/paused split without double-counting", async () => {
+  it("bills OpenAI's billed seconds at the active rate, whatever the active/paused split says", async () => {
     const r = rig();
     await r.meter.start();
-    await r.usage(60_000, 60);
-    expect(r.liveSeconds()).toBeCloseTo(60, 6);
-    expect(r.cents()).toBeCloseTo(5, 6);
-    await r.step({ at: 120_000, event: {
-      type: "session.usage.updated", event_id: "split", usage: { seconds: 120, active_seconds: 60, paused_seconds: 60 },
+    await r.step({ at: 15_000, event: {
+      type: "session.usage.updated", event_id: "u1", usage: { seconds: 15, active_seconds: 14, paused_seconds: 1 },
     } });
-    expect(r.liveSeconds()).toBeCloseTo(84, 6);
-    expect(r.cents()).toBeCloseTo(7, 6);
-    await r.usage(150_000, 150);
-    expect(r.liveSeconds()).toBeCloseTo(114, 6);
-    expect(r.cents()).toBeCloseTo(9.5, 6);
+    await r.step({ at: 30_000, event: {
+      type: "session.usage.updated", event_id: "u2", usage: { seconds: 18, active_seconds: 11, paused_seconds: 7 },
+    } });
+    expect(r.liveSeconds()).toBe(18);
+    expect(r.cents()).toBeCloseTo(1.5, 6);
+    await r.step({ at: 98_000, event: {
+      type: "session.closed", event_id: "c1", usage: { seconds: 45, active_seconds: 11, paused_seconds: 34 },
+    } });
+    expect(r.liveSeconds()).toBe(45);
+    expect(r.cents()).toBeCloseTo(3.75, 6);
+  });
+
+  it("meters every real bench session at what OpenAI billed it", async () => {
+    expect(bench.length).toBeGreaterThanOrEqual(20);
+    let real = 0;
+    let metered = 0;
+    for (const session of bench) {
+      const r = rig();
+      await r.meter.start();
+      for (const [i, { t, final, ...usage }] of session.snapshots.entries()) {
+        await r.step({ at: Math.round(t * 1000), event: {
+          type: final ? "session.closed" : "session.usage.updated", event_id: `${session.scenario}-${i}`, usage,
+        } });
+      }
+      expect(r.liveSeconds(), session.scenario).toBe(session.finalSeconds);
+      expect(r.cents(), session.scenario).toBeCloseTo((session.finalSeconds * 5) / 60, 6);
+      real += (session.finalSeconds * 5) / 60;
+      metered += r.cents();
+    }
+    expect(metered / real).toBeCloseTo(1, 6);
   });
 });
 

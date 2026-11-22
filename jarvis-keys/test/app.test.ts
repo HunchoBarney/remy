@@ -719,10 +719,8 @@ describe("Live metering and tiers", () => {
         developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
       },
       defaultTier: "jarvis",
-      standbyWeight: 0.4,
       warnFraction: 0.8,
       activeCentsPerMinute: 5,
-      pausedCentsPerMinute: 2,
       graceSeconds: 60,
     });
     for (const tiers of ["not json", "[]", "{}", '{"a":{"liveMinutes":-1,"tasks":1,"priceUSD":1}}', '{"a":{"tasks":1,"priceUSD":1}}',
@@ -730,7 +728,7 @@ describe("Live metering and tiers", () => {
       expect(() => loadConfig({ ...secrets, TIERS: tiers })).toThrow(/TIERS/);
     }
     expect(() => loadConfig({ ...secrets, DEFAULT_TIER: "gold" })).toThrow(/DEFAULT_TIER/);
-    expect(() => loadConfig({ ...secrets, STANDBY_WEIGHT: "1.5" })).toThrow(/STANDBY_WEIGHT/);
+    expect(() => loadConfig({ ...secrets, LIVE_WARN_FRACTION: "1.5" })).toThrow(/LIVE_WARN_FRACTION/);
     expect(loadConfig({ ...secrets, LIVE_METERING: "1" }).metering.enabled).toBe(true);
   });
 });

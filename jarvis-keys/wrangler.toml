@@ -69,10 +69,8 @@ STRIPE_PRICE_PRO = "price_1UeNPIA36K5WxXmOPERKDcZ4"
 STRIPE_PORTAL_CONFIGURATION = "bpc_1UeNPNA36K5WxXmOg5LEseng"
 # The "Remy Worker" Web application OAuth client; its secret is GOOGLE_CLIENT_SECRET.
 GOOGLE_CLIENT_ID = "548707807132-2c7v5qe23cee97s8s6rq45n214nf865f.apps.googleusercontent.com"
-STANDBY_WEIGHT = "0.4"
 LIVE_WARN_FRACTION = "0.8"
 LIVE_ACTIVE_CENTS_PER_MINUTE = "5"
-LIVE_PAUSED_CENTS_PER_MINUTE = "2"
 CAP_GRACE_SECONDS = "60"
 # Must be on a zone with Email Routing enabled.
 ALERT_FROM = "remy-alerts@gokayakusa.com"

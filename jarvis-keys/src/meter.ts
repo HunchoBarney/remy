@@ -1,7 +1,6 @@
 export interface MeterSettings {
-  standbyWeight: number;
+  /** The price of one of OpenAI's billed Live seconds, per minute. */
   activeCentsPerMinute: number;
-  pausedCentsPerMinute: number;
   graceSeconds: number;
   /** What a session that ends before its sideband ever attaches costs: no minutes, only this. */
   unattachedCents?: number;
@@ -31,8 +30,6 @@ export interface MeterHost {
 export interface MeterState {
   startedAt: number | null;
   seconds: number;
-  active: number;
-  paused: number;
   billed: { weighted: number; cents: number };
   snapshotAt: number | null;
   droppedAt: number | null;
@@ -58,8 +55,12 @@ const amount = (value: unknown) =>
  * Meters one GPT-Live session from its sideband. `session.usage.updated`
  * and `session.closed` carry cumulative usage, so the meter keeps the
  * largest snapshot and bills only increases: replays, duplicates and
- * out-of-order events can't double-count. Seconds the snapshot doesn't split
- * into active and paused count as active. It reports session totals, so a
+ * out-of-order events can't double-count. A snapshot's `seconds` is what
+ * OpenAI bills: active time plus Standby time already weighted (0.4) in
+ * `paused_seconds`, with the 15 s prepaid at creation included. So
+ * `seconds` is both the session's Live seconds against the cap and its
+ * cost at the active rate; the active/paused split isn't priced again. It
+ * reports session totals, so a
  * report replayed after a restart counts once. Once the ledger says the
  * install is capped (its month used up, or the service's daily spend at
  * its cap), the current turn finishes: the meter sends
@@ -79,7 +80,7 @@ export class Meter {
 
   constructor(private readonly settings: MeterSettings, private readonly host: MeterHost, state?: MeterState) {
     this.state = state ?? {
-      startedAt: null, seconds: 0, active: 0, paused: 0,
+      startedAt: null, seconds: 0,
       billed: { weighted: 0, cents: 0 },
       snapshotAt: null, droppedAt: null, attempts: 0, retryAt: null, standby: false,
       cap: null, closeSent: false, done: false, wake: null, seen: [],
@@ -182,20 +183,13 @@ export class Meter {
       this.state.seconds = total;
       this.state.snapshotAt = this.host.now();
     }
-    const active = amount(usage?.active_seconds);
-    const paused = amount(usage?.paused_seconds);
-    if (active !== undefined && paused !== undefined) {
-      this.state.active = Math.max(this.state.active, active);
-      this.state.paused = Math.max(this.state.paused, paused);
-    }
     await this.bill();
   }
 
   private async bill(floorCents = 0): Promise<void> {
     const { state, settings } = this;
-    const active = state.active + Math.max(0, state.seconds - state.active - state.paused);
-    const weighted = active + settings.standbyWeight * state.paused;
-    const cents = Math.max(floorCents, (active * settings.activeCentsPerMinute + state.paused * settings.pausedCentsPerMinute) / 60);
+    const weighted = state.seconds;
+    const cents = Math.max(floorCents, (state.seconds * settings.activeCentsPerMinute) / 60);
     if (weighted <= state.billed.weighted && cents <= state.billed.cents) return;
     const now = this.host.now();
     const { capped } = await this.host.report({ weightedSeconds: weighted, cents, now, startedAt: state.startedAt ?? now });

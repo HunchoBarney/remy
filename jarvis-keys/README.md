@@ -23,8 +23,9 @@ sideband (`/v1/live/sessions/{id}/attach`) and reads the cumulative
 snapshot, so replays and out-of-order events never double-count, and charges
 real cents to the global daily spend as usage arrives instead of the flat
 `LIVE_SESSION_CENTS` (not to the install's daily cap, which the monthly
-minutes replace for Live). A Standby second counts `STANDBY_WEIGHT` of a
-Live second. Usage reported across midnight UTC at a month's end is split
+minutes replace for Live). Both the cap and the cost use OpenAI's billed
+`seconds`, in which a Standby second already counts 0.4, priced at
+`LIVE_ACTIVE_CENTS_PER_MINUTE`. Usage reported across midnight UTC at a month's end is split
 between the two months in proportion to the time on each side. Once an
 install is capped, or the day's global spend reaches `GLOBAL_DAILY_CENTS`,
 the current turn finishes: the meter sends
@@ -53,7 +54,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | `POST /v1/live/sessions` | install token | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through |
 | `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no tools or streaming |
 | `POST /v1/jev` | install token | TypeSafe System One, allowed models only |
-| `GET /v1/usage` | install token | Not charged: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is weighted; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
+| `GET /v1/usage` | install token | Not charged: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is OpenAI's billed seconds, in which a Standby second counts 0.4; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
 | `GET /v1/auth/google/start?code_challenge&state` | none | Redirects to Google with the app's PKCE S256 challenge, scope `openid email`; until sign-in is set up, back to `remy-auth://google?error=sign_in_unavailable` |
 | `GET /v1/auth/google/callback` | none | Hands Google's `code`, `state` or `error` to the app at `remy-auth://google` |
 | `POST /v1/auth/google` | install token | `{ code, codeVerifier }`: exchanges the code with the client secret, checks the ID token's issuer, audience, expiry and verified email, and links this install to the Google account → `{ account }` |
@@ -117,9 +118,8 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `DEFAULT_TIER` | `jarvis` | Tier for an install, or a signed-in account, with none set. Flip it to `none` before public launch, once the owner's account is on `developer`: then Live minutes come only from the trial or a paid plan |
 | `CRASH_BUNDLES` | `com.karanvirkang.jarvis` | App bundle ids crash reports may name, comma-separated |
 | `CRASH_REPORTS_PER_DAY` | 20 | Crash reports per install per UTC day |
-| `STANDBY_WEIGHT` | 0.4 | Live seconds per Standby second, against the cap |
 | `LIVE_WARN_FRACTION` | 0.8 | Reported as `warnAt` |
-| `LIVE_ACTIVE_CENTS_PER_MINUTE` / `LIVE_PAUSED_CENTS_PER_MINUTE` | 5 / 2 | Metered Live cost, charged to the daily spend |
+| `LIVE_ACTIVE_CENTS_PER_MINUTE` | 5 | Price of a billed Live second, per minute (OpenAI's $0.05), charged to the daily spend |
 | `CAP_GRACE_SECONDS` | 60 | Longest a capped session runs on without a pause |
 | `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
 | `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |

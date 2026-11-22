@@ -41,10 +41,8 @@ export interface Config {
   } | null;
   metering: Plans & {
     enabled: boolean;
-    standbyWeight: number;
     warnFraction: number;
     activeCentsPerMinute: number;
-    pausedCentsPerMinute: number;
     graceSeconds: number;
   };
 }
@@ -159,10 +157,8 @@ export function loadConfig(env: Record<string, unknown>): Config {
     metering: {
       enabled: text("LIVE_METERING") === "1",
       ...loadPlans(env),
-      standbyWeight: fraction("STANDBY_WEIGHT", 0.4),
       warnFraction: fraction("LIVE_WARN_FRACTION", 0.8),
       activeCentsPerMinute: number("LIVE_ACTIVE_CENTS_PER_MINUTE", 5),
-      pausedCentsPerMinute: number("LIVE_PAUSED_CENTS_PER_MINUTE", 2),
       graceSeconds: number("CAP_GRACE_SECONDS", 60),
     },
   };

@@ -367,8 +367,8 @@ export function createApp(deps: Deps) {
   });
 
   /**
-   * The install's tier and this month's Live usage, in weighted seconds (a
-   * Standby second counts STANDBY_WEIGHT). Not charged or rate-limited.
+   * The install's tier and this month's Live usage, in OpenAI's billed
+   * seconds (a Standby second counts 0.4). Not charged or rate-limited.
    * With metering off, usage reads as zero and uncapped.
    */
   app.get("/v1/usage", async (c) => {
