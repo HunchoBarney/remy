@@ -123,7 +123,10 @@ export function loadConfig(env: Record<string, unknown>): Config {
       },
       installDailyCents: number("INSTALL_DAILY_CENTS", 100),
       globalDailyCents: number("GLOBAL_DAILY_CENTS", 500),
-      registrationsPerIPPerDay: number("REGISTRATIONS_PER_IP_PER_DAY", 5),
+      registrationsPerIPPerDay: number("REGISTRATIONS_PER_IP_PER_DAY", 20),
+      registrationsPerNetworkMax: number("REGISTRATIONS_PER_NETWORK_MAX", 200),
+      registrationsPerDevicePerDay: number("REGISTRATIONS_PER_DEVICE_PER_DAY", 10),
+      newDevicesPerAccountPerDay: number("NEW_DEVICES_PER_ACCOUNT_PER_DAY", 5),
       registrationsPerDay: number("REGISTRATIONS_PER_DAY", 500),
     },
     prices: {

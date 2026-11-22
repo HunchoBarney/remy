@@ -10,8 +10,19 @@ token, kept in the Mac's Keychain. With it the app:
 - sends Jev requests to TypeSafe through the Worker.
 
 Limits per install: requests per minute per route, and an estimated dollar
-spend per UTC day. Across all installs there's a daily spend cap, a daily cap
-on new installs (also per network), and a kill switch.
+spend per Mac per UTC day. Across all installs there's a daily spend cap, a
+daily cap on new installs and a kill switch.
+
+Registration limits (finding 10 of the owner's real-session audit). The app
+sends a random device id, made once per Mac and kept in Application Support,
+so a rebuilt, re-signed or reinstalled app registers again without counting
+against its network, and its new install shares that Mac's daily spend and
+anonymous Live usage. A new Mac counts against its network:
+`REGISTRATIONS_PER_IP_PER_DAY` a day, plus one for each account signed in
+on an install from that network, up to `REGISTRATIONS_PER_NETWORK_MAX`. A Mac
+whose network is out signs in with Google instead and gets an install
+already linked to the account, limited per account. A re-registered
+install is never signed in: the account link stays with the old install.
 
 With `LIVE_METERING=1`, GPT-Live time is metered per install against a
 monthly tier (the UTC calendar month). Each created session gets a
@@ -47,7 +58,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 
 | Method and path | Auth | What it does |
 | --- | --- | --- |
-| `POST /v1/installs` | none | Registers an install: `{ installID, token }` |
+| `POST /v1/installs` | none | `{ device? }` → `{ installID, token }`. `device` is the app's 32-hex-character device id; apps before it send no body |
 | `POST /v1/live/sessions` | install token | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through |
 | `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no tools or streaming |
 | `POST /v1/jev` | install token | TypeSafe System One, allowed models only |
@@ -100,7 +111,8 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1). Metered Live isn't counted: the tier's monthly minutes bound it |
 | `GLOBAL_DAILY_CENTS` | 500 | Estimated spend across all installs per day ($5), metered Live included. At the cap new paid calls are refused and Live calls hang up like a capped month |
 | `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 20 / 120 | Requests per install per minute, and per signed-in account across its Macs. The `IP_LIMITER` binding also allows 300 `/v1` requests per network per minute |
-| `REGISTRATIONS_PER_IP_PER_DAY` / `REGISTRATIONS_PER_DAY` | 5 / 500 | New installs |
+| `REGISTRATIONS_PER_IP_PER_DAY` / `REGISTRATIONS_PER_NETWORK_MAX` | 20 / 200 | New Macs per network (an IPv4 address or IPv6 /64) per UTC day, plus one per account signed in on an install from that network, up to the maximum. A Mac seen before doesn't count |
+| `REGISTRATIONS_PER_DEVICE_PER_DAY` / `NEW_DEVICES_PER_ACCOUNT_PER_DAY` / `REGISTRATIONS_PER_DAY` | 10 / 5 / 500 | Registrations per Mac, new Macs signed in at registration per account, and registrations in all |
 | `LIVE_SESSION_CENTS` | 8 | Charged per GPT-Live session (an estimate: a 0.8-minute conversation plus the 90 s Standby tail, until metering replaces it) |
 | `RESPONSES_RESERVE_CENTS` | 5 | Held against the budgets while a Responses call runs, then settled to its `usage` |
 | `RESPONSES_INPUT_CENTS_PER_MTOK` / `RESPONSES_OUTPUT_CENTS_PER_MTOK` | 200 / 800 | Charged from each response's `usage` |
@@ -157,7 +169,7 @@ or a plan. Change it in wrangler.toml, not with `wrangler deploy --var`: a
 1. Note the current version for rollback: `corepack pnpm dlx wrangler@4.165.0 deployments list`.
 2. Set `DEFAULT_TIER = "none"` in wrangler.toml, merge that through a PR, and deploy from main with `corepack pnpm run deploy`.
 3. Confirm the deployed value: `corepack pnpm dlx wrangler@4.165.0 versions view <new version> --json` shows `DEFAULT_TIER` = `none`.
-4. `scripts/admin.sh probe-default` → `tier: "none"`, `liveSecondsLimit: 0`, `capped: true`. It registers one throwaway install, which counts against the network's 5 registrations a day, and revokes it.
+4. `scripts/admin.sh probe-default` → `tier: "none"`, `liveSecondsLimit: 0`, `capped: true`. It registers one throwaway install with a fixed probe device id, so only its first run a day counts against the network, and revokes it.
 5. On the owner's Mac, Settings → Usage still shows no limit and a Live conversation still connects.
 6. A fresh Google account can still start the 3-day trial: Checkout opens, and after it `/v1/account` shows `kind: "trial"` with 60 Live minutes.
 7. `scripts/admin.sh usage` looks normal, and `wrangler tail` shows no run of 5xx errors.

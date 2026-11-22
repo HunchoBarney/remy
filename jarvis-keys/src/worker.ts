@@ -38,6 +38,7 @@ export class LedgerObject extends DurableObject<Env> {
   }
 
   register(input: Parameters<Ledger["register"]>[0]) { return this.ledger.register(input); }
+  registerSignedIn(input: Parameters<Ledger["registerSignedIn"]>[0]) { return this.ledger.registerSignedIn(input); }
   admit(input: Parameters<Ledger["admit"]>[0]) { return this.ledger.admit(input); }
   charge(input: Parameters<Ledger["charge"]>[0]) { return this.ledger.charge(input); }
   setPaused(paused: boolean) { return this.ledger.setPaused(paused); }

@@ -24,7 +24,7 @@ function harness(vars: Record<string, string> = {}, options: {
   const local = new Ledger(sql, config.metering);
   const ledger = Object.fromEntries(
     ([
-      "register", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
+      "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setCustomer", "applyBilling", "setAccountTier",
       "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport", "noteWebhookFailure", "dueAlerts",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
@@ -141,6 +141,64 @@ describe("registration", () => {
     await h.register();
     h.setIP("198.51.100.4");
     expect((await h.request("/v1/installs")).status).toBe(429);
+  });
+
+  const DEVICE_A = "a".repeat(32);
+  const DEVICE_B = "b".repeat(32);
+
+  it("lets a Mac it has seen register again without counting against its network", async () => {
+    const h = harness({ REGISTRATIONS_PER_IP_PER_DAY: "1" });
+    const first = await h.request("/v1/installs", { body: { device: DEVICE_A } });
+    expect(first.status).toBe(201);
+    const again = await h.request("/v1/installs", { body: { device: DEVICE_A } });
+    expect(again.status).toBe(201);
+    expect((await body(again)).installID).not.toBe((await body(first)).installID);
+    const newMac = await h.request("/v1/installs", { body: { device: DEVICE_B } });
+    expect(newMac.status).toBe(429);
+    expect(await body(newMac)).toEqual({ error: {
+      code: "registration_limited",
+      message: "Too many new Macs were set up on this network today. Sign in to continue, or try again tomorrow.",
+    } });
+    expect(newMac.headers.get("retry-after")).toBe("43200");
+    expect((await h.request("/v1/installs")).status).toBe(429);
+    const usage = await body(await h.admin("/admin/usage", "GET"));
+    expect(usage.registrations).toContainEqual({ key: "register:all", count: 2 });
+    expect(JSON.stringify(usage)).not.toContain(DEVICE_A);
+  });
+
+  it("limits registrations per Mac per day, and a refusal counts against nothing", async () => {
+    const h = harness({ REGISTRATIONS_PER_DEVICE_PER_DAY: "2", REGISTRATIONS_PER_IP_PER_DAY: "1" });
+    for (let i = 0; i < 2; i++) expect((await h.request("/v1/installs", { body: { device: DEVICE_A } })).status).toBe(201);
+    const third = await h.request("/v1/installs", { body: { device: DEVICE_A } });
+    expect(third.status).toBe(429);
+    expect((await body(third)).error.message).toBe("This Mac registered with Remy's service too many times today. Try again tomorrow.");
+    expect((await h.request("/v1/installs", { body: { device: DEVICE_B } })).status).toBe(429);
+    const counted = h.db.prepare("SELECT key, count FROM counters WHERE key LIKE 'register:%' ORDER BY key").all() as any[];
+    expect(counted.map((row) => row.count)).toEqual([2, 2, 1]);
+    h.advance(86_400_000);
+    expect((await h.request("/v1/installs", { body: { device: DEVICE_A } })).status).toBe(201);
+  });
+
+  it("refuses a malformed device id", async () => {
+    const h = harness();
+    for (const device of ["A".repeat(32), "a".repeat(31), 7]) {
+      const response = await h.request("/v1/installs", { body: { device } });
+      expect(response.status).toBe(400);
+      expect((await body(response)).error.code).toBe("bad_request");
+    }
+    expect((await h.request("/v1/installs", { body: "not json" })).status).toBe(400);
+    expect(h.db.prepare("SELECT * FROM installs").all()).toHaveLength(0);
+  });
+
+  it("books a re-registered install's spend against its Mac's daily cap", async () => {
+    const h = harness({ JEV_CALL_CENTS: "25", INSTALL_DAILY_CENTS: "60" });
+    const first = await body(await h.request("/v1/installs", { body: { device: DEVICE_A } }));
+    for (let i = 0; i < 2; i++) expect((await h.request("/v1/jev", { token: first.token, body: jev })).status).toBe(200);
+    const again = await body(await h.request("/v1/installs", { body: { device: DEVICE_A } }));
+    const refused = await h.request("/v1/jev", { token: again.token, body: jev });
+    expect((await body(refused)).error.code).toBe("daily_limit");
+    const other = await h.register();
+    expect((await h.request("/v1/jev", { token: other.token, body: jev })).status).toBe(200);
   });
 });
 
@@ -725,6 +783,7 @@ describe("Live metering and tiers", () => {
 describe("sign in with Google (KAR-105)", () => {
   const GOOGLE = { GOOGLE_CLIENT_ID: "client.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "google-secret-fixture" };
   const VERIFIER = "v".repeat(43);
+  const DEVICE = "d".repeat(32);
   const b64 = (value: unknown) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const idToken = (claims: Record<string, unknown>) => `${b64({ alg: "RS256" })}.${b64(claims)}.sig`;
   const claims = (h: ReturnType<typeof harness>, extra: Record<string, unknown> = {}) => ({
@@ -756,6 +815,66 @@ describe("sign in with Google (KAR-105)", () => {
     expect(back.headers.get("location")).toBe("remy-auth://google?code=4%2Fabc&state=xyz");
     const bad = await h.request("/v1/auth/google/start?code_challenge=short&state=x", { method: "GET" });
     expect(bad.status).toBe(400);
+  });
+
+  it("raises a network's daily allowance by one per signed-in install, up to the maximum", async () => {
+    const h = harness({ ...GOOGLE, REGISTRATIONS_PER_IP_PER_DAY: "1", REGISTRATIONS_PER_NETWORK_MAX: "2" });
+    const a = await body(await h.request("/v1/installs", { body: { device: "1".repeat(32) } }));
+    expect((await h.request("/v1/installs", { body: { device: "2".repeat(32) } })).status).toBe(429);
+    google(h, claims(h, { sub: "person-a", email: "a@example.com" }));
+    expect((await signIn(h, a.token)).status).toBe(200);
+    const b = await h.request("/v1/installs", { body: { device: "2".repeat(32) } });
+    expect(b.status).toBe(201);
+    google(h, claims(h, { sub: "person-b", email: "b@example.com" }));
+    expect((await signIn(h, (await body(b)).token)).status).toBe(200);
+    expect((await h.request("/v1/installs", { body: { device: "3".repeat(32) } })).status).toBe(429);
+    h.setIP("198.51.100.4");
+    expect((await h.request("/v1/installs", { body: { device: "3".repeat(32) } })).status).toBe(201);
+  });
+
+  it("counts an account signed in on many installs once toward its network's allowance", async () => {
+    const h = harness({ ...GOOGLE, REGISTRATIONS_PER_IP_PER_DAY: "1" });
+    const a = await body(await h.request("/v1/installs", { body: { device: "1".repeat(32) } }));
+    google(h, claims(h));
+    expect((await signIn(h, a.token)).status).toBe(200);
+    const b = await h.request("/v1/installs", { body: { device: "2".repeat(32) } });
+    expect(b.status).toBe(201);
+    expect((await signIn(h, (await body(b)).token)).status).toBe(200);
+    expect((await h.request("/v1/installs", { body: { device: "3".repeat(32) } })).status).toBe(429);
+  });
+
+  it("gives a Mac whose network is out an install already signed in, limited per account", async () => {
+    const h = harness({ ...GOOGLE, REGISTRATIONS_PER_IP_PER_DAY: "1", NEW_DEVICES_PER_ACCOUNT_PER_DAY: "1" });
+    await h.request("/v1/installs", { body: { device: "1".repeat(32) } });
+    expect((await h.request("/v1/installs", { body: { device: "2".repeat(32) } })).status).toBe(429);
+    google(h, claims(h));
+    const created = await h.request("/v1/auth/google",
+      { body: { code: "4/code-fixture", codeVerifier: VERIFIER, device: "2".repeat(32) } });
+    expect(created.status).toBe(201);
+    const reply = await body(created);
+    expect(reply.token).toMatch(/^jv1_[A-Za-z0-9_-]{43}$/);
+    expect(reply.account.email).toBe("owner@example.com");
+    expect((await body(await h.request("/v1/account", { method: "GET", token: reply.token }))).account.email)
+      .toBe("owner@example.com");
+    const third = await h.request("/v1/auth/google",
+      { body: { code: "4/code-fixture", codeVerifier: VERIFIER, device: "3".repeat(32) } });
+    expect(third.status).toBe(429);
+    expect((await body(third)).error).toEqual({
+      code: "registration_limited", message: "This Google account set up too many Macs today. Try again tomorrow.",
+    });
+    const bare = await h.request("/v1/auth/google", { body: { code: "4/code-fixture", codeVerifier: VERIFIER } });
+    expect((await body(bare)).error.code).toBe("unknown_install");
+  });
+
+  it("leaves the account link with the old install when a Mac registers again", async () => {
+    const h = harness(GOOGLE);
+    const first = await body(await h.request("/v1/installs", { body: { device: DEVICE } }));
+    google(h, claims(h));
+    expect((await signIn(h, first.token)).status).toBe(200);
+    const again = await body(await h.request("/v1/installs", { body: { device: DEVICE } }));
+    expect((await body(await h.request("/v1/account", { method: "GET", token: again.token }))).account).toBeNull();
+    expect((await body(await h.request("/v1/account", { method: "GET", token: first.token }))).account.email)
+      .toBe("owner@example.com");
   });
 
   it("is unavailable until the client id and secret are both set, sending the sheet straight back to the app", async () => {

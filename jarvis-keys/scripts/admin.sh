@@ -4,8 +4,8 @@
 #
 #   scripts/admin.sh account-tier <email> [tier]   Put a signed-in account on a tier (default: developer)
 #   scripts/admin.sh probe-default                 Register a throwaway install, print the tier and Live
-#                                                  limit a new install gets, then revoke it (uses one
-#                                                  of the network's 5 registrations for the day)
+#                                                  limit a new install gets, then revoke it (a fixed
+#                                                  probe device id, so it counts against the network once)
 #   scripts/admin.sh alert-test                    Email a test alert to ALERT_EMAIL
 #   scripts/admin.sh usage                         Today's spend, installs and top spenders
 #   scripts/admin.sh pause | resume                Kill switch for every install
@@ -56,7 +56,7 @@ case $1 in
     ;;
   probe-default)
     admin_token
-    registered=$(: | call POST /v1/installs)
+    registered=$(: | call POST /v1/installs '{"device":"0000000000000000000000000000a0be"}')
     install=$(jq -r .installID <<<"$registered")
     probe=$(printf 'Authorization: Bearer %s\n' "$(jq -r .token <<<"$registered")" | call GET /v1/usage || true)
     unset registered

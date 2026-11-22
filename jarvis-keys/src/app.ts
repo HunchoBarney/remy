@@ -120,6 +120,21 @@ function network(ip: string): string {
   return groups.slice(0, 4).map((group) => parseInt(group, 16).toString(16)).join(":") + "::/64";
 }
 
+/** The app's random device id: 32 lowercase hex characters, made once per Mac. */
+const DEVICE = /^[0-9a-f]{32}$/;
+
+/**
+ * The optional `{ device }` of a request body, hashed for storage: undefined
+ * when absent, a denial when malformed.
+ */
+async function deviceKey(value: unknown): Promise<string | undefined | Denial> {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !DEVICE.test(value)) {
+    return { status: 400, code: "bad_request", message: "The device id must be 32 lowercase hex characters." };
+  }
+  return sha256Hex(`device:${value}`);
+}
+
 function newToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return "jv1_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -364,13 +379,25 @@ export function createApp(deps: Deps) {
     await next();
   });
 
+  const networkKey = (c: Context) => sha256Hex(`${config.adminToken}:${network(deps.clientIP(c) ?? "unknown")}`);
+
+  /** `{ device? }` → `{ installID, token }`. Apps before the device id send no body. */
   app.post("/v1/installs", async (c) => {
+    let device: string | undefined;
+    if ((await c.req.raw.clone().arrayBuffer()).byteLength > 0) {
+      const parsed = await readJSON(c, 1024);
+      if ("denial" in parsed) return fail(c, parsed.denial);
+      const key = await deviceKey(parsed.value.device);
+      if (typeof key === "object") return fail(c, key);
+      device = key;
+    }
     const token = newToken();
     const installID = crypto.randomUUID();
     const denial = await ledger.register({
       installID,
       tokenHash: await sha256Hex(token),
-      ipKey: await sha256Hex(`${config.adminToken}:${network(deps.clientIP(c) ?? "unknown")}`),
+      ipKey: await networkKey(c),
+      deviceKey: device,
       limits: config.limits,
       now: now(),
     });
@@ -433,7 +460,10 @@ export function createApp(deps: Deps) {
    * this service's client id; Google returns to `callback`, which hands the
    * code to the app at `remy-auth://google`. The app then posts the code
    * with its verifier and install token, and the service exchanges it with
-   * the client secret, so the secret never leaves the Worker. Until sign-in
+   * the client secret, so the secret never leaves the Worker. A Mac with no
+   * install token, because its network is out of new installs, posts its
+   * `device` id instead and gets an install already signed in, with its
+   * `installID` and `token`. Until sign-in
    * is set up, `start` sends the browser straight back with
    * `error=sign_in_unavailable`, so the sheet closes instead of showing JSON.
    */
@@ -473,11 +503,19 @@ export function createApp(deps: Deps) {
 
   app.post("/v1/auth/google", async (c) => {
     if (!config.google) return fail(c, SIGN_IN_UNAVAILABLE);
-    const found = await installOf(c);
-    if ("status" in found) return fail(c, found);
     const parsed = await readJSON(c, 8 * 1024);
     if ("denial" in parsed) return fail(c, parsed.denial);
     const { code, codeVerifier } = parsed.value;
+    let found: { installID: string } | { device: string };
+    if (TOKEN.test(bearer(c)) || parsed.value.device === undefined) {
+      const install = await installOf(c);
+      if ("status" in install) return fail(c, install);
+      found = install;
+    } else {
+      const key = await deviceKey(parsed.value.device);
+      if (typeof key !== "string") return fail(c, key ?? UNKNOWN_INSTALL);
+      found = { device: key };
+    }
     if (typeof code !== "string" || !code || typeof codeVerifier !== "string" || !PKCE.test(codeVerifier)) {
       return fail(c, { status: 400, code: "bad_request", message: "A code and its PKCE verifier are required." });
     }
@@ -507,8 +545,19 @@ export function createApp(deps: Deps) {
       return rejected("Google sent a sign-in for a different app or one that expired.");
     }
     if (typeof email !== "string" || verified !== true) return rejected("Your Google account's email isn't verified.");
-    await ledger.linkAccount({ installID: found.installID, accountID: `google:${sub}`, email, now: now() });
-    return c.json({ account: await accountJSON(found.installID) });
+    const accountID = `google:${sub}`;
+    if ("installID" in found) {
+      await ledger.linkAccount({ installID: found.installID, accountID, email, now: now() });
+      return c.json({ account: await accountJSON(found.installID) });
+    }
+    const token = newToken();
+    const installID = crypto.randomUUID();
+    const denial = await ledger.registerSignedIn({
+      installID, tokenHash: await sha256Hex(token), ipKey: await networkKey(c), deviceKey: found.device,
+      accountID, email, limits: config.limits, now: now(),
+    });
+    if (denial) return fail(c, denial);
+    return c.json({ account: await accountJSON(installID), installID, token }, 201);
   });
 
   /** The account this install is signed in to, with its plan; null when signed out. */

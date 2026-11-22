@@ -4,7 +4,12 @@ export interface Limits {
   perMinute: Record<Route, number>;
   installDailyCents: number;
   globalDailyCents: number;
+  /** New devices per network per day before the accounts signed in there add to it. */
   registrationsPerIPPerDay: number;
+  /** The most the accounts signed in on a network can raise its daily allowance to. */
+  registrationsPerNetworkMax: number;
+  registrationsPerDevicePerDay: number;
+  newDevicesPerAccountPerDay: number;
   registrationsPerDay: number;
 }
 
@@ -37,6 +42,8 @@ export interface Usage {
   revoked: number;
   globalCents: number;
   top: { installID: string; cents: number }[];
+  /** Today's busiest registration counters: `register:ip:<hashed network>`, `register:device:<hashed id>`, `register:account:<id>` and `register:all`. */
+  registrations: { key: string; count: number }[];
 }
 
 export interface Tier {
@@ -134,6 +141,16 @@ export const SCHEMA = [
     install_id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS install_devices (
+    install_id TEXT PRIMARY KEY,
+    device TEXT NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS install_devices_device ON install_devices (device)",
+  `CREATE TABLE IF NOT EXISTS install_networks (
+    install_id TEXT PRIMARY KEY,
+    network TEXT NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS install_networks_network ON install_networks (network)",
 ];
 
 const DAY = 86_400_000;
@@ -145,6 +162,8 @@ export const PAUSED: Denial = {
   message: "Remy's service is paused by its owner.",
   retryAfter: 300,
 };
+
+const NETWORK_LIMITED = "Too many new Macs were set up on this network today. Sign in to continue, or try again tomorrow.";
 
 const untilTomorrow = (now: number) => Math.ceil((DAY - (now % DAY)) / 1000);
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
@@ -166,20 +185,89 @@ export class Ledger {
     for (const statement of SCHEMA) sql.all(statement);
   }
 
-  register(input: { installID: string; tokenHash: string; ipKey: string; limits: Limits; now: number }): Denial | null {
-    const { installID, tokenHash, ipKey, limits, now } = input;
+  /**
+   * Registers an anonymous install. A Mac the service has seen before
+   * (`deviceKey`, the hash of the app's random device id) doesn't count
+   * against its network, so a rebuilt or reinstalled app registers again
+   * freely, and it shares that Mac's usage. A new Mac counts against its
+   * network's allowance: `registrationsPerIPPerDay`, plus one for each
+   * account signed in on an install from that network, up to
+   * `registrationsPerNetworkMax`. Every registration counts against the
+   * device's and the global daily limit.
+   */
+  register(input: {
+    installID: string; tokenHash: string; ipKey: string; deviceKey?: string; limits: Limits; now: number;
+  }): Denial | null {
+    const { ipKey, deviceKey, limits, now } = input;
     if (this.paused()) return PAUSED;
-    const day = Math.floor(now / DAY);
-    const limited: Denial = {
-      status: 429,
-      code: "registration_limited",
-      message: "Too many new installs today. Try again tomorrow.",
-      retryAfter: untilTomorrow(now),
-    };
-    if (!this.hit(`register:ip:${ipKey}`, day, limits.registrationsPerIPPerDay)) return limited;
-    if (!this.hit("register:all", day, limits.registrationsPerDay)) return limited;
-    this.sql.all("INSERT INTO installs (id, token_hash, created_at) VALUES (?, ?, ?)", installID, tokenHash, now);
+    const known = deviceKey !== undefined
+      && this.sql.all("SELECT install_id FROM install_devices WHERE device = ? LIMIT 1", deviceKey).length > 0;
+    const denial = this.admitRegistration(now, [
+      ...(known ? [] : [{ key: `register:ip:${ipKey}`, limit: this.networkAllowance(ipKey, limits), message: NETWORK_LIMITED }]),
+    ], deviceKey, limits);
+    if (denial) return denial;
+    this.addInstall(input);
     return null;
+  }
+
+  /**
+   * Registers an install already signed in to `accountID`, for a Mac whose
+   * network is out of new installs: it counts against the account's new
+   * devices for the day instead of the network.
+   */
+  registerSignedIn(input: {
+    installID: string; tokenHash: string; ipKey: string; deviceKey: string; accountID: string; email: string;
+    limits: Limits; now: number;
+  }): Denial | null {
+    const { accountID, deviceKey, limits, now } = input;
+    if (this.paused()) return PAUSED;
+    const denial = this.admitRegistration(now, [{
+      key: `register:account:${accountID}`, limit: limits.newDevicesPerAccountPerDay,
+      message: "This Google account set up too many Macs today. Try again tomorrow.",
+    }], deviceKey, limits);
+    if (denial) return denial;
+    this.addInstall(input);
+    this.linkAccount(input);
+    return null;
+  }
+
+  /** Counts a registration against `checks`, the device's and the global limit, or refuses without counting any. */
+  private admitRegistration(
+    now: number, checks: { key: string; limit: number; message: string }[], deviceKey: string | undefined, limits: Limits,
+  ): Denial | null {
+    const day = Math.floor(now / DAY);
+    const all = [
+      ...checks,
+      ...(deviceKey === undefined ? [] : [{
+        key: `register:device:${deviceKey}`, limit: limits.registrationsPerDevicePerDay,
+        message: "This Mac registered with Remy's service too many times today. Try again tomorrow.",
+      }]),
+      { key: "register:all", limit: limits.registrationsPerDay, message: "Remy can't set up new Macs right now. Try again tomorrow." },
+    ];
+    const over = all.find((check) => this.count(check.key, day) >= check.limit);
+    if (over) return { status: 429, code: "registration_limited", message: over.message, retryAfter: untilTomorrow(now) };
+    for (const check of all) this.hit(check.key, day, check.limit);
+    return null;
+  }
+
+  /**
+   * A network's new devices a day: the base plus one per account signed in
+   * on an install from it, up to the maximum. One account signed in on many
+   * installs counts once, so it can't ratchet the allowance up alone.
+   */
+  private networkAllowance(ipKey: string, limits: Limits): number {
+    const signedIn = this.sql.all<{ count: number }>(
+      `SELECT COUNT(DISTINCT a.account_id) AS count FROM install_networks n JOIN install_accounts a ON a.install_id = n.install_id
+       WHERE n.network = ?`, ipKey)[0]?.count ?? 0;
+    return Math.max(limits.registrationsPerIPPerDay, Math.min(limits.registrationsPerIPPerDay + signedIn, limits.registrationsPerNetworkMax));
+  }
+
+  private addInstall(input: { installID: string; tokenHash: string; ipKey: string; deviceKey?: string; now: number }): void {
+    this.sql.all("INSERT INTO installs (id, token_hash, created_at) VALUES (?, ?, ?)", input.installID, input.tokenHash, input.now);
+    this.sql.all("INSERT INTO install_networks (install_id, network) VALUES (?, ?)", input.installID, input.ipKey);
+    if (input.deviceKey !== undefined) {
+      this.sql.all("INSERT INTO install_devices (install_id, device) VALUES (?, ?)", input.installID, input.deviceKey);
+    }
   }
 
   /**
@@ -209,7 +297,7 @@ export class Ledger {
         retryAfter: untilTomorrow(now),
       };
     }
-    if (!live && overCap(install.id, limits.installDailyCents)) {
+    if (!live && overCap(this.spendScope(install.id), limits.installDailyCents)) {
       return {
         status: 429,
         code: "daily_limit",
@@ -384,14 +472,27 @@ export class Ledger {
     return this.hit(`crash:${input.installID}`, Math.floor(input.now / DAY), input.perDay);
   }
 
-  /** Whose usage and tier an install draws on: its account's when signed in, else its own. */
+  /**
+   * Whose daily spend an install books: its Mac's (`device:<key>`) when it
+   * registered with a device id, so registering again doesn't reset the
+   * Mac's daily cap; else its own.
+   */
+  private spendScope(installID: string): string {
+    const device = this.sql.all<{ device: string }>("SELECT device FROM install_devices WHERE install_id = ?", installID)[0]?.device;
+    return device === undefined ? installID : `device:${device}`;
+  }
+
+  /**
+   * Whose usage and tier an install draws on: its account's when signed in,
+   * else its Mac's usage (see `spendScope`) with its own tier.
+   */
   private subject(installID: string): { key: string; tier?: string } {
     const linked = this.sql.all<{ id: string; tier: string | null }>(
       "SELECT a.id, a.tier FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?",
       installID)[0];
     if (linked) return { key: `account:${linked.id}`, tier: linked.tier ?? undefined };
     const tier = this.sql.all<{ tier: string }>("SELECT tier FROM install_tiers WHERE install_id = ?", installID)[0]?.tier;
-    return { key: installID, tier };
+    return { key: this.spendScope(installID), tier };
   }
 
   /**
@@ -463,14 +564,15 @@ export class Ledger {
   }
 
   /**
-   * Adds `cents` to the install's and the global spend for the day; negative
-   * refunds. `live` spend is booked as `live:<install>`, outside the
-   * install's daily cap.
+   * Adds `cents` to the install's (its Mac's, see `spendScope`) and the
+   * global spend for the day; negative refunds. `live` spend is booked as
+   * `live:<scope>`, outside the daily cap.
    */
   charge(input: { installID: string; cents: number; now: number; live?: boolean }): void {
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
-    for (const scope of [input.live ? `live:${input.installID}` : input.installID, "global"]) {
+    const own = this.spendScope(input.installID);
+    for (const scope of [input.live ? `live:${own}` : own, "global"]) {
       this.sql.all(
         "INSERT INTO spend (scope, day, cents) VALUES (?, ?, ?) ON CONFLICT (scope, day) DO UPDATE SET cents = cents + excluded.cents",
         scope, day, input.cents);
@@ -501,6 +603,9 @@ export class Ledger {
       revoked: counts?.revoked ?? 0,
       globalCents: this.spent("global", day),
       top: top.map((row) => ({ installID: row.scope, cents: row.cents })),
+      registrations: this.sql.all<{ key: string; count: number }>(
+        "SELECT key, count FROM counters WHERE key LIKE 'register:%' AND bucket = ? ORDER BY count DESC LIMIT 20",
+        Math.floor(now / DAY)),
     };
   }
 
@@ -541,10 +646,15 @@ export class Ledger {
     return this.sql.all<{ cents: number }>("SELECT cents FROM spend WHERE scope = ? AND day = ?", scope, day)[0]?.cents ?? 0;
   }
 
+  /** Uses of `key` counted in `bucket`. */
+  private count(key: string, bucket: number): number {
+    const row = this.sql.all<{ bucket: number; count: number }>("SELECT bucket, count FROM counters WHERE key = ?", key)[0];
+    return row && row.bucket === bucket ? row.count : 0;
+  }
+
   /** Counts one use of `key` in `bucket`; false, without counting, once `limit` is reached. */
   private hit(key: string, bucket: number, limit: number): boolean {
-    const row = this.sql.all<{ bucket: number; count: number }>("SELECT bucket, count FROM counters WHERE key = ?", key)[0];
-    const count = row && row.bucket === bucket ? row.count + 1 : 1;
+    const count = this.count(key, bucket) + 1;
     if (count > limit) return false;
     this.sql.all(
       "INSERT INTO counters (key, bucket, count) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET bucket = excluded.bucket, count = excluded.count",
@@ -555,7 +665,7 @@ export class Ledger {
 
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
-  [K in "register" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
+  [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
     | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "noteWebhookFailure" | "dueAlerts"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
