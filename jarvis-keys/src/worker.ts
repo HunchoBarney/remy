@@ -68,7 +68,7 @@ const ALERT_TEXT: Record<Alert["kind"], (alert: Alert) => [string, string]> = {
   ],
   global_cap: (a) => [
     "Remy service hit today's spend cap",
-    `Today's (${a.day} UTC) spend is ${(a.globalCents / 100).toFixed(2)} USD, at the ${(a.globalDailyCents / 100).toFixed(2)} USD cap. New paid calls are refused and Live calls hang up until midnight UTC.`,
+    `Today's (${a.day} UTC) spend is ${(a.globalCents / 100).toFixed(2)} USD against the ${(a.globalDailyCents / 100).toFixed(2)} USD cap, and paid calls that would pass it are refused until midnight UTC. Live calls hang up once spend reaches the cap.`,
   ],
   webhook_failures: (a) => [
     "Remy service: Stripe webhook failures",

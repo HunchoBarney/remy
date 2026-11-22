@@ -1359,6 +1359,21 @@ describe("backend hardening (KAR-107)", () => {
     expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
   });
 
+  it("raises the cap alert on the first call the cap refuses, even short of the cap", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100", INSTALL_DAILY_CENTS: "1000" });
+    const { installID, token } = await h.register();
+    const due = () => h.local.dueAlerts({ now: h.now(), globalDailyCents: 100, warnFraction: 0.8 }).map((alert) => alert.kind);
+    h.local.charge({ installID, cents: 97, now: h.now() });
+    expect(due()).toEqual(["global_warning"]);
+    const refused = await h.request("/v1/responses", { token, body: terra });
+    expect((await body(refused)).error.code).toBe("service_daily_limit");
+    expect(due()).toEqual(["global_cap"]);
+    expect((await h.request("/v1/responses", { token, body: terra })).status).toBe(503);
+    expect(due()).toEqual([]);
+    h.advance(86_400_000);
+    expect(due()).toEqual([]);
+  });
+
   it("raises each operator alert once per UTC day", async () => {
     const h = harness({ GLOBAL_DAILY_CENTS: "100" });
     const due = () => h.local.dueAlerts({ now: h.now(), globalDailyCents: 100, warnFraction: 0.8 }).map((alert) => alert.kind);

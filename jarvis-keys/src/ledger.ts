@@ -201,6 +201,7 @@ export class Ledger {
       return spent >= cap || spent + reserveCents > cap;
     };
     if (overCap("global", limits.globalDailyCents)) {
+      this.hit("global_refusals", Math.floor(now / DAY), Number.MAX_SAFE_INTEGER);
       return {
         status: 503,
         code: "service_daily_limit",
@@ -510,18 +511,21 @@ export class Ledger {
 
   /**
    * The alerts due now, each returned once per UTC day: the day's global
-   * spend at `warnFraction` of the cap, at the cap (the kill switch has
-   * tripped), and the first Stripe webhook answered with a 5xx.
+   * spend at `warnFraction` of the cap, at the cap or the first call the
+   * cap refused (the kill switch has tripped), and the first Stripe webhook
+   * answered with a 5xx.
    */
   dueAlerts(input: { now: number; globalDailyCents: number; warnFraction: number }): Alert[] {
     const { now, globalDailyCents: cap } = input;
     const day = utcDay(now);
     const globalCents = this.spent("global", day);
-    const failures = this.sql.all<{ bucket: number; count: number }>(
-      "SELECT bucket, count FROM counters WHERE key = 'webhook_failures'")[0];
-    const webhookFailures = failures?.bucket === Math.floor(now / DAY) ? failures.count : 0;
+    const today = (key: string) => {
+      const row = this.sql.all<{ bucket: number; count: number }>("SELECT bucket, count FROM counters WHERE key = ?", key)[0];
+      return row?.bucket === Math.floor(now / DAY) ? row.count : 0;
+    };
+    const webhookFailures = today("webhook_failures");
     const due: Alert["kind"][] = [];
-    if (globalCents >= cap) due.push("global_cap");
+    if (globalCents >= cap || today("global_refusals") > 0) due.push("global_cap");
     else if (globalCents >= cap * input.warnFraction) due.push("global_warning");
     if (webhookFailures > 0) due.push("webhook_failures");
     return due.filter((kind) => this.sql.all(
