@@ -7,8 +7,6 @@ export interface Config {
   openAIBaseURL: string;
   typeSafeURL: string;
   paused: boolean;
-  realtimeModel: string;
-  realtimeSecretSeconds: number;
   liveModel: string;
   maxLiveBytes: number;
   responsesModels: string[];
@@ -18,7 +16,6 @@ export interface Config {
   maxJevBytes: number;
   limits: Limits;
   prices: {
-    realtimeSessionCents: number;
     liveSessionCents: number;
     responsesReserveCents: number;
     responsesInputCentsPerMTok: number;
@@ -110,8 +107,6 @@ export function loadConfig(env: Record<string, unknown>): Config {
     openAIBaseURL: (text("OPENAI_BASE_URL") || "https://api.openai.com").replace(/\/+$/, ""),
     typeSafeURL: text("TYPESAFE_URL") || "https://api.typesafe.ai/v1/systemone",
     paused: ["1", "true", "yes", "on"].includes(text("PAUSED").toLowerCase()),
-    realtimeModel: text("REALTIME_MODEL") || "gpt-realtime-2.1",
-    realtimeSecretSeconds: Math.min(Math.max(number("REALTIME_SECRET_SECONDS", 60), 10), 600),
     liveModel: text("LIVE_MODEL") || "gpt-live-1.1",
     maxLiveBytes: number("MAX_LIVE_BYTES", 256 * 1024),
     responsesModels: list("RESPONSES_MODELS", ["gpt-6.1-terra"]),
@@ -121,7 +116,6 @@ export function loadConfig(env: Record<string, unknown>): Config {
     maxJevBytes: number("MAX_JEV_BYTES", 32 * 1024 * 1024),
     limits: {
       perMinute: {
-        realtime: number("REALTIME_PER_MINUTE", 6),
         live: number("LIVE_PER_MINUTE", 6),
         responses: number("RESPONSES_PER_MINUTE", 20),
         jev: number("JEV_PER_MINUTE", 120),
@@ -132,7 +126,6 @@ export function loadConfig(env: Record<string, unknown>): Config {
       registrationsPerDay: number("REGISTRATIONS_PER_DAY", 500),
     },
     prices: {
-      realtimeSessionCents: number("REALTIME_SESSION_CENTS", 5),
       liveSessionCents: number("LIVE_SESSION_CENTS", 8),
       responsesReserveCents: number("RESPONSES_RESERVE_CENTS", 5),
       responsesInputCentsPerMTok: number("RESPONSES_INPUT_CENTS_PER_MTOK", 200),

@@ -31,9 +31,6 @@ function harness(vars: Record<string, string> = {}, options: { crashStore?: bool
   const crashes = new Map<string, { body: string; options: unknown }>();
   const calls: Call[] = [];
   let reply: (call: Call) => Response | Promise<Response> = (call) => {
-    if (call.url.endsWith("/v1/realtime/client_secrets")) {
-      return Response.json({ value: "ek_fixture", expires_at: 1_900_000_000, session: {} });
-    }
     if (call.url.endsWith("/v1/responses")) {
       return Response.json({ output: [], usage: { input_tokens: 1_000_000, output_tokens: 100_000 } });
     }
@@ -141,44 +138,6 @@ describe("registration", () => {
     await h.register();
     h.setIP("198.51.100.4");
     expect((await h.request("/v1/installs")).status).toBe(429);
-  });
-});
-
-describe("realtime client secrets", () => {
-  it("mints a short-lived secret for the pinned model with the owner's key", async () => {
-    const h = harness();
-    const { token } = await h.register();
-    const response = await h.request("/v1/realtime/client_secret", { token });
-    expect(response.status).toBe(200);
-    expect(await body(response)).toEqual({ value: "ek_fixture", expiresAt: 1_900_000_000, model: "gpt-realtime-2.1" });
-    expect(h.calls).toHaveLength(1);
-    expect(h.calls[0].url).toBe("https://api.openai.com/v1/realtime/client_secrets");
-    expect(h.calls[0].headers.authorization).toBe(`Bearer ${OPENAI_KEY}`);
-    expect(h.calls[0].body).toEqual({
-      expires_after: { anchor: "created_at", seconds: 60 },
-      session: { type: "realtime", model: "gpt-realtime-2.1" },
-    });
-  });
-
-  it("refuses unknown and malformed tokens without calling upstream", async () => {
-    const h = harness();
-    for (const token of [undefined, "jv1_" + "A".repeat(43), "not-a-token"]) {
-      const response = await h.request("/v1/realtime/client_secret", { token });
-      expect(response.status).toBe(401);
-      expect((await body(response)).error.code).toBe("unknown_install");
-    }
-    expect(h.calls).toHaveLength(0);
-  });
-
-  it("maps an upstream rejection without passing it through", async () => {
-    const h = harness();
-    const { token } = await h.register();
-    h.setReply(() => Response.json({ error: { message: "Incorrect API key provided: sk-owner" } }, { status: 401 }));
-    const response = await h.request("/v1/realtime/client_secret", { token });
-    expect(response.status).toBe(502);
-    const text = await response.text();
-    expect(text).not.toContain("sk-owner");
-    expect(JSON.parse(text).error.code).toBe("upstream_error");
   });
 });
 
@@ -292,12 +251,12 @@ describe("Live sessions", () => {
   });
 
   it("has its own per-minute limit and shares the install's daily spend", async () => {
-    const h = harness({ LIVE_PER_MINUTE: "1", LIVE_SESSION_CENTS: "30", REALTIME_SESSION_CENTS: "25", INSTALL_DAILY_CENTS: "60" });
+    const h = harness({ LIVE_PER_MINUTE: "1", LIVE_SESSION_CENTS: "30", JEV_CALL_CENTS: "25", INSTALL_DAILY_CENTS: "60" });
     const { token } = await h.register();
     expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
     const limited = await h.request("/v1/live/sessions", { token, body: live });
     expect((await body(limited)).error.code).toBe("rate_limited");
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
     h.advance(60_000);
     const over = await h.request("/v1/live/sessions", { token, body: live });
     expect(over.status).toBe(429);
@@ -316,44 +275,54 @@ describe("Live sessions", () => {
 });
 
 describe("limits", () => {
+  it("refuses unknown and malformed tokens without calling upstream", async () => {
+    const h = harness();
+    for (const token of [undefined, "jv1_" + "A".repeat(43), "not-a-token"]) {
+      const response = await h.request("/v1/jev", { token, body: jev });
+      expect(response.status).toBe(401);
+      expect((await body(response)).error.code).toBe("unknown_install");
+    }
+    expect(h.calls).toHaveLength(0);
+  });
+
   it("rate-limits each install per route per minute", async () => {
-    const h = harness({ REALTIME_PER_MINUTE: "2", REALTIME_SESSION_CENTS: "0" });
+    const h = harness({ JEV_PER_MINUTE: "2", JEV_CALL_CENTS: "0" });
     const { token } = await h.register();
     const other = await h.register();
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
-    const limited = await h.request("/v1/realtime/client_secret", { token });
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    const limited = await h.request("/v1/jev", { token, body: jev });
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBe("60");
     expect((await body(limited)).error.code).toBe("rate_limited");
-    expect((await h.request("/v1/realtime/client_secret", { token: other.token })).status).toBe(200);
-    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token: other.token, body: jev })).status).toBe(200);
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
     h.advance(60_000);
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
-    expect(h.calls.filter((call) => call.url.includes("realtime"))).toHaveLength(4);
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    expect(h.calls.filter((call) => call.url.endsWith("/v1/systemone"))).toHaveLength(4);
   });
 
   it("stops an install at its daily spend and resets at midnight UTC", async () => {
-    const h = harness({ INSTALL_DAILY_CENTS: "50", REALTIME_SESSION_CENTS: "25" });
+    const h = harness({ INSTALL_DAILY_CENTS: "50", JEV_CALL_CENTS: "25" });
     const { token } = await h.register();
     const other = await h.register();
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
-    const over = await h.request("/v1/realtime/client_secret", { token });
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    const over = await h.request("/v1/jev", { token, body: jev });
     expect(over.status).toBe(429);
     expect((await body(over)).error.code).toBe("daily_limit");
-    expect((await h.request("/v1/realtime/client_secret", { token: other.token })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token: other.token, body: jev })).status).toBe(200);
     h.advance(12 * 3_600_000);
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
   });
 
   it("stops every install at the global daily cap", async () => {
-    const h = harness({ GLOBAL_DAILY_CENTS: "50", REALTIME_SESSION_CENTS: "25" });
+    const h = harness({ GLOBAL_DAILY_CENTS: "50", JEV_CALL_CENTS: "25" });
     const first = await h.register();
     const second = await h.register();
-    await h.request("/v1/realtime/client_secret", { token: first.token });
-    await h.request("/v1/realtime/client_secret", { token: second.token });
-    const capped = await h.request("/v1/realtime/client_secret", { token: (await h.register()).token });
+    await h.request("/v1/jev", { token: first.token, body: jev });
+    await h.request("/v1/jev", { token: second.token, body: jev });
+    const capped = await h.request("/v1/jev", { token: (await h.register()).token, body: jev });
     expect(capped.status).toBe(503);
     expect((await body(capped)).error.code).toBe("service_daily_limit");
     expect(h.calls).toHaveLength(2);
@@ -374,13 +343,13 @@ describe("kill switch", () => {
     const h = harness();
     const { token } = await h.register();
     expect((await h.admin("/admin/pause")).status).toBe(200);
-    for (const path of ["/v1/realtime/client_secret", "/v1/installs"]) {
-      const response = await h.request(path, { token });
+    for (const [path, payload] of [["/v1/jev", jev], ["/v1/installs", undefined]] as const) {
+      const response = await h.request(path, { token, body: payload });
       expect(response.status).toBe(503);
       expect((await body(response)).error.code).toBe("paused");
     }
     expect((await h.admin("/admin/resume")).status).toBe(200);
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
     expect(h.calls).toHaveLength(1);
   });
 
@@ -513,7 +482,6 @@ describe("configuration", () => {
     const h = harness();
     const { token } = await h.register();
     const bodies = await Promise.all([
-      h.request("/v1/realtime/client_secret", { token }),
       h.request("/v1/responses", { token, body: terra }),
       h.request("/v1/jev", { token, body: jev }),
       h.request("/v1/live/sessions", { token, body: live }),
@@ -553,10 +521,9 @@ describe("reservations", () => {
   });
 
   it("refunds a call the provider fails or the service refuses", async () => {
-    const h = harness({ REALTIME_SESSION_CENTS: "25", RESPONSES_RESERVE_CENTS: "5" });
+    const h = harness({ JEV_CALL_CENTS: "25", RESPONSES_RESERVE_CENTS: "5" });
     const { token } = await h.register();
     h.setReply(() => new Response("down", { status: 500 }));
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(502);
     expect((await h.request("/v1/responses", { token, body: { ...terra, model: "gpt-6.2-astra" } })).status).toBe(400);
     expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(502);
     const usage = await body(await h.admin("/admin/usage", "GET"));
@@ -579,10 +546,10 @@ describe("reservations", () => {
   });
 
   it("refuses a call whose reservation would pass the cap", async () => {
-    const h = harness({ INSTALL_DAILY_CENTS: "30", REALTIME_SESSION_CENTS: "25" });
+    const h = harness({ INSTALL_DAILY_CENTS: "30", JEV_CALL_CENTS: "25" });
     const { token } = await h.register();
-    expect((await h.request("/v1/realtime/client_secret", { token })).status).toBe(200);
-    const over = await h.request("/v1/realtime/client_secret", { token });
+    expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    const over = await h.request("/v1/jev", { token, body: jev });
     expect(over.status).toBe(429);
     expect(h.calls).toHaveLength(1);
   });

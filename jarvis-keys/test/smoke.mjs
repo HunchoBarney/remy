@@ -13,9 +13,7 @@ const upstream = createServer((request, response) => {
   request.on("end", () => {
     seen.push({ url: request.url, authorization: request.headers.authorization });
     response.setHeader("content-type", "application/json");
-    if (request.url === "/v1/realtime/client_secrets") {
-      response.end(JSON.stringify({ value: "ek_smoke", expires_at: 1_900_000_000 }));
-    } else if (request.url === "/v1/live/sessions") {
+    if (request.url === "/v1/live/sessions") {
       response.statusCode = 201;
       response.end(JSON.stringify({ session: { id: "live_smoke" }, transport: { type: "webrtc", sdp: "v=0 answer" } }));
     } else if (request.url === "/v1/responses") {
@@ -64,7 +62,7 @@ const client = (base) => async (path, { token, body, method = "POST" } = {}) => 
 
 try {
   const unconfigured = await boot({});
-  for (const path of ["/v1/installs", "/v1/realtime/client_secret", "/admin/usage"]) {
+  for (const path of ["/v1/installs", "/v1/jev", "/admin/usage"]) {
     const reply = await client(unconfigured.base)(path);
     assert.equal(reply.status, 503);
     assert.equal(reply.json.error.code, "not_configured");
@@ -78,7 +76,7 @@ try {
     ADMIN_TOKEN: admin,
     OPENAI_BASE_URL: upstreamURL,
     TYPESAFE_URL: `${upstreamURL}/v1/systemone`,
-    REALTIME_PER_MINUTE: "2",
+    JEV_PER_MINUTE: "2",
   });
   const request = client(base);
 
@@ -86,16 +84,15 @@ try {
   assert.equal(install.status, 201);
   const { token, installID } = install.json;
 
-  const secret = await request("/v1/realtime/client_secret", { token });
-  assert.deepEqual(secret, { status: 200, json: { value: "ek_smoke", expiresAt: 1_900_000_000, model: "gpt-realtime-2.1" } });
-  assert.equal((await request("/v1/realtime/client_secret", { token })).status, 200);
-  assert.equal((await request("/v1/realtime/client_secret", { token })).json.error.code, "rate_limited");
+  const jev = { model: "jev-1.14.0", state: {}, questions: {} };
+  assert.deepEqual(await request("/v1/jev", { token, body: jev }), { status: 200, json: { answers: {} } });
+  assert.equal((await request("/v1/jev", { token, body: jev })).status, 200);
+  assert.equal((await request("/v1/jev", { token, body: jev })).json.error.code, "rate_limited");
 
   const live = await request("/v1/live/sessions", { token, body: { sdp: "v=0 offer" } });
   assert.deepEqual(live, { status: 201, json: { session: { id: "live_smoke" }, transport: { type: "webrtc", sdp: "v=0 answer" } } });
 
   assert.equal((await request("/v1/responses", { token, body: { model: "gpt-6.1-terra", input: [] } })).status, 200);
-  assert.equal((await request("/v1/jev", { token, body: { model: "jev-1.14.0", state: {}, questions: {} } })).status, 200);
   assert.equal((await request("/v1/jev", { token: "jv1_" + "A".repeat(43), body: {} })).status, 401);
 
   const usage = await request("/admin/usage", { token: admin, method: "GET" });
@@ -108,11 +105,11 @@ try {
   assert.equal((await request("/v1/installs")).json.error.code, "paused");
 
   assert.deepEqual(seen.map((call) => call.url), [
-    "/v1/realtime/client_secrets", "/v1/realtime/client_secrets", "/v1/live/sessions", "/v1/responses", "/v1/systemone",
+    "/v1/systemone", "/v1/systemone", "/v1/live/sessions", "/v1/responses",
   ]);
-  assert.equal(seen[0].authorization, "Bearer sk-smoke-fixture");
+  assert.equal(seen[0].authorization, "Bearer ts-smoke-fixture");
   assert.equal(seen[2].authorization, "Bearer sk-smoke-fixture");
-  assert.equal(seen[4].authorization, "Bearer ts-smoke-fixture");
+  assert.equal(seen[3].authorization, "Bearer sk-smoke-fixture");
   console.log("smoke passed: wrangler dev, Durable Object ledger, fake upstream, fails closed without secrets");
 } finally {
   for (const server of servers) {

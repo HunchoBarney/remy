@@ -155,10 +155,9 @@ function tokens(value: unknown): number {
 }
 
 /**
- * The HTTP surface. Installs register for an opaque token, then mint
- * Realtime client secrets, open GPT-Live sessions and call Responses and
- * Jev through the service, which holds the owner's keys and never returns
- * them.
+ * The HTTP surface. Installs register for an opaque token, then open
+ * GPT-Live sessions and call Responses and Jev through the service, which
+ * holds the owner's keys and never returns them.
  */
 export function createApp(deps: Deps) {
   const { config, ledger, upstream } = deps;
@@ -662,24 +661,6 @@ export function createApp(deps: Deps) {
       await ledger.charge({ installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live });
     }
   };
-
-  app.post("/v1/realtime/client_secret", admitted("realtime", config.prices.realtimeSessionCents), async (c) => {
-    const reply = await upstream(`${config.openAIBaseURL}/v1/realtime/client_secrets`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${config.openAIKey}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        expires_after: { anchor: "created_at", seconds: config.realtimeSecretSeconds },
-        session: { type: "realtime", model: config.realtimeModel },
-      }),
-    });
-    if (!reply.ok) return fail(c, upstreamFailure(reply.status));
-    const secret = (await reply.json().catch(() => null)) as { value?: unknown; expires_at?: unknown } | null;
-    if (typeof secret?.value !== "string") {
-      return fail(c, { status: 502, code: "upstream_error", message: "The model provider returned no client secret." });
-    }
-    c.set("spentCents", config.prices.realtimeSessionCents);
-    return c.json({ value: secret.value, expiresAt: secret.expires_at, model: config.realtimeModel });
-  });
 
   /**
    * Opens a GPT-Live WebRTC session for the Mac's SDP offer and returns
