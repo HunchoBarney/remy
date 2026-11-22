@@ -58,11 +58,13 @@ GLOBAL_DAILY_CENTS = "500"
 LIVE_METERING = "1"
 TIERS = '{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}'
 # Matches the deployed Worker: every install gets the jarvis tier's Live minutes.
-# Flip to none before public launch, after the owner's account is on developer.
-# Then unsubscribed and anonymous installs get basic voice.
+# Flip to none before public launch, after the owner's account is on developer
+# (README, "Launch switches"). Then unsubscribed and anonymous installs get basic voice.
 DEFAULT_TIER = "jarvis"
 # Set by scripts/stripe-setup.sh; billing stays off until both prices and the
-# STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET secrets are set.
+# STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET secrets are set, and the key's
+# mode (sk_test_/rk_test_ or sk_live_/rk_live_) matches STRIPE_MODE.
+STRIPE_MODE = "test"
 STRIPE_PRICE_JARVIS = "price_1UeNOSA36K5WxXmODppcz8yj"
 STRIPE_PRICE_PRO = "price_1UeNPIA36K5WxXmOPERKDcZ4"
 STRIPE_PORTAL_CONFIGURATION = "bpc_1UeNPNA36K5WxXmOg5LEseng"

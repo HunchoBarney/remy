@@ -14,6 +14,8 @@ export interface Deps {
   crashReports?: CrashStore;
   /** Cloudflare's rate limiter, keyed by the caller's network; absent means no per-IP limit. */
   ipLimiter?: RateLimiter;
+  /** Emails one operator alert to ALERT_EMAIL; absent means alerts can't be sent from here. */
+  sendAlert?: (subject: string, text: string) => Promise<AlertDelivery>;
   now?: () => number;
 }
 
@@ -21,6 +23,9 @@ export interface Deps {
 export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
+
+/** Whether an operator alert reached ALERT_EMAIL, and why not when it didn't. */
+export type AlertDelivery = { delivered: true } | { delivered: false; reason: string };
 
 /** The part of an R2 bucket crash reports use. */
 export interface CrashStore {
@@ -214,9 +219,17 @@ export function createApp(deps: Deps) {
       : fail(c, { status: 404, code: "not_found", message: "No account has that email." });
   });
   app.get("/admin/usage", async (c) => c.json(await ledger.usage(now())));
+  /** Sends one test alert, so setting ALERT_EMAIL can be checked at once instead of at the next spend alert. */
+  app.post("/admin/alerts/test", async (c) => {
+    const result: AlertDelivery = deps.sendAlert
+      ? await deps.sendAlert("Remy service: test alert", "This is a test of the Remy service's operator alerts. Nothing needs doing.")
+      : { delivered: false, reason: "not_configured" };
+    return result.delivered ? c.json({ delivered: true })
+      : fail(c, { status: 503, code: "alert_not_delivered", message: `The test alert wasn't delivered: ${result.reason}.` });
+  });
 
   /**
-   * Stripe (KAR-105), in test mode, through Checkout with Managed Payments,
+   * Stripe (KAR-105), in the mode STRIPE_MODE names, through Checkout with Managed Payments,
    * so Stripe is the merchant of record and handles tax. Subscriptions are
    * only ever created by Checkout; the webhook alone sets an account's tier.
    */

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Sets up Remy's Stripe sandbox (test mode only) with the Stripe CLI, and is
-# safe to run again: it finds what an earlier run made and reuses it.
+# Sets up Remy's Stripe account with the Stripe CLI: the sandbox by default,
+# live mode with --live. It is safe to run again: it finds what an earlier
+# run in the same mode made and reuses it.
 #
 #   - Products "Remy" (id `remy`) and "Remy Pro" (id `remy_pro`), tax code
 #     txcd_10105003, falling back to txcd_10103100 if Managed Payments refuses
@@ -10,14 +11,30 @@
 #   - A Customer Portal configuration: cancel at period end, switch between the two
 #   - The webhook endpoint on the Worker. Its signing secret goes straight
 #     into `wrangler secret put STRIPE_WEBHOOK_SECRET` and is never printed
-#   - STRIPE_PRICE_JARVIS, STRIPE_PRICE_PRO and STRIPE_PORTAL_CONFIGURATION in wrangler.toml
+#   - STRIPE_MODE, STRIPE_PRICE_JARVIS, STRIPE_PRICE_PRO and STRIPE_PORTAL_CONFIGURATION in wrangler.toml
 #
-# It never deploys the Worker and prints only non-secret ids. Needs
-# `stripe login`, a logged-in wrangler, and jq.
+# It never deploys the Worker and prints only non-secret ids. Needs a
+# logged-in wrangler and jq. Test mode uses `stripe login`. Live mode needs a
+# live restricted key (rk_live_) with write access to Products, Prices,
+# Checkout Sessions, Customer portal and Webhook Endpoints, and read access to
+# Balance: from STRIPE_API_KEY, else a hidden prompt. The Stripe CLI accepts
+# only restricted keys in live mode.
 #
-#   CredentialService/scripts/stripe-setup.sh [worker-url]
+#   CredentialService/scripts/stripe-setup.sh [--live] [worker-url]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+MODE=test
+if [ "${1:-}" = --live ]; then
+  MODE=live
+  shift
+  if [ -z "${STRIPE_API_KEY:-}" ]; then
+    read -rsp "Live restricted key (rk_live_...): " STRIPE_API_KEY </dev/tty
+    echo >&2
+  fi
+  [[ $STRIPE_API_KEY == rk_live_* ]] || { echo "Live mode needs a restricted live key (rk_live_...); stopping." >&2; exit 1; }
+  export STRIPE_API_KEY
+fi
 
 STRIPE=${STRIPE:-$(command -v stripe || echo "$HOME/.local/bin/stripe")}
 WORKER_URL=${1:-https://jarvis-keys.gokayakusa.workers.dev}
@@ -26,7 +43,8 @@ WRANGLER=(corepack pnpm dlx wrangler@4.165.0)
 EVENTS=(checkout.session.completed customer.subscription.created customer.subscription.updated
   customer.subscription.deleted invoice.paid invoice.payment_failed charge.refunded charge.dispute.closed)
 
-# Every call is test mode: the CLI's default, and no --live anywhere here.
+# The mode follows the key: `stripe login`'s test key, or the live key in
+# STRIPE_API_KEY. The balance check below stops on a mismatch.
 # Errors come back as JSON for `ok` to read, whatever the CLI's exit code.
 api() { "$STRIPE" "$@" --stripe-version "$VERSION" --color off || true; }
 # Stops unless the reply is a Stripe object, printing only the error message.
@@ -38,7 +56,8 @@ ok() {
 }
 
 balance=$(api get /v1/balance); ok "$balance"
-[ "$(jq -r .livemode <<<"$balance")" = false ] || { echo "Not a test-mode key; stopping." >&2; exit 1; }
+[ "$(jq -r .livemode <<<"$balance")" = "$([ $MODE = live ] && echo true || echo false)" ] \
+  || { echo "The Stripe key isn't a $MODE-mode key; stopping." >&2; exit 1; }
 
 ensure_product() {
   local found
@@ -117,7 +136,10 @@ endpoint=$(jq -r --arg url "$url" '[.data[] | select(.url == $url) | .id][0] // 
 secrets=$("${WRANGLER[@]}" secret list --format json 2>/dev/null) \
   || { echo "wrangler couldn't list the Worker's secrets; run wrangler login and try again." >&2; exit 1; }
 secret_set=$(grep -q '"name": *"STRIPE_WEBHOOK_SECRET"' <<<"$secrets" && echo true || echo false)
-if [ -n "$endpoint" ] && [ "$secret_set" = true ]; then
+# The stored secret belongs to the mode wrangler.toml was last set up for;
+# switching modes needs the new mode's endpoint secret, so it's recreated.
+stored_mode=$(sed -n 's/^STRIPE_MODE = "\(.*\)"/\1/p' wrangler.toml)
+if [ -n "$endpoint" ] && [ "$secret_set" = true ] && [ "${stored_mode:-test}" = "$MODE" ]; then
   updated=$(api post "/v1/webhook_endpoints/$endpoint" "${event_args[@]}"); ok "$updated"
 else
   # Stripe shows a signing secret only when it creates the endpoint. The old
@@ -136,11 +158,13 @@ else
 fi
 
 set_var() { perl -pi -e "s/^$1 = \".*\"/$1 = \"$2\"/" wrangler.toml; }
+set_var STRIPE_MODE "$MODE"
 set_var STRIPE_PRICE_JARVIS "$jarvis"
 set_var STRIPE_PRICE_PRO "$pro"
 set_var STRIPE_PORTAL_CONFIGURATION "$portal"
 
 cat <<EOF
+mode                    $MODE
 products                remy, remy_pro (tax code $(jq -r .tax_code <<<"$product"))
 STRIPE_PRICE_JARVIS     $jarvis
 STRIPE_PRICE_PRO        $pro

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { createApp, type CrashStore, type RateLimiter } from "./app.ts";
+import { type AlertDelivery, createApp, type CrashStore, type RateLimiter } from "./app.ts";
 import { type Config, loadConfig, loadPlans } from "./config.ts";
 import { type Alert, Ledger, type LedgerClient, type Sql } from "./ledger.ts";
 import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } from "./meter.ts";
@@ -77,31 +77,35 @@ const ALERT_TEXT: Record<Alert["kind"], (alert: Alert) => [string, string]> = {
 };
 
 /**
- * Emails the alerts due now to ALERT_EMAIL through the send_email binding.
- * Delivery never fails anything: until the address is verified in Email
- * Routing (or while it is unset), each alert is only logged.
+ * Emails one alert to ALERT_EMAIL through the send_email binding. Both are
+ * read on every call, so a newly set ALERT_EMAIL secret applies at once.
+ * Delivery never throws: until the address is verified in Email Routing (or
+ * while it is unset), the result says why it wasn't sent.
  */
+async function deliverAlert(env: Env, subject: string, text: string): Promise<AlertDelivery> {
+  const to = typeof env.ALERT_EMAIL === "string" ? env.ALERT_EMAIL.trim() : "";
+  const from = typeof env.ALERT_FROM === "string" ? env.ALERT_FROM.trim() : "";
+  if (!env.ALERTS || !to || !from) return { delivered: false, reason: "not_configured" };
+  try {
+    await env.ALERTS.send({ to, from, subject, text });
+    return { delivered: true };
+  } catch (error) {
+    return { delivered: false, reason: String((error as { code?: unknown }).code ?? (error as Error).message ?? error) };
+  }
+}
+
+/** Emails the alerts due now; each one is logged with whether it was delivered. */
 async function sendAlerts(env: Env, config: Config) {
   const alerts = await ledgerOf(env).dueAlerts({
     now: Date.now(), globalDailyCents: config.limits.globalDailyCents, warnFraction: config.metering.warnFraction,
   });
-  const to = typeof env.ALERT_EMAIL === "string" ? env.ALERT_EMAIL.trim() : "";
-  const from = typeof env.ALERT_FROM === "string" ? env.ALERT_FROM.trim() : "";
   for (const alert of alerts) {
     const [subject, text] = ALERT_TEXT[alert.kind](alert);
-    let delivered = false;
-    let reason: string | undefined;
-    if (!env.ALERTS || !to || !from) {
-      reason = "not_configured";
-    } else {
-      try {
-        await env.ALERTS.send({ to, from, subject, text });
-        delivered = true;
-      } catch (error) {
-        reason = String((error as { code?: unknown }).code ?? (error as Error).message ?? error);
-      }
-    }
-    console.log(JSON.stringify({ event: "alert", kind: alert.kind, day: alert.day, globalCents: alert.globalCents, delivered, reason }));
+    const result = await deliverAlert(env, subject, text);
+    console.log(JSON.stringify({
+      event: "alert", kind: alert.kind, day: alert.day, globalCents: alert.globalCents,
+      delivered: result.delivered, reason: result.delivered ? undefined : result.reason,
+    }));
   }
 }
 
@@ -177,6 +181,7 @@ export default {
       upstream: (url, init) => fetch(url, init),
       crashReports: env.CRASH_REPORTS,
       ipLimiter: env.IP_LIMITER,
+      sendAlert: (subject, text) => deliverAlert(env, subject, text),
       clientIP: (c) => c.req.header("cf-connecting-ip"),
       startMeter: (session) => {
         const meter = env.LIVE_METER.get(env.LIVE_METER.idFromName(session.sessionID)) as unknown as LiveMeter;

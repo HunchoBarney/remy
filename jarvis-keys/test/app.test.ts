@@ -13,7 +13,9 @@ const body = (response: Response): Promise<any> => response.json();
 
 interface Call { url: string; method: string; headers: Record<string, string>; body: any }
 
-function harness(vars: Record<string, string> = {}, options: { crashStore?: boolean; ipLimit?: number } = {}) {
+function harness(vars: Record<string, string> = {}, options: {
+  crashStore?: boolean; ipLimit?: number; sendAlert?: Parameters<typeof createApp>[0]["sendAlert"];
+} = {}) {
   const config = loadConfig({
     OPENAI_API_KEY: OPENAI_KEY, TYPESAFE_API_KEY: TYPESAFE_KEY, ADMIN_TOKEN: ADMIN, ...vars,
   });
@@ -52,6 +54,7 @@ function harness(vars: Record<string, string> = {}, options: { crashStore?: bool
       },
     },
     now: () => clock,
+    sendAlert: options.sendAlert,
     clientIP: () => ip,
     startMeter: (session) => { meters.push(session); },
     crashReports: options.crashStore === false ? undefined : {
@@ -376,6 +379,25 @@ describe("kill switch", () => {
     for (const auth of [undefined, token, ADMIN + "x"]) {
       expect((await h.request("/admin/pause", { token: auth })).status).toBe(401);
     }
+  });
+
+  it("sends a test alert from the admin endpoint and says why one wasn't delivered", async () => {
+    const sent: string[] = [];
+    let outcome: { delivered: true } | { delivered: false; reason: string } = { delivered: true };
+    const h = harness({}, { sendAlert: async (subject) => { sent.push(subject); return outcome; } });
+    const { token } = await h.register();
+    expect((await h.request("/admin/alerts/test", { token })).status).toBe(401);
+    expect(sent).toEqual([]);
+    const delivered = await h.admin("/admin/alerts/test");
+    expect(delivered.status).toBe(200);
+    expect(await body(delivered)).toEqual({ delivered: true });
+    expect(sent).toEqual(["Remy service: test alert"]);
+    outcome = { delivered: false, reason: "E_RECIPIENT_PLAN_RESTRICTED" };
+    const refused = await h.admin("/admin/alerts/test");
+    expect(refused.status).toBe(503);
+    expect((await body(refused)).error).toMatchObject({ code: "alert_not_delivered", message: expect.stringContaining("E_RECIPIENT_PLAN_RESTRICTED") });
+    const unwired = await harness().admin("/admin/alerts/test");
+    expect((await body(unwired)).error.message).toContain("not_configured");
   });
 });
 
@@ -904,6 +926,16 @@ describe("Stripe subscriptions (KAR-105)", () => {
       expect((await body(await h.request("/v1/billing/checkout", { token, body: { plan: "trial" } }))).error.code).toBe("billing_unavailable");
       expect((await h.request("/v1/stripe/webhook", { body: "{}" })).status).toBe(503);
     }
+  });
+
+  it("takes a live key only with STRIPE_MODE=live, and a test key only without it", async () => {
+    const live = { ...STRIPE, STRIPE_SECRET_KEY: "rk_live_fixture" };
+    expect(harness({ ...live, STRIPE_MODE: "live" }).config.stripe?.secretKey).toBe("rk_live_fixture");
+    expect(harness({ ...STRIPE, STRIPE_SECRET_KEY: "sk_live_fixture", STRIPE_MODE: "live" }).config.stripe).not.toBeNull();
+    for (const vars of [live, { ...live, STRIPE_MODE: "test" }, { ...live, STRIPE_MODE: "Live" }, { ...STRIPE, STRIPE_MODE: "live" }]) {
+      expect(harness(vars).config.stripe).toBeNull();
+    }
+    expect(harness({ ...STRIPE, STRIPE_MODE: "test" }).config.stripe?.secretKey).toBe("sk_test_fixture");
   });
 
   it("opens Checkout with Managed Payments: the trial is the $30 price with 3 days and the card up front", async () => {

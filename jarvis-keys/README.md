@@ -63,6 +63,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | `POST /v1/stripe/webhook` | Stripe signature | Verifies `Stripe-Signature` (HMAC-SHA256, 5-minute tolerance) and sets the account's tier: `trialing` → `trial`, `active` → the price's tier, `past_due`/`unpaid`/`canceled`, `invoice.payment_failed`, a full `charge.refunded` and a lost `charge.dispute.closed` → `none` (basic voice), `invoice.paid` → back to the subscription's tier. Events older than the last one applied are ignored. An account keeps one live subscription: a second one is cancelled at once and its charges refunded in full, keeping the older, and its events leave the kept plan alone. Answers while `PAUSED` |
 | `POST /v1/crash-reports` | install token | One opt-in crash report (KAR-110): JSON `{ schema: 1, kind, install (UUID), app: { bundle, version, build }, os, arch, sentAt, payload }`, at most 512 KB, about 20 per install per UTC day. Stored as sent in R2 at `crash/<version>/<yyyy-mm-dd>/<install>-<uuid>.json` and deleted after 90 days by the bucket's lifecycle rule; no IP or header is kept and bodies are never logged. 202 delivered; 400, 413, 415 and 422 mean drop it; 429 (with `Retry-After`) and 5xx mean retry. 503 `crash_reports_unavailable` until the `CRASH_REPORTS` bucket is bound |
 | `GET /admin/usage` | admin token | Today's spend, installs, top spenders |
+| `POST /admin/alerts/test` | admin token | Emails one test alert to `ALERT_EMAIL` → `{ delivered: true }`, or 503 `alert_not_delivered` with the reason (`not_configured`, or Cloudflare's code such as `E_RECIPIENT_PLAN_RESTRICTED` for an unverified address) |
 | `POST /admin/pause`, `/admin/resume` | admin token | Kill switch for every install |
 | `POST /admin/installs/:id/revoke`, `/restore` | admin token | Turn one install off or on |
 | `POST /admin/accounts/tier` | admin token | `{ email, tier }`: put a signed-in account on a tier, such as the owner's uncapped `developer`, until a Stripe event changes it |
@@ -73,7 +74,7 @@ Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `rate_limited`, `daily_limit`, `service_daily_limit`, `registration_limited`,
 `live_limit`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
-`crash_reports_unavailable`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
+`crash_reports_unavailable`, `alert_not_delivered`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
 `billing_unavailable`, `signed_out`, `already_subscribed`, `trial_used`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
 
@@ -84,7 +85,7 @@ three are set every request answers 503 `not_configured`.
 
 - `OPENAI_API_KEY`, `TYPESAFE_API_KEY`
 - `ADMIN_TOKEN`: a long random string for the admin endpoints
-- `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`: optional. [scripts/stripe-setup.sh](scripts/stripe-setup.sh) makes the sandbox product, prices, portal configuration and webhook endpoint, puts the endpoint's signing secret into `STRIPE_WEBHOOK_SECRET` without printing it, and writes the price and portal ids into wrangler.toml. It never deploys. With the two price variables they turn on subscriptions. Only a test-mode key (`sk_test_` or `rk_test_`) is accepted; otherwise the billing routes answer 503 `billing_unavailable`
+- `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`: optional. [scripts/stripe-setup.sh](scripts/stripe-setup.sh) makes the sandbox product, prices, portal configuration and webhook endpoint, puts the endpoint's signing secret into `STRIPE_WEBHOOK_SECRET` without printing it, and writes the mode, price and portal ids into wrangler.toml; `--live` does the same in live mode. It never deploys. With the two price variables they turn on subscriptions. The key's mode must match `STRIPE_MODE`: `sk_test_`/`rk_test_` by default, `sk_live_`/`rk_live_` with `STRIPE_MODE=live`; otherwise the billing routes answer 503 `billing_unavailable`
 - `GOOGLE_CLIENT_SECRET`: optional. With the `GOOGLE_CLIENT_ID` variable it turns on Google sign-in; without both, the sign-in routes answer 503 `sign_in_unavailable`
 
 Variables (defaults in [src/config.ts](src/config.ts)):
@@ -92,6 +93,7 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | Name | Default | Meaning |
 | --- | --- | --- |
 | `PAUSED` | `0` | `1` refuses every `/v1` request |
+| `STRIPE_MODE` | `test` | `live` takes only a live Stripe key; anything else takes only a test key |
 | `STRIPE_PRICE_JARVIS` / `STRIPE_PRICE_PRO` | none | The $30 and $100 monthly prices on the Remy product, whose tax code must be eligible for Managed Payments |
 | `STRIPE_PORTAL_CONFIGURATION` | none | The Customer Portal configuration (cancel at period end, switch between the two prices); none uses the account's default |
 | `GOOGLE_CLIENT_ID` | none | The Web application OAuth client whose redirect URI is this Worker's `/v1/auth/google/callback` |
@@ -117,6 +119,61 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `CAP_GRACE_SECONDS` | 60 | Longest a capped session runs on without a pause |
 | `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
 | `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |
+
+## Launch switches
+
+Each one is a deliberate step on launch day, run in this order; the owner's
+click-by-click list is `handoffs/launch-day.md` in the Captain's drive.
+[scripts/admin.sh](scripts/admin.sh) runs the admin calls. It reads the admin
+token from `ADMIN_TOKEN_FILE` or a hidden prompt, and `WORKER_URL` when the
+Worker isn't at its workers.dev address.
+
+**1. Alerts.** Enable Email Routing on the zone of `ALERT_FROM` and verify the
+destination address there, then `wrangler secret put ALERT_EMAIL`. The secret
+deploys a new version at once and each alert reads it when it fires, so
+nothing else needs deploying. Check it with `scripts/admin.sh alert-test`:
+`{"delivered":true}` and an email in the inbox. `not_configured` means the
+secret or `ALERT_FROM` is empty; `E_RECIPIENT_PLAN_RESTRICTED` means the
+address isn't verified yet.
+
+**2. The owner on `developer`.** The owner signs in with Google in Remy
+(Settings → Account) on the Mac he uses, then:
+
+```sh
+scripts/admin.sh account-tier <his Google email>        # → {"accountID":"google:…","tier":"developer"}
+```
+
+404 means no account has that email yet: sign in first. The tier holds until
+a Stripe event for that account changes it, so the owner doesn't buy a plan
+on that account. His Mac's Settings → Usage then shows no monthly limit.
+
+**3. `DEFAULT_TIER` from `jarvis` to `none`.** Only after step 2 succeeds.
+From then on, installs and accounts with no tier of their own (anonymous
+installs, signed-in accounts that never subscribed, beta testers included)
+get no Live minutes and fall back to basic voice until they start the trial
+or a plan. Change it in wrangler.toml, not with `wrangler deploy --var`: a
+`--var` lasts only until the next deploy from the file.
+
+1. Note the current version for rollback: `corepack pnpm dlx wrangler@4.165.0 deployments list`.
+2. Set `DEFAULT_TIER = "none"` in wrangler.toml, merge that through a PR, and deploy from main with `corepack pnpm run deploy`.
+3. Confirm the deployed value: `corepack pnpm dlx wrangler@4.165.0 versions view <new version> --json` shows `DEFAULT_TIER` = `none`.
+4. `scripts/admin.sh probe-default` → `tier: "none"`, `liveSecondsLimit: 0`, `capped: true`. It registers one throwaway install, which counts against the network's 5 registrations a day, and revokes it.
+5. On the owner's Mac, Settings → Usage still shows no limit and a Live conversation still connects.
+6. A fresh Google account can still start the 3-day trial: Checkout opens, and after it `/v1/account` shows `kind: "trial"` with 60 Live minutes.
+7. `scripts/admin.sh usage` looks normal, and `wrangler tail` shows no run of 5xx errors.
+
+Rollback: `corepack pnpm dlx wrangler@4.165.0 rollback <previous version>`,
+then put `DEFAULT_TIER = "jarvis"` back in wrangler.toml so the next deploy
+doesn't undo it.
+
+**4. Stripe live mode.** `scripts/stripe-setup.sh --live <worker-url>` makes
+the live products, prices, portal configuration and webhook endpoint, stores
+the live endpoint's signing secret, and writes `STRIPE_MODE = "live"` and the
+live ids into wrangler.toml. Then `wrangler secret put STRIPE_SECRET_KEY` with
+the live key, merge the wrangler.toml change and deploy. Between the script and
+the deploy, test-mode webhooks fail their signature check (400), and test-mode
+checkouts still work but are no longer recorded. Disable the test-mode
+webhook endpoint in the Stripe Dashboard afterwards.
 
 ## Develop
 
