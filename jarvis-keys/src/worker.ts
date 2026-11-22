@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { createApp } from "./app.ts";
+import { createApp, type CrashStore } from "./app.ts";
 import { type Config, loadConfig, loadPlans } from "./config.ts";
 import { Ledger, type LedgerClient, type Sql } from "./ledger.ts";
 import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } from "./meter.ts";
@@ -7,6 +7,7 @@ import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } fr
 interface Env {
   LEDGER: DurableObjectNamespace;
   LIVE_METER: DurableObjectNamespace;
+  CRASH_REPORTS?: CrashStore;
   [name: string]: unknown;
 }
 
@@ -50,6 +51,10 @@ export class LedgerObject extends DurableObject<Env> {
   setCustomer(input: Parameters<Ledger["setCustomer"]>[0]) { return this.ledger.setCustomer(input); }
   applyBilling(input: Parameters<Ledger["applyBilling"]>[0]) { return this.ledger.applyBilling(input); }
   setAccountTier(input: Parameters<Ledger["setAccountTier"]>[0]) { return this.ledger.setAccountTier(input); }
+  claimSubscription(input: Parameters<Ledger["claimSubscription"]>[0]) { return this.ledger.claimSubscription(input); }
+  settleDuplicate(input: Parameters<Ledger["settleDuplicate"]>[0]) { return this.ledger.settleDuplicate(input); }
+  keptSubscription(customer: string) { return this.ledger.keptSubscription(customer); }
+  countCrashReport(input: Parameters<Ledger["countCrashReport"]>[0]) { return this.ledger.countCrashReport(input); }
 }
 
 /** Opens a session's sideband with the owner's key. "gone" when OpenAI no longer has the session. */
@@ -120,6 +125,7 @@ export default {
       config,
       ledger: ledgerOf(env),
       upstream: (url, init) => fetch(url, init),
+      crashReports: env.CRASH_REPORTS,
       clientIP: (c) => c.req.header("cf-connecting-ip"),
       startMeter: (session) => {
         const meter = env.LIVE_METER.get(env.LIVE_METER.idFromName(session.sessionID)) as unknown as LiveMeter;

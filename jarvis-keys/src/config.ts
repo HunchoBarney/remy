@@ -27,6 +27,8 @@ export interface Config {
   };
   /** Sign in with Google; null until GOOGLE_CLIENT_ID and the GOOGLE_CLIENT_SECRET secret are both set. */
   google: { clientID: string; clientSecret: string } | null;
+  /** Opt-in crash reports (KAR-110): the app bundle ids accepted and the reports per install per UTC day. */
+  crashReports: { bundles: string[]; perDay: number };
   /**
    * Stripe subscriptions in test mode, through Checkout with Managed
    * Payments; null until STRIPE_SECRET_KEY (a test key), STRIPE_WEBHOOK_SECRET
@@ -138,6 +140,10 @@ export function loadConfig(env: Record<string, unknown>): Config {
       responsesInputCentsPerMTok: number("RESPONSES_INPUT_CENTS_PER_MTOK", 200),
       responsesOutputCentsPerMTok: number("RESPONSES_OUTPUT_CENTS_PER_MTOK", 800),
       jevCallCents: number("JEV_CALL_CENTS", 0.5),
+    },
+    crashReports: {
+      bundles: list("CRASH_BUNDLES", ["com.karanvirkang.jarvis"]),
+      perDay: number("CRASH_REPORTS_PER_DAY", 20),
     },
     google: text("GOOGLE_CLIENT_ID") && text("GOOGLE_CLIENT_SECRET")
       ? { clientID: text("GOOGLE_CLIENT_ID"), clientSecret: text("GOOGLE_CLIENT_SECRET") }

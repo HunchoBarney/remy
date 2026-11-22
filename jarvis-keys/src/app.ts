@@ -10,8 +10,19 @@ export interface Deps {
   clientIP: (c: Context) => string | undefined;
   /** Starts metering a created Live session, without delaying the reply. */
   startMeter: (session: { sessionID: string; installID: string }) => void;
+  /** Where crash reports go: the R2 bucket, absent until it is bound. */
+  crashReports?: CrashStore;
   now?: () => number;
 }
+
+/** The part of an R2 bucket crash reports use. */
+export interface CrashStore {
+  put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+}
+
+const MAX_CRASH_REPORT_BYTES = 512 * 1024;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
 type Env = { Variables: { installID: string; spentCents: number } };
 
@@ -205,9 +216,9 @@ export function createApp(deps: Deps) {
    */
   const BILLING_UNAVAILABLE: Denial = { status: 503, code: "billing_unavailable", message: "Subscriptions aren't set up on this service yet." };
   const STRIPE_FAILED: Denial = { status: 502, code: "upstream_error", message: "Stripe didn't answer. Try again shortly." };
-  const stripe = async (path: string, form?: Record<string, string>, idempotencyKey?: string) => {
+  const stripe = async (path: string, form?: Record<string, string>, idempotencyKey?: string, method = form ? "POST" : "GET") => {
     const response = await upstream(`https://api.stripe.com${path}`, {
-      method: form ? "POST" : "GET",
+      method,
       headers: {
         authorization: `Bearer ${config.stripe!.secretKey}`,
         "stripe-version": STRIPE_VERSION,
@@ -217,6 +228,38 @@ export function createApp(deps: Deps) {
       body: form ? new URLSearchParams(form).toString() : undefined,
     });
     return response.ok ? ((await response.json().catch(() => null)) as Record<string, any> | null) : null;
+  };
+
+  /**
+   * Cancels a second live subscription on one account at once and refunds
+   * whatever it charged in full. Its charges are marked `remy_duplicate` first,
+   * so their refund events leave the kept plan alone. Idempotency keys make
+   * a retried webhook safe. False when Stripe didn't answer.
+   */
+  const cancelDuplicate = async (subscription: string): Promise<boolean> => {
+    const id = encodeURIComponent(subscription);
+    if (!(await stripe(`/v1/subscriptions/${id}`, undefined, `cancel-${subscription}`, "DELETE"))) {
+      if ((await stripe(`/v1/subscriptions/${id}`))?.status !== "canceled") return false;
+    }
+    const invoices = await stripe(`/v1/invoices?subscription=${id}&status=paid&expand[]=data.payments`);
+    if (!invoices) return false;
+    for (const invoice of invoices.data ?? []) {
+      for (const { payment, status } of invoice.payments?.data ?? []) {
+        if (status !== "paid") continue;
+        let charge: unknown = payment?.charge;
+        if (typeof payment?.payment_intent === "string") {
+          const intent = await stripe(`/v1/payment_intents/${encodeURIComponent(payment.payment_intent)}`);
+          if (!intent) return false;
+          charge = intent.latest_charge;
+        }
+        if (typeof charge !== "string") continue;
+        if (!(await stripe(`/v1/charges/${encodeURIComponent(charge)}`, { "metadata[remy_duplicate]": "true" }))) return false;
+        if (!(await stripe("/v1/refunds", { charge, reason: "duplicate", "metadata[remy_duplicate]": "true" }, `refund-${charge}`))) {
+          return false;
+        }
+      }
+    }
+    return true;
   };
 
   // Registered ahead of the /v1 pause check: a paused service still records
@@ -243,23 +286,40 @@ export function createApp(deps: Deps) {
         const plan = price === config.stripe.prices.pro ? "pro" : price === config.stripe.prices.jarvis ? "jarvis" : null;
         const status = event.type === "customer.subscription.deleted" ? "canceled" : object.status;
         const periodEnd = Number(item?.current_period_end ?? object.current_period_end);
+        const customer = customerOf(object.customer);
+        if (!customer || typeof object.id !== "string" || status === "incomplete") break;
+        if (["canceled", "incomplete_expired"].includes(status)) {
+          const kept = await ledger.keptSubscription(customer);
+          if (kept !== null && kept !== object.id) break;
+        } else {
+          const claim = await ledger.claimSubscription({ customer, subscription: object.id, created: Number(object.created) || 0 });
+          if (claim.verdict === "duplicate") {
+            if (!(await cancelDuplicate(claim.cancel))) return fail(c, STRIPE_FAILED);
+            await ledger.settleDuplicate({ customer, cancelled: claim.cancel });
+            console.log(JSON.stringify({ event: "duplicate_subscription_cancelled", customer, kept: claim.kept, cancelled: claim.cancel }));
+            if (claim.cancel === object.id) break;
+          }
+        }
         if (status === "trialing") {
           await apply({ tier: "trial", plan: "trial", endsAt: Number(object.trial_end) * 1000 || null, trialUsed: true });
         } else if (status === "active") {
           await apply({ tier: plan ?? "none", plan, endsAt: periodEnd ? periodEnd * 1000 : null });
-        } else if (status !== "incomplete") {
+        } else {
           await apply({ tier: "none", plan: ["past_due", "unpaid", "paused"].includes(status) ? plan : null, endsAt: null });
         }
         break;
       }
       case "invoice.paid":
-        await apply({ restore: true });
+      case "invoice.payment_failed": {
+        const customer = customerOf(object.customer);
+        const subscription = object.parent?.subscription_details?.subscription ?? object.subscription;
+        const kept = customer ? await ledger.keptSubscription(customer) : null;
+        if (typeof subscription === "string" && kept !== null && subscription !== kept) break;
+        await apply(event.type === "invoice.paid" ? { restore: true } : { tier: "none" });
         break;
-      case "invoice.payment_failed":
-        await apply({ tier: "none" });
-        break;
+      }
       case "charge.refunded":
-        if (object.refunded === true) await apply({ tier: "none" });
+        if (object.refunded === true && object.metadata?.remy_duplicate !== "true") await apply({ tier: "none" });
         break;
       case "charge.dispute.closed": {
         if (object.status !== "lost") break;
@@ -503,6 +563,53 @@ export function createApp(deps: Deps) {
     });
     if (typeof session?.url !== "string") return fail(c, STRIPE_FAILED);
     return c.json({ url: session.url });
+  });
+
+  /**
+   * Opt-in crash reports (KAR-110, spec from JARA-61): one versioned MetricKit
+   * envelope per request from a registered install, stored as sent in R2,
+   * where a lifecycle rule deletes it after 90 days. Nothing else about the
+   * request is kept: no IP, no headers, and the body is never logged. 202 is
+   * delivered; 400, 413, 415 and 422 tell the app to drop the report; 429
+   * and 5xx tell it to retry.
+   */
+  app.post("/v1/crash-reports", async (c) => {
+    const store = deps.crashReports;
+    if (!store) return fail(c, { status: 503, code: "crash_reports_unavailable", message: "Crash reports aren't set up on this service yet." });
+    const found = await installOf(c);
+    if ("status" in found) return fail(c, found);
+    if (!/^application\/json\b/i.test(c.req.header("content-type") ?? "")) {
+      return fail(c, { status: 415, code: "unsupported_media_type", message: "Crash reports are JSON." });
+    }
+    const tooLarge: Denial = { status: 413, code: "too_large", message: "A crash report is at most 512 KB." };
+    if (Number(c.req.header("content-length") ?? 0) > MAX_CRASH_REPORT_BYTES) return fail(c, tooLarge);
+    const bytes = await c.req.arrayBuffer();
+    if (bytes.byteLength > MAX_CRASH_REPORT_BYTES) return fail(c, tooLarge);
+    let report: any;
+    try {
+      report = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return fail(c, { status: 400, code: "bad_request", message: "The crash report isn't JSON." });
+    }
+    const version = report?.app?.version;
+    if (report?.schema !== 1 || typeof report.install !== "string" || !UUID.test(report.install)
+      || !config.crashReports.bundles.includes(report.app?.bundle) || typeof version !== "string" || !APP_VERSION.test(version)
+      || typeof report.kind !== "string" || !report.payload || typeof report.payload !== "object") {
+      return fail(c, { status: 422, code: "invalid_report", message: "The crash report doesn't match schema 1." });
+    }
+    const at = now();
+    if (!(await ledger.countCrashReport({ installID: found.installID, now: at, perDay: config.crashReports.perDay }))) {
+      const midnight = Math.ceil((at + 1) / 86_400_000) * 86_400_000;
+      return fail(c, {
+        status: 429, code: "crash_report_limit", message: "This Mac sent today's crash reports already.",
+        retryAfter: Math.ceil((midnight - at) / 1000),
+      });
+    }
+    const day = new Date(at).toISOString().slice(0, 10);
+    await store.put(`crash/${version}/${day}/${report.install}-${crypto.randomUUID()}.json`, bytes, {
+      httpMetadata: { contentType: "application/json" },
+    });
+    return c.json({ received: true }, 202);
   });
 
   /** Where Checkout and the Portal send the browser back; the app polls for the plan. */

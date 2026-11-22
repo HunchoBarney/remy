@@ -11,9 +11,9 @@ const ADMIN = "admin-fixture-token";
 
 const body = (response: Response): Promise<any> => response.json();
 
-interface Call { url: string; headers: Record<string, string>; body: any }
+interface Call { url: string; method: string; headers: Record<string, string>; body: any }
 
-function harness(vars: Record<string, string> = {}) {
+function harness(vars: Record<string, string> = {}, options: { crashStore?: boolean } = {}) {
   const config = loadConfig({
     OPENAI_API_KEY: OPENAI_KEY, TYPESAFE_API_KEY: TYPESAFE_KEY, ADMIN_TOKEN: ADMIN, ...vars,
   });
@@ -24,9 +24,11 @@ function harness(vars: Record<string, string> = {}) {
     ([
       "register", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setCustomer", "applyBilling", "setAccountTier",
+      "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
   ) as LedgerClient;
   const meters: { sessionID: string; installID: string }[] = [];
+  const crashes = new Map<string, { body: string; options: unknown }>();
   const calls: Call[] = [];
   let reply: (call: Call) => Response | Promise<Response> = (call) => {
     if (call.url.endsWith("/v1/realtime/client_secrets")) {
@@ -48,11 +50,14 @@ function harness(vars: Record<string, string> = {}) {
     now: () => clock,
     clientIP: () => ip,
     startMeter: (session) => { meters.push(session); },
+    crashReports: options.crashStore === false ? undefined : {
+      put: async (key, value, putOptions) => { crashes.set(key, { body: new TextDecoder().decode(value), options: putOptions }); },
+    },
     upstream: async (url, init) => {
       const text = String(init.body);
       let parsed: any;
       try { parsed = JSON.parse(text); } catch { parsed = Object.fromEntries(new URLSearchParams(text)); }
-      const call = { url, headers: init.headers as Record<string, string>, body: parsed };
+      const call = { url, method: init.method ?? "GET", headers: init.headers as Record<string, string>, body: parsed };
       calls.push(call);
       return reply(call);
     },
@@ -73,7 +78,7 @@ function harness(vars: Record<string, string> = {}) {
     return (await body(response)) as { installID: string; token: string };
   };
   return {
-    db, calls, request, register, config, local, meters,
+    db, calls, request, register, config, local, meters, crashes,
     now: () => clock,
     setReply: (next: typeof reply) => { reply = next; },
     advance: (ms: number) => { clock += ms; },
@@ -862,6 +867,22 @@ describe("Stripe subscriptions (KAR-105)", () => {
       if (expire && open.delete(expire[1])) return Response.json({ id: expire[1], status: "expired" });
       if (call.url === "https://api.stripe.com/v1/billing_portal/sessions") return Response.json({ url: "https://billing.stripe.com/p/session/test_1" });
       if (call.url === "https://api.stripe.com/v1/charges/ch_1") return Response.json({ id: "ch_1", customer: "cus_1" });
+      const sub = /^https:\/\/api\.stripe\.com\/v1\/subscriptions\/(sub_\d+)$/.exec(call.url);
+      if (sub && call.method === "DELETE") {
+        return sub[1] === "sub_9" ? Response.json({ error: {} }, { status: 500 }) : Response.json({ id: sub[1], status: "canceled" });
+      }
+      if (sub) return Response.json({ id: sub[1], status: "active" });
+      const invoices = /^https:\/\/api\.stripe\.com\/v1\/invoices\?subscription=sub_(\d+)&status=paid&expand\[\]=data\.payments$/.exec(call.url);
+      if (invoices) {
+        return Response.json({ data: [{ id: `in_${invoices[1]}`, payments: { data: [
+          { status: "paid", payment: { type: "payment_intent", payment_intent: `pi_${invoices[1]}` } },
+          { status: "canceled", payment: { type: "payment_intent", payment_intent: "pi_failed" } },
+        ] } }] });
+      }
+      const intent = /^https:\/\/api\.stripe\.com\/v1\/payment_intents\/pi_(\d+)$/.exec(call.url);
+      if (intent) return Response.json({ id: `pi_${intent[1]}`, latest_charge: `ch_${intent[1]}` });
+      if (/^https:\/\/api\.stripe\.com\/v1\/charges\/ch_\d+$/.test(call.url)) return Response.json({ id: call.url.split("/").pop() });
+      if (call.url === "https://api.stripe.com/v1/refunds") return Response.json({ id: "re_1" });
       return Response.json({}, { status: 404 });
     });
     const { installID, token } = await h.register();
@@ -1047,11 +1068,86 @@ describe("Stripe subscriptions (KAR-105)", () => {
     expect((await plan()).liveMinutes).toBe(0);
   });
 
+  it("keeps one live subscription per account: a second is cancelled at once and refunded, and its events leave the plan alone", async () => {
+    const { h, send, plan, checkout, subscription } = await stripeHarness();
+    await checkout("jarvis");
+    const before = h.calls.length;
+    await send("customer.subscription.created", subscription("active", "price_jarvis", { created: 100 }));
+    expect((await send("customer.subscription.created", subscription("active", "price_pro", { id: "sub_2", created: 200 }))).status).toBe(200);
+    expect(await plan()).toMatchObject({ kind: "jarvis", liveMinutes: 200 });
+    const made = h.calls.slice(before);
+    expect(made.map((call) => `${call.method} ${call.url.replace("https://api.stripe.com", "")}`)).toEqual([
+      "DELETE /v1/subscriptions/sub_2",
+      "GET /v1/invoices?subscription=sub_2&status=paid&expand[]=data.payments",
+      "GET /v1/payment_intents/pi_2",
+      "POST /v1/charges/ch_2",
+      "POST /v1/refunds",
+    ]);
+    expect(made[0].headers["idempotency-key"]).toBe("cancel-sub_2");
+    expect(made[3].body).toEqual({ "metadata[remy_duplicate]": "true" });
+    expect(made[4].body).toEqual({ charge: "ch_2", reason: "duplicate", "metadata[remy_duplicate]": "true" });
+    expect(made[4].headers["idempotency-key"]).toBe("refund-ch_2");
+
+    await send("customer.subscription.deleted", subscription("canceled", "price_pro", { id: "sub_2", created: 200 }));
+    await send("charge.refunded", { id: "ch_2", customer: "cus_1", refunded: true, metadata: { remy_duplicate: "true" } });
+    await send("invoice.payment_failed", { customer: "cus_1", parent: { subscription_details: { subscription: "sub_2" } } });
+    expect(await plan()).toMatchObject({ kind: "jarvis" });
+    await send("invoice.payment_failed", { customer: "cus_1", parent: { subscription_details: { subscription: "sub_1" } } });
+    expect((await plan()).kind).toBe("none");
+  });
+
+  it("keeps the older subscription when its event arrives second, and takes a new one once the plan has ended", async () => {
+    const { h, send, plan, checkout, subscription } = await stripeHarness();
+    await checkout("jarvis");
+    await send("customer.subscription.created", subscription("active", "price_pro", { id: "sub_2", created: 200 }));
+    expect((await plan()).kind).toBe("pro");
+    await send("customer.subscription.created", subscription("active", "price_jarvis", { id: "sub_1", created: 100 }));
+    expect((await plan()).kind).toBe("jarvis");
+    expect(h.calls.filter((call) => call.method === "DELETE").map((call) => call.url)).toEqual(["https://api.stripe.com/v1/subscriptions/sub_2"]);
+    await send("customer.subscription.deleted", subscription("canceled", "price_pro", { id: "sub_2", created: 200 }));
+    expect((await plan()).kind).toBe("jarvis");
+
+    await send("customer.subscription.deleted", subscription("canceled", "price_jarvis", { id: "sub_1", created: 100 }));
+    expect((await plan()).kind).toBe("none");
+    await send("customer.subscription.created", subscription("active", "price_pro", { id: "sub_3", created: 300 }));
+    expect((await plan()).kind).toBe("pro");
+    expect(h.calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("asks Stripe to retry when it can't cancel a duplicate", async () => {
+    const { send, plan, checkout, subscription } = await stripeHarness();
+    await checkout("jarvis");
+    await send("customer.subscription.created", subscription("active", "price_jarvis", { created: 100 }));
+    expect((await send("customer.subscription.created", subscription("active", "price_pro", { id: "sub_9", created: 200 }))).status).toBe(502);
+    expect((await plan()).kind).toBe("jarvis");
+  });
+
+  it("takes the older subscription's plan when its event was created first but arrives second", async () => {
+    const { send, plan, checkout, subscription } = await stripeHarness();
+    await checkout("jarvis");
+    await send("customer.subscription.created", subscription("active", "price_pro", { id: "sub_2", created: 200 }), { at: 1_900_000_200 });
+    await send("customer.subscription.created", subscription("active", "price_jarvis", { id: "sub_1", created: 100 }), { at: 1_900_000_100 });
+    expect(await plan()).toMatchObject({ kind: "jarvis", liveMinutes: 200 });
+    await send("invoice.paid", { customer: "cus_1", parent: { subscription_details: { subscription: "sub_1" } } }, { at: 1_900_000_300 });
+    expect((await plan()).kind).toBe("jarvis");
+  });
+
+  it("still cancels the newer subscription when Stripe fails while the older one's late event displaces it", async () => {
+    const { h, send, checkout, subscription } = await stripeHarness();
+    await checkout("jarvis");
+    await send("customer.subscription.created", subscription("active", "price_pro", { id: "sub_9", created: 200 }));
+    const late = subscription("active", "price_jarvis", { id: "sub_1", created: 100 });
+    expect((await send("customer.subscription.created", late)).status).toBe(502);
+    expect((await send("customer.subscription.created", late)).status).toBe(502);
+    expect(h.calls.filter((call) => call.method === "DELETE").map((call) => call.url))
+      .toEqual(["https://api.stripe.com/v1/subscriptions/sub_9", "https://api.stripe.com/v1/subscriptions/sub_9"]);
+  });
+
   it("still records billing while the service is paused", async () => {
     const h = harness({ ...STRIPE, PAUSED: "1" });
     h.db.prepare("INSERT INTO accounts (id, email, created_at, stripe_customer) VALUES ('google:1', 'owner@example.com', 0, 'cus_1')").run();
     const payload = JSON.stringify({ type: "customer.subscription.created", created: 1_800_000_000, data: { object: {
-      customer: "cus_1", status: "active", items: { data: [{ price: { id: "price_pro" }, current_period_end: 1_766_000_000 }] },
+      id: "sub_1", customer: "cus_1", status: "active", items: { data: [{ price: { id: "price_pro" }, current_period_end: 1_766_000_000 }] },
     } } });
     const signedAt = Math.floor(h.now() / 1000);
     const v1 = createHmac("sha256", STRIPE.STRIPE_WEBHOOK_SECRET).update(`${signedAt}.${payload}`).digest("hex");
@@ -1061,3 +1157,80 @@ describe("Stripe subscriptions (KAR-105)", () => {
     expect((await h.request("/v1/billing/checkout", { body: { plan: "pro" } })).status).toBe(503);
   });
 });
+
+describe("crash reports (KAR-110)", () => {
+  const INSTALL = "3f2c1b9e-5a6d-4e8f-9a0b-1c2d3e4f5a6b";
+  const report = (extra: Record<string, unknown> = {}) => ({
+    schema: 1, kind: "diagnostic", install: INSTALL,
+    app: { bundle: "com.karanvirkang.jarvis", version: "0.1.6", build: "7" },
+    os: "Version 26.1 (Build 25B78)", arch: "arm64", sentAt: "2026-11-20T12:00:00Z",
+    payload: { crashDiagnostics: [{ diagnosticMetaData: { signal: 11 } }], aKeyAppleAddsLater: { opaque: true } },
+    ...extra,
+  });
+  const send = (h: ReturnType<typeof harness>, token: string | undefined, value: unknown, headers: Record<string, string> = {}) =>
+    h.request("/v1/crash-reports", { token, body: typeof value === "string" ? value : JSON.stringify(value), headers });
+
+  it("stores a report exactly as sent, under its version and day, and keeps nothing else about the request", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    const sent = JSON.stringify(report());
+    const response = await send(h, token, sent);
+    expect(response.status).toBe(202);
+    expect(await body(response)).toEqual({ received: true });
+    const [[key, stored]] = [...h.crashes];
+    expect(key).toMatch(new RegExp(`^crash/0\\.1\\.6/2026-11-20/${INSTALL}-[0-9a-f-]{36}\\.json$`));
+    expect(stored.body).toBe(sent);
+    expect(stored.options).toEqual({ httpMetadata: { contentType: "application/json" } });
+    expect(JSON.stringify(stored)).not.toContain("203.0.113.7");
+    expect(JSON.stringify(stored)).not.toContain(token);
+  });
+
+  it("needs a registered install", async () => {
+    const h = harness();
+    expect((await send(h, undefined, report())).status).toBe(401);
+    expect((await send(h, "jv1_" + "A".repeat(43), report())).status).toBe(401);
+    expect(h.crashes.size).toBe(0);
+  });
+
+  it("answers what the app drops with 400, 413, 415 or 422, and stores none of it", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    expect((await send(h, token, report(), { "content-type": "text/plain" })).status).toBe(415);
+    expect((await send(h, token, report({ payload: { big: "x".repeat(512 * 1024) } }))).status).toBe(413);
+    expect((await send(h, token, "{not json")).status).toBe(400);
+    for (const bad of [
+      { schema: 2 }, { install: "not-a-uuid" }, { install: INSTALL.toUpperCase() }, { kind: 7 }, { payload: null },
+      { app: { bundle: "com.example.other", version: "0.1.6" } }, { app: { bundle: "com.karanvirkang.jarvis", version: "../0.1.6" } },
+    ]) {
+      const response = await send(h, token, report(bad));
+      expect(response.status).toBe(422);
+      expect((await body(response)).error.code).toBe("invalid_report");
+    }
+    expect(h.crashes.size).toBe(0);
+  });
+
+  it("takes about 20 a day per install, then asks the app to retry tomorrow", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    const other = await h.register();
+    for (let i = 0; i < 20; i++) expect((await send(h, token, report())).status).toBe(202);
+    const limited = await send(h, token, report());
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("43200");
+    expect((await send(h, other.token, report())).status).toBe(202);
+    h.advance(12 * 3_600_000);
+    expect((await send(h, token, report())).status).toBe(202);
+    expect(h.crashes.size).toBe(22);
+  });
+
+  it("asks the app to retry while the bucket isn't bound or the service is paused", async () => {
+    const unbound = harness({}, { crashStore: false });
+    const { token } = await unbound.register();
+    const response = await send(unbound, token, report());
+    expect(response.status).toBe(503);
+    expect((await body(response)).error.code).toBe("crash_reports_unavailable");
+    const paused = harness({ PAUSED: "1" });
+    expect((await send(paused, "jv1_" + "A".repeat(43), report())).status).toBe(503);
+  });
+});
+

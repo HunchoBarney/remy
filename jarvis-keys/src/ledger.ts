@@ -115,6 +115,12 @@ export const SCHEMA = [
     stripe_customer TEXT UNIQUE,
     billing_at INTEGER
   )`,
+  `CREATE TABLE IF NOT EXISTS account_subscriptions (
+    account_id TEXT PRIMARY KEY,
+    subscription TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    cancelling TEXT
+  )`,
   `CREATE TABLE IF NOT EXISTS install_accounts (
     install_id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL
@@ -307,6 +313,60 @@ export class Ledger {
     return true;
   }
 
+  /**
+   * Decides which live subscription a customer's account keeps: one account
+   * holds one. The older subscription (by Stripe's `created`) is kept and the
+   * other is returned to cancel, even when the older one's event arrives
+   * second. With no live plan on the account, the subscription is simply
+   * kept. A newer one displaced that way stays due for cancelling until
+   * `settleDuplicate`, so a retried event still cancels it, and the plan it
+   * set no longer outranks the older one's earlier events. Unknown when no
+   * account has the customer.
+   */
+  claimSubscription(input: { customer: string; subscription: string; created: number }):
+    { verdict: "keep" } | { verdict: "duplicate"; cancel: string; kept: string } | { verdict: "unknown" } {
+    const account = this.sql.all<{ id: string; plan: string | null }>(
+      "SELECT id, plan FROM accounts WHERE stripe_customer = ?", input.customer)[0];
+    if (!account) return { verdict: "unknown" };
+    const kept = this.sql.all<{ subscription: string; created: number; cancelling: string | null }>(
+      "SELECT subscription, created, cancelling FROM account_subscriptions WHERE account_id = ?", account.id)[0];
+    const keep = (cancelling: string | null) => {
+      this.sql.all(
+        "INSERT INTO account_subscriptions (account_id, subscription, created, cancelling) VALUES (?, ?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET subscription = excluded.subscription, created = excluded.created, cancelling = excluded.cancelling",
+        account.id, input.subscription, input.created, cancelling);
+    };
+    if (kept?.subscription === input.subscription && kept.cancelling) {
+      return { verdict: "duplicate", cancel: kept.cancelling, kept: input.subscription };
+    }
+    if (!kept || kept.subscription === input.subscription || account.plan === null) {
+      keep(null);
+      return { verdict: "keep" };
+    }
+    if (input.created >= kept.created) return { verdict: "duplicate", cancel: input.subscription, kept: kept.subscription };
+    keep(kept.subscription);
+    this.sql.all("UPDATE accounts SET billing_at = NULL WHERE id = ?", account.id);
+    return { verdict: "duplicate", cancel: kept.subscription, kept: input.subscription };
+  }
+
+  /** Records that the displaced subscription is cancelled and refunded. */
+  settleDuplicate(input: { customer: string; cancelled: string }) {
+    this.sql.all(
+      "UPDATE account_subscriptions SET cancelling = NULL WHERE cancelling = ? AND account_id = (SELECT id FROM accounts WHERE stripe_customer = ?)",
+      input.cancelled, input.customer);
+  }
+
+  /** The subscription the customer's account keeps, or null. */
+  keptSubscription(customer: string): string | null {
+    return this.sql.all<{ subscription: string }>(
+      `SELECT s.subscription FROM accounts a JOIN account_subscriptions s ON s.account_id = a.id
+       WHERE a.stripe_customer = ?`, customer)[0]?.subscription ?? null;
+  }
+
+  /** Counts one crash report for the install today; false, without counting, past `perDay`. */
+  countCrashReport(input: { installID: string; now: number; perDay: number }): boolean {
+    return this.hit(`crash:${input.installID}`, Math.floor(input.now / DAY), input.perDay);
+  }
+
   /** Whose usage and tier an install draws on: its account's when signed in, else its own. */
   private subject(installID: string): { key: string; tier?: string } {
     const linked = this.sql.all<{ id: string; tier: string | null }>(
@@ -427,6 +487,7 @@ export class Ledger {
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
   [K in "register" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
-    | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"]:
+    | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
+    | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
 };

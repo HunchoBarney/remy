@@ -56,7 +56,8 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | `POST /v1/billing/checkout` | install token, signed in | `{ plan: "trial" \| "jarvis" \| "pro" }` → `{ url }` of a Stripe Checkout page (Managed Payments, so Stripe is merchant of record and handles tax). `trial` is the `jarvis` price with `trial_period_days=3` and the card taken up front, once per account. One Stripe customer per account, and opening a page expires the account's older open ones, so only one can start a subscription. `signed_out`, `already_subscribed`, `trial_used` |
 | `POST /v1/billing/portal` | install token, signed in | `{ url }` of the Stripe Customer Portal: cancel, switch plans, change the card. `no_subscription` before the first checkout |
 | `GET /v1/billing/done` | none | The page Checkout and the Portal return to |
-| `POST /v1/stripe/webhook` | Stripe signature | Verifies `Stripe-Signature` (HMAC-SHA256, 5-minute tolerance) and sets the account's tier: `trialing` → `trial`, `active` → the price's tier, `past_due`/`unpaid`/`canceled`, `invoice.payment_failed`, a full `charge.refunded` and a lost `charge.dispute.closed` → `none` (basic voice), `invoice.paid` → back to the subscription's tier. Events older than the last one applied are ignored. Answers while `PAUSED` |
+| `POST /v1/stripe/webhook` | Stripe signature | Verifies `Stripe-Signature` (HMAC-SHA256, 5-minute tolerance) and sets the account's tier: `trialing` → `trial`, `active` → the price's tier, `past_due`/`unpaid`/`canceled`, `invoice.payment_failed`, a full `charge.refunded` and a lost `charge.dispute.closed` → `none` (basic voice), `invoice.paid` → back to the subscription's tier. Events older than the last one applied are ignored. An account keeps one live subscription: a second one is cancelled at once and its charges refunded in full, keeping the older, and its events leave the kept plan alone. Answers while `PAUSED` |
+| `POST /v1/crash-reports` | install token | One opt-in crash report (KAR-110): JSON `{ schema: 1, kind, install (UUID), app: { bundle, version, build }, os, arch, sentAt, payload }`, at most 512 KB, about 20 per install per UTC day. Stored as sent in R2 at `crash/<version>/<yyyy-mm-dd>/<install>-<uuid>.json` and deleted after 90 days by the bucket's lifecycle rule; no IP or header is kept and bodies are never logged. 202 delivered; 400, 413, 415 and 422 mean drop it; 429 (with `Retry-After`) and 5xx mean retry. 503 `crash_reports_unavailable` until the `CRASH_REPORTS` bucket is bound |
 | `GET /admin/usage` | admin token | Today's spend, installs, top spenders |
 | `POST /admin/pause`, `/admin/resume` | admin token | Kill switch for every install |
 | `POST /admin/installs/:id/revoke`, `/restore` | admin token | Turn one install off or on |
@@ -68,6 +69,7 @@ Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `rate_limited`, `daily_limit`, `service_daily_limit`, `registration_limited`,
 `live_limit`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
+`crash_reports_unavailable`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
 `billing_unavailable`, `signed_out`, `already_subscribed`, `trial_used`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
 
@@ -104,9 +106,11 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `RESPONSES_MODELS` / `JEV_MODELS` | `gpt-6.1-terra` / `jev-latest,jev-1.14.0` | Allowed models, comma-separated |
 | `REALTIME_SECRET_SECONDS` | 60 | Secret lifetime, 10–600 |
 | `MAX_OUTPUT_TOKENS` | 4000 | Cap on Responses output |
-| `LIVE_METERING` | `0` | `1` meters Live sessions and enforces the monthly tier cap |
+| `LIVE_METERING` | `0` (`1` in wrangler.toml) | `1` meters Live sessions and enforces the monthly tier cap |
 | `TIERS` | `{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}` | Tiers as JSON; `tasks` is a whole number; `liveMinutes` or `tasks` null is uncapped |
-| `DEFAULT_TIER` | `jarvis` (`none` in wrangler.toml) | Tier for an install, or a signed-in account, with none set. `none` is basic voice, so Live minutes come only from the trial or a paid plan; set `jarvis` to give beta testers Live without a code change |
+| `DEFAULT_TIER` | `jarvis` | Tier for an install, or a signed-in account, with none set. Flip it to `none` before public launch, once the owner's account is on `developer`: then Live minutes come only from the trial or a paid plan |
+| `CRASH_BUNDLES` | `com.karanvirkang.jarvis` | App bundle ids crash reports may name, comma-separated |
+| `CRASH_REPORTS_PER_DAY` | 20 | Crash reports per install per UTC day |
 | `STANDBY_WEIGHT` | 0.4 | Live seconds per Standby second, against the cap |
 | `LIVE_WARN_FRACTION` | 0.8 | Reported as `warnAt` |
 | `LIVE_ACTIVE_CENTS_PER_MINUTE` / `LIVE_PAUSED_CENTS_PER_MINUTE` | 5 / 2 | Metered Live cost, charged to the daily spend |
