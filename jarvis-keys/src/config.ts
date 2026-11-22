@@ -27,6 +27,16 @@ export interface Config {
   };
   /** Sign in with Google; null until GOOGLE_CLIENT_ID and the GOOGLE_CLIENT_SECRET secret are both set. */
   google: { clientID: string; clientSecret: string } | null;
+  /**
+   * Stripe subscriptions in test mode, through Checkout with Managed
+   * Payments; null until STRIPE_SECRET_KEY (a test key), STRIPE_WEBHOOK_SECRET
+   * and both price ids are set.
+   */
+  stripe: {
+    secretKey: string; webhookSecret: string; prices: { jarvis: string; pro: string };
+    /** The Customer Portal configuration scripts/stripe-setup.sh made; null uses the account's default. */
+    portalConfiguration: string | null;
+  } | null;
   metering: Plans & {
     enabled: boolean;
     standbyWeight: number;
@@ -40,6 +50,9 @@ export interface Config {
 export const DEFAULT_TIERS: Record<string, Tier> = {
   jarvis: { liveMinutes: 200, tasks: 60, priceUSD: 30 },
   pro: { liveMinutes: 700, tasks: 300, priceUSD: 100 },
+  trial: { liveMinutes: 60, tasks: 20, priceUSD: 0 },
+  none: { liveMinutes: 0, tasks: 0, priceUSD: 0 },
+  developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
 };
 
 /** Reads TIERS and DEFAULT_TIER. Throws when either is malformed. */
@@ -128,6 +141,14 @@ export function loadConfig(env: Record<string, unknown>): Config {
     },
     google: text("GOOGLE_CLIENT_ID") && text("GOOGLE_CLIENT_SECRET")
       ? { clientID: text("GOOGLE_CLIENT_ID"), clientSecret: text("GOOGLE_CLIENT_SECRET") }
+      : null,
+    stripe: /^(sk|rk)_test_/.test(text("STRIPE_SECRET_KEY")) && text("STRIPE_WEBHOOK_SECRET")
+        && text("STRIPE_PRICE_JARVIS") && text("STRIPE_PRICE_PRO")
+      ? {
+        secretKey: text("STRIPE_SECRET_KEY"), webhookSecret: text("STRIPE_WEBHOOK_SECRET"),
+        prices: { jarvis: text("STRIPE_PRICE_JARVIS"), pro: text("STRIPE_PRICE_PRO") },
+        portalConfiguration: text("STRIPE_PORTAL_CONFIGURATION") || null,
+      }
       : null,
     metering: {
       enabled: text("LIVE_METERING") === "1",

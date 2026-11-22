@@ -56,6 +56,14 @@ export interface Account {
   id: string;
   email: string;
   trialUsed: boolean;
+  /** The tier the account gets now; null before any subscription. */
+  tier: string | null;
+  /** The live subscription's own tier, which a paid invoice restores; null with none. */
+  plan: string | null;
+  /** When the trial ends or the paid period renews, in ms. */
+  endsAt: number | null;
+  /** Its Stripe customer, created at its first checkout. */
+  customer: string | null;
 }
 
 export const SCHEMA = [
@@ -101,7 +109,11 @@ export const SCHEMA = [
     email TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     tier TEXT,
-    trial_used INTEGER NOT NULL DEFAULT 0
+    trial_used INTEGER NOT NULL DEFAULT 0,
+    plan TEXT,
+    ends_at INTEGER,
+    stripe_customer TEXT UNIQUE,
+    billing_at INTEGER
   )`,
   `CREATE TABLE IF NOT EXISTS install_accounts (
     install_id TEXT PRIMARY KEY,
@@ -244,10 +256,55 @@ export class Ledger {
 
   /** The account an install is signed in to, or null. */
   account(installID: string): Account | null {
-    const row = this.sql.all<{ id: string; email: string; trial_used: number }>(
-      "SELECT a.id, a.email, a.trial_used FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?",
+    const row = this.sql.all<{
+      id: string; email: string; trial_used: number; tier: string | null; plan: string | null;
+      ends_at: number | null; stripe_customer: string | null;
+    }>(
+      `SELECT a.id, a.email, a.trial_used, a.tier, a.plan, a.ends_at, a.stripe_customer
+       FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?`,
       installID)[0];
-    return row ? { id: row.id, email: row.email, trialUsed: row.trial_used !== 0 } : null;
+    return row ? {
+      id: row.id, email: row.email, trialUsed: row.trial_used !== 0, tier: row.tier, plan: row.plan,
+      endsAt: row.ends_at, customer: row.stripe_customer,
+    } : null;
+  }
+
+  /** Puts the account with `email` on `tier` until a Stripe event changes it; its id, or null. */
+  setAccountTier(input: { email: string; tier: string }): string | null {
+    const row = this.sql.all<{ id: string }>("SELECT id FROM accounts WHERE email = ?", input.email)[0];
+    if (!row) return null;
+    this.sql.all("UPDATE accounts SET tier = ? WHERE id = ?", input.tier, row.id);
+    return row.id;
+  }
+
+  /** Stores the account's Stripe customer; the first one stored wins and is returned. */
+  setCustomer(input: { accountID: string; customer: string }): string {
+    this.sql.all("UPDATE accounts SET stripe_customer = ? WHERE id = ? AND stripe_customer IS NULL", input.customer, input.accountID);
+    return this.sql.all<{ customer: string }>(
+      "SELECT stripe_customer AS customer FROM accounts WHERE id = ?", input.accountID)[0]?.customer ?? input.customer;
+  }
+
+  /**
+   * Applies a verified Stripe event to its customer's account. `tier` is
+   * what the account gets now and `plan` the subscription's own tier;
+   * `restore` puts the tier back to the plan after a paid invoice. Stripe
+   * doesn't promise order, so an event older than the last one applied is
+   * ignored. False when no account has the customer or the event is stale.
+   */
+  applyBilling(input: {
+    customer: string; at: number; tier?: string; plan?: string | null; endsAt?: number | null;
+    trialUsed?: boolean; restore?: boolean;
+  }): boolean {
+    const row = this.sql.all<{ id: string; plan: string | null; ends_at: number | null; billing_at: number | null }>(
+      "SELECT id, plan, ends_at, billing_at FROM accounts WHERE stripe_customer = ?", input.customer)[0];
+    if (!row || (row.billing_at !== null && input.at < row.billing_at)) return false;
+    this.sql.all(
+      "UPDATE accounts SET tier = COALESCE(?, tier), plan = ?, ends_at = ?, trial_used = MAX(trial_used, ?), billing_at = ? WHERE id = ?",
+      (input.restore ? row.plan : input.tier) ?? null,
+      input.plan === undefined ? row.plan : input.plan,
+      input.endsAt === undefined ? row.ends_at : input.endsAt,
+      input.trialUsed ? 1 : 0, input.at, row.id);
+    return true;
   }
 
   /** Whose usage and tier an install draws on: its account's when signed in, else its own. */
@@ -370,6 +427,6 @@ export class Ledger {
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
   [K in "register" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
-    | "linkAccount" | "unlinkAccount" | "account"]:
+    | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
 };

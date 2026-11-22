@@ -47,6 +47,9 @@ export class LedgerObject extends DurableObject<Env> {
   linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) { return this.ledger.linkAccount(input); }
   unlinkAccount(input: Parameters<Ledger["unlinkAccount"]>[0]) { return this.ledger.unlinkAccount(input); }
   account(installID: string) { return this.ledger.account(installID); }
+  setCustomer(input: Parameters<Ledger["setCustomer"]>[0]) { return this.ledger.setCustomer(input); }
+  applyBilling(input: Parameters<Ledger["applyBilling"]>[0]) { return this.ledger.applyBilling(input); }
+  setAccountTier(input: Parameters<Ledger["setAccountTier"]>[0]) { return this.ledger.setAccountTier(input); }
 }
 
 /** Opens a session's sideband with the owner's key. "gone" when OpenAI no longer has the session. */

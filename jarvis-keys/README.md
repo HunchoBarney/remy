@@ -53,16 +53,22 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | `POST /v1/auth/google` | install token | `{ code, codeVerifier }`: exchanges the code with the client secret, checks the ID token's issuer, audience, expiry and verified email, and links this install to the Google account → `{ account }` |
 | `GET /v1/account` | install token | `{ account: { id, email, plan: { kind, liveMinutes, liveMinutesUsed, endsAt, trialAvailable } } }`, or `{ account: null }` when signed out. A signed-in install uses its account's tier and shares its monthly Live usage with the account's other Macs |
 | `POST /v1/account/sign-out` | install token | Unlinks this install; its usage and tier are its own again |
+| `POST /v1/billing/checkout` | install token, signed in | `{ plan: "trial" \| "jarvis" \| "pro" }` → `{ url }` of a Stripe Checkout page (Managed Payments, so Stripe is merchant of record and handles tax). `trial` is the `jarvis` price with `trial_period_days=3` and the card taken up front, once per account. One Stripe customer per account, and opening a page expires the account's older open ones, so only one can start a subscription. `signed_out`, `already_subscribed`, `trial_used` |
+| `POST /v1/billing/portal` | install token, signed in | `{ url }` of the Stripe Customer Portal: cancel, switch plans, change the card. `no_subscription` before the first checkout |
+| `GET /v1/billing/done` | none | The page Checkout and the Portal return to |
+| `POST /v1/stripe/webhook` | Stripe signature | Verifies `Stripe-Signature` (HMAC-SHA256, 5-minute tolerance) and sets the account's tier: `trialing` → `trial`, `active` → the price's tier, `past_due`/`unpaid`/`canceled`, `invoice.payment_failed`, a full `charge.refunded` and a lost `charge.dispute.closed` → `none` (basic voice), `invoice.paid` → back to the subscription's tier. Events older than the last one applied are ignored. Answers while `PAUSED` |
 | `GET /admin/usage` | admin token | Today's spend, installs, top spenders |
 | `POST /admin/pause`, `/admin/resume` | admin token | Kill switch for every install |
 | `POST /admin/installs/:id/revoke`, `/restore` | admin token | Turn one install off or on |
+| `POST /admin/accounts/tier` | admin token | `{ email, tier }`: put a signed-in account on a tier, such as the owner's uncapped `developer`, until a Stripe event changes it |
 | `POST /admin/installs/:id/tier` | admin token | `{ tier }`: put one install on a tier from `TIERS` |
 | `GET /health` | none | `{ ok: true }` |
 
 Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `rate_limited`, `daily_limit`, `service_daily_limit`, `registration_limited`,
-`live_limit`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
+`live_limit`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
+`billing_unavailable`, `signed_out`, `already_subscribed`, `trial_used`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
 
 ## Configuration
@@ -72,6 +78,7 @@ three are set every request answers 503 `not_configured`.
 
 - `OPENAI_API_KEY`, `TYPESAFE_API_KEY`
 - `ADMIN_TOKEN`: a long random string for the admin endpoints
+- `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`: optional. [scripts/stripe-setup.sh](scripts/stripe-setup.sh) makes the sandbox product, prices, portal configuration and webhook endpoint, puts the endpoint's signing secret into `STRIPE_WEBHOOK_SECRET` without printing it, and writes the price and portal ids into wrangler.toml. It never deploys. With the two price variables they turn on subscriptions. Only a test-mode key (`sk_test_` or `rk_test_`) is accepted; otherwise the billing routes answer 503 `billing_unavailable`
 - `GOOGLE_CLIENT_SECRET`: optional. With the `GOOGLE_CLIENT_ID` variable it turns on Google sign-in; without both, the sign-in routes answer 503 `sign_in_unavailable`
 
 Variables (defaults in [src/config.ts](src/config.ts)):
@@ -79,6 +86,8 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | Name | Default | Meaning |
 | --- | --- | --- |
 | `PAUSED` | `0` | `1` refuses every `/v1` request |
+| `STRIPE_PRICE_JARVIS` / `STRIPE_PRICE_PRO` | none | The $30 and $100 monthly prices on the Remy product, whose tax code must be eligible for Managed Payments |
+| `STRIPE_PORTAL_CONFIGURATION` | none | The Customer Portal configuration (cancel at period end, switch between the two prices); none uses the account's default |
 | `GOOGLE_CLIENT_ID` | none | The Web application OAuth client whose redirect URI is this Worker's `/v1/auth/google/callback` |
 | `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1) |
 | `GLOBAL_DAILY_CENTS` | 500 | Estimated spend across all installs per day ($5) |
@@ -96,8 +105,8 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `REALTIME_SECRET_SECONDS` | 60 | Secret lifetime, 10–600 |
 | `MAX_OUTPUT_TOKENS` | 4000 | Cap on Responses output |
 | `LIVE_METERING` | `0` | `1` meters Live sessions and enforces the monthly tier cap |
-| `TIERS` | `{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100}}` | Tiers as JSON; `tasks` is a whole number; `liveMinutes` or `tasks` null is uncapped |
-| `DEFAULT_TIER` | `jarvis` | Tier for an install with none set |
+| `TIERS` | `{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}` | Tiers as JSON; `tasks` is a whole number; `liveMinutes` or `tasks` null is uncapped |
+| `DEFAULT_TIER` | `jarvis` (`none` in wrangler.toml) | Tier for an install, or a signed-in account, with none set. `none` is basic voice, so Live minutes come only from the trial or a paid plan; set `jarvis` to give beta testers Live without a code change |
 | `STANDBY_WEIGHT` | 0.4 | Live seconds per Standby second, against the cap |
 | `LIVE_WARN_FRACTION` | 0.8 | Reported as `warnAt` |
 | `LIVE_ACTIVE_CENTS_PER_MINUTE` / `LIVE_PAUSED_CENTS_PER_MINUTE` | 5 / 2 | Metered Live cost, charged to the daily spend |

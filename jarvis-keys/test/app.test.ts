@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createApp, LIVE_CLIENT_EVENTS } from "../src/app.ts";
@@ -22,7 +23,7 @@ function harness(vars: Record<string, string> = {}) {
   const ledger = Object.fromEntries(
     ([
       "register", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
-      "linkAccount", "unlinkAccount", "account",
+      "linkAccount", "unlinkAccount", "account", "setCustomer", "applyBilling", "setAccountTier",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
   ) as LedgerClient;
   const meters: { sessionID: string; installID: string }[] = [];
@@ -701,6 +702,9 @@ describe("Live metering and tiers", () => {
       tiers: {
         jarvis: { liveMinutes: 200, tasks: 60, priceUSD: 30 },
         pro: { liveMinutes: 700, tasks: 300, priceUSD: 100 },
+        trial: { liveMinutes: 60, tasks: 20, priceUSD: 0 },
+        none: { liveMinutes: 0, tasks: 0, priceUSD: 0 },
+        developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
       },
       defaultTier: "jarvis",
       standbyWeight: 0.4,
@@ -779,11 +783,13 @@ describe("sign in with Google (KAR-105)", () => {
     });
     const account = {
       id: "1234567890", email: "owner@example.com",
-      plan: { kind: "jarvis", liveMinutes: 200, liveMinutesUsed: 0, endsAt: "2026-12-01T00:00:00.000Z", trialAvailable: true },
+      plan: { kind: "none", liveMinutes: 200, liveMinutesUsed: 0, endsAt: "2026-12-01T00:00:00.000Z", trialAvailable: true },
     };
     expect(await body(response)).toEqual({ account });
     expect(await body(await h.request("/v1/account", { method: "GET", token }))).toEqual({ account });
-    expect(await h.local.account(installID)).toEqual({ id: "google:1234567890", email: "owner@example.com", trialUsed: false });
+    expect(await h.local.account(installID)).toEqual({
+      id: "google:1234567890", email: "owner@example.com", trialUsed: false, tier: null, plan: null, endsAt: null, customer: null,
+    });
   });
 
   it("shares one month of Live usage across the account's Macs, and signing out separates them again", async () => {
@@ -829,5 +835,229 @@ describe("sign in with Google (KAR-105)", () => {
     expect(await h.local.account(installID)).toBeNull();
     expect((await body(await signIn(h, "jv1_" + "A".repeat(43)))).error.code).toBe("unknown_install");
     expect((await h.request("/v1/auth/google", { token, body: { code: "x", codeVerifier: "short" } })).status).toBe(400);
+  });
+});
+
+describe("Stripe subscriptions (KAR-105)", () => {
+  const STRIPE = {
+    STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: "whsec_fixture",
+    STRIPE_PRICE_JARVIS: "price_jarvis", STRIPE_PRICE_PRO: "price_pro",
+  };
+  const CHECKOUT = "https://checkout.stripe.com/c/pay/cs_test_1";
+  const stripeHarness = async (vars: Record<string, string> = {}) => {
+    const h = harness({ ...STRIPE, ...vars });
+    const open = new Set<string>();
+    let sessions = 0;
+    h.setReply((call) => {
+      if (call.url === "https://api.stripe.com/v1/customers") return Response.json({ id: "cus_1" });
+      if (call.url === "https://api.stripe.com/v1/checkout/sessions") {
+        const id = `cs_test_${++sessions}`;
+        open.add(id);
+        return Response.json({ id, url: CHECKOUT });
+      }
+      if (call.url === "https://api.stripe.com/v1/checkout/sessions?customer=cus_1&status=open&limit=100") {
+        return Response.json({ data: [...open].map((id) => ({ id })) });
+      }
+      const expire = /^https:\/\/api\.stripe\.com\/v1\/checkout\/sessions\/(cs_test_\d+)\/expire$/.exec(call.url);
+      if (expire && open.delete(expire[1])) return Response.json({ id: expire[1], status: "expired" });
+      if (call.url === "https://api.stripe.com/v1/billing_portal/sessions") return Response.json({ url: "https://billing.stripe.com/p/session/test_1" });
+      if (call.url === "https://api.stripe.com/v1/charges/ch_1") return Response.json({ id: "ch_1", customer: "cus_1" });
+      return Response.json({}, { status: 404 });
+    });
+    const { installID, token } = await h.register();
+    await h.local.linkAccount({ installID, accountID: "google:1", email: "owner@example.com", now: h.now() });
+    let created = 1_800_000_000;
+    const send = (type: string, object: Record<string, unknown>, options: { at?: number; secret?: string; signedAt?: number } = {}) => {
+      const payload = JSON.stringify({ id: `evt_${created}`, type, created: options.at ?? ++created, data: { object } });
+      const signedAt = options.signedAt ?? Math.floor(h.now() / 1000);
+      const v1 = createHmac("sha256", options.secret ?? STRIPE.STRIPE_WEBHOOK_SECRET).update(`${signedAt}.${payload}`).digest("hex");
+      return h.request("/v1/stripe/webhook", { body: payload, headers: { "stripe-signature": `t=${signedAt},v1=${v1}` } });
+    };
+    const plan = async () => (await body(await h.request("/v1/account", { method: "GET", token }))).account.plan;
+    const checkout = (choice: string) => h.request("/v1/billing/checkout", { token, body: { plan: choice } });
+    const subscription = (status: string, price = "price_jarvis", extra: Record<string, unknown> = {}) => ({
+      id: "sub_1", customer: "cus_1", status, trial_end: 1_764_000_000,
+      items: { data: [{ price: { id: price }, current_period_end: 1_766_000_000 }] }, ...extra,
+    });
+    return { h, installID, token, send, plan, checkout, subscription };
+  };
+
+  it("is unavailable until a test key, the webhook secret and both prices are set", async () => {
+    for (const vars of [{}, { ...STRIPE, STRIPE_SECRET_KEY: "sk_live_fixture" }, { ...STRIPE, STRIPE_PRICE_PRO: "" }]) {
+      const h = harness(vars);
+      expect(h.config.stripe).toBeNull();
+      const { token } = await h.register();
+      expect((await body(await h.request("/v1/billing/checkout", { token, body: { plan: "trial" } }))).error.code).toBe("billing_unavailable");
+      expect((await h.request("/v1/stripe/webhook", { body: "{}" })).status).toBe(503);
+    }
+  });
+
+  it("opens Checkout with Managed Payments: the trial is the $30 price with 3 days and the card up front", async () => {
+    const { h, checkout } = await stripeHarness();
+    const trial = await checkout("trial");
+    expect(trial.status).toBe(200);
+    expect(await body(trial)).toEqual({ url: CHECKOUT });
+    const customer = h.calls.find((call) => call.url === "https://api.stripe.com/v1/customers")!;
+    expect(customer.headers.authorization).toBe("Bearer sk_test_fixture");
+    expect(customer.headers["idempotency-key"]).toBe("customer-google:1");
+    expect(customer.body).toEqual({ email: "owner@example.com", "metadata[account]": "google:1" });
+    const session = h.calls.find((call) => call.url === "https://api.stripe.com/v1/checkout/sessions")!;
+    expect(session.headers["stripe-version"]).toBe("2025-03-31.basil");
+    expect(session.body).toEqual({
+      mode: "subscription", customer: "cus_1", client_reference_id: "google:1",
+      "line_items[0][price]": "price_jarvis", "line_items[0][quantity]": "1", "managed_payments[enabled]": "true",
+      "subscription_data[metadata][account]": "google:1", "subscription_data[trial_period_days]": "3",
+      success_url: "http://localhost/v1/billing/done", cancel_url: "http://localhost/v1/billing/done",
+    });
+    for (const unsupported of ["automatic_tax[enabled]", "payment_method_types[0]", "payment_method_collection", "tax_id_collection[enabled]"]) {
+      expect(session.body).not.toHaveProperty(unsupported);
+    }
+    expect((await checkout("pro")).status).toBe(200);
+    const pro = h.calls.filter((call) => call.url === "https://api.stripe.com/v1/checkout/sessions")[1];
+    expect(pro.body["line_items[0][price]"]).toBe("price_pro");
+    expect(pro.body).not.toHaveProperty("subscription_data[trial_period_days]");
+    expect(h.calls.filter((call) => call.url === "https://api.stripe.com/v1/customers")).toHaveLength(1);
+    expect((await checkout("gold")).status).toBe(400);
+    expect((await h.request("/v1/billing/done", { method: "GET" })).headers.get("content-type")).toContain("text/html");
+  });
+
+  it("expires the account's older open Checkout page first, so two pages can't start two subscriptions or two trials", async () => {
+    const { h, checkout } = await stripeHarness();
+    const EXPIRE = "https://api.stripe.com/v1/checkout/sessions/cs_test_1/expire";
+    expect((await checkout("trial")).status).toBe(200);
+    expect(h.calls.some((call) => call.url.endsWith("/expire"))).toBe(false);
+    expect((await checkout("trial")).status).toBe(200);
+    const urls = h.calls.map((call) => call.url);
+    expect(urls.filter((url) => url.endsWith("/expire"))).toEqual([EXPIRE]);
+    expect(urls.indexOf(EXPIRE)).toBeLessThan(urls.lastIndexOf("https://api.stripe.com/v1/checkout/sessions"));
+    h.setReply(() => Response.json({ error: { message: "down" } }, { status: 500 }));
+    const refused = await checkout("pro");
+    expect(refused.status).toBe(502);
+    expect(h.calls.filter((call) => call.url === "https://api.stripe.com/v1/checkout/sessions")).toHaveLength(2);
+  });
+
+  it("needs a signed-in account", async () => {
+    const { h } = await stripeHarness();
+    const { token } = await h.register();
+    const response = await h.request("/v1/billing/checkout", { token, body: { plan: "trial" } });
+    expect(response.status).toBe(401);
+    expect((await body(response)).error.code).toBe("signed_out");
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("refuses a forged, re-signed or stale webhook", async () => {
+    const { h, send, plan, checkout, subscription } = await stripeHarness();
+    await checkout("trial");
+    expect((await send("customer.subscription.created", subscription("trialing"), { secret: "whsec_other" })).status).toBe(400);
+    expect((await send("customer.subscription.created", subscription("trialing"), { signedAt: Math.floor(h.now() / 1000) - 600 })).status).toBe(400);
+    expect((await h.request("/v1/stripe/webhook", { body: "{}", headers: { "stripe-signature": "t=1,v1=00" } })).status).toBe(400);
+    expect((await plan()).kind).toBe("none");
+  });
+
+  it("follows the subscription: trial, paid, failed payment, paid again, cancelled", async () => {
+    const { h, send, plan, checkout, subscription } = await stripeHarness();
+    await checkout("trial");
+    expect((await send("customer.subscription.created", subscription("trialing"))).status).toBe(200);
+    expect(await plan()).toEqual({
+      kind: "trial", liveMinutes: 60, liveMinutesUsed: 0, endsAt: new Date(1_764_000_000_000).toISOString(), trialAvailable: false,
+    });
+    expect((await body(await checkout("jarvis"))).error.code).toBe("already_subscribed");
+    expect((await h.local.liveStatus((await h.register()).installID, h.now())).tier).toBe("jarvis");
+
+    await send("customer.subscription.updated", subscription("active"));
+    expect(await plan()).toMatchObject({ kind: "jarvis", liveMinutes: 200, endsAt: new Date(1_766_000_000_000).toISOString() });
+    await send("invoice.payment_failed", { customer: "cus_1" });
+    expect(await plan()).toMatchObject({ kind: "none", liveMinutes: 0 });
+    await send("invoice.paid", { customer: "cus_1" });
+    expect((await plan()).kind).toBe("jarvis");
+    await send("customer.subscription.updated", subscription("active", "price_pro"));
+    expect(await plan()).toMatchObject({ kind: "pro", liveMinutes: 700 });
+
+    await send("customer.subscription.updated", subscription("active", "price_jarvis"), { at: 1_000 });
+    expect((await plan()).kind).toBe("pro");
+
+    await send("customer.subscription.deleted", subscription("canceled", "price_pro"));
+    expect(await plan()).toMatchObject({ kind: "none", liveMinutes: 0, trialAvailable: false });
+    await send("invoice.paid", { customer: "cus_1" });
+    expect((await plan()).kind).toBe("none");
+    expect((await body(await checkout("trial"))).error.code).toBe("trial_used");
+    expect((await checkout("jarvis")).status).toBe(200);
+  });
+
+  it("drops to basic voice on a full refund or a lost dispute, not a partial refund or a won one", async () => {
+    const { h, send, plan, checkout, subscription } = await stripeHarness();
+    await checkout("jarvis");
+    await send("customer.subscription.created", subscription("active"));
+    await send("charge.refunded", { id: "ch_1", customer: "cus_1", refunded: false });
+    expect((await plan()).kind).toBe("jarvis");
+    await send("charge.dispute.closed", { id: "dp_1", charge: "ch_1", status: "won" });
+    expect((await plan()).kind).toBe("jarvis");
+    await send("charge.dispute.closed", { id: "dp_1", charge: "ch_1", status: "lost" });
+    expect((await plan()).kind).toBe("none");
+    expect(h.calls.at(-1)!.url).toBe("https://api.stripe.com/v1/charges/ch_1");
+    await send("invoice.paid", { customer: "cus_1" });
+    expect((await plan()).kind).toBe("jarvis");
+    await send("charge.refunded", { id: "ch_1", customer: "cus_1", refunded: true });
+    expect((await plan()).kind).toBe("none");
+  });
+
+  it("opens the Customer Portal once the account has a customer", async () => {
+    const { h, token, checkout } = await stripeHarness();
+    expect((await body(await h.request("/v1/billing/portal", { token }))).error.code).toBe("no_subscription");
+    await checkout("jarvis");
+    const portal = await h.request("/v1/billing/portal", { token });
+    expect(await body(portal)).toEqual({ url: "https://billing.stripe.com/p/session/test_1" });
+    expect(h.calls.at(-1)!.body).toEqual({ customer: "cus_1", return_url: "http://localhost/v1/billing/done" });
+    const configured = await stripeHarness({ STRIPE_PORTAL_CONFIGURATION: "bpc_remy" });
+    await configured.checkout("jarvis");
+    await configured.h.request("/v1/billing/portal", { token: configured.token });
+    expect(configured.h.calls.at(-1)!.body).toMatchObject({ customer: "cus_1", configuration: "bpc_remy" });
+  });
+
+  it("puts the owner's account on the uncapped developer tier, and DEFAULT_TIER=none gives everyone else basic voice", async () => {
+    const { h, token, plan } = await stripeHarness({ DEFAULT_TIER: "none", LIVE_METERING: "1" });
+    expect(await plan()).toMatchObject({ kind: "none", liveMinutes: 0 });
+    expect(await body(await h.request("/v1/usage", { method: "GET", token }))).toMatchObject({ liveSecondsLimit: 0, capped: true });
+    const anonymous = await h.register();
+    expect(await h.local.liveStatus(anonymous.installID, h.now())).toMatchObject({ tier: "none", liveSecondsLimit: 0 });
+    const set = (email: unknown, tier: unknown, auth = ADMIN) => h.request("/admin/accounts/tier", { token: auth, body: { email, tier } });
+    expect(await body(await set("owner@example.com", "developer"))).toEqual({ accountID: "google:1", tier: "developer" });
+    expect(await plan()).toMatchObject({ kind: "none", liveMinutes: null });
+    expect(await body(await h.request("/v1/usage", { method: "GET", token }))).toMatchObject({ liveSecondsLimit: null, capped: false });
+    expect((await set("nobody@example.com", "developer")).status).toBe(404);
+    expect((await set("owner@example.com", "gold")).status).toBe(400);
+    expect((await set("owner@example.com", "developer", token)).status).toBe(401);
+  });
+
+  it("sets a tier only with the admin token: none, an install token or a near miss is refused", async () => {
+    const { h, installID, token, plan } = await stripeHarness({ DEFAULT_TIER: "none" });
+    const routes = [
+      ["/admin/accounts/tier", { email: "owner@example.com", tier: "developer" }],
+      [`/admin/installs/${installID}/tier`, { tier: "developer" }],
+    ] as const;
+    for (const [path, payload] of routes) {
+      for (const auth of [undefined, token, ADMIN.slice(0, -1), ADMIN + "x", ADMIN.toUpperCase()]) {
+        const response = await h.request(path, { token: auth, body: payload });
+        expect(response.status).toBe(401);
+        expect((await body(response)).error.code).toBe("unauthorized");
+      }
+    }
+    expect(h.local.account(installID)).toMatchObject({ tier: null });
+    expect(await h.local.liveStatus(installID, h.now())).toMatchObject({ tier: "none" });
+    expect((await plan()).liveMinutes).toBe(0);
+  });
+
+  it("still records billing while the service is paused", async () => {
+    const h = harness({ ...STRIPE, PAUSED: "1" });
+    h.db.prepare("INSERT INTO accounts (id, email, created_at, stripe_customer) VALUES ('google:1', 'owner@example.com', 0, 'cus_1')").run();
+    const payload = JSON.stringify({ type: "customer.subscription.created", created: 1_800_000_000, data: { object: {
+      customer: "cus_1", status: "active", items: { data: [{ price: { id: "price_pro" }, current_period_end: 1_766_000_000 }] },
+    } } });
+    const signedAt = Math.floor(h.now() / 1000);
+    const v1 = createHmac("sha256", STRIPE.STRIPE_WEBHOOK_SECRET).update(`${signedAt}.${payload}`).digest("hex");
+    const response = await h.request("/v1/stripe/webhook", { body: payload, headers: { "stripe-signature": `t=${signedAt},v1=${v1}` } });
+    expect(response.status).toBe(200);
+    expect(h.db.prepare("SELECT tier, plan FROM accounts").all()).toEqual([{ tier: "pro", plan: "pro" }]);
+    expect((await h.request("/v1/billing/checkout", { body: { plan: "pro" } })).status).toBe(503);
   });
 });

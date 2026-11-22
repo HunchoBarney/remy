@@ -23,6 +23,12 @@ const RESPONSES_FIELDS_ALLOWED = new Set([
 const LIVE_FIELDS_ALLOWED = new Set(["sdp", "instructions", "input", "voice", "idle_timeout_s", "vad_threshold"]);
 const LIVE_INPUT_ROLES = new Set(["developer", "user", "assistant"]);
 const MAX_SDP_BYTES = 64 * 1024;
+/** The tiers an account can be sold; anything else reads as no plan. */
+const SOLD = new Set(["trial", "jarvis", "pro"]);
+/** Stripe's API version: Managed Payments needs 2025-03-31.basil or later. */
+const STRIPE_VERSION = "2025-03-31.basil";
+/** How old a webhook's signed timestamp may be, as in Stripe's own libraries. */
+const STRIPE_TOLERANCE_SECONDS = 300;
 /** Built-in GPT-Live voices, from OpenAI's create-session reference (2026-11-20). */
 const LIVE_VOICES = new Set([
   "alloy", "ash", "ballad", "beacon", "bossa", "brise", "calandria", "cedar", "cinder", "compas", "coral", "delta",
@@ -96,6 +102,24 @@ function newToken(): string {
   return "jv1_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+/**
+ * Verifies a `Stripe-Signature` header: an HMAC-SHA256 of `<t>.<payload>`
+ * with the endpoint's signing secret, signed within the tolerance.
+ */
+async function verifyStripe(payload: string, header: string, secret: string, now: number): Promise<boolean> {
+  const parts = header.split(",").map((part) => {
+    const at = part.indexOf("=");
+    return [part.slice(0, at).trim(), part.slice(at + 1).trim()] as const;
+  });
+  const signedAt = parts.find(([key]) => key === "t")?.[1] ?? "";
+  if (!/^\d+$/.test(signedAt) || Math.abs(now / 1000 - Number(signedAt)) > STRIPE_TOLERANCE_SECONDS) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${signedAt}.${payload}`)));
+  const expected = [...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const matches = await Promise.all(parts.filter(([key]) => key === "v1").map(([, value]) => sameSecret(value, expected)));
+  return matches.includes(true);
+}
+
 async function readJSON(c: Context, maxBytes: number): Promise<{ denial: Denial } | { value: Record<string, unknown> }> {
   const tooLarge = { denial: { status: 413, code: "too_large", message: "The request is too large." } };
   if (Number(c.req.header("content-length") ?? 0) > maxBytes) return tooLarge;
@@ -160,7 +184,93 @@ export function createApp(deps: Deps) {
     return found ? c.json({ installID: c.req.param("id"), tier })
       : fail(c, { status: 404, code: "not_found", message: "No such install." });
   });
+  /** `{ email, tier }`: put a signed-in account on a tier, such as the owner's uncapped `developer`. */
+  app.post("/admin/accounts/tier", async (c) => {
+    const parsed = await readJSON(c, 1024);
+    if ("denial" in parsed) return fail(c, parsed.denial);
+    const { email, tier } = parsed.value;
+    if (typeof tier !== "string" || !Object.hasOwn(config.metering.tiers, tier)) {
+      return fail(c, { status: 400, code: "unknown_tier", message: "No such tier." });
+    }
+    const accountID = typeof email === "string" ? await ledger.setAccountTier({ email, tier }) : null;
+    return accountID ? c.json({ accountID, tier })
+      : fail(c, { status: 404, code: "not_found", message: "No account has that email." });
+  });
   app.get("/admin/usage", async (c) => c.json(await ledger.usage(now())));
+
+  /**
+   * Stripe (KAR-105), in test mode, through Checkout with Managed Payments,
+   * so Stripe is the merchant of record and handles tax. Subscriptions are
+   * only ever created by Checkout; the webhook alone sets an account's tier.
+   */
+  const BILLING_UNAVAILABLE: Denial = { status: 503, code: "billing_unavailable", message: "Subscriptions aren't set up on this service yet." };
+  const STRIPE_FAILED: Denial = { status: 502, code: "upstream_error", message: "Stripe didn't answer. Try again shortly." };
+  const stripe = async (path: string, form?: Record<string, string>, idempotencyKey?: string) => {
+    const response = await upstream(`https://api.stripe.com${path}`, {
+      method: form ? "POST" : "GET",
+      headers: {
+        authorization: `Bearer ${config.stripe!.secretKey}`,
+        "stripe-version": STRIPE_VERSION,
+        ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}),
+        ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
+      },
+      body: form ? new URLSearchParams(form).toString() : undefined,
+    });
+    return response.ok ? ((await response.json().catch(() => null)) as Record<string, any> | null) : null;
+  };
+
+  // Registered ahead of the /v1 pause check: a paused service still records
+  // cancellations and failed payments, rather than leaving Stripe to retry.
+  app.post("/v1/stripe/webhook", async (c) => {
+    if (!config.stripe) return fail(c, BILLING_UNAVAILABLE);
+    const payload = await c.req.text();
+    if (payload.length > 256 * 1024) return fail(c, { status: 413, code: "too_large", message: "The request is too large." });
+    if (!(await verifyStripe(payload, c.req.header("stripe-signature") ?? "", config.stripe.webhookSecret, now()))) {
+      return fail(c, { status: 400, code: "bad_signature", message: "The Stripe signature didn't verify." });
+    }
+    const event = JSON.parse(payload) as { type?: string; created?: number; data?: { object?: Record<string, any> } };
+    const object = event.data?.object ?? {};
+    const at = Number(event.created ?? 0) * 1000;
+    const customerOf = (value: unknown) => (typeof value === "string" ? value : (value as { id?: string } | null)?.id);
+    const apply = (update: Omit<Parameters<LedgerClient["applyBilling"]>[0], "customer" | "at">, customer = customerOf(object.customer)) =>
+      customer ? ledger.applyBilling({ customer, at, ...update }) : undefined;
+    switch (event.type) {
+      case "customer.subscription.created":
+      case "customer.subscription.updated":
+      case "customer.subscription.deleted": {
+        const item = object.items?.data?.[0];
+        const price = item?.price?.id;
+        const plan = price === config.stripe.prices.pro ? "pro" : price === config.stripe.prices.jarvis ? "jarvis" : null;
+        const status = event.type === "customer.subscription.deleted" ? "canceled" : object.status;
+        const periodEnd = Number(item?.current_period_end ?? object.current_period_end);
+        if (status === "trialing") {
+          await apply({ tier: "trial", plan: "trial", endsAt: Number(object.trial_end) * 1000 || null, trialUsed: true });
+        } else if (status === "active") {
+          await apply({ tier: plan ?? "none", plan, endsAt: periodEnd ? periodEnd * 1000 : null });
+        } else if (status !== "incomplete") {
+          await apply({ tier: "none", plan: ["past_due", "unpaid", "paused"].includes(status) ? plan : null, endsAt: null });
+        }
+        break;
+      }
+      case "invoice.paid":
+        await apply({ restore: true });
+        break;
+      case "invoice.payment_failed":
+        await apply({ tier: "none" });
+        break;
+      case "charge.refunded":
+        if (object.refunded === true) await apply({ tier: "none" });
+        break;
+      case "charge.dispute.closed": {
+        if (object.status !== "lost") break;
+        const charge = typeof object.charge === "string" ? await stripe(`/v1/charges/${encodeURIComponent(object.charge)}`) : null;
+        if (!charge) return fail(c, STRIPE_FAILED);
+        await apply({ tier: "none" }, customerOf(charge.customer));
+        break;
+      }
+    }
+    return c.json({ received: true });
+  });
 
   app.use("/v1/*", async (c, next) => {
     if (config.paused) return fail(c, PAUSED);
@@ -221,10 +331,10 @@ export function createApp(deps: Deps) {
       id: account.id.replace(/^google:/, ""),
       email: account.email,
       plan: {
-        kind: status.tier,
+        kind: account.tier !== null && SOLD.has(account.tier) ? account.tier : "none",
         liveMinutes: tier.liveMinutes,
         liveMinutesUsed: config.metering.enabled ? Math.floor(status.liveSeconds / 60) : 0,
-        endsAt: status.periodEnds,
+        endsAt: account.endsAt === null ? status.periodEnds : new Date(account.endsAt).toISOString(),
         trialAvailable: !account.trialUsed,
       },
     };
@@ -320,6 +430,86 @@ export function createApp(deps: Deps) {
     await ledger.unlinkAccount({ installID: found.installID });
     return c.json({ account: null });
   });
+
+  const signedInAccount = async (c: Context) => {
+    const found = await installOf(c);
+    if ("status" in found) return found;
+    return (await ledger.account(found.installID))
+      ?? ({ status: 401, code: "signed_out", message: "Sign in with Google to choose a Remy plan." } satisfies Denial);
+  };
+
+  /**
+   * `{ plan: "trial" | "jarvis" | "pro" }` → `{ url }` of a Checkout page. The
+   * trial is the $30 plan with 3 free days and the card taken up front, once
+   * per account. The account's one Stripe customer is made on first use.
+   */
+  app.post("/v1/billing/checkout", async (c) => {
+    if (!config.stripe) return fail(c, BILLING_UNAVAILABLE);
+    const account = await signedInAccount(c);
+    if ("status" in account) return fail(c, account);
+    const parsed = await readJSON(c, 1024);
+    if ("denial" in parsed) return fail(c, parsed.denial);
+    const plan = parsed.value.plan;
+    if (plan !== "trial" && plan !== "jarvis" && plan !== "pro") {
+      return fail(c, { status: 400, code: "bad_request", message: "The plan must be trial, jarvis or pro." });
+    }
+    if (account.plan !== null) {
+      return fail(c, { status: 409, code: "already_subscribed", message: "You already have a Remy plan. Manage it in Settings." });
+    }
+    if (plan === "trial" && account.trialUsed) {
+      return fail(c, { status: 409, code: "trial_used", message: "This account has already had its free trial." });
+    }
+    let customer = account.customer;
+    if (!customer) {
+      const created = await stripe("/v1/customers", { email: account.email, "metadata[account]": account.id }, `customer-${account.id}`);
+      if (typeof created?.id !== "string") return fail(c, STRIPE_FAILED);
+      customer = await ledger.setCustomer({ accountID: account.id, customer: created.id });
+    }
+    // Only the newest Checkout page can be paid: an older one still open
+    // would start a second subscription, and a second trial, on this account.
+    const open = await stripe(`/v1/checkout/sessions?customer=${encodeURIComponent(customer)}&status=open&limit=100`);
+    if (!Array.isArray(open?.data)) return fail(c, STRIPE_FAILED);
+    for (const stale of open.data) {
+      if (!(await stripe(`/v1/checkout/sessions/${encodeURIComponent(stale.id)}/expire`, {}))) return fail(c, STRIPE_FAILED);
+    }
+    const done = `${new URL(c.req.url).origin}/v1/billing/done`;
+    const session = await stripe("/v1/checkout/sessions", {
+      mode: "subscription",
+      customer,
+      client_reference_id: account.id,
+      "line_items[0][price]": plan === "pro" ? config.stripe.prices.pro : config.stripe.prices.jarvis,
+      "line_items[0][quantity]": "1",
+      "managed_payments[enabled]": "true",
+      "subscription_data[metadata][account]": account.id,
+      ...(plan === "trial" ? { "subscription_data[trial_period_days]": "3" } : {}),
+      success_url: done,
+      cancel_url: done,
+    });
+    if (typeof session?.url !== "string") return fail(c, STRIPE_FAILED);
+    return c.json({ url: session.url });
+  });
+
+  /** `{ url }` of the Customer Portal, to cancel, switch plans or change the card. */
+  app.post("/v1/billing/portal", async (c) => {
+    if (!config.stripe) return fail(c, BILLING_UNAVAILABLE);
+    const account = await signedInAccount(c);
+    if ("status" in account) return fail(c, account);
+    if (!account.customer) {
+      return fail(c, { status: 409, code: "no_subscription", message: "There's no Remy subscription to manage yet." });
+    }
+    const session = await stripe("/v1/billing_portal/sessions", {
+      customer: account.customer, return_url: `${new URL(c.req.url).origin}/v1/billing/done`,
+      ...(config.stripe.portalConfiguration ? { configuration: config.stripe.portalConfiguration } : {}),
+    });
+    if (typeof session?.url !== "string") return fail(c, STRIPE_FAILED);
+    return c.json({ url: session.url });
+  });
+
+  /** Where Checkout and the Portal send the browser back; the app polls for the plan. */
+  app.get("/v1/billing/done", (c) => c.html(
+    "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>Remy</title>"
+    + "<p style=\"font:17px -apple-system,system-ui,sans-serif;margin:30vh auto;max-width:26em;text-align:center\">"
+    + "All set. You can close this tab and go back to Remy.</p>"));
 
   /**
    * Admits an install for one call: reserves `reserveCents` before the
