@@ -29,6 +29,8 @@ export type Status =
 export interface NodeLink {
   device: string;
   tools: NodeTool[];
+  /** Whether the node can take screenshots (Screen Recording is allowed). */
+  screen: boolean;
   call(tool: string, args: Record<string, unknown>): Promise<NodeResult>;
   status(status: Status): void;
 }
@@ -43,7 +45,8 @@ export class Turn {
   approved?: string;
   actions: string[] = [];
 
-  constructor(readonly node: NodeLink) {}
+  /** @param request what the person said this turn. */
+  constructor(readonly node: NodeLink, readonly request: string) {}
 
   async call(tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
@@ -100,21 +103,31 @@ const CUA_TOOLS = new Set([
 const object = (properties: Record<string, unknown>, required: string[] = []): any =>
   ({ type: "object", properties, required, additionalProperties: false });
 
-export function instructions(now: Date, timeZone: string): string {
+/** A clear yes with no negation, as the old app's DriveLoop.affirmative reads one. */
+export function affirmative(text: string): boolean {
+  const words = ` ${text.toLowerCase().replace(/[^a-z' ]/g, " ").replace(/\s+/g, " ").trim()} `;
+  if (/ (no|not|don't|dont|wait|stop|cancel|never|nope) /.test(words)) return false;
+  return ["yes", "yeah", "yep", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it", "please do"]
+    .some((yes) => words.startsWith(` ${yes} `));
+}
+
+export function instructions(now: Date, timeZone: string, screen: boolean): string {
   const local = now.toLocaleString("en-US", { timeZone, dateStyle: "full", timeStyle: "short" });
   return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence with no markdown, lists or URLs. It is ${local} (${timeZone}).
 
 You act on the person's Mac through tools. Choose the fastest path:
 - Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event.
-- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker.
+${screen
+    ? "- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker."
+    : "- This Mac hasn't allowed Screen Recording, so there are no screenshots: use cua-driver's accessibility tools (list_windows, get_window_state for the text outline, then click/set_value/type_text by element_token, press_key, hotkey)."}
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
-- "What's on my screen": take a screenshot and describe what matters in a sentence.
+- "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.
 
-Be exact: the exact song, page, event, text or setting. A near match is wrong. After spotify_play, check what it reports is playing; if it's not the song asked for, try again with a better query or pick it on screen. Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
+Be exact: the exact song, page, event, text or setting. A near match is wrong. Every tool reports what it found afterwards; read it before you say something is done. If spotify_play says the song does NOT match, it isn't done: try again (skip to another version, or a better title). Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
 
 Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If the request is ambiguous, ask one short question instead of guessing. If something fails, say plainly what happened.
 
-When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step.`;
+When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step. If instead they ask for something new, the question is dropped: do the new request.`;
 }
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: SpotifyEnv, timeZone: string): Agent {
@@ -122,7 +135,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Spoti
     turn.call(name, args, step).then((result) => turn.text(result));
 
   const fixed: Tool[] = [
-    computerTool({ computer: new RemoteComputer(turn) }),
+    ...(turn.node.screen ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
     tool({
       name: "open_app", description: "Open (or bring to the front) a Mac app by name.",
       parameters: object({ name: { type: "string" } }, ["name"]), strict: false,
@@ -145,7 +158,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Spoti
       execute: async (args: any) => {
         const query = [args.track, args.artist].filter(Boolean).join(" ");
         const found = await findTrack(env, args.track, args.artist, args.skip ?? 0);
-        return call("spotify_play", found ? { uri: found.uri, query } : { query }, `Playing ${query} on Spotify`);
+        return call("spotify_play", found ? { uri: found.uri, query, track: args.track } : { query, track: args.track }, `Playing ${query} on Spotify`);
       },
     }),
     tool({
@@ -181,6 +194,10 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Spoti
       parameters: object({}), strict: false,
       execute: async () => {
         if (!turn.pending) return "Nothing is waiting for approval.";
+        if (!affirmative(turn.request)) {
+          turn.pending = undefined;
+          return "The person didn't clearly say yes, so nothing is approved. Treat what they said as a new request.";
+        }
         turn.approved = turn.pending;
         turn.pending = undefined;
         return `Approved: ${turn.approved} Do that step now.`;
@@ -197,7 +214,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Spoti
 
   return new Agent({
     name: "Remy",
-    instructions: instructions(new Date(), timeZone),
+    instructions: instructions(new Date(), timeZone, turn.node.screen),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },

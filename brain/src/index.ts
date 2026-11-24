@@ -14,12 +14,12 @@ interface Env extends KeysEnv, SpotifyEnv {
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string }
+  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean }
   | { type: "request"; id: string; text: string }
   | { type: "result"; id: string } & NodeResult
   | { type: "stop" };
 
-interface Attachment { device: string; tools: NodeTool[]; timeZone: string }
+interface Attachment { device: string; tools: NodeTool[]; timeZone: string; screen: boolean }
 
 const HISTORY_ITEMS = 30;
 const HISTORY_IDLE_MS = 60 * 60 * 1000;
@@ -83,7 +83,10 @@ export class Home extends DurableObject<Env> {
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     switch (message.type) {
       case "hello":
-        ws.serializeAttachment({ device: message.device, tools: message.tools ?? [], timeZone: message.time_zone ?? "America/Los_Angeles" } satisfies Attachment);
+        ws.serializeAttachment({
+          device: message.device, tools: message.tools ?? [], timeZone: message.time_zone ?? "America/Los_Angeles",
+          screen: message.screen !== false,
+        } satisfies Attachment);
         ws.send(JSON.stringify({ type: "ready" }));
         break;
       case "result": {
@@ -108,10 +111,11 @@ export class Home extends DurableObject<Env> {
   }
 
   private link(ws: WebSocket): NodeLink {
-    const attachment = (ws.deserializeAttachment() ?? { device: "mac", tools: [], timeZone: "America/Los_Angeles" }) as Attachment;
+    const attachment = (ws.deserializeAttachment() ?? { device: "mac", tools: [], timeZone: "America/Los_Angeles", screen: true }) as Attachment;
     return {
       device: attachment.device,
       tools: attachment.tools,
+      screen: attachment.screen,
       call: (tool, args) => new Promise<NodeResult>((resolve) => {
         const id = crypto.randomUUID();
         const timer = setTimeout(() => {
@@ -135,7 +139,7 @@ export class Home extends DurableObject<Env> {
     const started = Date.now();
     this.turn?.abort.abort();
     const link = this.link(ws);
-    const turn = new Turn(link);
+    const turn = new Turn(link, text);
     turn.pending = this.pending;
     this.pending = undefined;
     this.turn = turn;
