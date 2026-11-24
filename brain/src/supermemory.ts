@@ -19,6 +19,8 @@ export class SupermemoryMemory implements Memory {
   private profile?: { at: number; text: string };
   /** Facts being sent right now, so a request in the meantime doesn't send them twice. */
   private readonly sending = new Set<number>();
+  /** Deletes being sent right now, by their record in supermemory_deletes. */
+  private readonly deleting = new Set<string>();
   private readonly namespace: string;
 
   /**
@@ -35,6 +37,7 @@ export class SupermemoryMemory implements Memory {
   ) {
     this.namespace = `remy:${home}`;
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_facts (fact INTEGER PRIMARY KEY)");
+    local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_deletes (op TEXT PRIMARY KEY)");
   }
 
   private async call<T>(method: string, path: string, body?: unknown, timeout?: number): Promise<T> {
@@ -44,7 +47,7 @@ export class SupermemoryMemory implements Memory {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: timeout ? AbortSignal.timeout(timeout) : undefined,
     });
-    if (!reply.ok) throw new Error(`Supermemory answered ${reply.status} to ${method} ${path}`);
+    if (!reply.ok) throw Object.assign(new Error(`Supermemory answered ${reply.status} to ${method} ${path}`), { status: reply.status });
     return (await reply.json().catch(() => ({}))) as T;
   }
 
@@ -53,8 +56,37 @@ export class SupermemoryMemory implements Memory {
     this.defer(work().catch((error) => console.error("supermemory write failed", String(error))));
   }
 
-  /** Sends every fact Supermemory doesn't have yet: the migration on first use, and any write that failed. */
+  /**
+   * Deletes `path` in the namespace after the reply. The delete is recorded
+   * until Supermemory confirms it, so one that fails is retried on the next
+   * request and a forgotten fact can't survive an outage.
+   */
+  private delete(path: string, body?: unknown): void {
+    const op = JSON.stringify({ path, body });
+    this.local.sql.exec("INSERT OR IGNORE INTO supermemory_deletes (op) VALUES (?)", op);
+    this.retryDelete(op);
+  }
+
+  private retryDelete(op: string): void {
+    if (this.deleting.has(op)) return;
+    this.deleting.add(op);
+    const { path, body } = JSON.parse(op) as { path: string; body?: unknown };
+    this.write(async () => {
+      try {
+        await this.call("DELETE", path, body).catch((error) => {
+          if ((error as { status?: number }).status !== 404) throw error;
+        });
+        this.local.sql.exec("DELETE FROM supermemory_deletes WHERE op = ?", op);
+        if (path === "") this.local.sql.exec("DELETE FROM supermemory_facts");
+      } finally {
+        this.deleting.delete(op);
+      }
+    });
+  }
+
+  /** Sends every fact Supermemory doesn't have yet (the migration on first use, and any write that failed) and retries failed deletes. */
   private sync(): void {
+    for (const { op } of this.local.sql.exec("SELECT op FROM supermemory_deletes").toArray()) this.retryDelete(String(op));
     const unsynced = this.local.sql.exec(
       "SELECT id, kind, text FROM facts WHERE id NOT IN (SELECT fact FROM supermemory_facts) ORDER BY id").toArray();
     for (const fact of unsynced) {
@@ -69,7 +101,7 @@ export class SupermemoryMemory implements Memory {
           if (this.local.sql.exec("SELECT id FROM facts WHERE id = ?", id).toArray().length) {
             this.local.sql.exec("INSERT OR IGNORE INTO supermemory_facts (fact) VALUES (?)", id);
           } else {
-            await this.call("DELETE", "/document", { ids: [`fact-${id}`] });
+            this.delete("/document", { ids: [`fact-${id}`] });
           }
         } finally {
           this.sending.delete(id);
@@ -91,7 +123,7 @@ export class SupermemoryMemory implements Memory {
     const fact = await this.local.remember(text, kind, replaces);
     const dropped = replaced.filter((old) => old.id !== fact.id);
     this.unsync([fact, ...dropped]);
-    if (dropped.length) this.write(() => this.call("DELETE", "/document", { ids: dropped.map((old) => `fact-${old.id}`) }));
+    if (dropped.length) this.delete("/document", { ids: dropped.map((old) => `fact-${old.id}`) });
     this.sync();
     this.profile = undefined;
     return fact;
@@ -102,17 +134,11 @@ export class SupermemoryMemory implements Memory {
     this.unsync(gone);
     this.profile = undefined;
     if (ids === "all") {
-      this.write(() => this.call("DELETE", ""));
+      this.delete("");
       return gone;
     }
-    if (gone.length) {
-      this.write(async () => {
-        for (let i = 0; i < gone.length; i += 100) {
-          await this.call("DELETE", "/document", { ids: gone.slice(i, i + 100).map((fact) => `fact-${fact.id}`) });
-        }
-        for (const fact of gone) await this.call("DELETE", "/memories/semantic", { query: fact.text, dryRun: false });
-      });
-    }
+    for (let i = 0; i < gone.length; i += 100) this.delete("/document", { ids: gone.slice(i, i + 100).map((fact) => `fact-${fact.id}`) });
+    for (const fact of gone) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
     return gone;
   }
 
@@ -121,7 +147,11 @@ export class SupermemoryMemory implements Memory {
     const local = (about.length ? await this.forget(about.map((fact) => fact.id)) : []).map((fact) => fact.text);
     this.profile = undefined;
     const remote = await this.call<{ matches?: { memory: string }[] }>("DELETE", "/memories/semantic", { query: topic, dryRun: false })
-      .catch((error) => { console.error("supermemory forget failed", String(error)); return { matches: [] }; });
+      .catch((error) => {
+        console.error("supermemory forget failed", String(error));
+        this.delete("/memories/semantic", { query: topic, dryRun: false });
+        return { matches: [] };
+      });
     return [...local, ...(remote.matches ?? []).map((match) => match.memory)];
   }
 

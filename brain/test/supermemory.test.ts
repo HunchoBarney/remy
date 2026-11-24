@@ -115,6 +115,29 @@ test("a fact forgotten while its upload is still on the way doesn't stay in Supe
   assert.ok(!docs.has(`fact-${fact.id}`));
 });
 
+test("a forget that fails while Supermemory is down is sent again on the next request", async () => {
+  const options = { down: false };
+  const { calls, docs, memory, settle } = fake(options);
+  const store = memory();
+  const fact = await store.remember("His sister is Priya.", "person");
+  await settle();
+  options.down = true;
+  await store.forget([fact.id]);
+  await store.forget("all");
+  await settle();
+  assert.ok(docs.has(`fact-${fact.id}`));
+  options.down = false;
+  const up = calls.length;
+  await memory().context("hi");
+  await settle();
+  assert.ok(!docs.has(`fact-${fact.id}`));
+  assert.ok(calls.slice(up).some((c) => c.method === "DELETE" && c.path === "/ns/remy:owner"));
+  const before = calls.length;
+  await memory().context("hi again");
+  await settle();
+  assert.equal(calls.filter((c, i) => i >= before && c.method === "DELETE").length, 0);
+});
+
 test("replacing a fact deletes the old document; forgetting about a topic forgets by meaning too", async () => {
   const { calls, memory, settle } = fake();
   const store = memory();
