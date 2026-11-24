@@ -113,3 +113,12 @@ test("a yes runs exactly the stored action once; anything else drops it", async 
   assert.deepEqual(ran, [action]);
   assert.equal(yes.turn.approved, undefined);
 });
+
+test("a Composio refusal reaches the model and the log in Composio's own words", async () => {
+  const send = (async () => Response.json({ error: { message: "No auth config found for toolkit gmail", suggested_fix: "Create one." } }, { status: 400 })) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send);
+  const turn = new Turn(node([]), "connect my gmail");
+  const run = appsTool(apps, turn, async () => "") as any;
+  assert.equal(await run.invoke({}, JSON.stringify({ action: "connect", app: "gmail" })),
+    "Failed: Composio answered 400 to /link: No auth config found for toolkit gmail Create one.");
+});

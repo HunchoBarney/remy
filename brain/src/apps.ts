@@ -23,6 +23,17 @@ export interface Apps {
 }
 
 const API = "https://backend.composio.dev/api/v3.1";
+
+/** Composio's own words for a refusal, from its error body. */
+async function failure(reply: Response): Promise<string> {
+  const text = await reply.text().catch(() => "");
+  try {
+    const { error } = JSON.parse(text) as { error?: { message?: string; suggested_fix?: string } };
+    return [error?.message, error?.suggested_fix].filter(Boolean).join(" ") || text.slice(0, 300);
+  } catch {
+    return text.slice(0, 300);
+  }
+}
 const MAX_RESULT = 8000;
 
 /** The app a tool belongs to, by its slug's prefix (GMAIL_FETCH_EMAILS is Gmail's). */
@@ -77,7 +88,7 @@ export class ComposioApps implements Apps {
       workbench: { enable: false },
       instant: false,
     });
-    if (!reply.ok) throw new Error(`Composio refused the session (${reply.status}).`);
+    if (!reply.ok) throw new Error(`Composio refused the session (${reply.status}): ${await failure(reply)}`);
     const { session_id } = (await reply.json()) as { session_id: string };
     await this.store.put(session_id);
     return session_id;
@@ -91,9 +102,8 @@ export class ComposioApps implements Apps {
         await this.store.put(undefined);
         continue;
       }
-      const data = (await reply.json().catch(() => ({}))) as T & { error?: { message?: string } };
-      if (!reply.ok) throw new Error(data.error?.message ?? `Composio answered ${reply.status}.`);
-      return data;
+      if (!reply.ok) throw new Error(`Composio answered ${reply.status} to ${path}: ${await failure(reply)}`);
+      return (await reply.json().catch(() => ({}))) as T;
     }
   }
 
