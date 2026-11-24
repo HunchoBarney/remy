@@ -152,6 +152,7 @@ ${screen
 - Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Quit takes the app's exact name; when the Mac answers with near names, ask which one. Without app it acts on the person's front window. Its desktop action switches desktops (Spaces): the next or previous one, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
 - The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes; Bluetooth off asks first too), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
 - In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through the clipboard tool; read it only when the person asks about it.
+- Reminders and events: ask at most one follow-up, and only when you can't act without it. When the time is vague, choose and say it so they can correct you: "tomorrow" with no time is 9 AM; a bare hour ("at 11") is the next time that hour comes round between 7 AM and 11 PM. Never ask the time and then AM or PM separately.
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.
 
@@ -189,7 +190,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     tool({
       name: "open", description: "Open a Mac app by name, or a web address (in the default browser, or in app when given). In front by default; background: true opens it behind the person's windows, to work in it.",
       parameters: object({
-        app: { type: "string", description: "An app to open, or the browser for url, such as Safari." },
+        app: { type: "string", description: "An app to open, or the browser for url, such as Safari. \"browser\" opens his default browser (\"open my browser\")." },
         url: { type: "string", description: "A web address; searches use https://www.google.com/search?q=..." },
         background: { type: "boolean" }, final: FINAL,
       }), strict: false,

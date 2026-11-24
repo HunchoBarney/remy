@@ -592,8 +592,11 @@ final class NodeTools {
 
     /// Opens an app. In the background it launches without activating, and
     /// Remy works in it there while the person keeps the front.
-    private func openApp(_ name: String, background: Bool) async throws -> NodeResult {
-        guard !name.isEmpty else { return .failed("Which app?") }
+    private func openApp(_ asked: String, background: Bool) async throws -> NodeResult {
+        guard !asked.isEmpty else { return .failed("Which app?") }
+        let name = Self.isBrowser(asked)
+            ? NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)?.deletingPathExtension().lastPathComponent ?? asked
+            : asked
         if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
         guard await open((background ? ["-g"] : []) + ["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
         let matches = { (app: NSRunningApplication) in
@@ -615,7 +618,12 @@ final class NodeTools {
         return NodeResult(text: background ? "\(name) was opened, but isn't running yet." : "\(name) was opened, but \(front) is in front.")
     }
 
-    private func openURL(_ url: String, app: String?, background: Bool) async throws -> NodeResult {
+    private static func isBrowser(_ name: String) -> Bool {
+        ["browser", "my browser", "the browser", "default browser", "web browser"].contains(name.lowercased().trimmingCharacters(in: .whitespaces))
+    }
+
+    private func openURL(_ url: String, app asked: String?, background: Bool) async throws -> NodeResult {
+        let app = asked.flatMap { Self.isBrowser($0) ? nil : $0 }
         guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
             return .failed("Only web addresses open this way.")
         }
@@ -805,7 +813,7 @@ final class NodeTools {
             return .failed("An event needs a title and a start before its end, in ISO 8601.")
         }
         switch await integrations.addEvent(title, start, end) {
-        case .saved: return NodeResult(text: "Added \(title) to the calendar.")
+        case .saved: return NodeResult(text: "Added \(title) to the calendar, \(CalendarTool.when(start, allDay: false)).")
         case .denied: return .failed("Remy isn't allowed to use Calendar.")
         case .failed: return .failed("Calendar didn't save the event.")
         }
