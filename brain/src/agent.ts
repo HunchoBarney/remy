@@ -45,7 +45,7 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
     const kind = (args.action as { type?: string } | undefined)?.type ?? "";
     return ["click", "double_click", "type", "keypress", "drag"].includes(kind);
   }
-  return ["click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu"].includes(tool);
+  return ["click", "double_click", "right_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps"].includes(tool);
 }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
@@ -113,6 +113,7 @@ class RemoteComputer implements Computer {
 const CUA_TOOLS = new Set([
   "list_apps", "list_windows", "get_window_state", "click", "type_text", "set_value",
   "press_key", "hotkey", "scroll", "invoke_menu",
+  "run_steps", "set_window_frame", "clipboard_read", "clipboard_write", "right_click", "double_click", "launch_app",
 ]);
 
 const object = (properties: Record<string, unknown>, required: string[] = []): any =>
@@ -131,12 +132,15 @@ export function instructions(now: Date, timeZone: string, screen: boolean): stri
   return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence with no markdown, lists or URLs. It is ${local} (${timeZone}).
 
 You act on the person's Mac through tools. Choose the fastest path:
-- Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event, scroll_page, scroll_until, switch_desktop. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
+- Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event, scroll_page, scroll_until, switch_desktop, window, system. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
 ${screen
     ? "- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker."
     : "- This Mac hasn't allowed Screen Recording, so there are no screenshots: use cua-driver's accessibility tools (list_windows, get_window_state for the text outline, then click/set_value/type_text by element_token, press_key, hotkey)."}
 - Work in the background: the person keeps using the Mac while you act. When an app or page is only a means to the task (looking something up, copying a fact, filling a form), open it with background: true. Bring it to the front only when the point is to show it to them: "open Safari", "show me", "play this video". The computer tool sees and acts on the window of the app you're working in, even behind theirs, and never moves their pointer. Prefer cua-driver's element actions (get_window_state, then click/set_value/type_text by element_token): they work best in the background. Use pixel clicks for what the outline misses.
 - Scrolling: scroll_page and scroll_until go to the pane the person means. Pass pane: "left" for a sidebar, a conversation or contact list, or a file list on the left; "right" for the content beside it. "Scroll until you find X" is scroll_until with the text of X: it scrolls and checks on the Mac, so don't loop screenshots yourself.
+- Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Without app it acts on the person's front window.
+- The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi on or off, locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
+- In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through clipboard_read and clipboard_write; read the clipboard only when the person asks about it.
 - Desktops (Spaces): switch_desktop goes to the next or previous desktop, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.
@@ -246,6 +250,30 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       }, ["text"]),
       strict: false,
       execute: (args: any) => direct("scroll_until", args, `Looking for ${args.text}`),
+    }),
+    tool({
+      name: "window",
+      description: "Arrange a window: left, right, top or bottom half, fill, center, move or resize (points from the display's top-left), to another display, full screen on or off, minimize or restore, close; or hide, quit or show the app. Acts on the front window unless app is given. Reports where the window ended up.",
+      parameters: object({
+        action: { type: "string", enum: ["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen", "exit_full_screen", "minimize", "restore", "close", "hide_app", "quit_app", "show_app"] },
+        app: { type: "string", description: "The app whose window to act on, such as Safari. Leave it off for the front window." },
+        display: { type: "string", description: "For display: \"next\" or a number; 2 is the second monitor." },
+        x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" },
+        final: FINAL,
+      }, ["action"]),
+      strict: false,
+      execute: (args: any) => direct("window", args, `Window: ${args.action}`),
+    }),
+    tool({
+      name: "system",
+      description: "The Mac's own settings: volume (level 0-100), volume_up, volume_down, mute, unmute, brightness (level 0-100, built-in display), brightness_up, brightness_down, wifi (on true or false), lock, sleep_display, status (volume, brightness, Wi-Fi and battery).",
+      parameters: object({
+        action: { type: "string", enum: ["volume", "volume_up", "volume_down", "mute", "unmute", "brightness", "brightness_up", "brightness_down", "wifi", "lock", "sleep_display", "status"] },
+        level: { type: "number" }, on: { type: "boolean" },
+        final: FINAL,
+      }, ["action"]),
+      strict: false,
+      execute: (args: any) => direct("system", args, `System: ${args.action}`),
     }),
     tool({
       name: "switch_desktop",
