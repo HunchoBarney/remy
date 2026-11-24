@@ -69,7 +69,10 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         voice.onRequest = { [weak self] id, text in self?.route(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
-        voice.onLevel = { [weak self] level in self?.buddy.level = level }
+        voice.onLevel = { [weak self] level in
+            guard let self else { return }
+            self.buddy.level = self.buddy.state == .listening ? level : 0
+        }
         buddy.onStop = { [weak self] in self?.brain.stopRun() }
         buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
         buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }

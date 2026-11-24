@@ -45,6 +45,7 @@ final class Voice {
     private var inFlight: (id: String, text: String, at: TimeInterval)?
     private var resend: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
+    private var meter: Task<Void, Never>?
 
     init(broker: HostedLiveSessions) {
         self.broker = broker
@@ -66,8 +67,14 @@ final class Voice {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard let self else { return }
-                if self.session != nil { self.onLevel?(level.withLock { $0 }) }
                 self.closeIfIdle()
+            }
+        }
+        meter = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                guard let self else { return }
+                self.onLevel?(self.session == nil ? 0 : level.withLock { $0 })
             }
         }
     }
@@ -75,6 +82,7 @@ final class Voice {
     func disarm() {
         armed = false
         watchdog?.cancel()
+        meter?.cancel()
         wakeWord.stop()
         microphone.stop()
         let closing = session
@@ -294,7 +302,7 @@ final class Voice {
         var sum: Float = 0
         for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }
         let db = 20 * log10(max(sqrt(sum / Float(buffer.frameLength)), 1e-6))
-        return Double(min(max((db + 55) / 50, 0), 1))
+        return Double(min(max((db + 50) / 40, 0), 1))
     }
 
     static let instructions = """
