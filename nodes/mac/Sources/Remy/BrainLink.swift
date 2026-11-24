@@ -43,7 +43,7 @@ final class BrainLink {
         Self.log.notice("request id=\(id, privacy: .public)")
         RequestLog.shared.write("request", ["id": id, "text": text])
         sentAt[id] = .now
-        send(["type": "request", "id": id, "text": text]) { [weak self] in
+        send(["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]) { [weak self] in
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0)
         }
     }

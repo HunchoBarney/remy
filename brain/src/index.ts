@@ -16,7 +16,7 @@ interface Env extends KeysEnv, BrainEnv {
 /** Node → brain. */
 type Inbound =
   | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean }
-  | { type: "request"; id: string; text: string }
+  | { type: "request"; id: string; text: string; apps?: string[] }
   | { type: "result"; id: string } & NodeResult
   | { type: "stop" };
 
@@ -101,7 +101,7 @@ export class Home extends DurableObject<Env> {
         this.turn?.abort.abort();
         break;
       case "request":
-        this.ctx.waitUntil(this.answer(ws, message.id, message.text));
+        this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? []));
         break;
     }
   }
@@ -137,7 +137,7 @@ export class Home extends DurableObject<Env> {
     return (await this.ctx.storage.get<AgentInputItem[]>("history")) ?? [];
   }
 
-  private async answer(ws: WebSocket, id: string, text: string): Promise<void> {
+  private async answer(ws: WebSocket, id: string, text: string, apps: string[]): Promise<void> {
     const started = Date.now();
     this.turn?.abort.abort();
     const link = this.link(ws);
@@ -157,7 +157,8 @@ export class Home extends DurableObject<Env> {
     let reply: string;
     let state: "done" | "confirm" | "error" = "done";
     try {
-      const result = await runner.run(agent, [...history, ...(facts ? [system(facts)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
+      const notes = [facts, apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : ""].filter(Boolean).join("\n\n");
+      const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
       reply = spoken(String(result.finalOutput ?? "")) || "Done.";
     } catch (error) {
       if (turn.consent) {
