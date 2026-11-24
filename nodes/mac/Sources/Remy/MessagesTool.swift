@@ -103,9 +103,9 @@ enum MessagesTool {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         _ = try? await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: configuration)
-        for attempt in 0..<20 {
+        for _ in 0..<20 {
             try? await Task.sleep(for: .milliseconds(100))
-            if let title = currentTitle(window), !title.isEmpty, title != before || attempt > 5 {
+            if let title = currentTitle(window), !title.isEmpty, title != before || opened[key] == title {
                 opened[key] = title
                 return title
             }
