@@ -33,6 +33,7 @@ test("saying the same fact again refreshes it, and replaces drops the old one", 
   const green = await memory.remember("His favourite colour is green.", "preference");
   const same = await memory.remember("his favourite  colour is green.", "preference");
   assert.equal(same.id, green.id);
+  assert.equal(same.at, (await memory.recall("", 1))[0].at);
   const blue = await memory.remember("His favourite colour is blue.", "preference", [green.id]);
   assert.deepEqual((await memory.recall("", 10)).map((f) => f.id), [blue.id]);
 });

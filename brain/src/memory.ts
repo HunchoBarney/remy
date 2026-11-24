@@ -63,11 +63,12 @@ export class SqlMemory implements Memory {
     const clean = text.trim().replace(/\s+/g, " ");
     const same = this.all().find((fact) => fact.text.toLowerCase() === clean.toLowerCase());
     for (const id of replaces) if (id !== same?.id) this.sql.exec("DELETE FROM facts WHERE id = ?", id);
+    const at = this.now();
     if (same) {
-      this.sql.exec("UPDATE facts SET kind = ?, at = ? WHERE id = ?", kind, this.now(), same.id);
-      return { ...same, kind, at: this.now() };
+      this.sql.exec("UPDATE facts SET kind = ?, at = ? WHERE id = ?", kind, at, same.id);
+      return { ...same, kind, at };
     }
-    const [inserted] = this.sql.exec("INSERT INTO facts (kind, text, at) VALUES (?, ?, ?) RETURNING id, kind, text, at", kind, clean, this.now())
+    const [inserted] = this.sql.exec("INSERT INTO facts (kind, text, at) VALUES (?, ?, ?) RETURNING id, kind, text, at", kind, clean, at)
       .toArray().map(row);
     return inserted;
   }
