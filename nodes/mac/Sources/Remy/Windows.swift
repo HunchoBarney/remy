@@ -10,9 +10,10 @@ enum Windows {
     static func run(_ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
         let action = (args["action"]?.string ?? "").lowercased()
         if action == "quit_app" { return quit(args["app"]?.string, confirm: confirm) }
-        guard let app = application(named: args["app"]?.string) else {
-            let open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
-            return .failed(args["app"]?.string.map { "\($0) isn't open. Open apps: \(open.joined(separator: ", "))." } ?? "No app is in front.")
+        let app: NSRunningApplication
+        switch application(named: args["app"]?.string) {
+        case .success(let found): app = found
+        case .failure(let error): return .failed(error.message)
         }
         let name = app.localizedName ?? "The app"
         switch action {
@@ -122,34 +123,20 @@ enum Windows {
         }
     }
 
-    /// The app by name, else the front app that isn't Remy. A name as speech
-    /// spells it ("Cappie", "Cappy AI") also finds the one app it sounds like,
-    /// but only the whole name: "Codex" never reaches Code, nor "Arcade" Arc.
-    private static func application(named name: String?) -> NSRunningApplication? {
-        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-        guard let wanted = name?.lowercased(), !wanted.isEmpty else {
-            let front = NSWorkspace.shared.frontmostApplication
-            return front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+    /// The app by name (see AppNames), else the front app that isn't Remy.
+    private static func application(named name: String?) -> Result<NSRunningApplication, VoiceError> {
+        guard let asked = name, !asked.isEmpty else {
+            guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+                return .failure(VoiceError("No app is in front."))
+            }
+            return .success(front)
         }
-        if let app = apps.first(where: { $0.localizedName?.lowercased() == wanted }) ?? apps.first(where: { $0.localizedName?.lowercased().contains(wanted) == true }) {
-            return app
+        let apps = AppNames.running
+        switch AppNames.match(asked, among: apps.compactMap(\.localizedName), besides: AppNames.installed) {
+        case .one(let found): return .success(apps.first { $0.localizedName == found }!)
+        case .ask(let names): return .failure(VoiceError("No open app is called exactly \(asked). Ask him if he means \(names.joined(separator: " or "))."))
+        case .none: return .failure(VoiceError("\(asked) isn't open. Open apps: \(apps.compactMap(\.localizedName).joined(separator: ", "))."))
         }
-        let heard = spoken(wanted)
-        let alike = apps.filter { app in
-            let key = spoken(app.localizedName ?? "")
-            return key.count >= 3 && key == heard
-        }
-        return alike.count == 1 ? alike.first : nil
-    }
-
-    /// Letters and digits only, without a trailing "app" or "AI" word, each
-    /// doubled letter once, and a final "ie" or "ey" as "y", so the ways
-    /// speech spells a name agree.
-    private static func spoken(_ name: String) -> String {
-        var words = name.lowercased().split { !$0.isLetter && !$0.isNumber }
-        while words.count > 1, let last = words.last, ["app", "ai"].contains(last) { words.removeLast() }
-        let single = words.joined().reduce(into: "") { if $0.last != $1 { $0.append($1) } }
-        return ["ie", "ey"].contains(where: single.hasSuffix) ? single.dropLast(2) + "y" : single
     }
 
     private static func window(of app: NSRunningApplication) -> AXUIElement? {
