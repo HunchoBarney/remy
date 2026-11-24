@@ -15,6 +15,9 @@ final class BrainLink {
     private let tools: NodeTools
     private var socket: URLSessionWebSocketTask?
     private var running = false
+    /// Bumped by each start, so a loop from before a pause/resume exits
+    /// instead of running a second socket beside the new one.
+    private var generation = 0
     private var backoff = 1.0
     private var sentAt: [String: ContinuousClock.Instant] = [:]
 
@@ -25,7 +28,9 @@ final class BrainLink {
     func start() {
         guard !running else { return }
         running = true
-        Task { await connect() }
+        generation += 1
+        let generation = generation
+        Task { await connect(generation) }
     }
 
     func stop() {
@@ -45,10 +50,11 @@ final class BrainLink {
 
     func stopRun() { send(["type": "stop"]) }
 
-    private func connect() async {
-        while running {
+    private func connect(_ generation: Int) async {
+        while running, generation == self.generation {
             do {
                 let token = try await Services.nodeToken()
+                guard generation == self.generation else { return }
                 var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 let socket = URLSession.shared.webSocketTask(with: request)
@@ -68,6 +74,7 @@ final class BrainLink {
             } catch {
                 Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
             }
+            guard generation == self.generation else { return }
             onConnected?(false)
             socket = nil
             guard running else { return }
