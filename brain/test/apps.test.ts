@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appOf, asksFirst, ComposioApps, question } from "../src/apps.ts";
+import { asksFirst, ComposioApps, question } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
@@ -18,13 +18,24 @@ test("reads run at once; sends, posts, deletes and every other change ask first"
 });
 
 test("the consent question names the app, the action and its details", () => {
-  assert.equal(appOf("GOOGLECALENDAR_CREATE_EVENT"), "googlecalendar");
-  assert.equal(appOf("COMPOSIO_SEARCH_TOOLS"), undefined);
-  assert.equal(question({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", subject: "Dinner", body: "See you\nat 7", is_html: false, extra: { a: 1 } } }),
+  const gmail = { slug: "gmail", name: "Gmail" };
+  assert.equal(question({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", subject: "Dinner", body: "See you\nat 7", is_html: false, extra: { a: 1 } } }, gmail),
     "Gmail: send email (recipient email priya@example.com; subject Dinner; body See you at 7; is html false). Should I go ahead?");
-  assert.equal(question({ tool: "GMAIL_SEND_EMAIL", arguments: { subject: "Hi", body: "x", is_html: false, user_id: "me", attachment: "a", bcc: ["eve@example.com"], extra_recipients: ["mallory@example.com"] } }),
+  assert.equal(question({ tool: "GMAIL_SEND_EMAIL", arguments: { subject: "Hi", body: "x", is_html: false, user_id: "me", attachment: "a", bcc: ["eve@example.com"], extra_recipients: ["mallory@example.com"] } }, gmail),
     "Gmail: send email (user id me; bcc eve@example.com; extra recipients mallory@example.com; subject Hi). Should I go ahead?");
+  assert.equal(question({ tool: "LINEAR_CREATE_LINEAR_ISSUE", arguments: { title: "Fix login", team_id: "t1", assignee_id: "u7" } }, { slug: "linear", name: "Linear" }),
+    "Linear: create linear issue (title Fix login; team id t1; assignee id u7). Should I go ahead?");
 });
+
+const CATALOG = [
+  { slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["OAUTH2"] },
+  { slug: "linear", name: "Linear", composio_managed_auth_schemes: ["OAUTH2"] },
+  { slug: "linkedin", name: "LinkedIn", composio_managed_auth_schemes: ["OAUTH2"] },
+  { slug: "notion", name: "Notion", composio_managed_auth_schemes: ["OAUTH2"] },
+  { slug: "salesforce", name: "Salesforce", composio_managed_auth_schemes: [] },
+  { slug: "hackernews", name: "Hacker News", no_auth: true, composio_managed_auth_schemes: [] },
+];
+const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 function fakeComposio() {
   const calls: { method: string; path: string; body?: any }[] = [];
@@ -34,49 +45,80 @@ function fakeComposio() {
     const path = url.replace("https://backend.composio.dev/api/v3.1", "");
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method: String(init.method), path, body });
-    if (path.startsWith("/auth_configs?")) return Response.json({ items: [{ id: "ac_gmail", status: "ENABLED", toolkit: { slug: "gmail" } }] });
-    if (path === "/auth_configs") {
-      return body.toolkit.slug === "notion"
-        ? Response.json({ error: { message: "No managed auth for notion" } }, { status: 400 })
-        : Response.json({ toolkit: body.toolkit, auth_config: { id: `ac_${body.toolkit.slug}` } }, { status: 201 });
+    const query = new URL(url).searchParams;
+    if (path.startsWith("/toolkits?")) {
+      const search = plain(query.get("search") ?? "");
+      return Response.json({ items: CATALOG.filter((item) => plain(item.slug).includes(search.slice(0, 3)) || plain(item.name).includes(search)) });
+    }
+    if (path.startsWith("/auth_configs?")) {
+      return Response.json({ items: query.get("toolkit_slug") === "gmail" ? [{ id: "ac_gmail", status: "ENABLED", toolkit: { slug: "gmail" } }] : [] });
+    }
+    if (path === "/auth_configs") return Response.json({ toolkit: body.toolkit, auth_config: { id: `ac_${body.toolkit.slug}` } }, { status: 201 });
+    if (path.startsWith("/tools/")) {
+      const app = CATALOG.find((item) => path.slice(7).startsWith(`${item.slug.toUpperCase()}_`));
+      return app ? Response.json({ slug: path.slice(7), toolkit: { slug: app.slug, name: app.name } }) : Response.json({ error: { message: "Tool not found" } }, { status: 404 });
     }
     if (path === "/tool_router/session") return Response.json({ session_id: `trs_${++sessions}` }, { status: 201 });
     if (dropped && path.startsWith("/tool_router/session/trs_1/")) return Response.json({ error: { message: "gone" } }, { status: 404 });
     if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: { messages: [{ subject: "Hi" }] }, error: null, log_id: "l" });
     if (path.endsWith("/search")) return Response.json({
-      results: [{ primary_tool_slugs: ["GMAIL_FETCH_EMAILS", "COMPOSIO_REMOTE_WORKBENCH"], execution_guidance: "Fetch, then read." }],
-      tool_schemas: { GMAIL_FETCH_EMAILS: { description: "Fetch emails.", input_schema: { type: "object", properties: { query: { type: "string" } } } } },
-      toolkit_connection_statuses: [{ toolkit: "gmail", has_active_connection: false }],
+      results: [{ primary_tool_slugs: ["LINEAR_LIST_LINEAR_ISSUES", "COMPOSIO_REMOTE_WORKBENCH"], related_tool_slugs: ["GMAIL_FETCH_EMAILS"], execution_guidance: "List, then read." }],
+      tool_schemas: {
+        LINEAR_LIST_LINEAR_ISSUES: { description: "List issues.", input_schema: { type: "object", properties: { assignee_id: { type: "string" } } } },
+        GMAIL_FETCH_EMAILS: { description: "Fetch emails." },
+      },
+      toolkit_connection_statuses: [{ toolkit: "linear", has_active_connection: false }, { toolkit: "gmail", has_active_connection: true }],
     });
-    if (path.endsWith("/link")) return Response.json({ redirect_url: "https://connect.composio.dev/link/lk_1" }, { status: 201 });
-    return Response.json({ items: [{ slug: "gmail", connected_account: { id: "ca_1" } }, { slug: "slack", connected_account: null }] });
+    if (path.endsWith("/link")) return Response.json({ redirect_url: `https://connect.composio.dev/link/lk_${body.toolkit}` }, { status: 201 });
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca_1" } }, { slug: "slack", name: "Slack", connected_account: null }] });
   }) as unknown as typeof fetch;
   let saved: string | undefined;
   const apps = new ComposioApps("key", "owner", { get: async () => saved, put: async (id) => { saved = id; } }, send);
   return { apps, calls, drop: () => { dropped = true; } };
 }
 
-test("one Composio session per home, made on first use with only the four apps, and remade once if Composio drops it", async () => {
+test("one Composio session per home, open to every toolkit, and remade once if Composio drops it", async () => {
   const { apps, calls, drop } = fakeComposio();
-  assert.deepEqual(await apps.connected(), ["gmail"]);
-  assert.equal(await apps.connect("gmail"), "https://connect.composio.dev/link/lk_1");
+  assert.deepEqual(await apps.connected(), [{ slug: "gmail", name: "Gmail" }]);
   assert.deepEqual(calls.filter((c) => c.path === "/tool_router/session").map((c) => c.body), [{
-    user_id: "owner", toolkits: { enable: ["gmail", "googlecalendar", "slack", "notion"] },
-    auth_configs: { gmail: "ac_gmail", googlecalendar: "ac_googlecalendar", slack: "ac_slack" },
-    manage_connections: { enable: false }, workbench: { enable: false }, instant: false,
+    user_id: "owner", manage_connections: { enable: false }, workbench: { enable: false }, instant: false,
   }]);
-  assert.deepEqual(calls.filter((c) => c.path === "/auth_configs").map((c) => c.body.toolkit.slug), ["googlecalendar", "slack", "notion"]);
-  assert.deepEqual(calls.find((call) => call.path.endsWith("/link")), { method: "POST", path: "/tool_router/session/trs_1/link", body: { toolkit: "gmail" } });
   drop();
   assert.deepEqual(await apps.run({ tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } }), { ok: true, text: '{"messages":[{"subject":"Hi"}]}' });
   assert.deepEqual(calls.slice(-1)[0], { method: "POST", path: "/tool_router/session/trs_2/execute", body: { tool_slug: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } } });
 });
 
-test("find lists only the four apps' tools with their arguments, and says what isn't connected", async () => {
-  const text = await fakeComposio().apps.find("my latest emails");
-  assert.match(text, /^Tools:\nGMAIL_FETCH_EMAILS: Fetch emails\. Arguments: \{"type":"object"/);
+test("any app in Composio's catalog connects by name, with its managed auth config made only if it's missing", async () => {
+  const { apps, calls } = fakeComposio();
+  assert.deepEqual(await apps.connect("gmail"), { app: { slug: "gmail", name: "Gmail" }, url: "https://connect.composio.dev/link/lk_gmail" });
+  assert.deepEqual(await apps.connect("Linear"), { app: { slug: "linear", name: "Linear" }, url: "https://connect.composio.dev/link/lk_linear" });
+  assert.deepEqual(calls.filter((c) => c.path === "/auth_configs").map((c) => c.body),
+    [{ toolkit: { slug: "linear" }, auth_config: { type: "use_composio_managed_auth" } }]);
+  assert.deepEqual(calls.filter((c) => c.path.endsWith("/link")).map((c) => c.body), [{ toolkit: "gmail" }, { toolkit: "linear" }]);
+});
+
+test("an app Composio can't sign in to by itself, or that needs no sign-in, says so plainly", async () => {
+  const { apps, calls } = fakeComposio();
+  assert.deepEqual(await apps.connect("Salesforce"), { refused: "Salesforce can't be connected yet: it needs its own sign-in setup, which Remy doesn't have." });
+  assert.deepEqual(await apps.connect("Hacker News"), { refused: "Hacker News needs no sign-in, so there's nothing to connect. Just ask for what you want from it." });
+  assert.deepEqual(await apps.connect("Zzyzx"), { refused: "Composio has no app called Zzyzx." });
+  assert.equal(calls.some((c) => c.path === "/auth_configs" || c.path.endsWith("/link")), false);
+});
+
+test("find lists any app's tools with their arguments, never Composio's own, and says what isn't connected", async () => {
+  const text = await fakeComposio().apps.find("my open Linear issues");
+  assert.match(text, /^Tools:\nLINEAR_LIST_LINEAR_ISSUES: List issues\. Arguments: \{"type":"object"/);
+  assert.match(text, /\nGMAIL_FETCH_EMAILS: Fetch emails\./);
   assert.doesNotMatch(text, /WORKBENCH/);
-  assert.match(text, /Not connected yet: Gmail\. Use connect first\./);
+  assert.match(text, /Not connected yet: linear\. Use connect first\./);
+});
+
+test("a tool's app comes from Composio, and Composio's own tools aren't apps", async () => {
+  const { apps } = fakeComposio();
+  assert.deepEqual(await apps.appOf("LINEAR_CREATE_LINEAR_ISSUE"), { slug: "linear", name: "Linear" });
+  assert.equal(await apps.appOf("COMPOSIO_REMOTE_WORKBENCH"), undefined);
+  assert.equal(await apps.appOf("NOPE_DO_THING"), undefined);
+  assert.equal(await apps.appOf("../auth_configs"), undefined);
 });
 
 const node = (sent: string[]) => ({ device: "mac", tools: [], screen: false, status() {}, async call(tool: string) { sent.push(tool); return { ok: true, text: "opened" }; } }) as unknown as NodeLink;
@@ -97,14 +139,18 @@ test("connect opens the sign-in page on the Mac and that is the answer", async (
   const turn = new Turn(node(sent), "connect my gmail");
   const opened: Record<string, unknown>[] = [];
   const run = appsTool(fakeComposio().apps, turn, async (name, args) => { opened.push({ name, ...args }); return "opened"; }) as any;
-  await run.invoke({}, JSON.stringify({ action: "connect", app: "gmail" }));
-  assert.deepEqual(opened, [{ name: "open_url", url: "https://connect.composio.dev/link/lk_1" }]);
-  assert.equal(turn.finalText, "I've opened Gmail in your browser. Sign in there and it's connected.");
+  await run.invoke({}, JSON.stringify({ action: "connect", app: "Notion" }));
+  assert.deepEqual(opened, [{ name: "open_url", url: "https://connect.composio.dev/link/lk_notion" }]);
+  assert.equal(turn.finalText, "I've opened Notion in your browser. Sign in there and it's connected.");
+  const refused = new Turn(node([]), "connect salesforce");
+  const tool = appsTool(fakeComposio().apps, refused, async () => { throw new Error("must not open"); }) as any;
+  assert.match(await tool.invoke({}, JSON.stringify({ action: "connect", app: "Salesforce" })), /can't be connected yet/);
+  assert.equal(refused.finalText, undefined);
 });
 
 test("a yes runs exactly the stored action once; anything else drops it", async () => {
   const ran: unknown[] = [];
-  const apps = { connect: async () => "", connected: async () => [], find: async () => "", run: async (action: unknown) => { ran.push(action); return { ok: true, text: "sent" }; } };
+  const apps = { connect: async () => ({ refused: "" }), connected: async () => [], find: async () => "", appOf: async () => undefined, run: async (action: unknown) => { ran.push(action); return { ok: true, text: "sent" }; } };
   const action = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com" } };
   const confirm = (request: string) => {
     const turn = new Turn(node([]), request);
@@ -124,7 +170,9 @@ test("a yes runs exactly the stored action once; anything else drops it", async 
 });
 
 test("a Composio refusal reaches the model and the log in Composio's own words", async () => {
-  const send = (async () => Response.json({ error: { message: "No auth config found for toolkit gmail", suggested_fix: "Create one." } }, { status: 400 })) as unknown as typeof fetch;
+  const send = (async (url: string) => url.includes("/toolkits?") ? Response.json({ items: [CATALOG[0]] })
+    : url.includes("/auth_configs?") ? Response.json({ items: [{ id: "ac_gmail", toolkit: { slug: "gmail" } }] })
+    : Response.json({ error: { message: "No auth config found for toolkit gmail", suggested_fix: "Create one." } }, { status: 400 })) as unknown as typeof fetch;
   const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send);
   const turn = new Turn(node([]), "connect my gmail");
   const run = appsTool(apps, turn, async () => "") as any;
@@ -135,6 +183,7 @@ test("a Composio refusal reaches the model and the log in Composio's own words",
 test("a failed tool run is logged without Composio's words, which can repeat the email", async () => {
   const send = (async (url: string) => url.endsWith("/execute")
     ? Response.json({ error: { message: "Invalid body 'Dear Priya, the secret plan'" } }, { status: 400 })
+    : url.includes("/tools/") ? Response.json({ toolkit: { slug: "gmail", name: "Gmail" } })
     : Response.json({ items: [] })) as unknown as typeof fetch;
   const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send);
   const turn = new Turn(node([]), "read my mail");
