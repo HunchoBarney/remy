@@ -43,8 +43,8 @@ async function failure(reply: Response): Promise<string> {
 
 /**
  * A Composio refusal. The model hears all of it; the log gets Composio's
- * words only where they can't repeat what the person asked or a tool's
- * arguments, such as an email body.
+ * words only where they can't repeat what the person asked, an app's name as
+ * they said it, or a tool's arguments, such as an email body.
  */
 export class ComposioError extends Error {
   constructor(readonly status: number, readonly path: string, detail: string) {
@@ -52,7 +52,7 @@ export class ComposioError extends Error {
   }
 
   get logged(): string {
-    return this.path === "/execute" || this.path === "/search" ? `Composio answered ${this.status} to ${this.path}` : this.message;
+    return ["/execute", "/search", "/toolkits"].includes(this.path) ? `Composio answered ${this.status} to ${this.path}` : this.message;
   }
 }
 const MAX_RESULT = 8000;

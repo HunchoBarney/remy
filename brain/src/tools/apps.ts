@@ -28,7 +28,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct): Tool {
       } catch (error) {
         if (turn.abort.signal.aborted) throw error;
         const logged = error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error";
-        console.error(JSON.stringify({ event: "apps_failed", action: args.action, app: args.app, tool: args.tool, error: logged }));
+        console.error(JSON.stringify({ event: "apps_failed", action: args.action, tool: args.tool, error: logged }));
         return `Failed: ${error instanceof Error ? error.message : String(error)}`;
       }
     },

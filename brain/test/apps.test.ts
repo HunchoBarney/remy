@@ -198,3 +198,19 @@ test("a failed tool run is logged without Composio's words, which can repeat the
   }
   assert.deepEqual(logged.map((line) => JSON.parse(line).error), ["Composio answered 400 to /execute"]);
 });
+
+test("a failed connect logs neither the app's name as the person said it nor Composio's echo of it", async () => {
+  const send = (async () => Response.json({ error: { message: "Bad search 'my secret side project'" } }, { status: 400 })) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send);
+  const run = appsTool(apps, new Turn(node([]), "connect my secret side project"), async () => "") as any;
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (line: string) => { logged.push(line); };
+  try {
+    assert.match(await run.invoke({}, JSON.stringify({ action: "connect", app: "my secret side project" })), /secret side project/);
+  } finally {
+    console.error = original;
+  }
+  assert.equal(logged.length, 1);
+  assert.doesNotMatch(logged[0], /secret/);
+});
