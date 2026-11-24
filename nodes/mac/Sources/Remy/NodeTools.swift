@@ -349,7 +349,9 @@ final class NodeTools {
                     "direction": .string(direction == "up" ? "up" : "down"), "amount": .number(Double(self.scrollRate))]) { $1 })
                 try? await Task.sleep(for: .milliseconds(180))
             }
-            self?.scroller = nil
+            guard let self, !Task.isCancelled else { return }
+            self.scroller = nil
+            await self.endRun()
         }
         return NodeResult(text: "Scrolling \(direction == "up" ? "up" : "down").")
     }
