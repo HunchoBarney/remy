@@ -1,5 +1,5 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import type { Config } from "./config.ts";
+import { SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
 import type { Denial, LedgerClient, Route } from "./ledger.ts";
 import { PAUSED } from "./ledger.ts";
 
@@ -42,7 +42,7 @@ const TOKEN = /^jv1_[A-Za-z0-9_-]{43}$/;
 const RESPONSES_FIELDS_ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store", "stream",
   "metadata", "temperature", "top_p", "truncation", "prompt_cache_key", "safety_identifier", "user",
-  "tools", "tool_choice", "parallel_tool_calls", "include",
+  "tools", "tool_choice", "parallel_tool_calls", "include", "service_tier",
 ]);
 /**
  * Tools the Mac runs itself. Hosted tools (web search, file search, code
@@ -198,6 +198,9 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
   if (parallel !== undefined && typeof parallel !== "boolean") return "`parallel_tool_calls` must be true or false.";
   if (include !== undefined && !(Array.isArray(include) && include.every((item) => RESPONSES_INCLUDES.has(item)))) {
     return "`include` may hold only reasoning.encrypted_content.";
+  }
+  if (serviceTierMultiplier(request.service_tier, 0) === undefined) {
+    return "`service_tier` may be default, auto, fast, priority or ultrafast.";
   }
   return undefined;
 }
@@ -734,13 +737,15 @@ export function createApp(deps: Deps) {
     + "All set. You can close this tab and go back to Remy.</p>"));
 
   /**
-   * Admits an install for one call: reserves `reserveCents` before the
-   * handler runs, then settles to what the handler recorded in
-   * `spentCents`. A call that fails or is refused is refunded in full.
+   * Admits an install for one call: reserves `reserve` cents, or what it
+   * returns for the request, before the handler runs, then settles to what
+   * the handler recorded in `spentCents`. A call that fails or is refused is
+   * refunded in full.
    */
-  const admitted = (route: Route, reserveCents: number): MiddlewareHandler<Env> => async (c, next) => {
+  const admitted = (route: Route, reserve: number | ((c: Context<Env>) => Promise<number>)): MiddlewareHandler<Env> => async (c, next) => {
     const token = bearer(c);
     if (!TOKEN.test(token)) return fail(c, UNKNOWN_INSTALL);
+    const reserveCents = typeof reserve === "number" ? reserve : await reserve(c);
     const admittedAt = now();
     const live = route === "live" && config.metering.enabled;
     const result = await ledger.admit({
@@ -850,7 +855,18 @@ export function createApp(deps: Deps) {
     return c.body(text, 201, { "content-type": "application/json" });
   });
 
-  app.post("/v1/responses", admitted("responses", config.prices.responsesReserveCents), async (c) => {
+  /**
+   * Responses calls reserve their requested `service_tier`'s multiple of the
+   * model's Standard price and pay the multiple of the tier OpenAI reports
+   * serving, which a project default or a downgrade can change.
+   */
+  const responsesReserve = async (c: Context<Env>) => {
+    const parsed = await readJSON(c, config.maxResponsesBytes);
+    const tier = "value" in parsed ? parsed.value.service_tier : undefined;
+    return config.prices.responsesReserveCents * (serviceTierMultiplier(tier, now()) ?? 1);
+  };
+
+  app.post("/v1/responses", admitted("responses", responsesReserve), async (c) => {
     const parsed = await readJSON(c, config.maxResponsesBytes);
     if ("denial" in parsed) return fail(c, parsed.denial);
     const request = parsed.value;
@@ -872,12 +888,15 @@ export function createApp(deps: Deps) {
     if (reply.status === 400) return c.body(text, 400, { "content-type": "application/json" });
     if (!reply.ok) return fail(c, upstreamFailure(reply.status));
     let usage: { input_tokens?: unknown; output_tokens?: unknown; input_tokens_details?: { cached_tokens?: unknown } } | undefined;
-    try { usage = JSON.parse(text)?.usage; } catch {}
+    let served: unknown;
+    try { ({ usage, service_tier: served } = JSON.parse(text) ?? {}); } catch {}
     const input = tokens(usage?.input_tokens);
     const cached = Math.min(tokens(usage?.input_tokens_details?.cached_tokens), input);
     const output = usage ? tokens(usage.output_tokens) : (request.max_output_tokens as number);
     const price = config.prices.responses[request.model];
-    c.set("spentCents", ((input - cached) * price.input + cached * price.cachedInput + output * price.output) / 1e6);
+    const tier = typeof served === "string" && Object.hasOwn(SERVICE_TIER_MULTIPLIERS, served) ? served : request.service_tier;
+    const multiplier = serviceTierMultiplier(tier, now()) ?? 1;
+    c.set("spentCents", multiplier * ((input - cached) * price.input + cached * price.cachedInput + output * price.output) / 1e6);
     return c.body(text, 200, { "content-type": "application/json" });
   });
 

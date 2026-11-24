@@ -442,6 +442,47 @@ describe("limits", () => {
     expect(usage.globalCents).toBe(393);
   });
 
+  it("charges a service tier's multiple of the Standard price, Ultrafast rising on March 1, 2027", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "10000" });
+    h.setReply(() => Response.json({
+      output: [], usage: { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 200_000 }, output_tokens: 100_000 },
+    }));
+    const installs = await Promise.all(["auto", "priority", "fast", "ultrafast"].map(async (tier) => ({ tier, ...await h.register() })));
+    for (const { tier, token } of installs) {
+      expect((await h.request("/v1/responses", { token, body: { ...sol, service_tier: tier } })).status).toBe(200);
+    }
+    const spent = async () => Object.fromEntries((await body(await h.admin("/admin/usage", "GET"))).top
+      .map((row: { installID: string; cents: number }) => [row.installID, row.cents]));
+    const before = await spent();
+    expect(installs.map(({ installID }) => before[installID])).toEqual([262, 524, 524, 786]);
+    h.advance(Date.UTC(2027, 2, 1, 8) - Date.UTC(2026, 10, 20, 12));
+    const later = await h.register();
+    expect((await h.request("/v1/responses", { token: later.token, body: { ...sol, service_tier: "ultrafast" } })).status).toBe(200);
+    expect((await spent())[later.installID]).toBe(1572);
+  });
+
+  it("charges the service tier OpenAI reports serving, falling back to the requested one", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "10000" });
+    const usage = { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 200_000 }, output_tokens: 100_000 };
+    const cases = [
+      { asked: "fast", served: "default", cents: 262 },
+      { asked: undefined, served: "fast", cents: 524 },
+      { asked: "auto", served: "priority", cents: 524 },
+      { asked: "ultrafast", served: "ultrafast", cents: 786 },
+      { asked: "fast", served: "scale", cents: 524 },
+    ];
+    const installs = [];
+    for (const { asked, served, cents } of cases) {
+      const install = await h.register();
+      h.setReply(() => Response.json({ output: [], service_tier: served, usage }));
+      expect((await h.request("/v1/responses", { token: install.token, body: { ...sol, service_tier: asked } })).status).toBe(200);
+      installs.push({ installID: install.installID, cents });
+    }
+    const top = Object.fromEntries((await body(await h.admin("/admin/usage", "GET"))).top
+      .map((row: { installID: string; cents: number }) => [row.installID, row.cents]));
+    expect(installs.map(({ installID }) => top[installID])).toEqual(installs.map(({ cents }) => cents));
+  });
+
   it("prices a model from RESPONSES_CENTS_PER_MTOK and keeps the others' defaults", async () => {
     const h = harness({ RESPONSES_CENTS_PER_MTOK: '{"gpt-6.2-sol":{"input":300,"cachedInput":30,"output":1200}}' });
     const terraInstall = await h.register();
@@ -532,7 +573,7 @@ describe("Responses proxy", () => {
       { ...terra, tools: [{ type: "web_search" }] },
       { ...terra, stream: true },
       { ...terra, previous_response_id: "resp_1" },
-      { ...terra, service_tier: "priority" },
+      { ...terra, service_tier: "flex" },
       { ...terra, include: ["file_search_call.results"] },
       { ...sol, model: "gpt-6.2-sol-preview" },
       [terra],
@@ -600,6 +641,22 @@ describe("Responses proxy", () => {
       expect((await body(response)).error.code).toBe("field_not_allowed");
     }
     expect(h.calls).toHaveLength(0);
+  });
+
+  it("forwards each allowed service tier and refuses any other", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    for (const service_tier of ["default", "auto", "fast", "priority", "ultrafast"]) {
+      expect((await h.request("/v1/responses", { token, body: { ...sol, service_tier } })).status).toBe(200);
+      expect(h.calls.at(-1)!.body.service_tier).toBe(service_tier);
+    }
+    for (const service_tier of ["flex", "scale", "ULTRAFAST", "", null, 3]) {
+      const response = await h.request("/v1/responses", { token, body: { ...sol, service_tier } });
+      expect(response.status).toBe(400);
+      expect((await body(response)).error).toMatchObject({ code: "field_not_allowed", message: expect.stringContaining("service_tier") });
+    }
+    expect(h.calls).toHaveLength(5);
   });
 
   it("refuses an oversized body before calling upstream", async () => {
@@ -712,6 +769,29 @@ describe("reservations", () => {
     expect((await second).status).toBe(200);
     const usage = await body(await h.admin("/admin/usage", "GET"));
     expect(usage.top).toEqual([{ installID, cents: 2 }]);
+  });
+
+  it("scales the reservation by the service tier, so a pricier tier can't pass the daily cap", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "10", RESPONSES_RESERVE_CENTS: "4" });
+    const { installID, token } = await h.register();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    h.setReply(async () => {
+      await held;
+      return Response.json({ output: [], usage: { input_tokens: 0, output_tokens: 0 } });
+    });
+    const ultrafast = await h.request("/v1/responses", { token, body: { ...sol, service_tier: "ultrafast" } });
+    expect(ultrafast.status).toBe(429);
+    expect((await body(ultrafast)).error.code).toBe("daily_limit");
+    const fast = h.request("/v1/responses", { token, body: { ...sol, service_tier: "fast" } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(429);
+    expect(h.calls).toHaveLength(1);
+    release();
+    expect((await fast).status).toBe(200);
+    expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
+    const usage = await body(await h.admin("/admin/usage", "GET"));
+    expect(usage.top).toEqual([{ installID, cents: 0 }]);
   });
 
   it("refunds a call the provider fails or the service refuses", async () => {

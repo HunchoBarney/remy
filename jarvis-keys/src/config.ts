@@ -58,6 +58,26 @@ export const DEFAULT_RESPONSES_PRICES: Record<string, ResponsesPrice> = {
 };
 
 /**
+ * The `service_tier` values Responses calls may ask for, each with what it
+ * costs as a multiple of the Standard price, from
+ * https://developers.openai.com/api/docs/pricing (read 2026-11-24).
+ * `priority` is Fast's former name. Ultrafast on GPT-6.2 Sol and Astra costs
+ * 3 times Standard through February 28, 2027 and ULTRAFAST_RISE's 6 times from
+ * March 1, 2027, Pacific time.
+ */
+export const SERVICE_TIER_MULTIPLIERS: Record<string, number> = {
+  default: 1, auto: 1, fast: 2, priority: 2, ultrafast: 3,
+};
+export const ULTRAFAST_RISE = { at: Date.parse("2027-03-01T08:00:00Z"), multiplier: 6 };
+
+/** What `tier` multiplies Standard prices by at `now`: 1 when it's absent, undefined when it isn't allowed. */
+export function serviceTierMultiplier(tier: unknown, now: number): number | undefined {
+  if (tier === undefined) return 1;
+  if (typeof tier !== "string" || !Object.hasOwn(SERVICE_TIER_MULTIPLIERS, tier)) return undefined;
+  return tier === "ultrafast" && now >= ULTRAFAST_RISE.at ? ULTRAFAST_RISE.multiplier : SERVICE_TIER_MULTIPLIERS[tier];
+}
+
+/**
  * Reads RESPONSES_CENTS_PER_MTOK, whose models replace their defaults. Throws
  * when it's malformed or an allowed model has no price.
  */
