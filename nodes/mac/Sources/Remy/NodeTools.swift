@@ -76,8 +76,8 @@ final class NodeTools {
         do {
             switch tool {
             case "computer": return try await computer(args["action"] ?? .null, approved: args["approved"]?.string)
-            case "open_app": return try await openApp(args["name"]?.string ?? "")
-            case "open_url": return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string)
+            case "open_app": return try await openApp(args["name"]?.string ?? "", background: args["background"]?.bool ?? false)
+            case "open_url": return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false)
             case "spotify_play":
                 let query = args["query"]?.string ?? ""
                 return await spotifyPlay(uri: args["uri"]?.string, query: query, track: args["track"]?.string ?? query)
@@ -117,22 +117,44 @@ final class NodeTools {
 
     // MARK: computer tool
 
-    /// Maps from the last screenshot's pixels to screen points.
-    private var shotScale = 1.0
+    /// The window the last screenshot showed. Every computer action goes to
+    /// this window through cua-driver's background route, in that
+    /// screenshot's pixels, so only cua-driver's agent cursor moves: never
+    /// the person's own pointer, which desktop-scope input would take.
+    private struct Shot { var pid: Int32; var windowID: Int; var frame: CGRect; var width: Double }
+    private var shot: Shot?
+    /// The app Remy is working in, which may sit behind the person's own
+    /// windows: screenshots and screen actions go to its top window.
+    private var workingPID: Int32?
+
+    /// The working app's top window, else the topmost ordinary window on
+    /// screen that isn't Remy's own.
+    private static func taskWindow(preferring pid: Int32?) -> (pid: Int32, windowID: Int, frame: CGRect)? {
+        let own = ProcessInfo.processInfo.processIdentifier
+        let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? [])
+            .compactMap { window -> (pid: Int32, windowID: Int, frame: CGRect)? in
+                guard (window[kCGWindowLayer] as? Int) == 0, let owner = window[kCGWindowOwnerPID] as? Int32, owner != own,
+                      let id = window[kCGWindowNumber] as? Int, (window[kCGWindowAlpha] as? Double ?? 1) > 0,
+                      let bounds = window[kCGWindowBounds] as? NSDictionary,
+                      let frame = CGRect(dictionaryRepresentation: bounds), frame.width > 50, frame.height > 50 else { return nil }
+                return (owner, id, frame)
+            }
+        return windows.first { $0.pid == pid } ?? windows.first
+    }
 
     private func computer(_ action: JSONValue, approved: String?) async throws -> NodeResult {
         let kind = action["type"]?.string ?? ""
         let x = action["x"]?.double ?? 0, y = action["y"]?.double ?? 0
-        let desktop: [String: JSONValue] = ["scope": .string("desktop"), "session": .string(Self.session)]
-        switch kind {
-        case "screenshot":
+        if kind == "screenshot" {
             guard CGPreflightScreenCaptureAccess() else {
                 return .failed("Remy can't see the screen without Screen Recording. Use the accessibility tools instead.")
             }
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-desktop-\(UUID().uuidString).png")
+            guard let front = Self.taskWindow(preferring: workingPID) else { return .failed("No window is open on screen.") }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-window-\(UUID().uuidString).png")
             defer { try? FileManager.default.removeItem(at: file) }
-            _ = try await cua().callResult("get_desktop_state", arguments: [
-                "max_image_dimension": .number(Double(Self.screenshotEdge)),
+            _ = try await cua().callResult("get_window_state", arguments: [
+                "pid": .number(Double(front.pid)), "window_id": .number(Double(front.windowID)),
+                "include_accessibility_tree": .bool(false), "max_image_dimension": .number(Double(Self.screenshotEdge)),
                 "screenshot_out_file": .string(file.path), "session": .string(Self.session)])
             let png = try Data(contentsOf: file)
             guard let source = CGImageSourceCreateWithData(png as CFData, nil),
@@ -140,13 +162,23 @@ final class NodeTools {
                   let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0 else {
                 return .failed("cua-driver returned no screenshot.")
             }
-            shotScale = CGDisplayBounds(CGMainDisplayID()).width / Double(width)
+            shot = Shot(pid: front.pid, windowID: front.windowID, frame: front.frame, width: Double(width))
+            workingPID = front.pid
             return NodeResult(image: png.base64EncodedString())
+        }
+        if kind == "wait" {
+            try await Task.sleep(for: .seconds(1))
+            return NodeResult(text: "waited")
+        }
+        guard let shot else { return .failed("Take a screenshot first: actions go to the window it shows.") }
+        let window: [String: JSONValue] = [
+            "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID)), "session": .string(Self.session)]
+        switch kind {
         case "click", "double_click":
             let label = elementLabel(atPixel: x, y)
             let tool = kind == "double_click" ? "double_click" : "click"
             if let stop = check(tool, [:], label: label, approved: approved) { return stop }
-            var args = desktop.merging(["x": .number(x), "y": .number(y)]) { $1 }
+            var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
             return try await cuaCall("click", args)
@@ -155,8 +187,8 @@ final class NodeTools {
             if focusedIsSecure() { return .failed("Refused: I never type passwords.") }
             if let stop = check("type_text", ["text": .string(text)], label: focusedLabel(), approved: approved) { return stop }
             for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-                if index > 0 { _ = try await cuaCall("press_key", desktop.merging(["key": .string("return")]) { $1 }) }
-                if !line.isEmpty { _ = try await cuaCall("type_text", desktop.merging(["text": .string(String(line))]) { $1 }) }
+                if index > 0 { _ = try await cuaCall("press_key", window.merging(["key": .string("return")]) { $1 }) }
+                if !line.isEmpty { _ = try await cuaCall("type_text", window.merging(["text": .string(String(line))]) { $1 }) }
             }
             return NodeResult(text: "Typed \(text.count) characters.")
         case "keypress":
@@ -166,16 +198,18 @@ final class NodeTools {
             let modifierNames: Set<String> = ["cmd", "shift", "option", "ctrl", "fn"]
             guard let key = keys.last(where: { !modifierNames.contains($0) }) else { return .failed("No key to press.") }
             let modifiers = keys.filter(modifierNames.contains)
-            return try await cuaCall("press_key", desktop.merging([
+            return try await cuaCall("press_key", window.merging([
                 "key": .string(key), "modifiers": .array(modifiers.map { .string($0) })]) { $1 })
         case "scroll":
             let dy = action["scroll_y"]?.double ?? 0, dx = action["scroll_x"]?.double ?? 0
             let direction = abs(dy) >= abs(dx) ? (dy > 0 ? "down" : "up") : (dx > 0 ? "right" : "left")
             let notches = max(1, min(25, Int((max(abs(dx), abs(dy)) / 100).rounded(.up))))
-            return try await cuaCall("scroll", desktop.merging([
+            return try await cuaCall("scroll", window.merging([
                 "x": .number(x), "y": .number(y), "direction": .string(direction), "amount": .number(Double(notches))]) { $1 })
         case "move":
-            return try await cuaCall("move_cursor", desktop.merging(["x": .number(x), "y": .number(y)]) { $1 })
+            return try await cuaCall("move_cursor", [
+                "x": .number(x), "y": .number(y), "session": .string(Self.session),
+                "target": .object(["kind": .string("window"), "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID))])])
         case "drag":
             let path = (action["path"]?.array ?? []).compactMap { point -> (Double, Double)? in
                 if let x = point["x"]?.double, let y = point["y"]?.double { return (x, y) }
@@ -184,11 +218,8 @@ final class NodeTools {
             }
             guard let from = path.first, let to = path.last, path.count >= 2 else { return .failed("A drag needs two points.") }
             if let stop = check("drag", [:], label: elementLabel(atPixel: from.0, from.1), approved: approved) { return stop }
-            return try await cuaCall("drag", desktop.merging([
+            return try await cuaCall("drag", window.merging([
                 "from_x": .number(from.0), "from_y": .number(from.1), "to_x": .number(to.0), "to_y": .number(to.1)]) { $1 })
-        case "wait":
-            try await Task.sleep(for: .seconds(1))
-            return NodeResult(text: "waited")
         default:
             return .failed("Unknown computer action \(kind).")
         }
@@ -222,8 +253,10 @@ final class NodeTools {
     // MARK: accessibility reads for the consent check
 
     private func elementLabel(atPixel x: Double, _ y: Double) -> String? {
+        guard let shot else { return nil }
         var element: AXUIElement?
-        let point = (x * shotScale, y * shotScale)
+        let scale = shot.frame.width / shot.width
+        let point = (shot.frame.minX + x * scale, shot.frame.minY + y * scale)
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.0), Float(point.1), &element) == .success,
               let element else { return nil }
         return Self.label(of: element)
@@ -263,11 +296,20 @@ final class NodeTools {
     private func passthrough(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let approved = args["approved"]?.string
         var args = args.filter { $0.key != "approved" }
+        if tool == "click" || tool == "scroll" {
+            if args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" {
+                return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token.")
+            }
+            if args["delivery_mode"]?.string == "foreground" {
+                return .failed("Remy only clicks and scrolls in the background; foreground delivery would take the person's pointer.")
+            }
+        }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
             let token = args["element_token"]?.string
             let label = token.flatMap { labels[$0] } ?? (CuaPolicy.typingTools.contains(tool) ? focusedLabel() : nil)
             if let stop = check(tool, args, label: label, approved: approved) { return stop }
         }
+        if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
         let result = try await cua().callResult(tool, arguments: args)
         if tool == "get_window_state" { remember(result.structured) }
@@ -296,28 +338,44 @@ final class NodeTools {
         return process.terminationStatus == 0
     }
 
-    private func openApp(_ name: String) async throws -> NodeResult {
+    /// Opens an app. In the background it launches without activating, and
+    /// Remy works in it there while the person keeps the front.
+    private func openApp(_ name: String, background: Bool) async throws -> NodeResult {
         guard !name.isEmpty else { return .failed("Which app?") }
-        guard await open(["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
+        guard await open((background ? ["-g"] : []) + ["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
+        let matches = { (app: NSRunningApplication) in
+            let found = app.localizedName ?? ""
+            return !found.isEmpty && (found.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains(found))
+        }
         for _ in 0..<20 {
-            if let front = NSWorkspace.shared.frontmostApplication?.localizedName,
-               front.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains(front) {
-                return NodeResult(text: "\(front) is open and in front.")
+            if background, let app = NSWorkspace.shared.runningApplications.first(where: matches) {
+                workingPID = app.processIdentifier
+                return NodeResult(text: "\(app.localizedName ?? name) is open in the background.")
+            }
+            if !background, let front = NSWorkspace.shared.frontmostApplication, matches(front) {
+                workingPID = front.processIdentifier
+                return NodeResult(text: "\(front.localizedName ?? name) is open and in front.")
             }
             try? await Task.sleep(for: .milliseconds(150))
         }
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
-        return NodeResult(text: "\(name) was opened, but \(front) is in front.")
+        return NodeResult(text: background ? "\(name) was opened, but isn't running yet." : "\(name) was opened, but \(front) is in front.")
     }
 
-    private func openURL(_ url: String, app: String?) async throws -> NodeResult {
+    private func openURL(_ url: String, app: String?, background: Bool) async throws -> NodeResult {
         guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
             return .failed("Only web addresses open this way.")
         }
         if let stop = check("browser_navigate", ["url": .string(url)], label: nil, approved: nil) { return stop }
-        guard await open((app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
+        guard await open((background ? ["-g"] : []) + (app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
         try? await Task.sleep(for: .milliseconds(400))
-        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the browser"
+        let browser = app.flatMap { name in NSWorkspace.shared.runningApplications.first { $0.localizedName?.localizedCaseInsensitiveContains(name) == true } }
+            ?? NSWorkspace.shared.urlForApplication(toOpen: parsed).flatMap { Bundle(url: $0)?.bundleIdentifier }
+                .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
+        if let browser { workingPID = browser.processIdentifier }
+        let name = browser?.localizedName ?? "the browser"
+        if background { return NodeResult(text: "Opened \(url) in \(name) in the background.") }
+        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? name
         return NodeResult(text: "Opened \(url); \(front) is in front.")
     }
 
