@@ -111,9 +111,7 @@ class RemoteComputer implements Computer {
 
 /** The cua-driver tools the brain may call directly, besides the computer tool. */
 const CUA_TOOLS = new Set([
-  "list_apps", "list_windows", "get_window_state", "click", "type_text", "set_value",
-  "press_key", "hotkey", "scroll", "invoke_menu",
-  "run_steps", "set_window_frame", "clipboard_read", "clipboard_write", "right_click", "double_click", "launch_app",
+  "list_windows", "get_window_state", "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps",
 ]);
 
 const object = (properties: Record<string, unknown>, required: string[] = []): any =>
@@ -132,16 +130,15 @@ export function instructions(now: Date, timeZone: string, screen: boolean): stri
   return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence with no markdown, lists or URLs. It is ${local} (${timeZone}).
 
 You act on the person's Mac through tools. Choose the fastest path:
-- Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event, scroll_page, scroll_until, switch_desktop, window, system. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
+- Direct tools first: open (an app, or a url; searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, new_note, new_event, scroll_page, window, system, clipboard. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
 ${screen
     ? "- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker."
     : "- This Mac hasn't allowed Screen Recording, so there are no screenshots: use cua-driver's accessibility tools (list_windows, get_window_state for the text outline, then click/set_value/type_text by element_token, press_key, hotkey)."}
 - Work in the background: the person keeps using the Mac while you act. When an app or page is only a means to the task (looking something up, copying a fact, filling a form), open it with background: true. Bring it to the front only when the point is to show it to them: "open Safari", "show me", "play this video". The computer tool sees and acts on the window of the app you're working in, even behind theirs, and never moves their pointer. Prefer cua-driver's element actions (get_window_state, then click/set_value/type_text by element_token): they work best in the background. Use pixel clicks for what the outline misses.
-- Scrolling: scroll_page and scroll_until go to the pane the person means. Pass pane: "left" for a sidebar, a conversation or contact list, or a file list on the left; "right" for the content beside it. "Scroll until you find X" is scroll_until with the text of X: it scrolls and checks on the Mac, so don't loop screenshots yourself.
-- Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Without app it acts on the person's front window.
-- The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi on or off, locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
-- In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through clipboard_read and clipboard_write; read the clipboard only when the person asks about it.
-- Desktops (Spaces): switch_desktop goes to the next or previous desktop, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
+- Scrolling: scroll_page goes to the pane the person means. Pass pane: "left" for a sidebar, a conversation or contact list, or a file list on the left; "right" for the content beside it. "Scroll until you find X" is scroll_page with until set to the text of X: it scrolls and checks on the Mac, so don't loop screenshots yourself.
+- Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Without app it acts on the person's front window. Its desktop action switches desktops (Spaces): the next or previous one, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
+- The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi or dark mode on or off, locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
+- In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through the clipboard tool; read it only when the person asks about it.
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.
 
@@ -174,17 +171,15 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const fixed: Tool[] = [
     ...(turn.node.screen ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
     tool({
-      name: "open_app", description: "Open a Mac app by name. In front by default; background: true opens it without taking the person's screen, to work in it.",
-      parameters: object({ name: { type: "string" }, background: { type: "boolean" }, final: FINAL }, ["name"]), strict: false,
-      execute: (args: any) => direct("open_app", args, `Opening ${args.name}`),
-    }),
-    tool({
-      name: "open_url", description: "Open a web address in the default browser, or in a named browser app. In front by default; background: true opens it behind the person's windows, to work in it.",
+      name: "open", description: "Open a Mac app by name, or a web address (in the default browser, or in app when given). In front by default; background: true opens it behind the person's windows, to work in it.",
       parameters: object({
-        url: { type: "string" }, app: { type: "string", description: "Optional, such as Safari." }, background: { type: "boolean" }, final: FINAL,
-      }, ["url"]),
-      strict: false,
-      execute: (args: any) => direct("open_url", args, "Opening the page"),
+        app: { type: "string", description: "An app to open, or the browser for url, such as Safari." },
+        url: { type: "string", description: "A web address; searches use https://www.google.com/search?q=..." },
+        background: { type: "boolean" }, final: FINAL,
+      }), strict: false,
+      execute: (args: any) => args.url
+        ? direct("open_url", { url: args.url, app: args.app, background: args.background, final: args.final }, "Opening the page")
+        : direct("open_app", { name: args.app ?? "", background: args.background, final: args.final }, `Opening ${args.app}`),
     }),
     tool({
       name: "spotify_play",
@@ -201,20 +196,12 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       },
     }),
     tool({
-      name: "media", description: "Press a media key: play, pause, next, previous, volume_up, volume_down or mute.",
-      parameters: object({ key: { type: "string", enum: ["play", "pause", "next", "previous", "volume_up", "volume_down", "mute"] }, final: FINAL }, ["key"]),
+      name: "media", description: "Music and media: play, pause, next, previous, volume_up, volume_down, mute, or now_playing (what Spotify or Music is playing).",
+      parameters: object({ action: { type: "string", enum: ["play", "pause", "next", "previous", "volume_up", "volume_down", "mute", "now_playing"] }, final: FINAL }, ["action"]),
       strict: false,
-      execute: (args: any) => direct("media", args, `Media ${args.key}`),
-    }),
-    tool({
-      name: "now_playing", description: "What Spotify or Music is playing now.",
-      parameters: object({ final: FINAL }), strict: false,
-      execute: (args: any) => direct("now_playing", args ?? {}, "Checking what's playing"),
-    }),
-    tool({
-      name: "dark_mode", description: "Turn macOS dark mode on or off.",
-      parameters: object({ on: { type: "boolean" }, final: FINAL }, ["on"]), strict: false,
-      execute: (args: any) => direct("dark_mode", args, `Dark mode ${args.on ? "on" : "off"}`),
+      execute: (args: any) => args.action === "now_playing"
+        ? direct("now_playing", { final: args.final }, "Checking what's playing")
+        : direct("media", { key: args.action, final: args.final }, `Media ${args.action}`),
     }),
     tool({
       name: "new_note", description: "Create a note in Apple Notes and show it.",
@@ -229,58 +216,55 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     }),
     tool({
       name: "scroll_page",
-      description: "Scroll the window you're working in, like a person would: a bit, a screen (what \"scroll down\" means), or to the top or bottom. No screenshot needed.",
+      description: "Scroll the window you're working in, like a person would: a bit, a screen (what \"scroll down\" means), or to the top or bottom. With until, scroll a screen at a time until something showing the given text appears (a name, a heading), checking on the Mac after each scroll. No screenshot needed.",
       parameters: object({
         direction: { type: "string", enum: ["up", "down"] },
         amount: { type: "string", enum: ["bit", "screen", "top", "bottom"] },
+        until: { type: "string", description: "Words that appear in what to find, such as a contact's name." },
         pane: PANE,
         final: FINAL,
-      }, ["direction"]),
+      }),
       strict: false,
-      execute: (args: any) => direct("scroll_page", args, `Scrolling ${args.direction}`),
-    }),
-    tool({
-      name: "scroll_until",
-      description: "Scroll a pane a screen at a time until something in it shows the given text (a name, a heading), checking after each scroll. Reports what it found or that it reached the end.",
-      parameters: object({
-        text: { type: "string", description: "Words that appear in what to find, such as a contact's name." },
-        direction: { type: "string", enum: ["up", "down"] },
-        pane: PANE,
-        final: FINAL,
-      }, ["text"]),
-      strict: false,
-      execute: (args: any) => direct("scroll_until", args, `Looking for ${args.text}`),
+      execute: (args: any) => args.until
+        ? direct("scroll_until", { text: args.until, direction: args.direction ?? "down", pane: args.pane, final: args.final }, `Looking for ${args.until}`)
+        : direct("scroll_page", args, `Scrolling ${args.direction ?? "down"}`),
     }),
     tool({
       name: "window",
-      description: "Arrange a window: left, right, top or bottom half, fill, center, move or resize (points from the display's top-left), to another display, full screen on or off, minimize or restore, close; or hide, quit or show the app. Acts on the front window unless app is given. Reports where the window ended up.",
+      description: "Windows and desktops: left, right, top or bottom half, fill, center, move or resize (points from the display's top-left), to another display, full screen on or off, minimize or restore, close; hide, quit or show the app; or desktop, which switches the Mac to the next or previous desktop (Space) or desktop N. Acts on the front window unless app is given. Reports where the window or Mac ended up.",
       parameters: object({
-        action: { type: "string", enum: ["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen", "exit_full_screen", "minimize", "restore", "close", "hide_app", "quit_app", "show_app"] },
+        action: { type: "string", enum: ["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen", "exit_full_screen", "minimize", "restore", "close", "hide_app", "quit_app", "show_app", "desktop"] },
         app: { type: "string", description: "The app whose window to act on, such as Safari. Leave it off for the front window." },
         display: { type: "string", description: "For display: \"next\" or a number; 2 is the second monitor." },
+        to: { type: "string", description: "For desktop: \"next\", \"previous\", or a desktop number such as \"3\"." },
         x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" },
         final: FINAL,
       }, ["action"]),
       strict: false,
-      execute: (args: any) => direct("window", args, `Window: ${args.action}`),
+      execute: (args: any) => args.action === "desktop"
+        ? direct("switch_desktop", { to: args.to ?? "next", final: args.final }, `Switching to desktop ${args.to ?? "next"}`)
+        : direct("window", args, `Window: ${args.action}`),
     }),
     tool({
       name: "system",
-      description: "The Mac's own settings: volume (level 0-100), volume_up, volume_down, mute, unmute, brightness (level 0-100, built-in display), brightness_up, brightness_down, wifi (on true or false), lock, sleep_display, status (volume, brightness, Wi-Fi and battery).",
+      description: "The Mac's own settings: volume (level 0-100), volume_up, volume_down, mute, unmute, brightness (level 0-100, built-in display), brightness_up, brightness_down, wifi (on true or false), dark_mode (on true or false), lock, sleep_display, status (volume, brightness, Wi-Fi and battery).",
       parameters: object({
-        action: { type: "string", enum: ["volume", "volume_up", "volume_down", "mute", "unmute", "brightness", "brightness_up", "brightness_down", "wifi", "lock", "sleep_display", "status"] },
+        action: { type: "string", enum: ["volume", "volume_up", "volume_down", "mute", "unmute", "brightness", "brightness_up", "brightness_down", "wifi", "dark_mode", "lock", "sleep_display", "status"] },
         level: { type: "number" }, on: { type: "boolean" },
         final: FINAL,
       }, ["action"]),
       strict: false,
-      execute: (args: any) => direct("system", args, `System: ${args.action}`),
+      execute: (args: any) => args.action === "dark_mode"
+        ? direct("dark_mode", { on: args.on ?? true, final: args.final }, `Dark mode ${args.on === false ? "off" : "on"}`)
+        : direct("system", args, `System: ${args.action}`),
     }),
     tool({
-      name: "switch_desktop",
-      description: "Switch the Mac to another desktop (Space): the next or previous one, or desktop 1, 2, 3... Reports which desktop it's on.",
-      parameters: object({ to: { type: "string", description: "\"next\", \"previous\", or a desktop number such as \"3\"." }, final: FINAL }, ["to"]),
+      name: "clipboard", description: "Read the clipboard's text (only when the person asks about it), or write text to it for pasting.",
+      parameters: object({ action: { type: "string", enum: ["read", "write"] }, text: { type: "string" }, final: FINAL }, ["action"]),
       strict: false,
-      execute: (args: any) => direct("switch_desktop", args, `Switching to desktop ${args.to}`),
+      execute: (args: any) => args.action === "write"
+        ? direct("clipboard_write", { text: args.text ?? "", final: args.final }, "Copying")
+        : direct("clipboard_read", { include_text: true, final: args.final }, "Reading the clipboard"),
     }),
     tool({
       name: "confirm_pending",
