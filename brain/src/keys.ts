@@ -14,6 +14,17 @@ const ALLOWED = new Set([
  */
 export const MAX_OUTPUT_TOKENS = 4000;
 
+/**
+ * The Agents SDK replays a GPT-6.2 computer call with both `action` and
+ * `actions`, which the API refuses; keep the batch when there is one.
+ */
+function oneComputerAction(item: unknown): unknown {
+  const call = item as { type?: string; action?: unknown; actions?: unknown[] } | null;
+  if (call?.type !== "computer_call" || call.action === undefined || call.actions === undefined) return item;
+  const { action, actions, ...rest } = call;
+  return Array.isArray(actions) && actions.length > 0 ? { ...rest, actions } : { ...rest, action };
+}
+
 export interface KeysEnv {
   KEYS?: Fetcher;
   KEYS_URL: string;
@@ -29,6 +40,7 @@ export function keysClient(env: KeysEnv): OpenAI {
       const parsed = JSON.parse(body) as Record<string, unknown>;
       for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
       parsed.store = false;
+      if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       body = JSON.stringify(parsed);
     }
