@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import { FINAL, type Turn } from "../agent.ts";
-import { FACT_KINDS, type Fact, type FactKind, type Memory } from "../memory.ts";
+import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
 
 export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. "What do you remember about me" is recall, then say the facts in a sentence or two. Never remember passwords, codes or card numbers.`;
 
@@ -25,7 +25,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       } as any,
       strict: false,
       execute: async (args: any) => {
-        if (/\b(passwords?|passcodes?|pins?|(?:pin|door|gate|garage|alarm|lock|access|security|verification|one[- ]time) codes?|card numbers?|cvv|ssn|social security)\b/i.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
+        if (SECRETS.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
         const kind: FactKind = FACT_KINDS.includes(args.kind) ? args.kind : "note";
         const fact = await memory.remember(String(args.fact), kind, Array.isArray(args.replaces) ? args.replaces.map(Number) : []);
         turn.actions.push(`remembered ${kinds(fact)}`);

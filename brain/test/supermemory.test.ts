@@ -131,9 +131,10 @@ test("replacing a fact deletes the old document; forgetting about a topic forget
   assert.ok(calls.some((c) => c.method === "DELETE" && c.path.endsWith("/document") && c.body.ids.includes(`fact-${titan.id}`)));
 });
 
-test("each finished exchange is added to the day's conversation document", async () => {
+test("each finished exchange is added to the day's conversation document, unless it mentions a secret", async () => {
   const { calls, memory, settle } = fake();
   memory().learn("user: hi\nassistant: hello");
+  memory().learn("user: the garage code is 4821\nassistant: Okay.");
   await settle();
   assert.deepEqual(calls.at(-1), {
     method: "POST", path: "/ns/remy:owner/document",

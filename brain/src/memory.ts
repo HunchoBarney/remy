@@ -19,6 +19,9 @@ export interface Memory {
   learn(exchange: string): void;
 }
 
+/** What Remy never keeps: passwords, codes, card and social security numbers. */
+export const SECRETS = /\b(passwords?|passcodes?|pins?|(?:pin|door|gate|garage|alarm|lock|access|security|verification|one[- ]time) codes?|card numbers?|cvv|ssn|social security)\b/i;
+
 export const FACT_KINDS = ["preference", "person", "place", "routine", "note"] as const;
 export type FactKind = (typeof FACT_KINDS)[number];
 

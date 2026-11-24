@@ -1,4 +1,4 @@
-import { type Fact, type FactKind, factsNote, type Memory, mentionsForgotten, type SqlMemory } from "./memory.ts";
+import { type Fact, type FactKind, factsNote, type Memory, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
 
 /**
  * Memory in Supermemory, on top of the home's SQLite facts. Each home is one
@@ -164,6 +164,7 @@ export class SupermemoryMemory implements Memory {
   }
 
   learn(exchange: string): void {
+    if (SECRETS.test(exchange)) return;
     const day = new Date(this.now()).toISOString().slice(0, 10);
     this.write(() => this.call("POST", "/document", { id: `chat-${day}`, content: exchange, metadata: { source: "conversation" } }));
   }
