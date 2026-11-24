@@ -4,7 +4,7 @@ import {
 import type OpenAI from "openai";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import type { Memory } from "./memory.ts";
-import { findTrack, type SpotifyEnv } from "./spotify.ts";
+import { findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
 import { WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
 import { calendarTool } from "./tools/calendar.ts";
@@ -201,16 +201,17 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     }),
     tool({
       name: "spotify_play",
-      description: "Play an exact song on Spotify. Returns what is playing afterwards; check it is the right song.",
+      description: "Play an exact song on Spotify. First find the song's open.spotify.com/track page with web_search (for another version, search for that version) and pass it as url. Returns what is playing afterwards; check it is the right song.",
       parameters: object({
         track: { type: "string" }, artist: { type: "string" },
-        skip: { type: "integer", description: "Skip this many matching results, to play a different version." },
+        url: { type: "string", description: "The song's open.spotify.com/track/... page from web_search." },
+        skip: { type: "integer", description: "Without url: skip this many matching results, to play a different version." },
       }, ["track"]),
       strict: false,
       execute: async (args: any) => {
         const query = [args.track, args.artist].filter(Boolean).join(" ");
-        const found = await findTrack(env, args.track, args.artist, args.skip ?? 0);
-        return call("spotify_play", found ? { uri: found.uri, query, track: args.track } : { query, track: args.track }, `Playing ${query} on Spotify`);
+        const uri = trackURI(args.url) ?? (await findTrack(env, args.track, args.artist, args.skip ?? 0))?.uri;
+        return call("spotify_play", uri ? { uri, query, track: args.track } : { query, track: args.track }, `Playing ${query} on Spotify`);
       },
     }),
     tool({
