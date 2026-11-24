@@ -10,7 +10,7 @@ export function mailTool(direct: Direct): Tool {
       "inbox: the latest messages (count, default 10; unread_only).",
       "search: inbox messages whose sender or subject contains query.",
       "read: message id, with the rest of its thread; read aloud only what they asked for.",
-      "draft: a new email (to address, subject, body), opened in Mail.",
+      "draft: a new email (to: an address, or a person's name the Mac looks up in Contacts; subject, body), opened in Mail. If the Mac asks which person, ask them that.",
       "reply: a reply to message id with body (reply_all for everyone), opened in Mail.",
       "send: send draft_id. The Mac asks the person first with who it goes to and what it says, so don't ask yourself.",
       "Draft first, then send only when they asked to send.",
