@@ -109,6 +109,10 @@ test("a fact's pronouns don't count, so a one-word fact still matches the lines 
   assert.equal(mentionsForgotten("Call him back.", ["He is vegetarian."]), false);
 });
 
+test("a forgotten fact with no keywords matches nothing", () => {
+  assert.equal(mentionsForgotten("Open Notes.", ["他的姐姐叫小丽。"]), false);
+});
+
 test("the forget tool records what it forgot on the turn", async () => {
   const memory = store();
   const fact = await memory.remember("His sister is Priya.", "person");

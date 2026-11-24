@@ -90,7 +90,7 @@ export function mentionsForgotten(text: string, forgotten: string[]): boolean {
   const words = keywords(text);
   return forgotten.some((fact) => {
     const wanted = keywords(fact);
-    return [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
+    return wanted.size > 0 && [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
   });
 }
 
