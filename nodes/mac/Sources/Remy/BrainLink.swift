@@ -20,6 +20,8 @@ final class BrainLink {
     private var generation = 0
     private var backoff = 1.0
     private var sentAt: [String: ContinuousClock.Instant] = [:]
+    /// The brain's last "acting" status, shown once its call names the app.
+    private var acting: (device: String, step: String)?
 
     init(tools: NodeTools) {
         self.tools = tools
@@ -106,6 +108,7 @@ final class BrainLink {
         case "call":
             guard let id = message["id"]?.string, let tool = message["tool"]?.string else { return }
             let args = message["args"]?.object ?? [:]
+            if let acting { onStatus?(.acting(device: acting.device, app: tools.targetApp(tool, args) ?? "", step: acting.step)) }
             Task {
                 let started = ContinuousClock.now
                 let result = await tools.run(tool, args)
@@ -119,14 +122,15 @@ final class BrainLink {
             }
         case "status":
             switch message["state"]?.string {
-            case "thinking": onStatus?(.thinking)
-            case "acting":
-                onStatus?(.acting(device: message["device"]?.string ?? "mac", app: NSWorkspace.shared.frontmostApplication?.localizedName ?? "",
-                                  step: message["step"]?.string ?? ""))
+            case "thinking":
+                acting = nil
+                onStatus?(.thinking)
+            case "acting": acting = (message["device"]?.string ?? "mac", message["step"]?.string ?? "")
             default: break
             }
         case "reply":
             guard let id = message["id"]?.string else { return }
+            acting = nil
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
             Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
             RequestLog.shared.write("reply", ["id": id, "text": message["text"]?.string ?? "", "state": message["state"]?.string ?? "",

@@ -27,7 +27,7 @@ struct MarkView: View {
         case .idle: "Ready"
         case .listening: "Listening"
         case .thinking: "Thinking"
-        case let .acting(device, app, step): "\(step), in \(app) on \(device)"
+        case let .acting(device, app, step): app.isEmpty ? "\(step) on \(device)" : "\(step), in \(app) on \(device)"
         case let .confirm(prompt): "Asking: \(prompt)"
         case .done: "Done"
         case let .error(message): message ?? "Something went wrong"
@@ -163,7 +163,7 @@ struct CardView: View {
             case let .acting(device, app, step):
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("\(app) · \(device)")
+                        Text(app.isEmpty ? device : "\(app) · \(device)")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                         Text(step)
