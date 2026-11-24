@@ -29,13 +29,14 @@ enum MessagesTool {
         case .ask(let question): return .failed(question)
         case .chat(let t, let g, let n): (title, group, new) = (t, g, n)
         }
-        let who = group ? "the group \(title)" : title
+        let person = group ? false : await isPerson(title)
+        let who = group ? "the group \(title)" : person ? title : "the chat “\(title)”"
         if tool == "messages_read" {
             if new { return NodeResult(text: "There are no messages with \(who) yet.") }
             let count = min(max(args["count"]?.integer ?? 8, 1), 30)
             let messages = transcript(window)
             guard !messages.isEmpty else { return NodeResult(text: "The chat with \(who) has no messages I can read.") }
-            return NodeResult(text: "Last messages with \(who)\(group ? "" : " (one-on-one)"), oldest first: " + messages.suffix(count).joined(separator: "; ") + ".")
+            return NodeResult(text: "Last messages with \(who)\(person ? " (one-on-one)" : ""), oldest first: " + messages.suffix(count).joined(separator: "; ") + ".")
         }
         let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !text.isEmpty else { return .failed("What should the message say?") }
@@ -45,7 +46,7 @@ enum MessagesTool {
         let draft = string(field, kAXValueAttribute) ?? ""
         guard draft.isEmpty else { return .failed("There's already unsent text in the chat with \(who), so I left it alone.") }
         let question = new ? "Start a new chat with \(title) and send “\(text)”?"
-            : group ? "Send “\(text)” to the group \(title) in Messages?" : "Send “\(text)” to \(title), one-on-one, in Messages?"
+            : person ? "Send “\(text)” to \(title), one-on-one, in Messages?" : "Send “\(text)” to \(who) in Messages?"
         if let stop = confirm(question) { return stop }
         AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFTypeRef)
         guard string(field, kAXValueAttribute) == text else {
@@ -61,6 +62,14 @@ enum MessagesTool {
             }
         }
         return .failed("I pressed Return but can't see “\(text)” in the chat with \(who); check Messages.")
+    }
+
+    /// A title is a person's one-on-one when it's a phone number or email, or
+    /// exactly a contact's name. A group the person named looks like any
+    /// other row in Messages, so anything else is only "the chat".
+    private static func isPerson(_ title: String) async -> Bool {
+        if title.contains("@") || !title.contains(where: \.isLetter) { return true }
+        return (await ContactsLookup.people(named: title) ?? []).contains { $0.names.contains { ContactsLookup.sameName($0, title) } }
     }
 
     // MARK: finding the chat
