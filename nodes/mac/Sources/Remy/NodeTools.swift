@@ -661,11 +661,12 @@ final class NodeTools {
         return NodeResult(text: "Opened \(url); \(front) is in front.\(note)")
     }
 
-    /// The running browser a URL goes to: the asked app, else its handler.
+    /// The running browser a URL goes to: the asked app when he named one,
+    /// otherwise the URL's handler.
     private static func browser(_ app: String?, for url: URL) -> NSRunningApplication? {
-        app.flatMap { name in NSWorkspace.shared.runningApplications.first { $0.localizedName?.localizedCaseInsensitiveContains(name) == true } }
-            ?? NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { Bundle(url: $0)?.bundleIdentifier }
-                .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
+        if let app { return NSWorkspace.shared.runningApplications.first { $0.localizedName?.localizedCaseInsensitiveContains(app) == true } }
+        return NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { Bundle(url: $0)?.bundleIdentifier }
+            .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
     }
 
     // MARK: music
