@@ -35,6 +35,19 @@ export interface NodeLink {
   status(status: Status): void;
 }
 
+/**
+ * Whether the node runs its consent check on this step, so an approval is
+ * spent on it. Screenshots, reads, scrolls and moves never ask, and the
+ * step the person approved usually comes after one of them.
+ */
+export function gated(tool: string, args: Record<string, unknown>): boolean {
+  if (tool === "computer") {
+    const kind = (args.action as { type?: string } | undefined)?.type ?? "";
+    return ["click", "double_click", "type", "keypress", "drag"].includes(kind);
+  }
+  return ["click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu"].includes(tool);
+}
+
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   readonly abort = new AbortController();
@@ -59,7 +72,7 @@ export class Turn {
       this.abort.abort();
       throw new Error("needs consent");
     }
-    if (result.ok && this.approved) this.approved = undefined;
+    if (result.ok && this.approved && gated(tool, args)) this.approved = undefined;
     this.actions.push(`${step}: ${result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`}`);
     return result;
   }
