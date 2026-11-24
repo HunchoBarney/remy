@@ -57,7 +57,7 @@ enum ScriptableBrowser {
             while text.hasSuffix("/") { text.removeLast() }
             return text
         }
-        return trimmed(tab) == trimmed(asked)
+        return trimmed(tab) == trimmed(asked) && (asked.fragment() == nil || tab.fragment() == asked.fragment())
     }
 
     private static func consent(_ bundle: String) -> OSStatus {
