@@ -151,7 +151,17 @@ final class Voice {
         awaitingConfirm = false
         self.session = nil
         sessionReady = false
-        Task { _ = await session.close() }
+        heardAt.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+        Task { [weak self] in
+            _ = await session.close()
+            guard let self, self.armed, self.session == nil else { return }
+            do {
+                try self.microphone.start()
+            } catch {
+                Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
+                self.onState?(.error("The microphone stopped."))
+            }
+        }
     }
 
     private func wake(at moment: TimeInterval) {
