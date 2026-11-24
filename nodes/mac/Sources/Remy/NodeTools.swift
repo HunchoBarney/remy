@@ -38,7 +38,8 @@ final class NodeTools {
         "list_apps", "list_windows", "get_window_state", "click", "type_text", "set_value",
         "press_key", "hotkey", "scroll", "invoke_menu",
     ]
-    private static let session = "remy"
+    /// cua-driver session label; a new one after each run, since an ended session rejects later calls.
+    private var session = "remy"
     /// The long edge of the screenshots the brain sees: small enough to keep a
     /// GPT-6.2 call near a few cents, sharp enough to read a page.
     private static let screenshotEdge = 1280
@@ -89,7 +90,11 @@ final class NodeTools {
             case "dark_mode": return await darkMode(args["on"]?.bool ?? true)
             case "new_note": return await newNote(title: args["title"]?.string ?? "", body: args["body"]?.string ?? "")
             case "new_event": return await newEvent(args)
-            case "scroll_page": return try await scrollPage(args["direction"]?.string ?? "down", amount: args["amount"]?.string ?? "screen")
+            case "scroll_page":
+                return try await scrollPage(args["direction"]?.string ?? "down", amount: args["amount"]?.string ?? "screen", pane: args["pane"]?.string)
+            case "scroll_until":
+                return try await scrollUntil(args["text"]?.string ?? "", direction: args["direction"]?.string ?? "down", pane: args["pane"]?.string)
+            case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -160,7 +165,7 @@ final class NodeTools {
             _ = try await cua().callResult("get_window_state", arguments: [
                 "pid": .number(Double(front.pid)), "window_id": .number(Double(front.windowID)),
                 "include_accessibility_tree": .bool(false), "max_image_dimension": .number(Double(Self.screenshotEdge)),
-                "screenshot_out_file": .string(file.path), "session": .string(Self.session)])
+                "screenshot_out_file": .string(file.path), "session": .string(session)])
             let png = try Data(contentsOf: file)
             guard let source = CGImageSourceCreateWithData(png as CFData, nil),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -177,7 +182,7 @@ final class NodeTools {
         }
         guard let shot else { return .failed("Take a screenshot first: actions go to the window it shows.") }
         let window: [String: JSONValue] = [
-            "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID)), "session": .string(Self.session)]
+            "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID)), "session": .string(session)]
         switch kind {
         case "click", "double_click":
             let label = elementLabel(atPixel: x, y)
@@ -216,7 +221,7 @@ final class NodeTools {
                 "x": .number(x), "y": .number(y), "direction": .string(direction), "amount": .number(Double(notches))]) { $1 })
         case "move":
             return try await cuaCall("move_cursor", [
-                "x": .number(x), "y": .number(y), "session": .string(Self.session),
+                "x": .number(x), "y": .number(y), "session": .string(session),
                 "target": .object(["kind": .string("window"), "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID))])])
         case "drag":
             let path = (action["path"]?.array ?? []).compactMap { point -> (Double, Double)? in
@@ -239,37 +244,88 @@ final class NodeTools {
     /// a TextEdit window 12 lines.
     private static let screenNotches = 10, bitNotches = 3
 
-    /// The working window and its centre, in the pixels of a fresh capture,
-    /// which also grounds the window-local scroll point.
-    private func scrollTarget() async throws -> [String: JSONValue]? {
+    /// Where a scroll goes: the window, the wheel point in its capture's
+    /// pixels, and the scroll area under that point when accessibility shows one.
+    private struct ScrollTarget { var args: [String: JSONValue]; var area: Panes.Area?; var pid: Int32; var frame: CGRect }
+
+    /// The working window and the pane to scroll in it, in the pixels of a
+    /// fresh capture, which also grounds the window-local scroll point. With
+    /// no pane named, the largest scroll area; the window's centre when
+    /// accessibility shows none.
+    private func scrollTarget(pane: String? = nil) async throws -> ScrollTarget? {
         guard let window = Self.taskWindow(preferring: workingPID) else { return nil }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-scroll-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: file) }
         _ = try await cua().callResult("get_window_state", arguments: [
             "pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
             "include_accessibility_tree": .bool(false), "max_image_dimension": .number(Double(Self.screenshotEdge)),
-            "screenshot_out_file": .string(file.path), "session": .string(Self.session)])
+            "screenshot_out_file": .string(file.path), "session": .string(session)])
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
         workingPID = window.pid
-        return ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
-                "x": .number(Double(width / 2)), "y": .number(Double(height / 2)), "session": .string(Self.session)]
+        let area = Panes.area(pid: window.pid, window: window.frame, pane: pane)
+        let scale = Double(width) / window.frame.width
+        let x = area.map { ($0.frame.midX - window.frame.minX) * scale } ?? Double(width / 2)
+        let y = area.map { ($0.frame.midY - window.frame.minY) * scale } ?? Double(height / 2)
+        return ScrollTarget(args: ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
+                                   "x": .number(x.rounded()), "y": .number(y.rounded()), "session": .string(session)],
+                            area: area, pid: window.pid, frame: window.frame)
     }
 
     /// One scroll of the working window in the background: a bit, a screen, or
     /// to the top or bottom.
-    func scrollPage(_ direction: String, amount: String) async throws -> NodeResult {
-        guard let target = try await scrollTarget() else { return .failed("There's no window to scroll.") }
-        let down = direction != "up"
+    func scrollPage(_ direction: String, amount: String, pane: String? = nil) async throws -> NodeResult {
+        guard let target = try await scrollTarget(pane: pane) else { return .failed("There's no window to scroll.") }
+        let down = amount == "top" || amount == "bottom" ? amount == "bottom" : direction != "up"
         if amount == "top" || amount == "bottom" {
-            _ = try await cuaCall("press_key", ["pid": target["pid"]!, "window_id": target["window_id"]!,
-                                                "key": .string(amount == "top" ? "home" : "end"), "session": .string(Self.session)])
+            if pane == nil {
+                _ = try await cuaCall("press_key", ["pid": target.args["pid"]!, "window_id": target.args["window_id"]!,
+                                                    "key": .string(amount == "top" ? "home" : "end"), "session": .string(session)])
+            } else {
+                for _ in 0..<4 {
+                    _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(50)]) { $1 })
+                }
+            }
             return NodeResult(text: "Went to the \(amount).")
         }
         let notches = amount == "bit" ? Self.bitNotches : Self.screenNotches
-        _ = try await cuaCall("scroll", target.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
+        _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(Double(notches))]) { $1 })
         return NodeResult(text: "Scrolled \(down ? "down" : "up").")
+    }
+
+    /// Scrolls a pane a screen at a time until something showing in it says
+    /// `text`, reading accessibility after each scroll (no screenshots),
+    /// and stops at the pane's end.
+    func scrollUntil(_ text: String, direction: String, pane: String?) async throws -> NodeResult {
+        guard !text.isEmpty else { return .failed("Say what to look for.") }
+        guard let target = try await scrollTarget(pane: pane) else { return .failed("There's no window to scroll.") }
+        guard let root = target.area?.element ?? Panes.window(pid: target.pid, frame: target.frame) else {
+            return .failed("I can't read that window.")
+        }
+        let down = direction != "up"
+        for scrolls in 0...30 {
+            if let hit = Panes.find(text, under: root, visible: target.area?.frame ?? target.frame) {
+                return NodeResult(text: "Found “\(hit.label.prefix(80))” after \(scrolls) scroll\(scrolls == 1 ? "" : "s").")
+            }
+            let before = target.area.map { Panes.position(of: $0.element) }
+            _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"),
+                                                                 "amount": .number(Double(Self.screenNotches - 2))]) { $1 })
+            try await Task.sleep(for: .milliseconds(250))
+            if let before, let area = target.area, Panes.position(of: area.element) == before {
+                return .failed("Reached the \(down ? "bottom" : "top") without finding “\(text)”.")
+            }
+        }
+        return .failed("Scrolled 30 times without finding “\(text)”.")
+    }
+
+    /// A run is over: end cua-driver's session so its agent cursor leaves
+    /// the screen. A continuous scroll keeps it until it stops.
+    func endRun() async {
+        guard scroller == nil else { return }
+        let ended = session
+        session = "remy-\(UUID().uuidString.prefix(8).lowercased())"
+        _ = try? await cua().callResult("end_session", arguments: ["session": .string(ended)])
     }
 
     private var scroller: Task<Void, Never>?
@@ -281,8 +337,9 @@ final class NodeTools {
     /// Keeps scrolling, a notch or a few at a time, until `stopScrolling`,
     /// the way Talon's "wheel downer" or Dragon's "start scrolling" do.
     func startScrolling(_ direction: String) async throws -> NodeResult {
-        stopScrolling()
-        guard let target = try await scrollTarget() else { return .failed("There's no window to scroll.") }
+        scroller?.cancel()
+        scroller = nil
+        guard let target = try await scrollTarget()?.args else { return .failed("There's no window to scroll.") }
         scrollRate = 1
         scroller = Task { [weak self] in
             let started = ContinuousClock.now
@@ -292,7 +349,9 @@ final class NodeTools {
                     "direction": .string(direction == "up" ? "up" : "down"), "amount": .number(Double(self.scrollRate))]) { $1 })
                 try? await Task.sleep(for: .milliseconds(180))
             }
-            self?.scroller = nil
+            guard let self, !Task.isCancelled else { return }
+            self.scroller = nil
+            await self.endRun()
         }
         return NodeResult(text: "Scrolling \(direction == "up" ? "up" : "down").")
     }
@@ -302,15 +361,17 @@ final class NodeTools {
     }
 
     func stopScrolling() {
-        scroller?.cancel()
-        scroller = nil
+        guard let scroller else { return }
+        scroller.cancel()
+        self.scroller = nil
+        Task { await endRun() }
     }
 
     /// Back in the working window's history (a browser's Back).
     func goBack() async throws -> NodeResult {
         guard let window = Self.taskWindow(preferring: workingPID) else { return .failed("There's no window to go back in.") }
         _ = try await cuaCall("press_key", ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
-                                            "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(Self.session)])
+                                            "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
         return NodeResult(text: "Went back.")
     }
 
@@ -388,6 +449,7 @@ final class NodeTools {
     private func passthrough(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let approved = args["approved"]?.string
         var args = args.filter { $0.key != "approved" }
+        args["session"] = .string(session)
         if tool == "click" || tool == "scroll" {
             if args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" {
                 return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token.")
