@@ -21,6 +21,10 @@ The agent's tools: the computer tool (each action is a `computer` call on the no
 
 Memory lives in the home's SQLite (`facts` table) behind the small `Memory` interface in src/memory.ts, so another store can replace it. Each request carries the 15 facts most related to what was said.
 
+## Cloud apps
+
+Gmail, Google Calendar, Slack and Notion come through [Composio](https://docs.composio.dev) (src/apps.ts), when the `COMPOSIO_API_KEY` secret is set. Each home is one Composio user, named after the home, and holds one Composio session, whose id it keeps in storage. Composio stores the OAuth tokens. The agent gets one `apps` tool. `find` searches Composio for the tools that fit a task and returns their argument schemas. `run` runs one of them. `connect` opens Composio's hosted sign-in page for an app in the Mac's browser. `connected` lists the connected apps. So the fixed tool list grows by one, whatever Composio offers. Any tool that isn't plainly a read (send, post, reply, create, change, delete, …) stops for consent. The brain keeps the exact action, and `confirm_pending` runs that action after a yes, without the model re-creating it.
+
 A node answers a consequential step (send, pay, delete, …) with `consent`; the run stops, Remy asks, and a yes comes back as `approved` on the next step. A new request stops the run in progress.
 
 New device kinds (iPhone, PC, TV) join the same way: their own `hello` and tools.
@@ -32,6 +36,8 @@ corepack pnpm install
 corepack pnpm exec tsc --noEmit
 npx wrangler deploy
 npx wrangler secret put KEYS_TOKEN   # the brain's own jarvis-keys install token, piped from a file
+# Optional, for Gmail, Google Calendar, Slack and Notion (a Composio project API key):
+npx wrangler secret put COMPOSIO_API_KEY
 # Optional, for exact-track Spotify search:
 npx wrangler secret put SPOTIFY_CLIENT_ID
 npx wrangler secret put SPOTIFY_CLIENT_SECRET
