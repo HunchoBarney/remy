@@ -594,8 +594,7 @@ final class NodeTools {
     /// Remy works in it there while the person keeps the front.
     private func openApp(_ asked: String, background: Bool) async throws -> NodeResult {
         guard !asked.isEmpty else { return .failed("Which app?") }
-        let browser = ["browser", "my browser", "the browser", "default browser", "web browser"].contains(asked.lowercased().trimmingCharacters(in: .whitespaces))
-        let name = browser
+        let name = Self.isBrowser(asked)
             ? NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)?.deletingPathExtension().lastPathComponent ?? asked
             : asked
         if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
@@ -619,7 +618,12 @@ final class NodeTools {
         return NodeResult(text: background ? "\(name) was opened, but isn't running yet." : "\(name) was opened, but \(front) is in front.")
     }
 
-    private func openURL(_ url: String, app: String?, background: Bool) async throws -> NodeResult {
+    private static func isBrowser(_ name: String) -> Bool {
+        ["browser", "my browser", "the browser", "default browser", "web browser"].contains(name.lowercased().trimmingCharacters(in: .whitespaces))
+    }
+
+    private func openURL(_ url: String, app asked: String?, background: Bool) async throws -> NodeResult {
+        let app = asked.flatMap { Self.isBrowser($0) ? nil : $0 }
         guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
             return .failed("Only web addresses open this way.")
         }
