@@ -123,7 +123,8 @@ enum Windows {
     }
 
     /// The app by name, else the front app that isn't Remy. A name as speech
-    /// spells it ("Cappie", "Cappy AI") also finds the one app it sounds like.
+    /// spells it ("Cappie", "Cappy AI") also finds the one app it sounds like,
+    /// but only the whole name: "Codex" never reaches Code, nor "Arcade" Arc.
     private static func application(named name: String?) -> NSRunningApplication? {
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         guard let wanted = name?.lowercased(), !wanted.isEmpty else {
@@ -136,16 +137,18 @@ enum Windows {
         let heard = spoken(wanted)
         let alike = apps.filter { app in
             let key = spoken(app.localizedName ?? "")
-            return key.count >= 3 && heard.hasPrefix(key)
+            return key.count >= 3 && key == heard
         }
         return alike.count == 1 ? alike.first : nil
     }
 
-    /// Letters and digits only, each doubled letter once, and a final "ie" or
-    /// "ey" as "y", so the ways speech spells a name agree.
+    /// Letters and digits only, without a trailing "app" or "AI" word, each
+    /// doubled letter once, and a final "ie" or "ey" as "y", so the ways
+    /// speech spells a name agree.
     private static func spoken(_ name: String) -> String {
-        let letters = name.lowercased().filter { $0.isLetter || $0.isNumber }
-        let single = letters.reduce(into: "") { if $0.last != $1 { $0.append($1) } }
+        var words = name.lowercased().split { !$0.isLetter && !$0.isNumber }
+        while words.count > 1, let last = words.last, ["app", "ai"].contains(last) { words.removeLast() }
+        let single = words.joined().reduce(into: "") { if $0.last != $1 { $0.append($1) } }
         return ["ie", "ey"].contains(where: single.hasSuffix) ? single.dropLast(2) + "y" : single
     }
 
