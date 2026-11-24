@@ -12,11 +12,11 @@ test("Composio and Supermemory call the global fetch the way Workers allows", as
   globalThis.fetch = function (this: unknown) {
     thisArgs.push(this);
     if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
-    return Promise.resolve(Response.json({ session_id: "trs_1", items: [], redirect_url: "https://connect.composio.dev/link/lk_1", profile: {} }));
+    return Promise.resolve(Response.json({ session_id: "trs_1", items: [{ slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["OAUTH2"], toolkit: { slug: "gmail" } }], redirect_url: "https://connect.composio.dev/link/lk_1", profile: {} }));
   } as typeof fetch;
   try {
     const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} });
-    assert.equal(await apps.connect("gmail"), "https://connect.composio.dev/link/lk_1");
+    assert.deepEqual(await apps.connect("gmail"), { app: { slug: "gmail", name: "Gmail" }, url: "https://connect.composio.dev/link/lk_1" });
     const memory = new SupermemoryMemory(new SqlMemory(memorySql()), "key", "owner", () => {});
     await memory.context("");
     assert.ok(thisArgs.length >= 2);

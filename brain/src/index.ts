@@ -201,8 +201,8 @@ export class Home extends DurableObject<Env> {
     const memory = this.memoryFor(attachment.home);
     const cloud = this.env.COMPOSIO_API_KEY && attachment.home
       ? new ComposioApps(this.env.COMPOSIO_API_KEY, attachment.home, {
-        get: () => this.ctx.storage.get<string>("composioSession"),
-        put: (id) => (id ? this.ctx.storage.put("composioSession", id) : this.ctx.storage.delete("composioSession").then(() => {})),
+        get: () => this.ctx.storage.get<string>("composioSessionAll"),
+        put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
       })
       : undefined;
     const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, memory, cloud);

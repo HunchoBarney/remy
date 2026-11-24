@@ -1,24 +1,30 @@
 /**
- * The person's cloud apps (Gmail, Google Calendar, Slack, Notion) through
- * Composio. Each home is one Composio user; Composio holds the OAuth tokens
- * and its hosted page does the sign-in. The brain keeps only the id of the
- * home's Composio session, and finds an app's tools when a request needs
- * them, so its own tool list stays small.
+ * The person's cloud apps through Composio: any toolkit in its catalog
+ * (Gmail, Google Calendar, Slack, Notion, Linear, GitHub and about a thousand
+ * more). Each home is one Composio user; Composio holds the OAuth tokens and
+ * its hosted page does the sign-in. The brain keeps only the id of the home's
+ * Composio session, and finds an app's tools when a request needs them, so
+ * its own tool list stays small.
  */
-export const APPS = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion" } as const;
-export type App = keyof typeof APPS;
-export const isApp = (value: unknown): value is App => typeof value === "string" && value in APPS;
+
+/** A toolkit in Composio's catalog. */
+export interface App { slug: string; name: string }
+
+/** Connecting an app: its sign-in page, or, in plain words, why it can't be connected. */
+export type Connection = { app: App; url: string } | { refused: string };
 
 /** One app tool call, as the model asked for it. */
 export interface AppAction { tool: string; arguments: Record<string, unknown> }
 
 export interface Apps {
-  /** The hosted sign-in page that connects `app` to this home. */
-  connect(app: App): Promise<string>;
+  /** The hosted sign-in page that connects the app called `name` to this home. */
+  connect(name: string): Promise<Connection>;
   /** The apps this home has connected. */
   connected(): Promise<App[]>;
   /** The tools that fit `task`, with their arguments, and which of their apps aren't connected yet. */
   find(task: string): Promise<string>;
+  /** The app a tool belongs to, or undefined if there's no such tool. */
+  appOf(tool: string): Promise<App | undefined>;
   run(action: AppAction): Promise<{ ok: boolean; text: string }>;
 }
 
@@ -37,8 +43,8 @@ async function failure(reply: Response): Promise<string> {
 
 /**
  * A Composio refusal. The model hears all of it; the log gets Composio's
- * words only where they can't repeat what the person asked or a tool's
- * arguments, such as an email body.
+ * words only where they can't repeat what the person asked, an app's name as
+ * they said it, or a tool's arguments, such as an email body.
  */
 export class ComposioError extends Error {
   constructor(readonly status: number, readonly path: string, detail: string) {
@@ -46,13 +52,14 @@ export class ComposioError extends Error {
   }
 
   get logged(): string {
-    return this.path === "/execute" || this.path === "/search" ? `Composio answered ${this.status} to ${this.path}` : this.message;
+    return ["/execute", "/search", "/toolkits"].includes(this.path) ? `Composio answered ${this.status} to ${this.path}` : this.message;
   }
 }
 const MAX_RESULT = 8000;
 
-/** The app a tool belongs to, by its slug's prefix (GMAIL_FETCH_EMAILS is Gmail's). */
-export const appOf = (tool: string): App | undefined => (Object.keys(APPS) as App[]).find((app) => tool.startsWith(`${app.toUpperCase()}_`));
+/** Composio's own tools for agents that manage the session themselves; Remy does that, so they're never offered or run. */
+const META = /^COMPOSIO_/;
+const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 const READ = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
 const WRITE = /_(SEND|POST|REPLY|FORWARD|DELETE|TRASH|REMOVE|CREATE|UPDATE|PATCH|MODIFY|INSERT|ADD|MOVE|ARCHIVE|SHARE|INVITE|ACCEPT|DECLINE|CANCEL|UPLOAD|SET|PAY|DUPLICATE|RENAME|MARK|STAR|PIN|JOIN|LEAVE|KICK|CLEAR)(_|$)/;
@@ -63,16 +70,16 @@ export const asksFirst = (tool: string) => !READ.test(tool) || WRITE.test(tool);
 /** Who an action reaches; these always appear in the question, however many other details it has. */
 const RECIPIENT = /(^|_)(to|cc|bcc|recipients?|emails?|attendees?|channels?|users?|invitees?|members?)(_|$)/i;
 
-/** The question Remy asks before running `action`, built from the action alone. */
-export function question(action: AppAction): string {
-  const app = appOf(action.tool);
-  const what = action.tool.slice(app ? app.length + 1 : 0).toLowerCase().replaceAll("_", " ");
+/** The question Remy asks before running `action` of `app`, built from the action alone. */
+export function question(action: AppAction, app: App): string {
+  const prefix = `${app.slug.toUpperCase()}_`;
+  const what = (action.tool.startsWith(prefix) ? action.tool.slice(prefix.length) : action.tool).toLowerCase().replaceAll("_", " ");
   const shown = Object.entries(action.arguments)
     .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value) || Array.isArray(value));
   const recipients = shown.filter(([key]) => RECIPIENT.test(key));
   const details = [...recipients, ...shown.filter(([key]) => !RECIPIENT.test(key)).slice(0, Math.max(0, 4 - recipients.length))]
     .map(([key, value]) => `${key.replaceAll("_", " ")} ${String(value).replace(/\s+/g, " ").slice(0, 80)}`);
-  return `${app ? APPS[app] : "App"}: ${what}${details.length ? ` (${details.join("; ")})` : ""}. Should I go ahead?`;
+  return `${app.name}: ${what}${details.length ? ` (${details.join("; ")})` : ""}. Should I go ahead?`;
 }
 
 export interface SessionStore { get(): Promise<string | undefined>; put(id: string | undefined): Promise<void> }
@@ -94,29 +101,28 @@ export class ComposioApps implements Apps {
   }
 
   /**
-   * The project's Composio-managed auth config for each app, made on first
-   * use, so a new Composio project needs no dashboard step. An app whose
-   * config can't be made is left out; connecting it then says why.
+   * The toolkit Composio's catalog has for `name`: an exact slug or name match, or the only search hit.
+   * Several loose hits come back as their names, since Composio doesn't rank them and a wrong guess would open another app's sign-in.
    */
-  private async authConfigs(): Promise<Partial<Record<App, string>>> {
-    const listed = await this.request("GET", `/auth_configs?toolkit_slug=${Object.keys(APPS).join(",")}&is_composio_managed=true&limit=200`);
+  private async toolkit(name: string): Promise<{ slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] } | string[]> {
+    const reply = await this.request("GET", `/toolkits?search=${encodeURIComponent(name)}&limit=20`);
+    if (!reply.ok) throw new ComposioError(reply.status, "/toolkits", await failure(reply));
+    const { items = [] } = (await reply.json()) as { items?: { slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] }[] };
+    return items.find((item) => plain(item.slug) === plain(name) || plain(item.name) === plain(name)) ?? (items.length === 1 ? items[0] : items.slice(0, 5).map((item) => item.name));
+  }
+
+  /** Makes the project's Composio-managed auth config for `app` unless it has one, so no toolkit needs a dashboard step. */
+  private async ensureAuthConfig(app: string): Promise<void> {
+    const listed = await this.request("GET", `/auth_configs?toolkit_slug=${app}&is_composio_managed=true&limit=50`);
     if (!listed.ok) throw new ComposioError(listed.status, "/auth_configs", await failure(listed));
-    const { items = [] } = (await listed.json()) as { items?: { id: string; status?: string; toolkit?: { slug?: string } }[] };
-    const configs: Partial<Record<App, string>> = {};
-    for (const item of items) {
-      const app = item.toolkit?.slug;
-      if (isApp(app) && item.status !== "DISABLED" && !configs[app]) configs[app] = item.id;
+    const { items = [] } = (await listed.json()) as { items?: { status?: string; toolkit?: { slug?: string } }[] };
+    if (items.some((item) => item.toolkit?.slug === app && item.status !== "DISABLED")) return;
+    const made = await this.request("POST", "/auth_configs", { toolkit: { slug: app }, auth_config: { type: "use_composio_managed_auth" } });
+    if (!made.ok) {
+      const error = await failure(made);
+      console.error(JSON.stringify({ event: "composio_auth_config_failed", app, status: made.status, error }));
+      throw new ComposioError(made.status, "/auth_configs", error);
     }
-    for (const app of Object.keys(APPS) as App[]) {
-      if (configs[app]) continue;
-      const made = await this.request("POST", "/auth_configs", { toolkit: { slug: app }, auth_config: { type: "use_composio_managed_auth" } });
-      if (!made.ok) {
-        console.error(JSON.stringify({ event: "composio_auth_config_failed", app, status: made.status, error: await failure(made) }));
-        continue;
-      }
-      configs[app] = ((await made.json()) as { auth_config: { id: string } }).auth_config.id;
-    }
-    return configs;
   }
 
   private async session(): Promise<string> {
@@ -124,8 +130,6 @@ export class ComposioApps implements Apps {
     if (saved) return saved;
     const reply = await this.request("POST", "/tool_router/session", {
       user_id: this.user,
-      toolkits: { enable: Object.keys(APPS) },
-      auth_configs: await this.authConfigs(),
       manage_connections: { enable: false },
       workbench: { enable: false },
       instant: false,
@@ -149,13 +153,23 @@ export class ComposioApps implements Apps {
     }
   }
 
-  async connect(app: App): Promise<string> {
-    return (await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: app })).redirect_url;
+  async connect(name: string): Promise<Connection> {
+    const toolkit = await this.toolkit(name);
+    if (Array.isArray(toolkit)) {
+      return { refused: toolkit.length ? `No app is called exactly ${name}. Did they mean ${toolkit.join(", ")}? Connect again with the exact name.` : `Composio has no app called ${name}.` };
+    }
+    if (toolkit.no_auth) return { refused: `${toolkit.name} needs no sign-in, so there's nothing to connect. Just ask for what you want from it.` };
+    if (!toolkit.composio_managed_auth_schemes?.length) {
+      return { refused: `${toolkit.name} can't be connected yet: it needs its own sign-in setup, which Remy doesn't have.` };
+    }
+    await this.ensureAuthConfig(toolkit.slug);
+    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug });
+    return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url };
   }
 
   async connected(): Promise<App[]> {
-    const { items } = await this.call<{ items: { slug: string; connected_account: unknown }[] }>("GET", "/toolkits?is_connected=true");
-    return items.filter((item) => item.connected_account && isApp(item.slug)).map((item) => item.slug as App);
+    const { items } = await this.call<{ items: { slug: string; name: string; connected_account: unknown }[] }>("GET", "/toolkits?is_connected=true&limit=50");
+    return items.filter((item) => item.connected_account).map(({ slug, name }) => ({ slug, name }));
   }
 
   async find(task: string): Promise<string> {
@@ -165,18 +179,28 @@ export class ComposioApps implements Apps {
       toolkit_connection_statuses?: { toolkit: string; has_active_connection: boolean }[];
     }>("POST", "/search", { queries: [{ use_case: task }] });
     const result = found.results?.[0];
-    const slugs = [...(result?.primary_tool_slugs ?? []), ...(result?.related_tool_slugs ?? [])].filter((slug) => appOf(slug)).slice(0, 5);
+    const slugs = [...(result?.primary_tool_slugs ?? []), ...(result?.related_tool_slugs ?? [])].filter((slug) => !META.test(slug)).slice(0, 5);
     const lines = slugs.map((slug) => {
       const schema = found.tool_schemas?.[slug];
       return `${slug}: ${(schema?.description ?? "").slice(0, 300)}${schema?.input_schema ? ` Arguments: ${JSON.stringify(schema.input_schema).slice(0, 1500)}` : ""}`;
     });
-    const missing = (found.toolkit_connection_statuses ?? []).filter((status) => !status.has_active_connection && isApp(status.toolkit))
-      .map((status) => APPS[status.toolkit as App]);
+    const missing = (found.toolkit_connection_statuses ?? []).filter((status) => !status.has_active_connection && status.toolkit !== "composio")
+      .map((status) => status.toolkit);
     return [
       lines.length ? `Tools:\n${lines.join("\n")}` : "No app tool fits that.",
       result?.execution_guidance ? `Guidance: ${result.execution_guidance.slice(0, 500)}` : "",
       missing.length ? `Not connected yet: ${missing.join(", ")}. Use connect first.` : "",
     ].filter(Boolean).join("\n");
+  }
+
+  async appOf(tool: string): Promise<App | undefined> {
+    if (META.test(tool) || !/^[A-Z0-9_]+$/.test(tool)) return undefined;
+    const reply = await this.request("GET", `/tools/${tool}`);
+    if (reply.status === 404) return undefined;
+    if (!reply.ok) throw new ComposioError(reply.status, "/tools", await failure(reply));
+    const { toolkit } = (await reply.json()) as { toolkit?: { slug?: string; name?: string } };
+    const slug = toolkit?.slug ?? tool.split("_")[0].toLowerCase();
+    return { slug, name: toolkit?.name ?? slug };
   }
 
   async run(action: AppAction): Promise<{ ok: boolean; text: string }> {
