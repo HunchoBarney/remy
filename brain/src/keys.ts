@@ -4,7 +4,7 @@ import OpenAI from "openai";
 const ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store",
   "metadata", "truncation", "prompt_cache_key", "safety_identifier",
-  "tools", "tool_choice", "parallel_tool_calls", "include",
+  "tools", "tool_choice", "parallel_tool_calls", "include", "service_tier",
 ]);
 
 /**

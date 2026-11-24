@@ -1,12 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
+import { type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { keysClient, type KeysEnv } from "./keys.ts";
-import type { SpotifyEnv } from "./spotify.ts";
 
 setTracingDisabled(true);
 
-interface Env extends KeysEnv, SpotifyEnv {
+interface Env extends KeysEnv, BrainEnv {
   HOME: DurableObjectNamespace<Home>;
   MODEL: string;
   PAIR_CODE?: string;
@@ -177,6 +176,6 @@ export class Home extends DurableObject<Env> {
     await this.ctx.storage.put({ history: [...history, ...items].slice(-HISTORY_ITEMS), historyAt: Date.now() });
     const ms = Date.now() - started;
     console.log(JSON.stringify({ event: "answered", ms, state, steps: turn.actions.length }));
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
   }
 }

@@ -44,6 +44,8 @@ export class Turn {
   /** The approved question, sent once with the next step so the node lets exactly that step through. */
   approved?: string;
   actions: string[] = [];
+  /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
+  finalText?: string;
 
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
@@ -116,7 +118,7 @@ export function instructions(now: Date, timeZone: string, screen: boolean): stri
   return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence with no markdown, lists or URLs. It is ${local} (${timeZone}).
 
 You act on the person's Mac through tools. Choose the fastest path:
-- Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event.
+- Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event, scroll_page. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
 ${screen
     ? "- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker."
     : "- This Mac hasn't allowed Screen Recording, so there are no screenshots: use cua-driver's accessibility tools (list_windows, get_window_state for the text outline, then click/set_value/type_text by element_token, press_key, hotkey)."}
@@ -131,24 +133,41 @@ Safety: never send, post, buy, pay, share or delete anything unless the person a
 When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step. If instead they ask for something new, the question is dropped: do the new request.`;
 }
 
-export function buildAgent(client: OpenAI, model: string, turn: Turn, env: SpotifyEnv, timeZone: string): Agent {
+export interface BrainEnv extends SpotifyEnv {
+  /** OpenAI processing tier for Sol, such as "ultrafast"; unset is Standard. */
+  SERVICE_TIER?: string;
+}
+
+/** Marks a direct tool call as the whole request, so its report is the answer. */
+const FINAL = { type: "boolean", description: "true when this call is the whole request: its report is then spoken as your answer and you don't reply. Leave it off if you'll do more afterwards." };
+
+/** A tool report fit to be spoken: no web addresses. */
+const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
+
+export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string): Agent {
   const call = (name: string, args: Record<string, unknown>, step: string) =>
     turn.call(name, args, step).then((result) => turn.text(result));
+  const direct = async (name: string, args: Record<string, unknown>, step: string) => {
+    const { final, ...rest } = args;
+    const result = await turn.call(name, rest, step);
+    if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
+    return turn.text(result);
+  };
 
   const fixed: Tool[] = [
     ...(turn.node.screen ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
     tool({
       name: "open_app", description: "Open a Mac app by name. In front by default; background: true opens it without taking the person's screen, to work in it.",
-      parameters: object({ name: { type: "string" }, background: { type: "boolean" } }, ["name"]), strict: false,
-      execute: (args: any) => call("open_app", args, `Opening ${args.name}`),
+      parameters: object({ name: { type: "string" }, background: { type: "boolean" }, final: FINAL }, ["name"]), strict: false,
+      execute: (args: any) => direct("open_app", args, `Opening ${args.name}`),
     }),
     tool({
       name: "open_url", description: "Open a web address in the default browser, or in a named browser app. In front by default; background: true opens it behind the person's windows, to work in it.",
       parameters: object({
-        url: { type: "string" }, app: { type: "string", description: "Optional, such as Safari." }, background: { type: "boolean" },
+        url: { type: "string" }, app: { type: "string", description: "Optional, such as Safari." }, background: { type: "boolean" }, final: FINAL,
       }, ["url"]),
       strict: false,
-      execute: (args: any) => call("open_url", args, "Opening the page"),
+      execute: (args: any) => direct("open_url", args, "Opening the page"),
     }),
     tool({
       name: "spotify_play",
@@ -166,30 +185,41 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Spoti
     }),
     tool({
       name: "media", description: "Press a media key: play, pause, next, previous, volume_up, volume_down or mute.",
-      parameters: object({ key: { type: "string", enum: ["play", "pause", "next", "previous", "volume_up", "volume_down", "mute"] } }, ["key"]),
+      parameters: object({ key: { type: "string", enum: ["play", "pause", "next", "previous", "volume_up", "volume_down", "mute"] }, final: FINAL }, ["key"]),
       strict: false,
-      execute: (args: any) => call("media", args, `Media ${args.key}`),
+      execute: (args: any) => direct("media", args, `Media ${args.key}`),
     }),
     tool({
       name: "now_playing", description: "What Spotify or Music is playing now.",
-      parameters: object({}), strict: false,
-      execute: () => call("now_playing", {}, "Checking what's playing"),
+      parameters: object({ final: FINAL }), strict: false,
+      execute: (args: any) => direct("now_playing", args ?? {}, "Checking what's playing"),
     }),
     tool({
       name: "dark_mode", description: "Turn macOS dark mode on or off.",
-      parameters: object({ on: { type: "boolean" } }, ["on"]), strict: false,
-      execute: (args: any) => call("dark_mode", args, `Dark mode ${args.on ? "on" : "off"}`),
+      parameters: object({ on: { type: "boolean" }, final: FINAL }, ["on"]), strict: false,
+      execute: (args: any) => direct("dark_mode", args, `Dark mode ${args.on ? "on" : "off"}`),
     }),
     tool({
       name: "new_note", description: "Create a note in Apple Notes and show it.",
-      parameters: object({ title: { type: "string" }, body: { type: "string" } }, ["title", "body"]), strict: false,
-      execute: (args: any) => call("new_note", args, "Writing a note"),
+      parameters: object({ title: { type: "string" }, body: { type: "string" }, final: FINAL }, ["title", "body"]), strict: false,
+      execute: (args: any) => direct("new_note", args, "Writing a note"),
     }),
     tool({
       name: "new_event", description: "Add an event to the person's default calendar. Times are ISO 8601 with offset.",
-      parameters: object({ title: { type: "string" }, start: { type: "string" }, end: { type: "string" } }, ["title", "start", "end"]),
+      parameters: object({ title: { type: "string" }, start: { type: "string" }, end: { type: "string" }, final: FINAL }, ["title", "start", "end"]),
       strict: false,
-      execute: (args: any) => call("new_event", args, `Adding ${args.title} to Calendar`),
+      execute: (args: any) => direct("new_event", args, `Adding ${args.title} to Calendar`),
+    }),
+    tool({
+      name: "scroll_page",
+      description: "Scroll the window you're working in, like a person would: a bit, a screen (what \"scroll down\" means), or to the top or bottom. No screenshot needed.",
+      parameters: object({
+        direction: { type: "string", enum: ["up", "down"] },
+        amount: { type: "string", enum: ["bit", "screen", "top", "bottom"] },
+        final: FINAL,
+      }, ["direction"]),
+      strict: false,
+      execute: (args: any) => direct("scroll_page", args, `Scrolling ${args.direction}`),
     }),
     tool({
       name: "confirm_pending",
@@ -224,8 +254,11 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Spoti
       maxTokens: MAX_OUTPUT_TOKENS,
       store: false,
       parallelToolCalls: false,
-      providerData: { include: ["reasoning.encrypted_content"] },
+      providerData: { include: ["reasoning.encrypted_content"], ...(env.SERVICE_TIER ? { service_tier: env.SERVICE_TIER } : {}) },
     },
+    toolUseBehavior: () => turn.finalText
+      ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
+      : { isFinalOutput: false, isInterrupted: undefined },
     tools: [...fixed, ...passthrough],
   });
 }
