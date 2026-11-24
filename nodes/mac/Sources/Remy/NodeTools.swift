@@ -48,6 +48,9 @@ final class NodeTools {
     /// Element labels from the last accessibility reads, by element token,
     /// so a press by token is checked against what it presses.
     private var labels: [String: String] = [:]
+    /// The consent questions this node asked that haven't been approved yet.
+    /// An approval counts once, and only for a question asked here.
+    private var asked: Set<String> = []
 
     // MARK: cua-driver
 
@@ -111,7 +114,8 @@ final class NodeTools {
         case .askFirst(.unnamed): return nil
         case .askFirst(let consequence):
             let question = consequence.question(target: label ?? "")
-            if approved == question { return nil }
+            if approved == question, asked.remove(question) != nil { return nil }
+            asked.insert(question)
             return NodeResult(ok: false, consent: question)
         }
     }
@@ -185,8 +189,11 @@ final class NodeTools {
             return try await cuaCall("click", args)
         case "type":
             let text = action["text"]?.string ?? ""
-            if focusedIsSecure() { return .failed("Refused: I never type passwords.") }
-            if let stop = check("type_text", ["text": .string(text)], label: focusedLabel(), approved: approved) { return stop }
+            if focusedIsSecure(in: shot.pid) { return .failed("Refused: I never type passwords.") }
+            if let stop = check("type_text", ["text": .string(text)], label: focusedLabel(in: shot.pid), approved: approved) { return stop }
+            if text.contains("\n"), let stop = check("press_key", ["key": .string("return")], label: focusedLabel(in: shot.pid), approved: approved) {
+                return stop
+            }
             for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index > 0 { _ = try await cuaCall("press_key", window.merging(["key": .string("return")]) { $1 }) }
                 if !line.isEmpty { _ = try await cuaCall("type_text", window.merging(["text": .string(String(line))]) { $1 }) }
@@ -195,7 +202,7 @@ final class NodeTools {
         case "keypress":
             let keys = (action["keys"]?.array ?? []).compactMap(\.string).map(Self.keyName)
             if let stop = check(keys.count > 1 ? "hotkey" : "press_key", ["keys": .array(keys.map { .string($0) })],
-                                label: focusedLabel(), approved: approved) { return stop }
+                                label: focusedLabel(in: shot.pid), approved: approved) { return stop }
             let modifierNames: Set<String> = ["cmd", "shift", "option", "ctrl", "fn"]
             guard let key = keys.last(where: { !modifierNames.contains($0) }) else { return .failed("No key to press.") }
             let modifiers = keys.filter(modifierNames.contains)
@@ -339,22 +346,25 @@ final class NodeTools {
         var element: AXUIElement?
         let scale = shot.frame.width / shot.width
         let point = (shot.frame.minX + x * scale, shot.frame.minY + y * scale)
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.0), Float(point.1), &element) == .success,
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(shot.pid), Float(point.0), Float(point.1), &element) == .success,
               let element else { return nil }
         return Self.label(of: element)
     }
 
-    private func focused() -> AXUIElement? {
+    /// The focused element in the app Remy is acting in, which may sit behind
+    /// the person's own front app; system-wide only when no app is known.
+    private func focused(in pid: Int32?) -> AXUIElement? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &value) == .success,
+        let root = pid.map(AXUIElementCreateApplication) ?? AXUIElementCreateSystemWide()
+        guard AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
 
-    private func focusedLabel() -> String? { focused().flatMap(Self.label(of:)) }
+    private func focusedLabel(in pid: Int32?) -> String? { focused(in: pid).flatMap(Self.label(of:)) }
 
-    private func focusedIsSecure() -> Bool {
-        guard let element = focused() else { return false }
+    private func focusedIsSecure(in pid: Int32?) -> Bool {
+        guard let element = focused(in: pid) else { return false }
         let role = Self.attribute(element, kAXRoleAttribute) ?? ""
         let subrole = Self.attribute(element, kAXSubroleAttribute) ?? ""
         return DriveCandidates.isSecure(role: role + " " + subrole, label: Self.label(of: element) ?? "")
@@ -386,9 +396,11 @@ final class NodeTools {
                 return .failed("Remy only clicks and scrolls in the background; foreground delivery would take the person's pointer.")
             }
         }
+        let pid = args["pid"]?.integer.map { Int32($0) } ?? workingPID
+        if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
             let token = args["element_token"]?.string
-            let label = token.flatMap { labels[$0] } ?? (CuaPolicy.typingTools.contains(tool) ? focusedLabel() : nil)
+            let label = token.flatMap { labels[$0] } ?? (CuaPolicy.typingTools.contains(tool) ? focusedLabel(in: pid) : nil)
             if let stop = check(tool, args, label: label, approved: approved) { return stop }
         }
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
@@ -424,6 +436,7 @@ final class NodeTools {
     /// Remy works in it there while the person keeps the front.
     private func openApp(_ name: String, background: Bool) async throws -> NodeResult {
         guard !name.isEmpty else { return .failed("Which app?") }
+        if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
         guard await open((background ? ["-g"] : []) + ["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
         let matches = { (app: NSRunningApplication) in
             let found = app.localizedName ?? ""
@@ -448,7 +461,7 @@ final class NodeTools {
         guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
             return .failed("Only web addresses open this way.")
         }
-        if let stop = check("browser_navigate", ["url": .string(url)], label: nil, approved: nil) { return stop }
+        if let stop = check("browser_navigate", ["url": .string(url)], label: app, approved: nil) { return stop }
         guard await open((background ? ["-g"] : []) + (app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
         try? await Task.sleep(for: .milliseconds(400))
         let browser = app.flatMap { name in NSWorkspace.shared.runningApplications.first { $0.localizedName?.localizedCaseInsensitiveContains(name) == true } }
