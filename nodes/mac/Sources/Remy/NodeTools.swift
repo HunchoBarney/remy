@@ -631,6 +631,13 @@ final class NodeTools {
         if let stop = check("browser_navigate", ["url": .string(url)], label: app, approved: nil) { return stop }
         if scheme == "x-apple.systempreferences" {
             guard await open([parsed.absoluteString]) else { return .failed("That Settings page didn't open.") }
+            for _ in 0..<20 {
+                if let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first {
+                    workingPID = settings.processIdentifier
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
             return NodeResult(text: "System Settings is open at that page.")
         }
         guard await open((background ? ["-g"] : []) + (app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
