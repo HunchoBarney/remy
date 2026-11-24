@@ -78,7 +78,9 @@ final class NodeTools {
             case "computer": return try await computer(args["action"] ?? .null, approved: args["approved"]?.string)
             case "open_app": return try await openApp(args["name"]?.string ?? "")
             case "open_url": return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string)
-            case "spotify_play": return await spotifyPlay(uri: args["uri"]?.string, query: args["query"]?.string ?? "")
+            case "spotify_play":
+                let query = args["query"]?.string ?? ""
+                return await spotifyPlay(uri: args["uri"]?.string, query: query, track: args["track"]?.string ?? query)
             case "media": return await media(args["key"]?.string ?? "")
             case "now_playing": return await nowPlaying()
             case "dark_mode": return await darkMode(args["on"]?.bool ?? true)
@@ -124,14 +126,22 @@ final class NodeTools {
         let desktop: [String: JSONValue] = ["scope": .string("desktop"), "session": .string(Self.session)]
         switch kind {
         case "screenshot":
-            let result = try await cua().callResult("get_desktop_state", arguments: [
-                "max_image_dimension": .number(Double(Self.screenshotEdge)), "session": .string(Self.session)])
-            guard let image = result.content.first(where: { $0["type"]?.string == "image" })?["data"]?.string else {
+            guard CGPreflightScreenCaptureAccess() else {
+                return .failed("Remy can't see the screen without Screen Recording. Use the accessibility tools instead.")
+            }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-desktop-\(UUID().uuidString).png")
+            defer { try? FileManager.default.removeItem(at: file) }
+            _ = try await cua().callResult("get_desktop_state", arguments: [
+                "max_image_dimension": .number(Double(Self.screenshotEdge)),
+                "screenshot_out_file": .string(file.path), "session": .string(Self.session)])
+            let png = try Data(contentsOf: file)
+            guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0 else {
                 return .failed("cua-driver returned no screenshot.")
             }
-            let width = result.structured["screenshot_width"]?.double ?? result.structured["width"]?.double
-            if let width, let screen = NSScreen.main?.frame.width, width > 0 { shotScale = screen / width }
-            return NodeResult(image: image)
+            shotScale = CGDisplayBounds(CGMainDisplayID()).width / Double(width)
+            return NodeResult(image: png.base64EncodedString())
         case "click", "double_click":
             let label = elementLabel(atPixel: x, y)
             let tool = kind == "double_click" ? "double_click" : "click"
@@ -144,13 +154,20 @@ final class NodeTools {
             let text = action["text"]?.string ?? ""
             if focusedIsSecure() { return .failed("Refused: I never type passwords.") }
             if let stop = check("type_text", ["text": .string(text)], label: focusedLabel(), approved: approved) { return stop }
-            return try await cuaCall("type_text", desktop.merging(["text": .string(text)]) { $1 })
+            for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                if index > 0 { _ = try await cuaCall("press_key", desktop.merging(["key": .string("return")]) { $1 }) }
+                if !line.isEmpty { _ = try await cuaCall("type_text", desktop.merging(["text": .string(String(line))]) { $1 }) }
+            }
+            return NodeResult(text: "Typed \(text.count) characters.")
         case "keypress":
             let keys = (action["keys"]?.array ?? []).compactMap(\.string).map(Self.keyName)
             if let stop = check(keys.count > 1 ? "hotkey" : "press_key", ["keys": .array(keys.map { .string($0) })],
                                 label: focusedLabel(), approved: approved) { return stop }
-            if keys.count == 1 { return try await cuaCall("press_key", desktop.merging(["key": .string(keys[0])]) { $1 }) }
-            return try await cuaCall("hotkey", desktop.merging(["keys": .array(keys.map { .string($0) })]) { $1 })
+            let modifierNames: Set<String> = ["cmd", "shift", "option", "ctrl", "fn"]
+            guard let key = keys.last(where: { !modifierNames.contains($0) }) else { return .failed("No key to press.") }
+            let modifiers = keys.filter(modifierNames.contains)
+            return try await cuaCall("press_key", desktop.merging([
+                "key": .string(key), "modifiers": .array(modifiers.map { .string($0) })]) { $1 })
         case "scroll":
             let dy = action["scroll_y"]?.double ?? 0, dx = action["scroll_x"]?.double ?? 0
             let direction = abs(dy) >= abs(dx) ? (dy > 0 ? "down" : "up") : (dx > 0 ? "right" : "left")
@@ -245,12 +262,13 @@ final class NodeTools {
 
     private func passthrough(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let approved = args["approved"]?.string
-        let args = args.filter { $0.key != "approved" }
+        var args = args.filter { $0.key != "approved" }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
             let token = args["element_token"]?.string
             let label = token.flatMap { labels[$0] } ?? (CuaPolicy.typingTools.contains(tool) ? focusedLabel() : nil)
             if let stop = check(tool, args, label: label, approved: approved) { return stop }
         }
+        if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
         let result = try await cua().callResult(tool, arguments: args)
         if tool == "get_window_state" { remember(result.structured) }
         let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
@@ -281,7 +299,15 @@ final class NodeTools {
     private func openApp(_ name: String) async throws -> NodeResult {
         guard !name.isEmpty else { return .failed("Which app?") }
         guard await open(["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
-        return NodeResult(text: "\(name) is open and in front.")
+        for _ in 0..<20 {
+            if let front = NSWorkspace.shared.frontmostApplication?.localizedName,
+               front.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains(front) {
+                return NodeResult(text: "\(front) is open and in front.")
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
+        return NodeResult(text: "\(name) was opened, but \(front) is in front.")
     }
 
     private func openURL(_ url: String, app: String?) async throws -> NodeResult {
@@ -290,21 +316,20 @@ final class NodeTools {
         }
         if let stop = check("browser_navigate", ["url": .string(url)], label: nil, approved: nil) { return stop }
         guard await open((app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
-        return NodeResult(text: "Opened \(url)\(app.map { " in \($0)" } ?? "").")
+        try? await Task.sleep(for: .milliseconds(400))
+        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "the browser"
+        return NodeResult(text: "Opened \(url); \(front) is in front.")
     }
 
     // MARK: music
 
-    private func spotifyPlay(uri: String?, query: String) async -> NodeResult {
+    private func spotifyPlay(uri: String?, query: String, track: String) async -> NodeResult {
         let spotify = PlayerScript.spotify
         if NSRunningApplication.runningApplications(withBundleIdentifier: spotify.bundleID).isEmpty {
             _ = await open(["-g", "-b", spotify.bundleID])
             for _ in 0..<40 where await spotify.state(integrations) == nil { try? await Task.sleep(for: .milliseconds(250)) }
         }
-        guard let uri else {
-            _ = await open(["spotify:search:" + (query.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? query)])
-            return NodeResult(text: "Spotify shows search results for \(query); nothing plays yet. Pick the exact song on screen, then check now_playing.")
-        }
+        guard let uri else { return await spotifySearchAndPlay(query: query, track: track) }
         let played = await integrations.script("""
             on run argv
                 tell application id "com.spotify.client" to play track (item 2 of argv)
@@ -315,11 +340,84 @@ final class NodeTools {
         let id = uri.split(separator: ":").last.map(String.init) ?? uri
         for _ in 0..<20 {
             if let state = await spotify.state(integrations), state.playing, state.trackID.hasSuffix(id) {
-                return NodeResult(text: "Playing \(PlayerScript.describe(state)) on Spotify.")
+                return NodeResult(text: Self.verdict(state, track: track))
             }
             try? await Task.sleep(for: .milliseconds(150))
         }
         return await nowPlaying()
+    }
+
+    /// What plays, read back from Spotify, and whether its title is the one asked for.
+    private static func verdict(_ state: PlayerScript.State, track: String) -> String {
+        let matches = plain(state.track).hasPrefix(plain(track)) || plain(track).hasPrefix(plain(state.track))
+        return "Spotify is playing \(PlayerScript.describe(state)), which \(matches ? "matches" : "does NOT match") “\(track)”."
+    }
+
+    private static func plain(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == " " }
+            .map(String.init).joined().split(separator: " ").joined(separator: " ")
+    }
+
+    /// Without a track URI: Spotify's own search, then Play on the result
+    /// titled as asked (never just the top hit), read back afterwards.
+    /// From the old app's agent branch (jara-81).
+    private func spotifySearchAndPlay(query: String, track: String) async -> NodeResult {
+        let spotify = PlayerScript.spotify
+        let uri = "spotify:search:" + (query.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? query)
+        guard await open([uri]), let app = NSRunningApplication.runningApplications(withBundleIdentifier: spotify.bundleID).first else {
+            return .failed("Spotify didn't open its search.")
+        }
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetAttributeValue(element, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        var results: [(name: String, element: AXUIElement)] = []
+        for _ in 0..<40 where results.isEmpty {
+            results = Self.spotifyPlayButtons(element)
+            if results.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+        }
+        let shown = results.prefix(8).map(\.name).joined(separator: "; ")
+        guard !results.isEmpty else { return .failed("Spotify searched for “\(query)” but showed no results.") }
+        let title = Self.plain(track)
+        guard let chosen = results.first(where: { Self.plain($0.name).hasPrefix(title) }) else {
+            return .failed("No result is titled “\(track)”, so nothing played. Results: \(shown).")
+        }
+        let before = await spotify.state(integrations)
+        AXUIElementPerformAction(chosen.element, kAXPressAction as CFString)
+        for _ in 0..<24 {
+            if let now = await spotify.state(integrations), now.playing, now.trackID != before?.trackID || before?.playing == false {
+                return NodeResult(text: Self.verdict(now, track: track) + " Other results: \(shown).")
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return .failed("I pressed Play on “\(chosen.name)”, but Spotify didn't start it.")
+    }
+
+    /// The Play buttons inside Spotify's search results, without their "Play " prefix.
+    private static func spotifyPlayButtons(_ app: AXUIElement) -> [(name: String, element: AXUIElement)] {
+        func children(_ element: AXUIElement, _ name: String = kAXChildrenAttribute) -> [AXUIElement] {
+            var value: AnyObject?
+            guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success, let value else { return [] }
+            if CFGetTypeID(value) == AXUIElementGetTypeID() { return [value as! AXUIElement] }
+            return value as? [AXUIElement] ?? []
+        }
+        func text(_ element: AXUIElement, _ name: String) -> String { attribute(element, name) ?? "" }
+        func label(_ element: AXUIElement) -> String {
+            [kAXTitleAttribute, kAXDescriptionAttribute].lazy.map { text(element, $0) }.first { !$0.isEmpty } ?? ""
+        }
+        func find(_ root: AXUIElement, _ matches: (AXUIElement) -> Bool) -> [AXUIElement] {
+            var found: [AXUIElement] = []
+            func walk(_ element: AXUIElement, _ depth: Int) {
+                guard depth < 60 else { return }
+                if matches(element) { found.append(element) }
+                for child in children(element) { walk(child, depth + 1) }
+            }
+            walk(root, 0)
+            return found
+        }
+        guard let window = children(app, kAXMainWindowAttribute).first,
+              let results = find(window, { label($0) == "Search results" }).first else { return [] }
+        return find(results) { text($0, kAXRoleAttribute) == kAXButtonRole && label($0).hasPrefix("Play ") }
+            .map { (String(label($0).dropFirst(5)), $0) }
     }
 
     private func nowPlaying() async -> NodeResult {
@@ -344,7 +442,10 @@ final class NodeTools {
         guard let command else { return .failed("Unknown media key \(key).") }
         for player in PlayerScript.all where await player.send(command, integrations) {
             try? await Task.sleep(for: .milliseconds(400))
-            return await nowPlaying()
+            guard let state = await player.state(integrations) else { return .failed("\(player.name) stopped answering.") }
+            if command == .pause && state.playing { return .failed("\(player.name) is still playing.") }
+            if command == .play && !state.playing { return .failed("\(player.name) didn't start playing.") }
+            return NodeResult(text: "\(player.name) is \(state.playing ? "playing" : "paused on") \(PlayerScript.describe(state)).")
         }
         return .failed("Neither Spotify nor Music is open.")
     }
@@ -352,11 +453,13 @@ final class NodeTools {
     // MARK: settings, notes, calendar
 
     private func darkMode(_ on: Bool) async -> NodeResult {
-        let done = await integrations.script("""
-            tell application "System Events" to tell appearance preferences to set dark mode to \(on)
-            return "ok"
+        let now = await integrations.script("""
+            tell application "System Events" to tell appearance preferences
+                set dark mode to \(on)
+                return dark mode as string
+            end tell
             """, [])
-        return done == "ok" ? NodeResult(text: "Dark mode is \(on ? "on" : "off").") : .failed("The appearance didn't change.")
+        return now == String(on) ? NodeResult(text: "Dark mode is \(on ? "on" : "off").") : .failed("The appearance didn't change.")
     }
 
     private func newNote(title: String, body: String) async -> NodeResult {

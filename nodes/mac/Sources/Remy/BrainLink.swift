@@ -54,7 +54,8 @@ final class BrainLink {
                 self.socket = socket
                 socket.resume()
                 let tools = await self.tools.describeTools()
-                send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier])
+                send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
+                      "screen": CGPreflightScreenCaptureAccess()])
                 let pinger = Task { [weak socket] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(20))
