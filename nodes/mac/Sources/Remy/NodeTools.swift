@@ -122,7 +122,9 @@ final class NodeTools {
     /// no app.
     func targetApp(_ tool: String, _ args: [String: JSONValue]) -> String? {
         func named(_ pid: Int32?) -> String? { pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } }
-        if let pid = args["pid"]?.integer { return named(Int32(pid)) }
+        if let pid = args["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
+            return named(Int32(pid))
+        }
         switch tool {
         case "window": return try? Windows.application(named: args["app"]?.string).get().localizedName
         case "open_app":
@@ -131,7 +133,9 @@ final class NodeTools {
             if case .one(let found) = AppNames.match(asked, among: AppNames.running.compactMap(\.localizedName) + AppNames.installed) { return found }
             return asked.isEmpty ? nil : asked
         case "open_url":
-            if let app = args["app"]?.string, !Self.isBrowser(app) { return app }
+            if let app = args["app"]?.string, !Self.isBrowser(app) {
+                return NSWorkspace.shared.runningApplications.first { $0.localizedName?.localizedCaseInsensitiveContains(app) == true }?.localizedName ?? app
+            }
             return Self.handler(for: args["url"]?.string ?? "")
         case "spotify_play": return "Spotify"
         case "new_note": return "Notes"
@@ -141,6 +145,10 @@ final class NodeTools {
         case _ where MailTool.names.contains(tool): return "Mail"
         case _ where MessagesTool.names.contains(tool): return "Messages"
         case _ where RemindersTool.names.contains(tool): return "Reminders"
+        case "launch_app":
+            if let name = args["name"]?.string, !name.isEmpty { return name }
+            return args["bundle_id"]?.string.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }?.deletingPathExtension().lastPathComponent
+        case "list_apps", "list_windows", "clipboard_read", "clipboard_write": return nil
         case _ where Self.passthrough.contains(tool): return named(workingPID)
         default: return nil
         }
