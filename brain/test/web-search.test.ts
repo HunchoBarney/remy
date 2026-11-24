@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import OpenAI from "openai";
+import { buildAgent, Turn } from "../src/agent.ts";
+import { SqlMemory } from "../src/memory.ts";
+import { spoken, webSearch } from "../src/tools/web-search.ts";
+import { memorySql } from "./sqlite.ts";
+
+test("spoken strips citations, links and markdown from a search answer", () => {
+  assert.equal(
+    spoken("**Sunny**, 64°F in Fremont today ([weather.com](https://weather.com/x?utm_source=openai)). See [the forecast](https://nws.gov) or https://example.com/a ."),
+    "Sunny, 64°F in Fremont today. See the forecast or.",
+  );
+  assert.equal(spoken("## Lakers\nThe Lakers won 112–104."), "Lakers The Lakers won 112–104.");
+  assert.equal(spoken("Done."), "Done.");
+});
+
+test("web search is OpenAI's hosted tool with low context near the person's time zone", () => {
+  const search = webSearch("America/Los_Angeles") as any;
+  assert.equal(search.type, "hosted_tool");
+  assert.equal(search.providerData.type, "web_search");
+  assert.equal(search.providerData.search_context_size, "low");
+  assert.deepEqual(search.providerData.user_location, { type: "approximate", timezone: "America/Los_Angeles" });
+});
+
+test("the agent offers web search and memory, and tells the model when to use them", () => {
+  const node = { device: "mac", tools: [], screen: false, call: async () => ({ ok: true }), status: () => {} };
+  const agent = buildAgent(new OpenAI({ apiKey: "x" }), "gpt-6.2-sol", new Turn(node, "hi"), {} as any, "America/Los_Angeles", new SqlMemory(memorySql()));
+  const names = agent.tools.map((t) => t.name);
+  for (const name of ["web_search", "remember", "forget", "recall"]) assert.ok(names.includes(name), name);
+  assert.ok(agent.tools.length <= 32, "jarvis-keys allows at most 32 tools");
+  assert.match(String(agent.instructions), /web_search/);
+  assert.match(String(agent.instructions), /remember/);
+});

@@ -1,0 +1,72 @@
+import { tool, type Tool } from "@openai/agents";
+import { FINAL, type Turn } from "../agent.ts";
+import { FACT_KINDS, type Fact, type FactKind, type Memory } from "../memory.ts";
+
+export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids. "What do you remember about me" is recall, then say the facts in a sentence or two. Never remember passwords, codes or card numbers.`;
+
+const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
+
+/** remember, forget and recall over the home's memory. */
+export function memoryTools(memory: Memory, turn: Turn): Tool[] {
+  return [
+    tool({
+      name: "remember",
+      description: "Save one fact about the person for future conversations.",
+      parameters: {
+        type: "object",
+        properties: {
+          fact: { type: "string", description: "One short fact in the third person, such as \"His sister is Priya.\"" },
+          kind: { type: "string", enum: [...FACT_KINDS] },
+          replaces: { type: "array", items: { type: "integer" }, description: "Ids of facts this one updates." },
+          final: FINAL,
+        },
+        required: ["fact", "kind"],
+        additionalProperties: false,
+      } as any,
+      strict: false,
+      execute: async (args: any) => {
+        if (/\b(password|passcode|pin|card number|cvv|social security)\b/i.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
+        const kind: FactKind = FACT_KINDS.includes(args.kind) ? args.kind : "note";
+        const fact = await memory.remember(String(args.fact), kind, Array.isArray(args.replaces) ? args.replaces.map(Number) : []);
+        turn.actions.push(`remembered ${kinds(fact)}`);
+        if (args.final === true) turn.finalText = "Got it, I'll remember that.";
+        return `Saved ${kinds(fact)}`;
+      },
+    }),
+    tool({
+      name: "forget",
+      description: "Forget facts by id, or everything when the person asks to forget everything.",
+      parameters: {
+        type: "object",
+        properties: {
+          ids: { type: "array", items: { type: "integer" } },
+          all: { type: "boolean", description: "true only when they ask you to forget everything." },
+          final: FINAL,
+        },
+        additionalProperties: false,
+      } as any,
+      strict: false,
+      execute: async (args: any) => {
+        const gone = await memory.forget(args.all === true ? "all" : (Array.isArray(args.ids) ? args.ids.map(Number) : []));
+        if (!gone.length) return "Nothing matched those ids. Call recall to find the fact first.";
+        turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);
+        if (args.final === true) turn.finalText = args.all === true ? "Done, I've forgotten everything." : "Okay, I've forgotten that.";
+        return `Forgot ${gone.map(kinds).join("; ")}`;
+      },
+    }),
+    tool({
+      name: "recall",
+      description: "Look up what you remember: facts about a topic, or everything when the topic is empty.",
+      parameters: {
+        type: "object",
+        properties: { about: { type: "string", description: "Leave empty for everything." } },
+        additionalProperties: false,
+      } as any,
+      strict: false,
+      execute: async (args: any) => {
+        const facts = await memory.recall(String(args?.about ?? ""), 50);
+        return facts.length ? facts.map(kinds).join("\n") : "You don't remember anything about the person yet.";
+      },
+    }),
+  ];
+}
