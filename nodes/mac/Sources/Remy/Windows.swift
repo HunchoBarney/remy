@@ -124,7 +124,7 @@ enum Windows {
     }
 
     /// The app by name (see AppNames), else the front app that isn't Remy.
-    private static func application(named name: String?) -> Result<NSRunningApplication, VoiceError> {
+    static func application(named name: String?) -> Result<NSRunningApplication, VoiceError> {
         guard let asked = name, !asked.isEmpty else {
             guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
                 return .failure(VoiceError("No app is in front."))
