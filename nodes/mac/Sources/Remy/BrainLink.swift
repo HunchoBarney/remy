@@ -36,6 +36,7 @@ final class BrainLink {
 
     func request(id: String, text: String) {
         Self.log.notice("request id=\(id, privacy: .public)")
+        RequestLog.shared.write("request", ["id": id, "text": text])
         sentAt[id] = .now
         send(["type": "request", "id": id, "text": text]) { [weak self] in
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0)
@@ -101,7 +102,12 @@ final class BrainLink {
             Task {
                 let started = ContinuousClock.now
                 let result = await tools.run(tool, args)
-                Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\((ContinuousClock.now - started).milliseconds, privacy: .public)")
+                let ms = (ContinuousClock.now - started).milliseconds
+                Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
+                let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                RequestLog.shared.write("tool", ["tool": tool, "args": String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
+                                                 "result": String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
                 send(["type": "result", "id": id].merging(result.json) { $1 })
             }
         case "status":
@@ -116,6 +122,9 @@ final class BrainLink {
             guard let id = message["id"]?.string else { return }
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
             Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
+            RequestLog.shared.write("reply", ["id": id, "text": message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
+                                              "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
+                                              "actions": (message["actions"]?.array ?? []).compactMap(\.string)])
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total)
         default:
             break

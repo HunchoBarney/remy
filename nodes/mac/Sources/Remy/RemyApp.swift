@@ -59,11 +59,12 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         brain.onStatus = { [weak self] state in self?.show(state) }
         brain.onConnected = { [weak self] up in self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…" }
         brain.onReply = { [weak self] id, text, state, _ in
-            guard let self else { return }
+            guard let self, !self.local.contains(id) else { return }
             self.voice.reply(to: id, text: text)
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
         }
-        voice.onRequest = { [weak self] id, text in self?.brain.request(id: id, text: text) }
+        voice.onRequest = { [weak self] id, text in self?.route(id: id, text: text) }
+        voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
         voice.onLevel = { [weak self] level in self?.buddy.level = level }
         buddy.onStop = { [weak self] in self?.brain.stopRun() }
@@ -132,6 +133,57 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func stopRun() { brain.stopRun() }
+
+    /// Requests the Mac runs itself, by delegation id: their brain replies, if any, are dropped.
+    private var local: Set<String> = []
+    private var sentToBrain: Set<String> = []
+
+    /// A short command (scroll, Back, sleep) runs here at once; anything else
+    /// goes to the brain. A request can arrive twice when its transcript
+    /// trailed the delegation; the second, fuller text wins.
+    private func route(id: String, text: String) {
+        guard let command = LaneCommand.match(text, scrolling: tools.scrolling) else {
+            local.remove(id)
+            tools.stopScrolling()
+            sentToBrain.insert(id)
+            brain.request(id: id, text: text)
+            return
+        }
+        if sentToBrain.remove(id) != nil { brain.stopRun() }
+        local.insert(id)
+        Task { await runLane(command, id: id, text: text) }
+    }
+
+    private func runLane(_ command: LaneCommand, id: String, text: String) async {
+        let started = ContinuousClock.now
+        var result: NodeResult
+        do {
+            switch command {
+            case .scroll(let direction, let amount): result = try await tools.scrollPage(direction, amount: amount)
+            case .keepScrolling(let direction): result = try await tools.startScrolling(direction)
+            case .faster, .slower:
+                tools.changeScrollRate(faster: command == .faster)
+                result = NodeResult(text: command == .faster ? "Scrolling faster." : "Scrolling slower.")
+            case .stopScrolling:
+                tools.stopScrolling()
+                result = NodeResult(text: "Stopped scrolling.")
+            case .back: result = try await tools.goBack()
+            case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
+            }
+        } catch {
+            result = .failed(error.localizedDescription)
+        }
+        let ms = (ContinuousClock.now - started).milliseconds
+        Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
+        RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
+                                         "result": result.text ?? result.error ?? ""])
+        voice.reply(to: id, text: result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")",
+                    quiet: result.ok && command != .sleep)
+        if command == .sleep {
+            try? await Task.sleep(for: .seconds(3))
+            voice.sleep()
+        }
+    }
 
     /// The buddy's Approve and Decline answer the brain's question as if spoken.
     private func answer(_ text: String) {

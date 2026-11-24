@@ -139,6 +139,17 @@ final class Vosk: @unchecked Sendable {
 /// list (`/usr/share/dict/propernames`), so "Hey Jack" isn't taken for
 /// "Hey Jake", plus everyday words that sound like the name ("Hey remedy"
 /// for Remy). The phrase counts when each word scores at least 0.6.
+/// What the wake word heard. `hit` is the listener's first match, a second
+/// before the checker confirms it or not; `confirmed` carries where the
+/// phrase ended (seconds before the audio fed so far, from the spotter;
+/// an uptime moment, from the detector).
+enum WakeEvent: Sendable, Equatable {
+    case hit
+    case confirmed(at: TimeInterval)
+    case unconfirmed
+    static func confirmed(phraseEndedBefore back: TimeInterval) -> WakeEvent { .confirmed(at: back) }
+}
+
 final class WakePhraseSpotter {
     static let sampleRate = 16_000.0
     static let confidence = 0.6
@@ -209,18 +220,19 @@ final class WakePhraseSpotter {
     /// ended. Confirming takes a second past the listener's hit, which
     /// itself lags when the person goes straight on ("Hey Remy open
     /// Calendar"), so the request starts where the phrase ended.
-    func accept(_ samples: [Int16]) -> TimeInterval? {
+    func accept(_ samples: [Int16]) -> WakeEvent? {
         recent += samples
         if recent.count > before + after { recent.removeFirst(recent.count - before - after) }
         if let remaining = awaiting {
             guard remaining <= samples.count else { awaiting = remaining - samples.count; return nil }
             awaiting = nil
-            return confirmed(recent).map { max(0, Double(recent.count) / Self.sampleRate - $0) }
+            guard let end = confirmed(recent) else { return .unconfirmed }
+            return .confirmed(phraseEndedBefore: max(0, Double(recent.count) / Self.sampleRate - end))
         }
         guard Self.contains(phrase, in: listener.hear(samples).split(separator: " ").map(String.init)) else { return nil }
         listener.restart()
         awaiting = after
-        return nil
+        return .hit
     }
 
     /// Where in `window` the phrase ended, in seconds, when the checker
@@ -255,11 +267,11 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     private var spotter: WakePhraseSpotter?
     private var spotterName = ""
     private var converter: AVAudioConverter?
-    private var heard: (@MainActor (TimeInterval) -> Void)?
+    private var heard: (@MainActor (WakeEvent) -> Void)?
 
     /// The model loads on the detector's queue, so the first start returns
     /// before it's ready and audio heard meanwhile is skipped.
-    func start(name: String, heard: @escaping @MainActor (TimeInterval) -> Void) throws {
+    func start(name: String, heard: @escaping @MainActor (WakeEvent) -> Void) throws {
         guard Vosk.directory() != nil else { throw VoiceError("The wake-word engine is missing from this build.") }
         listening.withLock { $0 = true }
         queue.async {
@@ -313,10 +325,12 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
             status.pointee = .haveData
             return buffer
         }
-        guard let back = spotter.accept(Array(UnsafeBufferPointer(start: converted.int16ChannelData![0],
-                                                                    count: Int(converted.frameLength)))) else { return }
-        let at = ended - back
-        Task { @MainActor in heard(at) }
+        guard let event = spotter.accept(Array(UnsafeBufferPointer(start: converted.int16ChannelData![0],
+                                                                     count: Int(converted.frameLength)))) else { return }
+        switch event {
+        case .confirmed(let back): Task { @MainActor in heard(.confirmed(at: ended - back)) }
+        default: Task { @MainActor in heard(event) }
+        }
     }
 
     private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {

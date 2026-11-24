@@ -22,7 +22,7 @@ final class RecentSpeechAudio: @unchecked Sendable {
 }
 
 protocol WakeWordDetecting: AnyObject, Sendable {
-    func start(name: String, heard: @escaping @MainActor (TimeInterval) -> Void) throws
+    func start(name: String, heard: @escaping @MainActor (WakeEvent) -> Void) throws
     func stop()
     func hear(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime)
     func problem(with name: String) -> String?

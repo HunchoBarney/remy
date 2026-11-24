@@ -1,0 +1,41 @@
+import Foundation
+
+/// What was said and done, one JSON line per event, in
+/// ~/Library/Logs/Remy/requests.jsonl on this Mac only, so a session can be
+/// reviewed afterwards. It never leaves the Mac and rolls over at 5 MB.
+final class RequestLog: @unchecked Sendable {
+    static let shared = RequestLog()
+
+    private let queue = DispatchQueue(label: "com.karanvirkang.remy.request-log", qos: .utility)
+    private let file: URL
+    private static let limit = 5 << 20
+
+    init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy")) {
+        file = directory.appending(path: "requests.jsonl")
+    }
+
+    func write(_ event: String, _ fields: [String: Any]) {
+        var line = fields
+        line["event"] = event
+        line["at"] = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withInternetDateTime, .withFractionalSeconds])
+        guard JSONSerialization.isValidJSONObject(line), var data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else { return }
+        data.append(0x0A)
+        let file = file
+        queue.async {
+            let manager = FileManager.default
+            try? manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let size = (try? manager.attributesOfItem(atPath: file.path))?[.size] as? Int, size > Self.limit {
+                let old = file.deletingPathExtension().appendingPathExtension("1.jsonl")
+                try? manager.removeItem(at: old)
+                try? manager.moveItem(at: file, to: old)
+            }
+            if let handle = try? FileHandle(forWritingTo: file) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+            } else {
+                manager.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
+            }
+        }
+    }
+}
