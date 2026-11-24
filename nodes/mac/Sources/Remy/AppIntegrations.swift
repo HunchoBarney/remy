@@ -21,14 +21,14 @@ struct AppIntegrations: Sendable {
     var openInFront: @Sendable (String, [String]) async throws -> Int
     /// Saves a calendar event in the default calendar for new events.
     var addEvent: @Sendable (_ title: String, _ start: Date, _ end: Date) async -> Saved
-    /// Saves a reminder in the default list, due and alerting at the date.
-    var addReminder: @Sendable (_ title: String, _ due: Date?) async -> Saved
+    /// Saves a reminder in the named list, else the default one, due and alerting at the date.
+    var addReminder: @Sendable (_ title: String, _ due: Date?, _ list: String?) async -> Saved
 
     static let live = AppIntegrations(
         script: { await runAppleScript($0, arguments: $1) },
         openInFront: { try await openInFrontApp(bundleID: $0, urls: $1) },
         addEvent: { await saveEvent(title: $0, start: $1, end: $2) },
-        addReminder: { await saveReminder(title: $0, due: $1) })
+        addReminder: { await saveReminder(title: $0, due: $1, list: $2) })
 
     /// osascript in a child process, so a slow app or a first-time
     /// permission prompt never blocks Remy's main thread. macOS attributes
@@ -120,7 +120,7 @@ struct AppIntegrations: Sendable {
         return Int(opened.processIdentifier)
     }
 
-    private static func store(for type: EKEntityType) async -> EKEventStore? {
+    static func store(for type: EKEntityType) async -> EKEventStore? {
         let store = EKEventStore()
         switch EKEventStore.authorizationStatus(for: type) {
         case .fullAccess: return store
@@ -144,11 +144,12 @@ struct AppIntegrations: Sendable {
         return .saved
     }
 
-    static func saveReminder(title: String, due: Date?) async -> Saved {
+    static func saveReminder(title: String, due: Date?, list: String? = nil) async -> Saved {
         guard let store = await store(for: .reminder) else { return .denied }
         let reminder = EKReminder(eventStore: store)
         reminder.title = title
-        reminder.calendar = store.defaultCalendarForNewReminders()
+        reminder.calendar = list.flatMap { name in store.calendars(for: .reminder).first { $0.title == name } }
+            ?? store.defaultCalendarForNewReminders()
         if let due {
             reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: due)
             reminder.addAlarm(EKAlarm(absoluteDate: due))

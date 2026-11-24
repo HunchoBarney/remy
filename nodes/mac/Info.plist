@@ -25,6 +25,8 @@
     <key>NSAppleEventsUsageDescription</key>
     <string>Remy plays music, writes notes and changes settings like dark mode when you ask.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>Remy adds events to your calendar when you ask.</string>
+    <string>Remy reads your calendar and adds, moves or deletes events when you ask.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>Remy reads your reminders and adds or completes them when you ask.</string>
 </dict>
 </plist>
