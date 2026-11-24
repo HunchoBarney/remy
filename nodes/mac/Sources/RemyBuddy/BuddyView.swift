@@ -1,3 +1,4 @@
+import BorderBeamKit
 import SwiftUI
 
 /// The mark in its own panel. The whole panel takes the mouse, so a press
@@ -41,14 +42,19 @@ struct MarkShadow: View {
     let model: BuddyModel
 
     var body: some View {
-        silhouette
-            .compositingGroup()
-            .shadow(color: .black.opacity(model.lifted ? 0.28 : 0.18), radius: model.lifted ? 10 : 5, y: model.lifted ? 5 : 2)
-            .overlay { silhouette.blendMode(.destinationOut) }
-            .compositingGroup()
-            .modifier(MarkMotion(model: model))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(false)
+        ZStack {
+            if model.motion == .glow {
+                Aura(model: model)
+            }
+            silhouette
+                .compositingGroup()
+                .shadow(color: .black.opacity(model.lifted ? 0.28 : 0.18), radius: model.lifted ? 10 : 5, y: model.lifted ? 5 : 2)
+                .overlay { silhouette.blendMode(.destinationOut) }
+                .compositingGroup()
+                .modifier(MarkMotion(model: model, isShadow: true))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
     }
 
     private var silhouette: some View {
@@ -61,15 +67,41 @@ struct MarkShadow: View {
     }
 }
 
-/// The lift and the error shake, shared by the mark and its shadow so the
-/// two panels move as one.
+/// The lift, the lean, the error shake and the character's hop and landing,
+/// shared by the mark and its shadow so the two panels move as one. The
+/// shadow stays on the ground: it shrinks while the mark is in the air.
 struct MarkMotion: ViewModifier {
     let model: BuddyModel
+    var isShadow = false
 
     func body(content: Content) -> some View {
         content
             .frame(width: model.size, height: model.size)
             .scaleEffect(model.lifted ? 1.06 : 1)
+            .rotationEffect(.degrees(isShadow ? 0 : model.tilt))
+            .keyframeAnimator(initialValue: Bounce(), trigger: model.motion == .character ? model.hops : 0) { mark, bounce in
+                mark
+                    .scaleEffect(x: isShadow ? 1 - bounce.lift / 35 : 2 - bounce.stretch, y: isShadow ? 1 - bounce.lift / 35 : bounce.stretch, anchor: .bottom)
+                    .offset(y: isShadow ? 0 : -bounce.lift)
+            } keyframes: { _ in
+                KeyframeTrack(\.lift) {
+                    CubicKeyframe(4, duration: 0.17)
+                    CubicKeyframe(0, duration: 0.15)
+                    LinearKeyframe(0, duration: 0.3)
+                }
+                KeyframeTrack(\.stretch) {
+                    CubicKeyframe(1.04, duration: 0.1)
+                    CubicKeyframe(1, duration: 0.17)
+                    CubicKeyframe(0.9, duration: 0.05)
+                    SpringKeyframe(1, duration: 0.3, spring: .init(duration: 0.3, bounce: 0.35))
+                }
+            }
+            .keyframeAnimator(initialValue: 1.0, trigger: model.landings) { mark, stretch in
+                mark.scaleEffect(x: isShadow ? 1 : 2 - stretch, y: isShadow ? 1 : stretch, anchor: .bottom)
+            } keyframes: { _ in
+                CubicKeyframe(0.92, duration: 0.07)
+                SpringKeyframe(1, duration: 0.32, spring: .init(duration: 0.32, bounce: 0.35))
+            }
             .keyframeAnimator(initialValue: 0.0, trigger: model.shakes) { mark, x in
                 mark.offset(x: x)
             } keyframes: { _ in
@@ -81,6 +113,63 @@ struct MarkMotion: ViewModifier {
                     SpringKeyframe(0, duration: 0.15)
                 }
             }
+    }
+}
+
+struct Bounce {
+    var lift = 0.0
+    var stretch = 1.0
+}
+
+/// The glow direction's aura: the four arm colours blurred into a halo
+/// behind the mark. It swells with the voice, turns while Remy thinks or
+/// works, blooms once when a task is done and flushes red on an error. At
+/// rest it's gone and nothing ticks.
+struct Aura: View {
+    let model: BuddyModel
+
+    private var look: (opacity: Double, scale: Double, turning: Bool) {
+        switch model.state {
+        case .idle, .confirm, .done: (0, 0.9, false)
+        case .listening: (0.35 + 0.65 * model.shownLevel, 0.86 + 0.34 * model.shownLevel, true)
+        case .thinking: (0.9, 1.02, true)
+        case .acting: (0.4, 0.94, true)
+        case .error: (0.75, 1, false)
+        }
+    }
+
+    private var colors: [Color] {
+        if case .error = model.state { return [Arm.top.color, Arm.left.color, Arm.top.color] }
+        return [Arm.top.color, Arm.right.color, Arm.bottom.color, Arm.left.color, Arm.top.color]
+    }
+
+    var body: some View {
+        let look = look
+        let turning = look.turning && !model.reduceMotion
+        ZStack {
+            TimelineView(.animation(paused: !turning)) { timeline in
+                let angle = turning ? timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) / 6 * 360 : 0
+                halo(angle: angle)
+            }
+            .scaleEffect(look.scale)
+            .opacity(look.opacity)
+            .animation(.easeOut(duration: 0.3), value: model.state)
+            if !model.reduceMotion {
+                halo(angle: 0)
+                    .keyframeAnimator(initialValue: 0.0, trigger: model.hops) { bloom, b in
+                        bloom.scaleEffect(1 + 0.6 * b).opacity(b > 0 && b < 1 ? 1 - b : 0)
+                    } keyframes: { _ in
+                        CubicKeyframe(1, duration: 0.7)
+                    }
+            }
+        }
+    }
+
+    private func halo(angle: Double) -> some View {
+        Circle()
+            .fill(AngularGradient(colors: colors, center: .center, angle: .degrees(angle)))
+            .frame(width: model.size * 0.98, height: model.size * 0.98)
+            .blur(radius: model.size * 0.16)
     }
 }
 
@@ -145,6 +234,7 @@ struct CardView: View {
                 .padding(.trailing, 8)
                 .padding(.vertical, 8)
                 .glassEffect(.regular, in: .rect(cornerRadius: 17))
+                .borderBeam(.sm, colorVariant: beamColors(for: app), theme: .auto, active: model.motion == .glow, borderRadius: 17)
             case let .confirm(prompt):
                 VStack(alignment: .leading, spacing: 10) {
                     Text(prompt)
@@ -172,6 +262,15 @@ struct CardView: View {
                     .padding(.vertical, 9)
                     .glassEffect(.regular, in: .rect(cornerRadius: 17))
             }
+        }
+    }
+
+    /// The glow direction tints the working card's beam by the kind of app.
+    private func beamColors(for app: String) -> BeamColorVariant {
+        switch app.lowercased() {
+        case "safari", "chrome", "google chrome", "arc", "firefox", "aside": .ocean
+        case "mail", "notes", "messages", "pages", "slack": .sunset
+        default: .colorful
         }
     }
 

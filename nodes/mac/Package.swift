@@ -7,7 +7,13 @@ let package = Package(
     products: [
         .library(name: "RemyBuddy", targets: ["RemyBuddy"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/Jakubantalik/Libraries.dev", revision: "14ae9d2dad18fcee251f4b06333b492a2a41d2ed"),
+    ],
     targets: [
-        .target(name: "RemyBuddy", path: "Sources/RemyBuddy"),
+        .target(name: "RemyBuddy", dependencies: [
+            .product(name: "ThinkingOrbsKit", package: "Libraries.dev"),
+            .product(name: "BorderBeamKit", package: "Libraries.dev"),
+        ], path: "Sources/RemyBuddy"),
     ]
 )

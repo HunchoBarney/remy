@@ -1,4 +1,5 @@
 import SwiftUI
+import ThinkingOrbsKit
 
 /// The Remy mark (the Pillow D-pad with Drops eyes), drawn from the brand
 /// geometry on a 100 x 100 grid so each part can move on its own.
@@ -10,29 +11,61 @@ struct RemyMark: View {
     var body: some View {
         let dark = colorScheme == .dark
         let ink = Color.remyInk(dark: dark)
-        let eyes = model.blinking ? model.eyes.closed : model.eyes
-        ZStack {
-            ForEach(Arm.allCases) { arm in
-                ArmShape(arm: arm, press: model.presses[arm.rawValue]).fill(arm.color)
-            }
-            Circle()
-                .fill(dark ? Color.black : Color.white)
-                .scaleEffect(0.38)
-            if model.reduceMotion {
-                EyesShape(pose: eyes).fill(ink).id(eyes).transition(.opacity)
-            } else {
-                EyesShape(pose: eyes).fill(ink)
-            }
-            SignalArc(radius: 50, start: -56, sweep: 22)
-                .stroke(ink, style: StrokeStyle(lineWidth: 4 * 0.01 * model.size, lineCap: .round))
-                .opacity(model.signal ? 1 : 0)
-            if model.state == .listening {
-                SignalArc(radius: 59, start: -53, sweep: 16)
-                    .stroke(ink, style: StrokeStyle(lineWidth: 4 * 0.01 * model.size, lineCap: .round))
-                    .opacity(min(1, model.level * 1.8))
-                    .transaction { $0.animation = nil }
+        let eyes = model.blinking || model.eyesHidden ? model.eyes.closed : model.eyes
+        let unit = model.size / 100
+        TimelineView(.animation(paused: model.waving == 0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            ZStack {
+                ForEach(Arm.allCases) { arm in
+                    let reach = reach(arm, at: t) * unit
+                    ArmShape(arm: arm, press: model.presses[arm.rawValue])
+                        .fill(arm.color)
+                        .offset(x: arm.direction.x * reach, y: arm.direction.y * reach)
+                }
+                Circle()
+                    .fill(dark ? Color.black : Color.white)
+                    .scaleEffect(0.38)
+                if model.reduceMotion {
+                    EyesShape(pose: eyes).fill(ink).id(eyes).transition(.opacity)
+                        .opacity(model.eyesHidden ? 0 : 1)
+                } else {
+                    EyesShape(pose: eyes).fill(ink)
+                        .opacity(model.eyesHidden ? 0 : 1)
+                }
+                if let orb = model.orb {
+                    ThinkingOrb(state: orb, size: .px20, displaySize: model.size * 0.32)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+                if model.motion == .character, let icon = model.appIcon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: model.size * 0.26, height: model.size * 0.26)
+                        .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+                        .position(x: model.size * 0.85, y: model.size * 0.85)
+                        .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .topLeading)))
+                }
+                SignalArc(radius: 50, start: -56, sweep: 22)
+                    .stroke(ink, style: StrokeStyle(lineWidth: 4 * unit, lineCap: .round))
+                    .opacity(model.signal ? 1 : 0)
+                if model.state == .listening, model.motion == .orb {
+                    SignalArc(radius: 59, start: -53, sweep: 16)
+                        .stroke(ink, style: StrokeStyle(lineWidth: 4 * unit, lineCap: .round))
+                        .opacity(min(1, model.level * 1.8))
+                        .transaction { $0.animation = nil }
+                }
             }
         }
+    }
+
+    /// How far, in grid units, an arm stands out from its place: it reaches
+    /// with the voice while listening, top arm first, and a wave runs round
+    /// the arms while thinking.
+    private func reach(_ arm: Arm, at t: Double) -> Double {
+        guard model.motion == .character, !model.reduceMotion else { return 0 }
+        let weights = [1.0, 0.8, 0.6, 0.8]
+        let voice = model.shownLevel * model.listening * 5.5 * weights[arm.rawValue]
+        let wave = model.waving * 2.6 * sin(2 * .pi * 0.85 * t - Double(arm.rawValue) * .pi / 2)
+        return voice + wave
     }
 }
 
@@ -47,6 +80,16 @@ enum Arm: Int, CaseIterable, Identifiable {
     case top, right, bottom, left
 
     var id: Int { rawValue }
+
+    /// The way the arm points, in view coordinates.
+    var direction: CGPoint {
+        switch self {
+        case .top: CGPoint(x: 0, y: -1)
+        case .right: CGPoint(x: 1, y: 0)
+        case .bottom: CGPoint(x: 0, y: 1)
+        case .left: CGPoint(x: -1, y: 0)
+        }
+    }
 
     var color: Color {
         switch self {
