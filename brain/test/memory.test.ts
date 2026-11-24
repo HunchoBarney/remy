@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { assistant, system, user } from "@openai/agents";
+import { factsNote, itemText, keywords, mentionsForgotten, SqlMemory } from "../src/memory.ts";
+import { memoryTools } from "../src/tools/memory.ts";
+import { memorySql } from "./sqlite.ts";
+
+const store = () => {
+  let clock = 1_000;
+  return new SqlMemory(memorySql(), () => (clock += 1));
+};
+
+test("remembers facts across store instances on the same database", async () => {
+  const sql = memorySql();
+  const first = new SqlMemory(sql);
+  await first.remember("His sister is Priya.", "person");
+  const again = new SqlMemory(sql);
+  assert.deepEqual((await again.recall("", 10)).map((f) => f.text), ["His sister is Priya."]);
+});
+
+test("recall puts facts that share words with the request first, then the newest", async () => {
+  const memory = store();
+  await memory.remember("He lives in Fremont, California.", "place");
+  await memory.remember("His sister is Priya.", "person");
+  await memory.remember("He likes his coffee black.", "preference");
+  assert.deepEqual((await memory.recall("what's the weather in fremont", 3)).map((f) => f.text),
+    ["He lives in Fremont, California.", "He likes his coffee black.", "His sister is Priya."]);
+  assert.deepEqual((await memory.recall("call my sister", 1)).map((f) => f.text), ["His sister is Priya."]);
+  assert.equal((await memory.recall("", 2)).length, 2);
+});
+
+test("saying the same fact again refreshes it, and replaces drops the old one", async () => {
+  const memory = store();
+  const green = await memory.remember("His favourite colour is green.", "preference");
+  const same = await memory.remember("his favourite  colour is green.", "preference");
+  assert.equal(same.id, green.id);
+  assert.equal(same.at, (await memory.recall("", 1))[0].at);
+  const blue = await memory.remember("His favourite colour is blue.", "preference", [green.id]);
+  assert.deepEqual((await memory.recall("", 10)).map((f) => f.id), [blue.id]);
+});
+
+test("forget drops only the named facts, or all of them", async () => {
+  const memory = store();
+  const a = await memory.remember("He walks the dog at 7am.", "routine");
+  const b = await memory.remember("His dog is called Milo.", "note");
+  assert.deepEqual((await memory.forget([a.id, 999])).map((f) => f.id), [a.id]);
+  assert.deepEqual((await memory.recall("", 10)).map((f) => f.id), [b.id]);
+  await memory.remember("He works at Acme.", "place");
+  assert.equal((await memory.forget("all")).length, 2);
+  assert.deepEqual(await memory.recall("", 10), []);
+});
+
+test("keywords drop filler words and plurals", () => {
+  assert.deepEqual([...keywords("What do you remember about my dogs?")], ["remember", "dog"]);
+});
+
+test("the facts note lists each fact with its id, and is empty with no facts", async () => {
+  const memory = store();
+  assert.equal(factsNote([]), "");
+  const fact = await memory.remember("He is vegetarian.", "preference");
+  assert.match(factsNote([fact]), new RegExp(`#${fact.id} preference: He is vegetarian\\.`));
+});
+
+test("the remember tool saves, refuses secrets and ends the run only when final", async () => {
+  const memory = store();
+  const turn = { actions: [] as string[], forgotten: [] as string[], finalText: undefined as string | undefined };
+  const [remember, forget, recall] = memoryTools(memory, turn as any) as any[];
+  const run = (t: any, args: unknown) => t.invoke({}, JSON.stringify(args));
+  assert.match(await run(remember, { fact: "His wifi password is hunter2.", kind: "note" }), /Not saved/);
+  for (const fact of ["His garage code is 4821.", "His door codes are 1234 and 5678.", "His bank PIN is 0000.", "His card numbers end in 4242."])
+    assert.match(await run(remember, { fact, kind: "note" }), /Not saved/, fact);
+  assert.deepEqual(await memory.recall("", 10), []);
+  assert.match(await run(remember, { fact: "His sister is Priya.", kind: "person" }), /Saved #\d+ person/);
+  assert.equal(turn.finalText, undefined);
+  await run(remember, { fact: "He lives in Fremont.", kind: "place", final: true });
+  assert.equal(turn.finalText, "Got it, I'll remember that.");
+  assert.match(await run(recall, {}), /Priya[\s\S]*Fremont|Fremont[\s\S]*Priya/);
+  const [priya] = await memory.recall("sister", 1);
+  assert.match(await run(forget, { ids: [priya.id], final: true }), /Forgot/);
+  assert.equal(turn.finalText, "Okay, I've forgotten that.");
+  assert.doesNotMatch(await run(recall, {}), /Priya/);
+});
+
+test("history lines that mention a forgotten fact are dropped, and the rest stay", () => {
+  const forgotten = ["The user's sister's name is Priya."];
+  const history = [
+    user("Remember that my sister's name is Priya."),
+    system("What Remy did on the mac: remembered #1 person: The user's sister's name is Priya."),
+    assistant("Got it, I'll remember that."),
+    user("Remember that I live in San Francisco."),
+    assistant("I remember that you live in San Francisco and your sister's name is Priya."),
+    user("Open Notes."),
+  ];
+  assert.deepEqual(history.filter((item) => !mentionsForgotten(itemText(item), forgotten)).map((item) => JSON.stringify(item)),
+    [history[2], history[3], history[5]].map((item) => JSON.stringify(item)));
+  assert.equal(mentionsForgotten("Priya called.", ["Priya"]), true);
+  assert.equal(mentionsForgotten("anything", []), false);
+});
+
+test("the history filter matches what an item says, not its JSON keys", () => {
+  assert.equal(itemText(assistant("Opened Safari.")), "Opened Safari.");
+  assert.equal(mentionsForgotten(itemText(user("What's the name of that song?")), ["The user's sister's name is Priya."]), false);
+  assert.equal(mentionsForgotten(itemText(assistant("Opened Safari.")), ["He prefers text messages over calls."]), false);
+});
+
+test("a fact's pronouns don't count, so a one-word fact still matches the lines that said it", () => {
+  assert.equal(mentionsForgotten("Remember I'm vegetarian.", ["He is vegetarian."]), true);
+  assert.equal(mentionsForgotten("Got it, you're vegetarian.", ["He is vegetarian."]), true);
+  assert.equal(mentionsForgotten("Call him back.", ["He is vegetarian."]), false);
+});
+
+test("a forgotten fact with no keywords matches nothing", () => {
+  assert.equal(mentionsForgotten("Open Notes.", ["他的姐姐叫小丽。"]), false);
+});
+
+test("the forget tool records what it forgot on the turn", async () => {
+  const memory = store();
+  const fact = await memory.remember("His sister is Priya.", "person");
+  const turn = { actions: [] as string[], forgotten: [] as string[] };
+  const [, forget] = memoryTools(memory, turn as any) as any[];
+  await forget.invoke({}, JSON.stringify({ ids: [fact.id] }));
+  assert.deepEqual(turn.forgotten, ["His sister is Priya."]);
+});

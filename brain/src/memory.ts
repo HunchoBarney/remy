@@ -1,0 +1,110 @@
+/**
+ * What Remy remembers about the person: preferences, people, places,
+ * routines and anything they asked it to remember. The agent sees it only
+ * through this interface, so another store (such as Supermemory) can
+ * replace the home's SQLite one without touching the tools.
+ */
+export interface Memory {
+  /** Facts that matter for `query`, best first, at most `limit`; an empty query lists the newest. */
+  recall(query: string, limit: number): Promise<Fact[]>;
+  /** Saves a fact, or refreshes the same fact said again; `replaces` drops the facts it supersedes. */
+  remember(text: string, kind: FactKind, replaces?: number[]): Promise<Fact>;
+  /** Drops these facts, or every fact when `ids` is "all"; returns what was dropped. */
+  forget(ids: number[] | "all"): Promise<Fact[]>;
+}
+
+export const FACT_KINDS = ["preference", "person", "place", "routine", "note"] as const;
+export type FactKind = (typeof FACT_KINDS)[number];
+
+export interface Fact { id: number; kind: FactKind; text: string; at: number }
+
+/** The part of a Durable Object's `ctx.storage.sql` the store uses. */
+export interface Sql {
+  exec(query: string, ...bindings: (string | number)[]): { toArray(): Record<string, unknown>[] };
+}
+
+const STOP = new Set([
+  "the", "and", "for", "you", "your", "what", "who", "whats", "where", "when", "how", "does", "did", "are", "was", "is",
+  "about", "that", "this", "with", "from", "have", "has", "remy", "please", "can", "could", "would", "tell", "me", "my",
+  "mine", "its", "it's", "do", "of", "to", "in", "on", "at", "a", "an", "i", "im", "i'm",
+  "he", "his", "him", "she", "her", "hers", "they", "them", "their", "user",
+]);
+
+/** The words of `text` worth matching on: lower case, no punctuation, no filler, a trailing plural s dropped. */
+export function keywords(text: string): Set<string> {
+  return new Set(text.toLowerCase().replace(/[^a-z0-9' ]/g, " ").split(/\s+/)
+    .map((word) => word.replace(/'s$/, "").replace(/'/g, ""))
+    .filter((word) => word.length > 1 && !STOP.has(word))
+    .map((word) => (word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word)));
+}
+
+const row = (r: Record<string, unknown>): Fact => ({ id: Number(r.id), kind: r.kind as FactKind, text: String(r.text), at: Number(r.at) });
+
+/** Memory in the home Durable Object's SQLite: one `facts` table. */
+export class SqlMemory implements Memory {
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+    sql.exec("CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)");
+  }
+
+  private all(): Fact[] {
+    return this.sql.exec("SELECT id, kind, text, at FROM facts ORDER BY at DESC, id DESC").toArray().map(row);
+  }
+
+  async recall(query: string, limit: number): Promise<Fact[]> {
+    const wanted = keywords(query);
+    const score = (fact: Fact) => [...keywords(fact.text)].filter((word) => wanted.has(word)).length;
+    return this.all()
+      .map((fact, newest) => ({ fact, newest, score: score(fact) }))
+      .sort((a, b) => b.score - a.score || a.newest - b.newest)
+      .slice(0, limit)
+      .map(({ fact }) => fact);
+  }
+
+  async remember(text: string, kind: FactKind, replaces: number[] = []): Promise<Fact> {
+    const clean = text.trim().replace(/\s+/g, " ");
+    const same = this.all().find((fact) => fact.text.toLowerCase() === clean.toLowerCase());
+    for (const id of replaces) if (id !== same?.id) this.sql.exec("DELETE FROM facts WHERE id = ?", id);
+    const at = this.now();
+    if (same) {
+      this.sql.exec("UPDATE facts SET kind = ?, at = ? WHERE id = ?", kind, at, same.id);
+      return { ...same, kind, at };
+    }
+    const [inserted] = this.sql.exec("INSERT INTO facts (kind, text, at) VALUES (?, ?, ?) RETURNING id, kind, text, at", kind, clean, at)
+      .toArray().map(row);
+    return inserted;
+  }
+
+  async forget(ids: number[] | "all"): Promise<Fact[]> {
+    const gone = this.all().filter((fact) => ids === "all" || ids.includes(fact.id));
+    for (const fact of gone) this.sql.exec("DELETE FROM facts WHERE id = ?", fact.id);
+    return gone;
+  }
+}
+
+/**
+ * Whether `text` mentions one of the forgotten facts: it shares two of the
+ * fact's words (all of them for a one-word fact), so a forgotten fact can't
+ * come back from the conversation history.
+ */
+export function mentionsForgotten(text: string, forgotten: string[]): boolean {
+  const words = keywords(text);
+  return forgotten.some((fact) => {
+    const wanted = keywords(fact);
+    return wanted.size > 0 && [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
+  });
+}
+
+/** The words a history item says: its text content, without the item's JSON keys such as "user", "message" or "text". */
+export function itemText(item: unknown): string {
+  const content = (item as { content?: unknown })?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join(" ");
+}
+
+/** The facts a request carries, one per line with its id so the agent can forget or replace it. */
+export function factsNote(facts: Fact[]): string {
+  return facts.length
+    ? `What you remember about the person (id, kind, fact):\n${facts.map((f) => `#${f.id} ${f.kind}: ${f.text}`).join("\n")}`
+    : "";
+}

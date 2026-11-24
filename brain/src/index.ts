@@ -2,6 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { keysClient, type KeysEnv } from "./keys.ts";
+import { factsNote, itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
+import { spoken } from "./tools/web-search.ts";
 
 setTracingDisabled(true);
 
@@ -52,6 +54,7 @@ export class Home extends DurableObject<Env> {
   private calls = new Map<string, (result: NodeResult) => void>();
   private turn?: Turn;
   private pending?: string;
+  private readonly memory: Memory = new SqlMemory(this.ctx.storage.sql);
 
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
@@ -144,7 +147,8 @@ export class Home extends DurableObject<Env> {
     this.turn = turn;
     const history = await this.history();
     const timeZone = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).timeZone ?? "America/Los_Angeles";
-    const agent = buildAgent(keysClient(this.env), this.env.MODEL, turn, this.env, timeZone);
+    const agent = buildAgent(keysClient(this.env), this.env.MODEL, turn, this.env, timeZone, this.memory);
+    const facts = factsNote(await this.memory.recall(text, 15));
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),
@@ -153,8 +157,8 @@ export class Home extends DurableObject<Env> {
     let reply: string;
     let state: "done" | "confirm" | "error" = "done";
     try {
-      const result = await runner.run(agent, [...history, user(text)], { signal: turn.abort.signal, maxTurns: 40 });
-      reply = String(result.finalOutput ?? "").trim() || "Done.";
+      const result = await runner.run(agent, [...history, ...(facts ? [system(facts)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
+      reply = spoken(String(result.finalOutput ?? "")) || "Done.";
     } catch (error) {
       if (turn.consent) {
         reply = turn.consent;
@@ -173,7 +177,8 @@ export class Home extends DurableObject<Env> {
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
     items.push(assistant(reply));
-    await this.ctx.storage.put({ history: [...history, ...items].slice(-HISTORY_ITEMS), historyAt: Date.now() });
+    const kept = [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
     const ms = Date.now() - started;
     console.log(JSON.stringify({ event: "answered", ms, state, steps: turn.actions.length }));
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));

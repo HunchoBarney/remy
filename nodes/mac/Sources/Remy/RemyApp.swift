@@ -11,6 +11,9 @@ final class RemyApp: NSObject, NSApplicationDelegate {
 
     static func main() {
         if CommandLine.arguments.contains("--pair") { return pair() }
+        #if DEBUG
+        if CommandLine.arguments.contains("--tool") { Harness.run(CommandLine.arguments) }
+        #endif
         let app = NSApplication.shared
         let delegate = RemyApp()
         app.delegate = delegate
