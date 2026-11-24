@@ -31,11 +31,11 @@ async function token(env: SpotifyEnv): Promise<string | undefined> {
 
 const plain = (text: string) => text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
 
-const TRACK_URL = /open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([A-Za-z0-9]{22})/;
+const TRACK_URL = /^(?:https?:\/\/)?open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([A-Za-z0-9]{22})(?:[/?#]|$)/;
 
 /** The Spotify URI of an open.spotify.com track page, or undefined for any other address. */
 export const trackURI = (url: string | undefined) => {
-  const id = url && TRACK_URL.exec(url)?.[1];
+  const id = typeof url === "string" ? TRACK_URL.exec(url.trim())?.[1] : undefined;
   return id ? `spotify:track:${id}` : undefined;
 };
 
