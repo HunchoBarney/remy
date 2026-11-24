@@ -809,7 +809,7 @@ final class NodeTools {
             return .failed("An event needs a title and a start before its end, in ISO 8601.")
         }
         switch await integrations.addEvent(title, start, end) {
-        case .saved: return NodeResult(text: "Added \(title) to the calendar.")
+        case .saved: return NodeResult(text: "Added \(title) to the calendar, \(CalendarTool.when(start, allDay: false)).")
         case .denied: return .failed("Remy isn't allowed to use Calendar.")
         case .failed: return .failed("Calendar didn't save the event.")
         }
