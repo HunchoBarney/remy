@@ -7,19 +7,23 @@ import AppKit
 enum AppNames {
     enum Match: Equatable { case one(String), ask([String]), none }
 
-    static func match(_ asked: String, among names: [String]) -> Match {
+    /// A name that is exactly one of `others` (an app on the Mac that isn't a
+    /// candidate, like Safari while only Safari Technology Preview is open)
+    /// never stands in for a longer or like-sounding name: it is asked about.
+    static func match(_ asked: String, among names: [String], besides others: [String] = []) -> Match {
         let names = Array(Set(names)).sorted()
         let wanted = asked.lowercased().trimmingCharacters(in: .whitespaces)
         let exact = names.filter { $0.lowercased() == wanted }
         if !exact.isEmpty { return exact.count == 1 ? .one(exact[0]) : .ask(exact) }
+        let another = others.contains { $0.lowercased() == wanted }
         let words = wanted.split(separator: " ")
-        let byWord = names.filter { name in
+        let byWord = another ? [] : names.filter { name in
             let parts = name.lowercased().split(separator: " ")
             return parts.count > words.count && (0...(parts.count - words.count)).contains { Array(parts[$0..<$0 + words.count]) == words }
         }
         if !byWord.isEmpty { return byWord.count == 1 ? .one(byWord[0]) : .ask(byWord) }
         let heard = spoken(wanted)
-        let alike = names.filter { spoken($0).count >= 3 && spoken($0) == heard }
+        let alike = another ? [] : names.filter { spoken($0).count >= 3 && spoken($0) == heard }
         if !alike.isEmpty { return alike.count == 1 ? .one(alike[0]) : .ask(alike) }
         let near = names.filter { $0.localizedCaseInsensitiveContains(wanted) || (heard.count >= 3 && spoken($0).contains(heard)) }
         return near.isEmpty ? .none : .ask(near)

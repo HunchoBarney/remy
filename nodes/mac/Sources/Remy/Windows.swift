@@ -132,7 +132,7 @@ enum Windows {
             return .success(front)
         }
         let apps = AppNames.running
-        switch AppNames.match(asked, among: apps.compactMap(\.localizedName)) {
+        switch AppNames.match(asked, among: apps.compactMap(\.localizedName), besides: AppNames.installed) {
         case .one(let found): return .success(apps.first { $0.localizedName == found }!)
         case .ask(let names): return .failure(VoiceError("No open app is called exactly \(asked). Ask him if he means \(names.joined(separator: " or "))."))
         case .none: return .failure(VoiceError("\(asked) isn't open. Open apps: \(apps.compactMap(\.localizedName).joined(separator: ", "))."))
