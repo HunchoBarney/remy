@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assistant, system, user } from "@openai/agents";
-import { factsNote, keywords, mentionsForgotten, SqlMemory } from "../src/memory.ts";
+import { factsNote, itemText, keywords, mentionsForgotten, SqlMemory } from "../src/memory.ts";
 import { memoryTools } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -91,10 +91,16 @@ test("history lines that mention a forgotten fact are dropped, and the rest stay
     assistant("I remember that you live in San Francisco and your sister's name is Priya."),
     user("Open Notes."),
   ];
-  assert.deepEqual(history.filter((item) => !mentionsForgotten(JSON.stringify(item), forgotten)).map((item) => JSON.stringify(item)),
+  assert.deepEqual(history.filter((item) => !mentionsForgotten(itemText(item), forgotten)).map((item) => JSON.stringify(item)),
     [history[2], history[3], history[5]].map((item) => JSON.stringify(item)));
   assert.equal(mentionsForgotten("Priya called.", ["Priya"]), true);
   assert.equal(mentionsForgotten("anything", []), false);
+});
+
+test("the history filter matches what an item says, not its JSON keys", () => {
+  assert.equal(itemText(assistant("Opened Safari.")), "Opened Safari.");
+  assert.equal(mentionsForgotten(itemText(user("What's the name of that song?")), ["The user's sister's name is Priya."]), false);
+  assert.equal(mentionsForgotten(itemText(assistant("Opened Safari.")), ["He prefers text messages over calls."]), false);
 });
 
 test("the forget tool records what it forgot on the turn", async () => {

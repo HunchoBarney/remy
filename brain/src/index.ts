@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { keysClient, type KeysEnv } from "./keys.ts";
-import { factsNote, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
+import { factsNote, itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
 import { spoken } from "./tools/web-search.ts";
 
 setTracingDisabled(true);
@@ -177,7 +177,7 @@ export class Home extends DurableObject<Env> {
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
     items.push(assistant(reply));
-    const kept = [...history, ...items].filter((item) => !mentionsForgotten(JSON.stringify(item), turn.forgotten));
+    const kept = [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
     await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
     const ms = Date.now() - started;
     console.log(JSON.stringify({ event: "answered", ms, state, steps: turn.actions.length }));

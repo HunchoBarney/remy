@@ -93,6 +93,14 @@ export function mentionsForgotten(text: string, forgotten: string[]): boolean {
   });
 }
 
+/** The words a history item says: its text content, without the item's JSON keys such as "user", "message" or "text". */
+export function itemText(item: unknown): string {
+  const content = (item as { content?: unknown })?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join(" ");
+}
+
 /** The facts a request carries, one per line with its id so the agent can forget or replace it. */
 export function factsNote(facts: Fact[]): string {
   return facts.length
