@@ -87,7 +87,8 @@ struct AppIntegrations: Sendable {
         """
 
     /// Opens a visible Mail draft: argv items 2, 3 and 4 are the subject,
-    /// the content and the address. It only makes the draft; it never sends.
+    /// the content and the address. It only makes the draft and returns its
+    /// id; it never sends.
     static let mailDraftScript = """
         on run argv
             set theSubject to item 2 of argv
@@ -97,7 +98,7 @@ struct AppIntegrations: Sendable {
                 set draft to make new outgoing message with properties {subject:theSubject, content:theContent, visible:true}
                 tell draft to make new to recipient at end of to recipients with properties {address:theAddress}
                 activate
-                return "ok"
+                return id of draft as string
             end tell
         end run
         """

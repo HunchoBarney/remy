@@ -1,5 +1,7 @@
 #if DEBUG
+import AppKit
 import ApplicationServices
+import CoreBluetooth
 import EventKit
 import Foundation
 import UserNotifications
@@ -16,7 +18,11 @@ import UserNotifications
 /// only for things the run itself made. With --keep, every "; "-separated
 /// part of a result that doesn't contain that text is redacted, so the
 /// person's own events, mail or chats never reach the output. The step
-/// "permissions" reports Remy's access without asking for any.
+/// "permissions" reports Remy's access without asking for any; "mail_me" and
+/// "messages_me" return his own address and iMessage handle, to send a test
+/// to himself; "ax_dump" outlines an app's windows ("bundle", text kept only
+/// when it contains "keep", "*" for all), optionally after opening Control
+/// Center ("open_control_center", "details_of": a module id, "leave_open").
 @MainActor
 enum Harness {
     struct Step: Decodable { let tool: String; var args: [String: JSONValue]?; var approve: Bool? }
@@ -40,7 +46,49 @@ enum Harness {
             for step in steps {
                 let started = ContinuousClock.now
                 let args = (step.args ?? [:]).mapValues { resolve($0, seen) }
-                var result = step.tool == "permissions" ? await permissions() : await tools.run(step.tool, args)
+                var result: NodeResult
+                switch step.tool {
+                case "permissions": result = await permissions()
+                case "mail_me": result = NodeResult(text: await AppIntegrations.live.script(
+                    "tell application id \"com.apple.mail\" to return item 1 of email addresses of account 1", []) ?? "")
+                case "messages_me": result = NodeResult(text: ((UserDefaults(suiteName: "com.apple.madrid")?.dictionary(forKey: "IMD-IDS-Aliases")?["selectedAliases"] as? [String])?.first) ?? "")
+                case "ax_dump":
+                    var item: AXUIElement?
+                    if args["open_control_center"]?.bool == true, let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.controlcenter").first?.processIdentifier {
+                        var bar: CFTypeRef?, kids: CFTypeRef?
+                        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), "AXExtrasMenuBar" as CFString, &bar)
+                        if let bar { AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXChildrenAttribute as CFString, &kids) }
+                        item = (kids as? [AXUIElement])?.first { e in
+                            var id: CFTypeRef?
+                            AXUIElementCopyAttributeValue(e, kAXIdentifierAttribute as CFString, &id)
+                            return id as? String == "com.apple.menuextra.controlcenter"
+                        }
+                        if let item { AXUIElementPerformAction(item, kAXPressAction as CFString) }
+                        try? await Task.sleep(for: .milliseconds(700))
+                        if let details = args["details_of"]?.string {
+                            var windows: CFTypeRef?
+                            AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &windows)
+                            func find(_ e: AXUIElement) -> AXUIElement? {
+                                var id: CFTypeRef?, kids: CFTypeRef?
+                                AXUIElementCopyAttributeValue(e, kAXIdentifierAttribute as CFString, &id)
+                                if id as? String == details { return e }
+                                AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids)
+                                return (kids as? [AXUIElement] ?? []).lazy.compactMap(find).first
+                            }
+                            if let module = (windows as? [AXUIElement] ?? []).lazy.compactMap(find).first {
+                                var names: CFArray?
+                                AXUIElementCopyActionNames(module, &names)
+                                if let show = (names as? [String])?.first(where: { $0.contains("show details") }) {
+                                    AXUIElementPerformAction(module, show as CFString)
+                                }
+                                try? await Task.sleep(for: .milliseconds(700))
+                            }
+                        }
+                    }
+                    result = NodeResult(text: axDump(bundle: args["bundle"]?.string ?? "", keep: args["keep"]?.string ?? "\u{0}"))
+                    if let item, args["leave_open"]?.bool != true { AXUIElementPerformAction(item, kAXPressAction as CFString) }
+                default: result = await tools.run(step.tool, args)
+                }
                 if step.approve == true, let question = result.consent {
                     result = await tools.run(step.tool, args.merging(["approved": .string(question)]) { $1 })
                 }
@@ -76,6 +124,44 @@ enum Harness {
         return text.components(separatedBy: "; ").map { $0.contains(keep) ? $0 : "[\($0.count) chars redacted]" }.joined(separator: "; ")
     }
 
+    /// An app's accessibility outline, one element per line, for designing a
+    /// tool against it: role, subrole, identifier, actions and child count,
+    /// with any text that doesn't contain `keep` reduced to its length.
+    private static func axDump(bundle: String, keep: String) -> String {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return "not running" }
+        func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success ? value : nil
+        }
+        func text(_ value: CFTypeRef?) -> String {
+            guard let value else { return "" }
+            let s = (value as? String) ?? (value as? NSNumber)?.stringValue ?? (value as? NSAttributedString)?.string ?? ""
+            if s.isEmpty { return "" }
+            return keep == "*" || s.contains(keep) ? s : "<\(s.count)>"
+        }
+        var lines: [String] = []
+        func walk(_ e: AXUIElement, _ depth: Int) {
+            guard depth < 40, lines.count < 1500 else { return }
+            let children = (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            var names: CFArray?
+            AXUIElementCopyActionNames(e, &names)
+            let actions = ((names as? [String]) ?? []).filter { !$0.hasPrefix("AXScroll") && $0 != "AXShowMenu" }
+            var parts = [text(attr(e, kAXRoleAttribute)).isEmpty ? "?" : (attr(e, kAXRoleAttribute) as? String ?? "?")]
+            if let sub = attr(e, kAXSubroleAttribute) as? String { parts.append(sub) }
+            if let id = attr(e, kAXIdentifierAttribute) as? String, !id.isEmpty { parts.append("id=" + id) }
+            for key in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute] {
+                let t = text(attr(e, key as String)); if !t.isEmpty { parts.append(String(key.dropFirst(2)) + "=" + t) }
+            }
+            if !actions.isEmpty { parts.append("[" + actions.joined(separator: ",") + "]") }
+            if !children.isEmpty { parts.append("(\(children.count))") }
+            lines.append(String(repeating: " ", count: depth) + parts.joined(separator: " "))
+            for child in children { walk(child, depth + 1) }
+        }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        for window in (attr(root, kAXWindowsAttribute) as? [AXUIElement]) ?? [] { walk(window, 0) }
+        return lines.joined(separator: "\n")
+    }
+
     private static func permissions() async -> NodeResult {
         func name(_ status: EKAuthorizationStatus) -> String {
             switch status {
@@ -106,7 +192,7 @@ enum Harness {
             }
             return "\(bundle) \(word)"
         }
-        return NodeResult(text: "calendar \(name(EKEventStore.authorizationStatus(for: .event))); reminders \(name(EKEventStore.authorizationStatus(for: .reminder))); notifications \(notifications); accessibility \(AXIsProcessTrusted() ? "allowed" : "not allowed"); automation: \(automation.joined(separator: ", "))")
+        return NodeResult(text: "calendar \(name(EKEventStore.authorizationStatus(for: .event))); reminders \(name(EKEventStore.authorizationStatus(for: .reminder))); notifications \(notifications); bluetooth \(CBManager.authorization == .allowedAlways ? "allowed" : CBManager.authorization == .notDetermined ? "not asked" : "denied"); accessibility \(AXIsProcessTrusted() ? "allowed" : "not allowed"); automation: \(automation.joined(separator: ", "))")
     }
 }
 #endif
