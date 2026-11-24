@@ -3,7 +3,10 @@ import {
 } from "@openai/agents";
 import type OpenAI from "openai";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
+import type { Memory } from "./memory.ts";
 import { findTrack, type SpotifyEnv } from "./spotify.ts";
+import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
+import { WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step. */
 export interface NodeResult {
@@ -152,12 +155,12 @@ export type BrainEnv = SpotifyEnv;
 
 /** Marks a direct tool call as the whole request, so its report is the answer. */
 const PANE = { type: "string", description: "Which scroll area: \"left\" (a sidebar or list on the left) or \"right\" (the content beside it). Leave it off for the main content." };
-const FINAL = { type: "boolean", description: "true when this call is the whole request: its report is then spoken as your answer and you don't reply. Leave it off if you'll do more afterwards." };
+export const FINAL = { type: "boolean", description: "true when this call is the whole request: its report is then spoken as your answer and you don't reply. Leave it off if you'll do more afterwards." };
 
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
-export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string): Agent {
+export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory): Agent {
   const call = (name: string, args: Record<string, unknown>, step: string) =>
     turn.call(name, args, step).then((result) => turn.text(result));
   const direct = async (name: string, args: Record<string, unknown>, step: string) => {
@@ -280,7 +283,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   return new Agent({
     name: "Remy",
-    instructions: instructions(new Date(), timeZone, turn.node.screen),
+    instructions: `${instructions(new Date(), timeZone, turn.node.screen)}\n\n${WEB_SEARCH_GUIDE}\n\n${MEMORY_GUIDE}`,
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -292,7 +295,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, ...passthrough],
+    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), ...passthrough],
   });
 }
 

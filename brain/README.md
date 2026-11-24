@@ -13,7 +13,11 @@ A device node dials out to `GET /v1/node` (WebSocket, `Authorization: Bearer <no
 | node → brain | `hello { device, tools: [{ name, description, input_schema }], time_zone }`, then `request { id, text }` per spoken request, `result { id, ok, text?, image?, consent?, error? }` per tool call, `stop` |
 | brain → node | `ready`, `call { id, tool, args }`, `status { state: thinking \| acting, device, step }`, `reply { id, text, state: done \| confirm \| error, ms }` |
 
-The agent's tools: the computer tool (each action is a `computer` call on the node), `open_app`, `open_url`, `spotify_play`, `media`, `now_playing`, `dark_mode`, `new_note`, `new_event`, `confirm_pending`, and the cua-driver tools a node lists at hello. A node answers a consequential step (send, pay, delete, …) with `consent`; the run stops, Remy asks, and a yes comes back as `approved` on the next step. A new request stops the run in progress.
+The agent's tools: the computer tool (each action is a `computer` call on the node), `open_app`, `open_url`, `spotify_play`, `media`, `now_playing`, `dark_mode`, `new_note`, `new_event`, `confirm_pending`, OpenAI's hosted `web_search` (quick facts, weather, scores and news answered out loud, no browser), `remember`, `forget` and `recall`, and the cua-driver tools a node lists at hello.
+
+Memory lives in the home's SQLite (`facts` table) behind the small `Memory` interface in src/memory.ts, so another store can replace it. Each request carries the 15 facts most related to what was said.
+
+A node answers a consequential step (send, pay, delete, …) with `consent`; the run stops, Remy asks, and a yes comes back as `approved` on the next step. A new request stops the run in progress.
 
 New device kinds (iPhone, PC, TV) join the same way: their own `hello` and tools.
 
