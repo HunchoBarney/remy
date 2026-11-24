@@ -6,9 +6,21 @@ enum Services {
     static let brain = URL(string: "https://remy-brain.gokayakusa.workers.dev")!
     static let keys = URL(string: "https://jarvis-keys.gokayakusa.workers.dev")!
 
-    /// This Mac's jarvis-keys install token, registered on first use.
-    static func installToken() async throws -> String {
+    @MainActor private static var registering: Task<String, Error>?
+
+    /// This Mac's jarvis-keys install token, registered on first use. The brain
+    /// link and the voice both ask for it at launch, so they share one
+    /// registration; two would leave each with a different install and home.
+    @MainActor static func installToken() async throws -> String {
         if let token = Keychain.read("install-token") { return token }
+        if let registering { return try await registering.value }
+        let task = Task { try await register() }
+        registering = task
+        defer { registering = nil }
+        return try await task.value
+    }
+
+    private static func register() async throws -> String {
         var request = URLRequest(url: keys.appending(path: "v1/installs"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
