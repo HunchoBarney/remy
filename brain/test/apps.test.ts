@@ -120,5 +120,5 @@ test("a Composio refusal reaches the model and the log in Composio's own words",
   const turn = new Turn(node([]), "connect my gmail");
   const run = appsTool(apps, turn, async () => "") as any;
   assert.equal(await run.invoke({}, JSON.stringify({ action: "connect", app: "gmail" })),
-    "Failed: Composio answered 400 to /tool_router/session/trs_1/link: No auth config found for toolkit gmail Create one.");
+    "Failed: Composio answered 400 to /link: No auth config found for toolkit gmail Create one.");
 });
