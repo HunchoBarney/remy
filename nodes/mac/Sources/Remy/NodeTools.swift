@@ -605,6 +605,11 @@ final class NodeTools {
             }
         }
         if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
+        if !background, let running = AppNames.running.first(where: { $0.localizedName == name }),
+           let shown = await ScriptableBrowser.bringForward(running) {
+            workingPID = running.processIdentifier
+            return shown
+        }
         guard await open((background ? ["-g"] : []) + ["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
         let matches = { (app: NSRunningApplication) in
             let found = app.localizedName ?? ""
@@ -635,16 +640,32 @@ final class NodeTools {
             return .failed("Only web addresses open this way.")
         }
         if let stop = check("browser_navigate", ["url": .string(url)], label: app, approved: nil) { return stop }
+        let running = Self.browser(app, for: parsed)
+        if let running, let shown = await ScriptableBrowser.show(parsed, in: running, front: !background) {
+            workingPID = running.processIdentifier
+            return shown
+        }
+        let refusal = running.flatMap(ScriptableBrowser.refusal)
+        if refusal != nil, !background, let running {
+            running.activate()
+            try? await Task.sleep(for: .seconds(1))
+        }
         guard await open((background ? ["-g"] : []) + (app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
         try? await Task.sleep(for: .milliseconds(400))
-        let browser = app.flatMap { name in NSWorkspace.shared.runningApplications.first { $0.localizedName?.localizedCaseInsensitiveContains(name) == true } }
-            ?? NSWorkspace.shared.urlForApplication(toOpen: parsed).flatMap { Bundle(url: $0)?.bundleIdentifier }
-                .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
+        let browser = Self.browser(app, for: parsed)
         if let browser { workingPID = browser.processIdentifier }
         let name = browser?.localizedName ?? "the browser"
-        if background { return NodeResult(text: "Opened \(url) in \(name) in the background.") }
+        let note = refusal.map { " " + $0 } ?? ""
+        if background { return NodeResult(text: "Opened \(url) in \(name) in the background.\(note)") }
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? name
-        return NodeResult(text: "Opened \(url); \(front) is in front.")
+        return NodeResult(text: "Opened \(url); \(front) is in front.\(note)")
+    }
+
+    /// The running browser a URL goes to: the asked app, else its handler.
+    private static func browser(_ app: String?, for url: URL) -> NSRunningApplication? {
+        app.flatMap { name in NSWorkspace.shared.runningApplications.first { $0.localizedName?.localizedCaseInsensitiveContains(name) == true } }
+            ?? NSWorkspace.shared.urlForApplication(toOpen: url).flatMap { Bundle(url: $0)?.bundleIdentifier }
+                .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
     }
 
     // MARK: music

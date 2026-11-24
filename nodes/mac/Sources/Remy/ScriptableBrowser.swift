@@ -1,0 +1,140 @@
+import AppKit
+import Foundation
+
+/// The Chromium browsers that share Chrome's AppleScript dictionary (Aside
+/// copies it): windows and tabs by id, URL and active tab index. Opening a
+/// URL the ordinary way makes Chromium add a window on the current desktop
+/// whenever its windows are on another one, so Remy works through the
+/// existing window instead: it switches to a tab already showing the page,
+/// or adds one to the front window, then brings that window forward, which
+/// takes the person to its desktop.
+enum ScriptableBrowser {
+    static let bundles: Set<String> = ["at.studio.AsideBrowser", "com.google.Chrome", "com.brave.Browser", "com.microsoft.edgemac"]
+
+    private struct Tab { let window: Int; let index: Int; let url: String }
+
+    /// Shows `url` in the running browser: its open tab when one already
+    /// shows that page (the same site for a bare address), otherwise a new
+    /// tab in the front window. Nil when it has no window or Remy may not
+    /// script it, and the caller opens the URL the ordinary way.
+    static func show(_ url: URL, in app: NSRunningApplication, front: Bool) async -> NodeResult? {
+        guard let bundle = app.bundleIdentifier, bundles.contains(bundle),
+              let tabs = await tabs(of: bundle), let window = tabs.first?.window else { return nil }
+        let name = app.localizedName ?? "the browser"
+        if let open = tabs.first(where: { samePage(URL(string: $0.url), url) }) {
+            guard await select(bundle, window: open.window, tab: open.index, adding: nil, front: front) else { return nil }
+            return NodeResult(text: "Switched to the \(url.host() ?? "page") tab already open in \(name)\(await place(front)).")
+        }
+        guard await select(bundle, window: window, tab: nil, adding: url.absoluteString, front: front) else { return nil }
+        return NodeResult(text: "Opened \(url.absoluteString) in a new tab in \(name)'s window\(await place(front)).")
+    }
+
+    /// Brings the browser's front window forward on the tab it shows, with
+    /// no new window or tab. Nil as for `show`.
+    static func bringForward(_ app: NSRunningApplication) async -> NodeResult? {
+        guard let bundle = app.bundleIdentifier, bundles.contains(bundle),
+              let window = await tabs(of: bundle)?.first?.window,
+              await select(bundle, window: window, tab: nil, adding: nil, front: true) else { return nil }
+        return NodeResult(text: "\(app.localizedName ?? "The browser") is in front\(await place(true)).")
+    }
+
+    /// Whether Remy may send the browser Apple Events: nil when it may or
+    /// hasn't been asked yet, otherwise what to tell him.
+    static func refusal(_ app: NSRunningApplication) -> String? {
+        guard let bundle = app.bundleIdentifier, bundles.contains(bundle) else { return nil }
+        guard consent(bundle) == OSStatus(errAEEventNotPermitted) else { return nil }
+        return "Remy isn't allowed to control \(app.localizedName ?? "the browser")'s tabs, so it may have opened a new window. He can allow it in System Settings, Privacy & Security, Automation."
+    }
+
+    static func samePage(_ tab: URL?, _ asked: URL) -> Bool {
+        guard let tab, let tabHost = tab.host()?.lowercased(), let host = asked.host()?.lowercased() else { return false }
+        func bare(_ host: String) -> String { host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
+        guard bare(tabHost) == bare(host) else { return false }
+        let path = asked.path()
+        if (path.isEmpty || path == "/") && asked.query() == nil && asked.fragment() == nil { return true }
+        func trimmed(_ url: URL) -> String {
+            var text = url.path() + (url.query().map { "?" + $0 } ?? "")
+            while text.hasSuffix("/") { text.removeLast() }
+            return text
+        }
+        return trimmed(tab) == trimmed(asked)
+    }
+
+    private static func consent(_ bundle: String) -> OSStatus {
+        AEDeterminePermissionToAutomateTarget(NSAppleEventDescriptor(bundleIdentifier: bundle).aeDesc, typeWildCard, typeWildCard, false)
+    }
+
+    /// A first use asks him for Automation, so it waits long enough to answer.
+    private static func run(_ script: String, _ bundle: String, _ arguments: [String]) async -> String? {
+        let status = consent(bundle)
+        if status == OSStatus(errAEEventNotPermitted) { return nil }
+        let wait: Duration = status == OSStatus(errAEEventWouldRequireUserConsent) ? .seconds(60) : .seconds(8)
+        return await AppIntegrations.runAppleScript(script, arguments: [bundle] + arguments, timeout: wait)
+    }
+
+    /// Tabs of the normal windows, front window first.
+    private static func tabs(of bundle: String) async -> [Tab]? {
+        guard let output = await run(listScript, bundle, []) else { return nil }
+        let tabs = output.split(separator: "\n").compactMap { line -> Tab? in
+            let fields = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard fields.count == 3, let window = Int(fields[0]), let index = Int(fields[1]) else { return nil }
+            return Tab(window: window, index: index, url: String(fields[2]))
+        }
+        return tabs.isEmpty ? nil : tabs
+    }
+
+    private static func select(_ bundle: String, window: Int, tab: Int?, adding url: String?, front: Bool) async -> Bool {
+        await run(selectScript, bundle, [String(window), tab.map(String.init) ?? "", url ?? "", front ? "front" : ""]) != nil
+    }
+
+    private static func place(_ front: Bool) async -> String {
+        guard front else { return " in the background" }
+        try? await Task.sleep(for: .milliseconds(700))
+        guard let (spaces, active) = Desktops.layout(), let index = spaces.filter(\.desktop).firstIndex(where: { $0.id == active }) else { return "" }
+        return ", on desktop \(index + 1)"
+    }
+
+    private static let listScript = """
+        on run argv
+            set separator to character id 9
+            set out to ""
+            tell application id (item 2 of argv)
+                repeat with theWindow in windows
+                    if mode of theWindow is "normal" then
+                        set windowID to id of theWindow
+                        set tabIndex to 0
+                        repeat with theURL in (URL of tabs of theWindow)
+                            set tabIndex to tabIndex + 1
+                            set out to out & windowID & separator & tabIndex & separator & theURL & linefeed
+                        end repeat
+                    end if
+                end repeat
+            end tell
+            return out
+        end run
+        """
+
+    private static let selectScript = """
+        on run argv
+            set windowID to (item 3 of argv) as integer
+            set tabIndex to item 4 of argv
+            set newURL to item 5 of argv
+            set toFront to (item 6 of argv) is "front"
+            tell application id (item 2 of argv)
+                set theWindow to window id windowID
+                if newURL is not "" then
+                    make new tab at end of tabs of theWindow with properties {URL:newURL}
+                    set active tab index of theWindow to (count of tabs of theWindow)
+                else if tabIndex is not "" then
+                    set active tab index of theWindow to (tabIndex as integer)
+                end if
+                if toFront then
+                    if minimized of theWindow then set minimized of theWindow to false
+                    set index of theWindow to 1
+                    activate
+                end if
+            end tell
+            return "ok"
+        end run
+        """
+}
