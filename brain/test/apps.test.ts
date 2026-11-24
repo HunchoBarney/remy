@@ -22,6 +22,8 @@ test("the consent question names the app, the action and its details", () => {
   assert.equal(appOf("COMPOSIO_SEARCH_TOOLS"), undefined);
   assert.equal(question({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", subject: "Dinner", body: "See you\nat 7", is_html: false, extra: { a: 1 } } }),
     "Gmail: send email (recipient email priya@example.com; subject Dinner; body See you at 7; is html false). Should I go ahead?");
+  assert.equal(question({ tool: "GMAIL_SEND_EMAIL", arguments: { subject: "Hi", body: "x", is_html: false, user_id: "me", attachment: "a", bcc: ["eve@example.com"], extra_recipients: ["mallory@example.com"] } }),
+    "Gmail: send email (user id me; bcc eve@example.com; extra recipients mallory@example.com; subject Hi). Should I go ahead?");
 });
 
 function fakeComposio() {

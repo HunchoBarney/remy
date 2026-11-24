@@ -34,13 +34,17 @@ const WRITE = /_(SEND|POST|REPLY|FORWARD|DELETE|TRASH|REMOVE|CREATE|UPDATE|PATCH
 /** Whether a tool must be approved first: everything that isn't plainly a read. */
 export const asksFirst = (tool: string) => !READ.test(tool) || WRITE.test(tool);
 
+/** Who an action reaches; these always appear in the question, however many other details it has. */
+const RECIPIENT = /(^|_)(to|cc|bcc|recipients?|emails?|attendees?|channels?|users?|invitees?|members?)(_|$)/i;
+
 /** The question Remy asks before running `action`, built from the action alone. */
 export function question(action: AppAction): string {
   const app = appOf(action.tool);
   const what = action.tool.slice(app ? app.length + 1 : 0).toLowerCase().replaceAll("_", " ");
-  const details = Object.entries(action.arguments)
-    .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value) || Array.isArray(value))
-    .slice(0, 4)
+  const shown = Object.entries(action.arguments)
+    .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value) || Array.isArray(value));
+  const recipients = shown.filter(([key]) => RECIPIENT.test(key));
+  const details = [...recipients, ...shown.filter(([key]) => !RECIPIENT.test(key)).slice(0, Math.max(0, 4 - recipients.length))]
     .map(([key, value]) => `${key.replaceAll("_", " ")} ${String(value).replace(/\s+/g, " ").slice(0, 80)}`);
   return `${app ? APPS[app] : "App"}: ${what}${details.length ? ` (${details.join("; ")})` : ""}. Should I go ahead?`;
 }
