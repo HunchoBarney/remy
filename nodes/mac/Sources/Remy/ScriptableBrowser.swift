@@ -94,16 +94,19 @@ enum ScriptableBrowser {
         return ", on desktop \(index + 1)"
     }
 
+    // The target app is only known at run time, so AppleScript can't load its
+    // dictionary when it compiles: the Chromium terms are raw codes (CrTb tab,
+    // URL, mode, acTI active tab index, pmnd minimized). Window ids are text.
     private static let listScript = """
         on run argv
             set separator to character id 9
             set out to ""
             tell application id (item 2 of argv)
                 repeat with theWindow in windows
-                    if mode of theWindow is "normal" then
+                    if «property mode» of theWindow is "normal" then
                         set windowID to id of theWindow
                         set tabIndex to 0
-                        repeat with theURL in (URL of tabs of theWindow)
+                        repeat with theURL in («property URL » of every «class CrTb» of theWindow)
                             set tabIndex to tabIndex + 1
                             set out to out & windowID & separator & tabIndex & separator & theURL & linefeed
                         end repeat
@@ -116,20 +119,20 @@ enum ScriptableBrowser {
 
     private static let selectScript = """
         on run argv
-            set windowID to (item 3 of argv) as integer
+            set windowID to item 3 of argv
             set tabIndex to item 4 of argv
             set newURL to item 5 of argv
             set toFront to (item 6 of argv) is "front"
             tell application id (item 2 of argv)
                 set theWindow to window id windowID
                 if newURL is not "" then
-                    make new tab at end of tabs of theWindow with properties {URL:newURL}
-                    set active tab index of theWindow to (count of tabs of theWindow)
+                    make new «class CrTb» at end of every «class CrTb» of theWindow with properties {«property URL »:newURL}
+                    set «property acTI» of theWindow to (count of every «class CrTb» of theWindow)
                 else if tabIndex is not "" then
-                    set active tab index of theWindow to (tabIndex as integer)
+                    set «property acTI» of theWindow to (tabIndex as integer)
                 end if
                 if toFront then
-                    if minimized of theWindow then set minimized of theWindow to false
+                    if «property pmnd» of theWindow then set «property pmnd» of theWindow to false
                     set index of theWindow to 1
                     activate
                 end if
