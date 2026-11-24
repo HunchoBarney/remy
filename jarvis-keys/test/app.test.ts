@@ -96,6 +96,7 @@ function harness(vars: Record<string, string> = {}, options: {
 }
 
 const terra = { model: "gpt-6.1-terra", input: [], max_output_tokens: 1000 };
+const sol = { model: "gpt-6.2-sol", input: [], max_output_tokens: 1000 };
 const jev = { model: "jev-1.14.0", state: {}, questions: {} };
 const live = { sdp: "v=0 offer" };
 
@@ -427,13 +428,28 @@ describe("limits", () => {
     expect(h.calls).toHaveLength(2);
   });
 
-  it("charges Responses calls by the tokens they used", async () => {
-    const h = harness({ RESPONSES_INPUT_CENTS_PER_MTOK: "200", RESPONSES_OUTPUT_CENTS_PER_MTOK: "800" });
-    const { installID, token } = await h.register();
-    expect((await h.request("/v1/responses", { token, body: terra })).status).toBe(200);
+  it("charges Responses calls by each model's price for the tokens they used, cached input included", async () => {
+    const h = harness();
+    h.setReply(() => Response.json({
+      output: [], usage: { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 200_000 }, output_tokens: 100_000 },
+    }));
+    const terraInstall = await h.register();
+    const solInstall = await h.register();
+    expect((await h.request("/v1/responses", { token: terraInstall.token, body: terra })).status).toBe(200);
+    expect((await h.request("/v1/responses", { token: solInstall.token, body: sol })).status).toBe(200);
     const usage = await body(await h.admin("/admin/usage", "GET"));
-    expect(usage.top).toEqual([{ installID, cents: 280 }]);
-    expect(usage.globalCents).toBe(280);
+    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 262 }, { installID: terraInstall.installID, cents: 131 }]);
+    expect(usage.globalCents).toBe(393);
+  });
+
+  it("prices a model from RESPONSES_CENTS_PER_MTOK and keeps the others' defaults", async () => {
+    const h = harness({ RESPONSES_CENTS_PER_MTOK: '{"gpt-6.2-sol":{"input":300,"cachedInput":30,"output":1200}}' });
+    const terraInstall = await h.register();
+    const solInstall = await h.register();
+    expect((await h.request("/v1/responses", { token: terraInstall.token, body: terra })).status).toBe(200);
+    expect((await h.request("/v1/responses", { token: solInstall.token, body: sol })).status).toBe(200);
+    const usage = await body(await h.admin("/admin/usage", "GET"));
+    expect(usage.top).toEqual([{ installID: solInstall.installID, cents: 420 }, { installID: terraInstall.installID, cents: 150 }]);
   });
 });
 
@@ -518,6 +534,7 @@ describe("Responses proxy", () => {
       { ...terra, previous_response_id: "resp_1" },
       { ...terra, service_tier: "priority" },
       { ...terra, include: ["file_search_call.results"] },
+      { ...sol, model: "gpt-6.2-sol-preview" },
       [terra],
       "not json",
     ]) {
@@ -535,6 +552,54 @@ describe("Responses proxy", () => {
     };
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
     expect(h.calls[0].body).toEqual(request);
+  });
+
+  it("forwards Sol with function and computer tools and encrypted reasoning", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    const request = {
+      ...sol,
+      input: [
+        { type: "computer_call_output", call_id: "call_1", output: { type: "computer_screenshot", image_url: "data:image/png;base64,iVBORw0KGgo=" } },
+      ],
+      tools: [{ type: "computer" }, ...Array.from({ length: 31 }, (_, i) => ({ type: "function", name: `tool_${i}`, parameters: {} }))],
+      tool_choice: "auto",
+      parallel_tool_calls: false,
+      include: ["reasoning.encrypted_content"],
+    };
+    expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+    expect(h.calls[0].body).toEqual({ ...request, store: false });
+    for (const tool_choice of ["required", { type: "function", name: "tool_0" }, { type: "computer" }]) {
+      expect((await h.request("/v1/responses", { token, body: { ...terra, tools: [{ type: "function", name: "tool_0" }], tool_choice } })).status)
+        .toBe(200);
+    }
+  });
+
+  it("refuses hosted tools, more than 32 tools and any other include", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    const hosted = ["web_search", "web_search_preview", "file_search", "code_interpreter", "mcp", "shell", "local_shell",
+      "image_generation", "computer_use_preview"];
+    for (const request of [
+      ...hosted.map((type) => ({ ...sol, tools: [{ type: "computer" }, { type }] })),
+      { ...sol, tools: Array.from({ length: 33 }, (_, i) => ({ type: "function", name: `tool_${i}` })) },
+      { ...sol, tools: { type: "computer" } },
+      { ...sol, tools: [null] },
+      { ...sol, tools: [{ name: "untyped" }] },
+      { ...sol, tool_choice: { type: "web_search_preview" } },
+      { ...sol, tool_choice: "any" },
+      { ...sol, parallel_tool_calls: "yes" },
+      { ...sol, include: "reasoning.encrypted_content" },
+      { ...sol, include: ["reasoning.encrypted_content", "message.output_text.logprobs"] },
+      { ...sol, include: ["web_search_call.action.sources"] },
+      { ...sol, stream: true },
+    ]) {
+      const response = await h.request("/v1/responses", { token, body: request });
+      expect(response.status).toBe(400);
+      expect((await body(response)).error.code).toBe("field_not_allowed");
+    }
+    expect(h.calls).toHaveLength(0);
   });
 
   it("refuses an oversized body before calling upstream", async () => {
@@ -591,6 +656,17 @@ describe("configuration", () => {
     expect(() => loadConfig({ OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b" })).toThrow(/ADMIN_TOKEN/);
   });
 
+  it("rejects a malformed Responses price and an allowed model with no price", () => {
+    const base = { OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c" };
+    for (const prices of ["not json", "[]", '{"gpt-6.2-sol":{"input":200,"output":1000}}', '{"gpt-6.2-sol":{"input":-1,"cachedInput":0,"output":0}}']) {
+      expect(() => loadConfig({ ...base, RESPONSES_CENTS_PER_MTOK: prices })).toThrow(/RESPONSES_CENTS_PER_MTOK/);
+    }
+    expect(() => loadConfig({ ...base, RESPONSES_MODELS: "gpt-6.1-terra,gpt-6.2-astra" })).toThrow(/gpt-6\.2-astra/);
+    expect(loadConfig({
+      ...base, RESPONSES_MODELS: "gpt-6.2-astra", RESPONSES_CENTS_PER_MTOK: '{"gpt-6.2-astra":{"input":500,"cachedInput":50,"output":3000}}',
+    }).prices.responses["gpt-6.2-astra"]).toEqual({ input: 500, cachedInput: 50, output: 3000 });
+  });
+
   it("rejects a negative limit", () => {
     expect(() => loadConfig({ OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", INSTALL_DAILY_CENTS: "-1" }))
       .toThrow(/INSTALL_DAILY_CENTS/);
@@ -622,7 +698,7 @@ describe("reservations", () => {
     const held = new Promise<void>((resolve) => { release = resolve; });
     h.setReply(async () => {
       await held;
-      return Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 1_000 } });
+      return Response.json({ output: [], usage: { input_tokens: 5_000, output_tokens: 1_000 } });
     });
     const first = h.request("/v1/responses", { token, body: terra });
     const second = h.request("/v1/responses", { token, body: terra });
@@ -654,7 +730,7 @@ describe("reservations", () => {
     h.advance(12 * 3_600_000 - 1_000);
     h.setReply(() => {
       h.advance(2_000);
-      return Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 1_000 } });
+      return Response.json({ output: [], usage: { input_tokens: 5_000, output_tokens: 1_000 } });
     });
     expect((await h.request("/v1/responses", { token, body: terra })).status).toBe(200);
     expect(h.db.prepare("SELECT scope, day, cents FROM spend ORDER BY scope = 'global'").all()).toEqual([

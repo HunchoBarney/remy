@@ -51,7 +51,7 @@ crons = ["*/5 * * * *"]
 [vars]
 PAUSED = "0"
 LIVE_MODEL = "gpt-live-1.1"
-RESPONSES_MODELS = "gpt-6.1-terra"
+RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol"
 JEV_MODELS = "jev-latest,jev-1.14.0"
 INSTALL_DAILY_CENTS = "100"
 GLOBAL_DAILY_CENTS = "500"

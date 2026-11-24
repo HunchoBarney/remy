@@ -6,7 +6,7 @@ token, kept in the Mac's Keychain. With it the app:
 
 - opens a GPT-Live WebRTC session: the app sends its SDP offer, the Worker
   creates the session with the owner's key and returns OpenAI's SDP answer;
-- sends Terra requests to OpenAI's Responses API through the Worker;
+- sends Terra and Sol requests to OpenAI's Responses API through the Worker;
 - sends Jev requests to TypeSafe through the Worker.
 
 Limits per install: requests per minute per route, and an estimated dollar
@@ -60,7 +60,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | --- | --- | --- |
 | `POST /v1/installs` | none | `{ device? }` → `{ installID, token }`. `device` is the app's 32-hex-character device id; apps before it send no body |
 | `POST /v1/live/sessions` | install token | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold?, speaks_first? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through. `speaks_first: true` starts inference at once, with no wake policy, so Remy can say a line before anyone speaks. GPT-Live's standby exists only under the speech wake policy, so such a session stays active until it closes: it needs Live metering, takes no `idle_timeout_s` or `vad_threshold`, counts against `LIVE_SPEAKS_FIRST_PER_DAY` per Mac (`speaks_first_limit` past it), and its meter closes it after `LIVE_SPEAKS_FIRST_MAX_SECONDS` |
-| `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no tools or streaming |
+| `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no streaming. `tools` may hold only `function` and `computer` tools (the Mac runs both), at most 32; hosted tools such as web or file search, code interpreter, MCP, shell or image generation are `field_not_allowed`. `tool_choice` is `auto`, `none`, `required` or a function or computer tool, `parallel_tool_calls` a boolean, and `include` may hold only `reasoning.encrypted_content` |
 | `POST /v1/jev` | install token | TypeSafe System One, allowed models only |
 | `GET /v1/usage` | install token | Not charged: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is OpenAI's billed seconds, in which a Standby second counts 0.4; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
 | `GET /v1/auth/google/start?code_challenge&state` | none | Redirects to Google with the app's PKCE S256 challenge, scope `openid email`; until sign-in is set up, back to `remy-auth://google?error=sign_in_unavailable` |
@@ -115,11 +115,11 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `REGISTRATIONS_PER_DEVICE_PER_DAY` / `NEW_DEVICES_PER_ACCOUNT_PER_DAY` / `REGISTRATIONS_PER_DAY` | 10 / 5 / 500 | Registrations per Mac, new Macs signed in at registration per account, and registrations in all |
 | `LIVE_SESSION_CENTS` | 8 | Charged per GPT-Live session (an estimate: a 0.8-minute conversation plus the 90 s Standby tail, until metering replaces it) |
 | `RESPONSES_RESERVE_CENTS` | 5 | Held against the budgets while a Responses call runs, then settled to its `usage` |
-| `RESPONSES_INPUT_CENTS_PER_MTOK` / `RESPONSES_OUTPUT_CENTS_PER_MTOK` | 200 / 800 | Charged from each response's `usage` |
+| `RESPONSES_CENTS_PER_MTOK` | `{"gpt-6.1-terra":{"input":100,"cachedInput":5,"output":500},"gpt-6.2-sol":{"input":200,"cachedInput":10,"output":1000}}` | Cents per million tokens per model, charged from each response's `usage`: uncached input, `input_tokens_details.cached_tokens` and output. A model named here replaces its default and the others keep theirs; every model in `RESPONSES_MODELS` needs a price |
 | `JEV_CALL_CENTS` | 0.5 | Charged per Jev call |
 | `LIVE_MODEL` | `gpt-live-1.1` | The only GPT-Live model a session uses |
 | `MAX_LIVE_BYTES` | 262144 | Largest Live session request (offer, instructions and history) |
-| `RESPONSES_MODELS` / `JEV_MODELS` | `gpt-6.1-terra` / `jev-latest,jev-1.14.0` | Allowed models, comma-separated |
+| `RESPONSES_MODELS` / `JEV_MODELS` | `gpt-6.1-terra,gpt-6.2-sol` / `jev-latest,jev-1.14.0` | Allowed models, comma-separated |
 | `MAX_OUTPUT_TOKENS` | 4000 | Cap on Responses output |
 | `LIVE_METERING` | `0` (`1` in wrangler.toml) | `1` meters Live sessions and enforces the monthly tier cap |
 | `TIERS` | `{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}` | Tiers as JSON; `tasks` is a whole number; `liveMinutes` or `tasks` null is uncapped |
@@ -187,6 +187,13 @@ the live key, merge the wrangler.toml change and deploy. Between the script and
 the deploy, test-mode webhooks fail their signature check (400), and test-mode
 checkouts still work but are no longer recorded. Disable the test-mode
 webhook endpoint in the Stripe Dashboard afterwards.
+
+**Daily caps for the computer-use brain (JARA-79, config D): the owner's call.**
+A D task (Terra over the accessibility tree, escalating to Sol with
+screenshots) costs about $0.01–0.05, so `INSTALL_DAILY_CENTS = 100` allows
+roughly 20–100 tasks per Mac a day and `GLOBAL_DAILY_CENTS = 500` roughly
+100–500 across all installs. Both stay as they are until the owner raises them
+in wrangler.toml.
 
 ## Develop
 

@@ -42,7 +42,18 @@ const TOKEN = /^jv1_[A-Za-z0-9_-]{43}$/;
 const RESPONSES_FIELDS_ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store", "stream",
   "metadata", "temperature", "top_p", "truncation", "prompt_cache_key", "safety_identifier", "user",
+  "tools", "tool_choice", "parallel_tool_calls", "include",
 ]);
+/**
+ * Tools the Mac runs itself. Hosted tools (web search, file search, code
+ * interpreter, MCP, shell, image generation) spend on OpenAI's side or reach
+ * the network, so they're refused.
+ */
+const RESPONSES_TOOL_TYPES = new Set(["function", "computer"]);
+const MAX_RESPONSES_TOOLS = 32;
+const RESPONSES_TOOL_CHOICES = new Set(["auto", "none", "required"]);
+/** With `store: false` forced, reasoning carries over between turns only encrypted. */
+const RESPONSES_INCLUDES = new Set(["reasoning.encrypted_content"]);
 const LIVE_FIELDS_ALLOWED = new Set(["sdp", "instructions", "input", "voice", "idle_timeout_s", "vad_threshold", "speaks_first"]);
 const LIVE_INPUT_ROLES = new Set(["developer", "user", "assistant"]);
 const MAX_SDP_BYTES = 64 * 1024;
@@ -168,6 +179,27 @@ async function readJSON(c: Context, maxBytes: number): Promise<{ denial: Denial 
     if (value && typeof value === "object" && !Array.isArray(value)) return { value };
   } catch {}
   return { denial: { status: 400, code: "bad_request", message: "The request body must be a JSON object." } };
+}
+
+/** Why a Responses request is refused before it reaches OpenAI, or undefined when it may go. */
+function refusedResponsesField(request: Record<string, unknown>): string | undefined {
+  const field = Object.keys(request).find((name) => !RESPONSES_FIELDS_ALLOWED.has(name));
+  if (field) return `\`${field}\` isn't allowed.`;
+  if (request.stream !== undefined && request.stream !== false) return "`stream` isn't allowed.";
+  const offered = (tool: unknown) => typeof (tool as { type?: unknown } | null)?.type === "string"
+    && RESPONSES_TOOL_TYPES.has((tool as { type: string }).type);
+  const { tools, tool_choice: choice, parallel_tool_calls: parallel, include } = request;
+  if (tools !== undefined && !(Array.isArray(tools) && tools.length <= MAX_RESPONSES_TOOLS && tools.every(offered))) {
+    return `\`tools\` may hold only function and computer tools, at most ${MAX_RESPONSES_TOOLS}.`;
+  }
+  if (choice !== undefined && !(typeof choice === "string" ? RESPONSES_TOOL_CHOICES.has(choice) : offered(choice))) {
+    return "`tool_choice` may be auto, none, required, or a function or computer tool.";
+  }
+  if (parallel !== undefined && typeof parallel !== "boolean") return "`parallel_tool_calls` must be true or false.";
+  if (include !== undefined && !(Array.isArray(include) && include.every((item) => RESPONSES_INCLUDES.has(item)))) {
+    return "`include` may hold only reasoning.encrypted_content.";
+  }
+  return undefined;
 }
 
 function tokens(value: unknown): number {
@@ -825,9 +857,8 @@ export function createApp(deps: Deps) {
     if (typeof request.model !== "string" || !config.responsesModels.includes(request.model)) {
       return fail(c, { status: 400, code: "model_not_allowed", message: "That model isn't offered." });
     }
-    const field = Object.keys(request).find((name) => !RESPONSES_FIELDS_ALLOWED.has(name))
-      ?? (request.stream !== undefined && request.stream !== false ? "stream" : undefined);
-    if (field) return fail(c, { status: 400, code: "field_not_allowed", message: `\`${field}\` isn't allowed.` });
+    const refused = refusedResponsesField(request);
+    if (refused) return fail(c, { status: 400, code: "field_not_allowed", message: refused });
     request.store = false;
     const asked = tokens(request.max_output_tokens) || config.maxOutputTokens;
     request.max_output_tokens = Math.min(asked, config.maxOutputTokens);
@@ -840,12 +871,13 @@ export function createApp(deps: Deps) {
     const text = await reply.text();
     if (reply.status === 400) return c.body(text, 400, { "content-type": "application/json" });
     if (!reply.ok) return fail(c, upstreamFailure(reply.status));
-    let usage: { input_tokens?: unknown; output_tokens?: unknown } | undefined;
+    let usage: { input_tokens?: unknown; output_tokens?: unknown; input_tokens_details?: { cached_tokens?: unknown } } | undefined;
     try { usage = JSON.parse(text)?.usage; } catch {}
     const input = tokens(usage?.input_tokens);
+    const cached = Math.min(tokens(usage?.input_tokens_details?.cached_tokens), input);
     const output = usage ? tokens(usage.output_tokens) : (request.max_output_tokens as number);
-    c.set("spentCents",
-      (input * config.prices.responsesInputCentsPerMTok + output * config.prices.responsesOutputCentsPerMTok) / 1e6);
+    const price = config.prices.responses[request.model];
+    c.set("spentCents", ((input - cached) * price.input + cached * price.cachedInput + output * price.output) / 1e6);
     return c.body(text, 200, { "content-type": "application/json" });
   });
 

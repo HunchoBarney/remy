@@ -18,8 +18,8 @@ export interface Config {
   prices: {
     liveSessionCents: number;
     responsesReserveCents: number;
-    responsesInputCentsPerMTok: number;
-    responsesOutputCentsPerMTok: number;
+    /** Every allowed Responses model's price in cents per million tokens. */
+    responses: Record<string, ResponsesPrice>;
     jevCallCents: number;
   };
   /** Sign in with Google; null until GOOGLE_CLIENT_ID and the GOOGLE_CLIENT_SECRET secret are both set. */
@@ -47,6 +47,37 @@ export interface Config {
     /** How long such a session may run before the meter closes it, since it never returns to Standby. */
     speaksFirstMaxSeconds: number;
   };
+}
+
+/** Cents per million tokens: input, input served from OpenAI's prompt cache, and output (reasoning included). */
+export interface ResponsesPrice { input: number; cachedInput: number; output: number }
+
+export const DEFAULT_RESPONSES_PRICES: Record<string, ResponsesPrice> = {
+  "gpt-6.1-terra": { input: 100, cachedInput: 5, output: 500 },
+  "gpt-6.2-sol": { input: 200, cachedInput: 10, output: 1000 },
+};
+
+/**
+ * Reads RESPONSES_CENTS_PER_MTOK, whose models replace their defaults. Throws
+ * when it's malformed or an allowed model has no price.
+ */
+function loadResponsesPrices(raw: string, models: string[]): Record<string, ResponsesPrice> {
+  const bad = new Error(
+    "RESPONSES_CENTS_PER_MTOK must be a JSON object of models, each { input, cachedInput, output } in cents per million tokens.");
+  let overrides: unknown = {};
+  if (raw) {
+    try { overrides = JSON.parse(raw); } catch { throw bad; }
+  }
+  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) throw bad;
+  const amount = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  for (const price of Object.values(overrides)) {
+    const { input, cachedInput, output } = (price ?? {}) as Record<string, unknown>;
+    if (!amount(input) || !amount(cachedInput) || !amount(output)) throw bad;
+  }
+  const prices = { ...DEFAULT_RESPONSES_PRICES, ...(overrides as Record<string, ResponsesPrice>) };
+  const unpriced = models.find((model) => !Object.hasOwn(prices, model));
+  if (unpriced) throw new Error(`RESPONSES_MODELS names ${unpriced}, which has no price in RESPONSES_CENTS_PER_MTOK.`);
+  return prices;
 }
 
 export const DEFAULT_TIERS: Record<string, Tier> = {
@@ -105,6 +136,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
     const raw = text(name);
     return raw ? raw.split(",").map((item) => item.trim()).filter(Boolean) : fallback;
   };
+  const responsesModels = list("RESPONSES_MODELS", ["gpt-6.1-terra", "gpt-6.2-sol"]);
   return {
     openAIKey: secret("OPENAI_API_KEY"),
     typeSafeKey: secret("TYPESAFE_API_KEY"),
@@ -114,7 +146,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
     paused: ["1", "true", "yes", "on"].includes(text("PAUSED").toLowerCase()),
     liveModel: text("LIVE_MODEL") || "gpt-live-1.1",
     maxLiveBytes: number("MAX_LIVE_BYTES", 256 * 1024),
-    responsesModels: list("RESPONSES_MODELS", ["gpt-6.1-terra"]),
+    responsesModels,
     jevModels: list("JEV_MODELS", ["jev-latest", "jev-1.14.0"]),
     maxOutputTokens: number("MAX_OUTPUT_TOKENS", 4_000),
     maxResponsesBytes: number("MAX_RESPONSES_BYTES", 20 * 1024 * 1024),
@@ -136,8 +168,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
     prices: {
       liveSessionCents: number("LIVE_SESSION_CENTS", 8),
       responsesReserveCents: number("RESPONSES_RESERVE_CENTS", 5),
-      responsesInputCentsPerMTok: number("RESPONSES_INPUT_CENTS_PER_MTOK", 200),
-      responsesOutputCentsPerMTok: number("RESPONSES_OUTPUT_CENTS_PER_MTOK", 800),
+      responses: loadResponsesPrices(text("RESPONSES_CENTS_PER_MTOK"), responsesModels),
       jevCallCents: number("JEV_CALL_CENTS", 0.5),
     },
     crashReports: {
