@@ -1,0 +1,29 @@
+# Remy's brain: one Durable Object per home holds the conversation and runs
+# the agent; device nodes dial in over a WebSocket. Model calls go through
+# the jarvis-keys Worker, which holds the OpenAI key.
+# Secrets (wrangler secret put): KEYS_TOKEN (a jarvis-keys install token),
+# PAIR_CODE (one-time code a node trades for its own token), and optionally
+# SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET for exact-track search.
+name = "remy-brain"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "HOME"
+class_name = "Home"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Home"]
+
+[[services]]
+binding = "KEYS"
+service = "jarvis-keys"
+
+[vars]
+MODEL = "gpt-6.2-sol"
+# Ultrafast only for calls that carry computer-tool output (about 35% faster there, 3x Standard; 6x from 2027-03-01). Standard otherwise.
+SERVICE_TIER = "ultrafast"
+KEYS_URL = "https://jarvis-keys.gokayakusa.workers.dev"
