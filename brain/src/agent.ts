@@ -131,11 +131,13 @@ export function instructions(now: Date, timeZone: string, screen: boolean): stri
   return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence with no markdown, lists or URLs. It is ${local} (${timeZone}).
 
 You act on the person's Mac through tools. Choose the fastest path:
-- Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event, scroll_page. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
+- Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event, scroll_page, scroll_until, switch_desktop. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
 ${screen
     ? "- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker."
     : "- This Mac hasn't allowed Screen Recording, so there are no screenshots: use cua-driver's accessibility tools (list_windows, get_window_state for the text outline, then click/set_value/type_text by element_token, press_key, hotkey)."}
 - Work in the background: the person keeps using the Mac while you act. When an app or page is only a means to the task (looking something up, copying a fact, filling a form), open it with background: true. Bring it to the front only when the point is to show it to them: "open Safari", "show me", "play this video". The computer tool sees and acts on the window of the app you're working in, even behind theirs, and never moves their pointer. Prefer cua-driver's element actions (get_window_state, then click/set_value/type_text by element_token): they work best in the background. Use pixel clicks for what the outline misses.
+- Scrolling: scroll_page and scroll_until go to the pane the person means. Pass pane: "left" for a sidebar, a conversation or contact list, or a file list on the left; "right" for the content beside it. "Scroll until you find X" is scroll_until with the text of X: it scrolls and checks on the Mac, so don't loop screenshots yourself.
+- Desktops (Spaces): switch_desktop goes to the next or previous desktop, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.
 
@@ -149,6 +151,7 @@ When the person says yes to a question you asked about a consequential step, cal
 export type BrainEnv = SpotifyEnv;
 
 /** Marks a direct tool call as the whole request, so its report is the answer. */
+const PANE = { type: "string", description: "Which scroll area: \"left\" (a sidebar or list on the left) or \"right\" (the content beside it). Leave it off for the main content." };
 const FINAL = { type: "boolean", description: "true when this call is the whole request: its report is then spoken as your answer and you don't reply. Leave it off if you'll do more afterwards." };
 
 /** A tool report fit to be spoken: no web addresses. */
@@ -226,10 +229,30 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       parameters: object({
         direction: { type: "string", enum: ["up", "down"] },
         amount: { type: "string", enum: ["bit", "screen", "top", "bottom"] },
+        pane: PANE,
         final: FINAL,
       }, ["direction"]),
       strict: false,
       execute: (args: any) => direct("scroll_page", args, `Scrolling ${args.direction}`),
+    }),
+    tool({
+      name: "scroll_until",
+      description: "Scroll a pane a screen at a time until something in it shows the given text (a name, a heading), checking after each scroll. Reports what it found or that it reached the end.",
+      parameters: object({
+        text: { type: "string", description: "Words that appear in what to find, such as a contact's name." },
+        direction: { type: "string", enum: ["up", "down"] },
+        pane: PANE,
+        final: FINAL,
+      }, ["text"]),
+      strict: false,
+      execute: (args: any) => direct("scroll_until", args, `Looking for ${args.text}`),
+    }),
+    tool({
+      name: "switch_desktop",
+      description: "Switch the Mac to another desktop (Space): the next or previous one, or desktop 1, 2, 3... Reports which desktop it's on.",
+      parameters: object({ to: { type: "string", description: "\"next\", \"previous\", or a desktop number such as \"3\"." }, final: FINAL }, ["to"]),
+      strict: false,
+      execute: (args: any) => direct("switch_desktop", args, `Switching to desktop ${args.to}`),
     }),
     tool({
       name: "confirm_pending",
