@@ -60,7 +60,7 @@ enum Panes {
             .map { "\(label(of: $0) ?? ""):\(Int(frame(of: $0)?.minY ?? 0))" }.joined(separator: "|")
     }
 
-    private static func window(pid: Int32, frame: CGRect) -> AXUIElement? {
+    static func window(pid: Int32, frame: CGRect) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AXUIElement] else { return nil }

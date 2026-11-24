@@ -246,7 +246,7 @@ final class NodeTools {
 
     /// Where a scroll goes: the window, the wheel point in its capture's
     /// pixels, and the scroll area under that point when accessibility shows one.
-    private struct ScrollTarget { var args: [String: JSONValue]; var area: Panes.Area?; var pid: Int32 }
+    private struct ScrollTarget { var args: [String: JSONValue]; var area: Panes.Area?; var pid: Int32; var frame: CGRect }
 
     /// The working window and the pane to scroll in it, in the pixels of a
     /// fresh capture, which also grounds the window-local scroll point. With
@@ -270,7 +270,7 @@ final class NodeTools {
         let y = area.map { ($0.frame.midY - window.frame.minY) * scale } ?? Double(height / 2)
         return ScrollTarget(args: ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
                                    "x": .number(x.rounded()), "y": .number(y.rounded()), "session": .string(session)],
-                            area: area, pid: window.pid)
+                            area: area, pid: window.pid, frame: window.frame)
     }
 
     /// One scroll of the working window in the background: a bit, a screen, or
@@ -300,10 +300,12 @@ final class NodeTools {
     func scrollUntil(_ text: String, direction: String, pane: String?) async throws -> NodeResult {
         guard !text.isEmpty else { return .failed("Say what to look for.") }
         guard let target = try await scrollTarget(pane: pane) else { return .failed("There's no window to scroll.") }
-        let root = target.area?.element ?? AXUIElementCreateApplication(target.pid)
+        guard let root = target.area?.element ?? Panes.window(pid: target.pid, frame: target.frame) else {
+            return .failed("I can't read that window.")
+        }
         let down = direction != "up"
         for scrolls in 0...30 {
-            if let hit = Panes.find(text, under: root, visible: target.area?.frame) {
+            if let hit = Panes.find(text, under: root, visible: target.area?.frame ?? target.frame) {
                 return NodeResult(text: "Found “\(hit.label.prefix(80))” after \(scrolls) scroll\(scrolls == 1 ? "" : "s").")
             }
             let before = target.area.map { Panes.position(of: $0.element) }
