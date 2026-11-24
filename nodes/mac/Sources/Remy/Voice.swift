@@ -217,7 +217,6 @@ final class Voice {
             } catch {
                 Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
                 guard let self, self.session === session else { return }
-                if self.awaitingConfirm { self.awaitingConfirm = false; self.session = nil; return }
                 self.onState?(.error("Remy's voice couldn't connect."))
                 self.ended()
             }
@@ -246,7 +245,7 @@ final class Voice {
             } else {
                 heard += delta.text
                 ambient = true
-                if let session, Self.dismissals.contains(where: heard.lowercased().contains) {
+                if let session, Self.dismisses(heard) {
                     Self.log.notice("live_dismissed")
                     ended(closing: session)
                     return
@@ -364,6 +363,15 @@ final class Voice {
             Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
             onState?(.error("The microphone stopped."))
         }
+    }
+
+    /// Whole words only, so "not talking to your sister" isn't a dismissal.
+    static func dismisses(_ said: String) -> Bool {
+        let words = said.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .components(separatedBy: CharacterSet.letters.union(CharacterSet(charactersIn: "'")).inverted)
+            .filter { !$0.isEmpty }
+        let spaced = " " + words.joined(separator: " ") + " "
+        return dismissals.contains { spaced.contains(" \($0) ") }
     }
 
     private func since(_ moment: TimeInterval) -> Double {
