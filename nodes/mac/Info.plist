@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.karanvirkang.remy</string>
+    <string>com.karanvirkang.jarvis</string>
     <key>CFBundleName</key>
     <string>Remy</string>
     <key>CFBundleDisplayName</key>

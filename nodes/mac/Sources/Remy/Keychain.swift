@@ -4,7 +4,7 @@ import Security
 /// Remy's own secrets in the login Keychain, under its own service, so it
 /// never reads another app's items and macOS never asks about them.
 enum Keychain {
-    static let service = "com.karanvirkang.remy"
+    static let service = "com.karanvirkang.remy.node"
 
     static func read(_ account: String) -> String? {
         let query: [String: Any] = [

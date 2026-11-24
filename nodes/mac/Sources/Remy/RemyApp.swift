@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
-import EventKit
 import os
 import RemyBuddy
 
@@ -44,6 +43,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     }
 
     private let tools = NodeTools()
+    private let setup = Setup()
     private lazy var brain = BrainLink(tools: tools)
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     private let buddy = RemyBuddy()
@@ -54,6 +54,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private var paused = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         buildMenu()
         brain.onStatus = { [weak self] state in self?.show(state) }
         brain.onConnected = { [weak self] up in self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…" }
@@ -69,29 +70,12 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
         buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
         buddy.show()
-        Task {
-            await askForPermissions()
-            brain.start()
-            startVoice()
+        let start = { [weak self] in
+            guard let self else { return }
+            self.brain.start()
+            self.startVoice()
         }
-    }
-
-    /// Every permission Remy needs, asked for in one go on the first launch
-    /// so the owner answers them in one sitting: the microphone, Calendar,
-    /// Automation of System Events, Accessibility and Screen Recording.
-    private func askForPermissions() async {
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-            _ = await AVCaptureDevice.requestAccess(for: .audio)
-        }
-        if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
-            _ = try? await EKEventStore().requestFullAccessToEvents()
-        }
-        _ = await AppIntegrations.runAppleScript("tell application \"System Events\" to return name of current user", timeout: .seconds(60))
-        if !AXIsProcessTrusted() {
-            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
-        }
-        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-        Self.log.notice("permissions mic=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue, privacy: .public) ax=\(AXIsProcessTrusted(), privacy: .public) screen=\(CGPreflightScreenCaptureAccess(), privacy: .public)")
+        if Setup.missing.isEmpty { start() } else { setup.show(then: start) }
     }
 
     private func startVoice() {

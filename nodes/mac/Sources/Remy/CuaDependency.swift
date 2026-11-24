@@ -5,7 +5,7 @@ import CryptoKit
 /// must not silently replace the verified build.
 enum CuaDependency {
     static let sourceRevision = "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19" // cua-driver-rs-v0.38.0
-    static let hostBundleID = "com.karanvirkang.remy"
+    static let hostBundleID = "com.karanvirkang.jarvis"
     static let installedExecutable = URL(fileURLWithPath: "/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
     /// `make app` embeds the pinned build at Contents/Resources/cua-driver so
     /// spawned children inherit this app's TCC identity. Unpackaged runs

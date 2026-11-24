@@ -2,7 +2,9 @@
 
 APP = build/Remy.app
 VENDOR = build/vendor
-INSTALL_DIR = $(HOME)/Applications
+# Where the old Remy lived. Same path, bundle id and signature, so the
+# permissions the owner already gave Remy carry over.
+INSTALL_APP = $(HOME)/remy-local/Remy.app
 
 .PHONY: vendor build app install run clean
 
@@ -30,12 +32,13 @@ app: build
 	cp ThirdParty/Cua/LICENSE.md ThirdParty/Cua/THIRD_PARTY_NOTICES.md "$(APP)/Contents/Resources/ThirdParty/CuaDriver/"
 	scripts/sign-app.sh "$(APP)"
 
-# Copies the app to ~/Applications/Remy.app. It doesn't launch it.
+# Replaces ~/remy-local/Remy.app. It doesn't launch it.
 install: app
-	mkdir -p "$(INSTALL_DIR)"
-	rm -rf "$(INSTALL_DIR)/Remy.app"
-	ditto "$(APP)" "$(INSTALL_DIR)/Remy.app"
-	codesign --verify --deep --strict "$(INSTALL_DIR)/Remy.app"
+	@! pgrep -f "$(INSTALL_APP)/Contents/MacOS/" >/dev/null || (echo "Quit Remy first" >&2; exit 1)
+	mkdir -p "$(dir $(INSTALL_APP))"
+	rm -rf "$(INSTALL_APP)"
+	ditto "$(APP)" "$(INSTALL_APP)"
+	codesign --verify --deep --strict "$(INSTALL_APP)"
 
 clean:
 	rm -rf .build build
