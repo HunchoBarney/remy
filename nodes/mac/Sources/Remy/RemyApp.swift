@@ -65,6 +65,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             guard let self, !self.local.contains(id) else { return }
             self.voice.reply(to: id, text: text)
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
+            if state != "confirm" { Task { await self.tools.endRun() } }
         }
         voice.onRequest = { [weak self] id, text in self?.route(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
@@ -73,7 +74,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.buddy.level = self.buddy.state == .listening ? level : 0
         }
-        buddy.onStop = { [weak self] in self?.brain.stopRun() }
+        buddy.onStop = { [weak self] in self?.stopRun() }
         buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
         buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
         buddy.show()
@@ -138,7 +139,10 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func stopRun() { brain.stopRun() }
+    @objc private func stopRun() {
+        brain.stopRun()
+        tools.stopScrolling()
+    }
 
     /// Requests the Mac runs itself, by delegation id: their brain replies, if any, are dropped.
     private var local: Set<String> = []
@@ -185,6 +189,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
                                          "result": result.text ?? result.error ?? ""])
         voice.reply(to: id, text: result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")",
                     quiet: result.ok && command != .sleep)
+        await tools.endRun()
         if command == .sleep {
             try? await Task.sleep(for: .seconds(3))
             voice.sleep()
