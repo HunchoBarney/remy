@@ -4,7 +4,8 @@ import { type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeToo
 import { type AppAction, ComposioApps } from "./apps.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply } from "./keys.ts";
-import { factsNote, itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
+import { itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
+import { SupermemoryMemory } from "./supermemory.ts";
 import { spoken } from "./tools/web-search.ts";
 
 setTracingDisabled(true);
@@ -15,6 +16,8 @@ interface Env extends KeysEnv, BrainEnv {
   MODEL: string;
   /** Composio's project key; without it there are no cloud apps. */
   COMPOSIO_API_KEY?: string;
+  /** Supermemory's key; without it memory is the home's SQLite facts alone. */
+  SUPERMEMORY_API_KEY?: string;
 }
 
 /** Node → brain. */
@@ -90,7 +93,17 @@ export class Home extends DurableObject<Env> {
   private turn?: Turn;
   private pending?: string;
   private pendingAction?: AppAction;
-  private readonly memory: Memory = new SqlMemory(this.ctx.storage.sql);
+  private readonly facts = new SqlMemory(this.ctx.storage.sql);
+  private memory?: { home: string; store: Memory };
+
+  /** The home's memory: Supermemory over the SQLite facts when there's a key, the facts alone otherwise. */
+  private memoryFor(home: string | undefined): Memory {
+    if (!this.env.SUPERMEMORY_API_KEY || !home) return this.facts;
+    if (this.memory?.home !== home) {
+      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.ctx.waitUntil(work)) };
+    }
+    return this.memory.store;
+  }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
   async fetch(request: Request): Promise<Response> {
@@ -185,14 +198,15 @@ export class Home extends DurableObject<Env> {
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
+    const memory = this.memoryFor(attachment.home);
     const cloud = this.env.COMPOSIO_API_KEY && attachment.home
       ? new ComposioApps(this.env.COMPOSIO_API_KEY, attachment.home, {
         get: () => this.ctx.storage.get<string>("composioSession"),
         put: (id) => (id ? this.ctx.storage.put("composioSession", id) : this.ctx.storage.delete("composioSession").then(() => {})),
       })
       : undefined;
-    const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, this.memory, cloud);
-    const facts = factsNote(await this.memory.recall(text, 15));
+    const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
+    const facts = await memory.context(text);
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),
@@ -224,6 +238,7 @@ export class Home extends DurableObject<Env> {
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
     items.push(assistant(reply));
     const kept = turn.forgotAll ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    if (state === "done" && !turn.forgotAll && !turn.forgotten.length) memory.learn(`user: ${text}\nassistant: ${reply}`);
     await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
     await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
     const ms = Date.now() - started;

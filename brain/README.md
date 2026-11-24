@@ -19,7 +19,13 @@ JSON messages:
 
 The agent's tools: the computer tool (each action is a `computer` call on the node), `open_app`, `open_url`, `spotify_play`, `media`, `now_playing`, `dark_mode`, `new_note`, `new_event`, `confirm_pending`, OpenAI's hosted `web_search` (quick facts, weather, scores and news answered out loud, no browser), `remember`, `forget` and `recall`, and the cua-driver tools a node lists at hello.
 
-Memory lives in the home's SQLite (`facts` table) behind the small `Memory` interface in src/memory.ts, so another store can replace it. Each request carries the 15 facts most related to what was said.
+Memory lives in the home's SQLite (`facts` table) behind the small `Memory` interface in src/memory.ts. With the `SUPERMEMORY_API_KEY` secret, src/supermemory.ts puts [Supermemory](https://supermemory.ai/docs) on top. Each home is the namespace `remy:<home>`.
+- **Facts.** Every fact is also a Supermemory document, `fact-<id>`. A home's existing facts are sent on its first request, and a failed write is retried the same way. The facts table stays the exact record and is the fallback.
+- **Learning.** Each finished exchange is added to the day's conversation document, which is what Supermemory's profile learns from. Exchanges that forget something are left out.
+- **Each request** carries the facts that match it, the profile (static and recent, cached 10 minutes), and up to 8 hybrid-search results. Supermemory has 400 ms to answer; after that the request goes ahead with the facts alone.
+- **Forget.** Forgetting a fact deletes its document and, by meaning, what Supermemory learned of it. "Forget everything about X" forgets by meaning. "Forget everything" deletes the namespace.
+
+Without the key, each request carries the 15 facts most related to what was said.
 
 ## Cloud apps
 
@@ -36,6 +42,8 @@ corepack pnpm install
 corepack pnpm exec tsc --noEmit
 npx wrangler deploy
 npx wrangler secret put KEYS_TOKEN   # the brain's own jarvis-keys install token, piped from a file
+# Optional, for Supermemory (profile, hybrid search, learning from conversations):
+npx wrangler secret put SUPERMEMORY_API_KEY
 # Optional, for Gmail, Google Calendar, Slack and Notion (a Composio project API key):
 npx wrangler secret put COMPOSIO_API_KEY
 # Optional, for exact-track Spotify search:

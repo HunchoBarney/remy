@@ -2,7 +2,7 @@ import { tool, type Tool } from "@openai/agents";
 import { FINAL, type Turn } from "../agent.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory } from "../memory.ts";
 
-export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids. "What do you remember about me" is recall, then say the facts in a sentence or two. Never remember passwords, codes or card numbers.`;
+export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. "What do you remember about me" is recall, then say the facts in a sentence or two. Never remember passwords, codes or card numbers.`;
 
 const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
 
@@ -35,11 +35,12 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
     }),
     tool({
       name: "forget",
-      description: "Forget facts by id, or everything (every fact and the conversation so far) when the person asks to forget everything.",
+      description: "Forget facts by id, what you know about a topic, or everything (every fact and the conversation so far) when the person asks to forget everything.",
       parameters: {
         type: "object",
         properties: {
           ids: { type: "array", items: { type: "integer" } },
+          about: { type: "string", description: "A topic to forget everything about, such as \"Project Titan\" or \"my ex\"." },
           all: { type: "boolean", description: "true only when they ask you to forget everything." },
           final: FINAL,
         },
@@ -54,11 +55,16 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           if (args.final === true) turn.finalText = "Done, I've forgotten everything.";
           return "There were no facts; the conversation history is cleared.";
         }
-        if (!gone.length) return "Nothing matched those ids. Call recall to find the fact first.";
+        const about = !all && typeof args.about === "string" && args.about.trim() ? await memory.forgetAbout(args.about.trim()) : [];
+        if (about.length) {
+          turn.forgotten.push(args.about.trim(), ...about);
+          turn.actions.push(`forgot what was about ${args.about.trim()}`);
+        }
+        if (!gone.length && !about.length) return "Nothing matched. Call recall to find the fact first.";
         turn.forgotten.push(...gone.map((fact) => fact.text));
-        turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);
+        if (gone.length) turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);
         if (args.final === true) turn.finalText = args.all === true ? "Done, I've forgotten everything." : "Okay, I've forgotten that.";
-        return `Forgot ${gone.map(kinds).join("; ")}`;
+        return `Forgot ${[...gone.map(kinds), ...about].join("; ")}`;
       },
     }),
     tool({

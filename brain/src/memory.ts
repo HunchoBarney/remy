@@ -1,8 +1,8 @@
 /**
  * What Remy remembers about the person: preferences, people, places,
  * routines and anything they asked it to remember. The agent sees it only
- * through this interface, so another store (such as Supermemory) can
- * replace the home's SQLite one without touching the tools.
+ * through this interface: the home's SQLite facts, or Supermemory on top of
+ * them (src/supermemory.ts).
  */
 export interface Memory {
   /** Facts that matter for `query`, best first, at most `limit`; an empty query lists the newest. */
@@ -11,6 +11,12 @@ export interface Memory {
   remember(text: string, kind: FactKind, replaces?: number[]): Promise<Fact>;
   /** Drops these facts, or every fact when `ids` is "all"; returns what was dropped. */
   forget(ids: number[] | "all"): Promise<Fact[]>;
+  /** Forgets what is about `topic`, by meaning where the store can; returns what was forgotten. */
+  forgetAbout(topic: string): Promise<string[]>;
+  /** The note a request carries: what's worth knowing about the person for `query`. */
+  context(query: string): Promise<string>;
+  /** Hands one finished exchange to the store to learn from. */
+  learn(exchange: string): void;
 }
 
 export const FACT_KINDS = ["preference", "person", "place", "routine", "note"] as const;
@@ -42,7 +48,7 @@ const row = (r: Record<string, unknown>): Fact => ({ id: Number(r.id), kind: r.k
 
 /** Memory in the home Durable Object's SQLite: one `facts` table. */
 export class SqlMemory implements Memory {
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+  constructor(readonly sql: Sql, private readonly now: () => number = Date.now) {
     sql.exec("CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)");
   }
 
@@ -79,6 +85,18 @@ export class SqlMemory implements Memory {
     for (const fact of gone) this.sql.exec("DELETE FROM facts WHERE id = ?", fact.id);
     return gone;
   }
+
+  /** Here "about" means the fact shares the topic's words. */
+  async forgetAbout(topic: string): Promise<string[]> {
+    const about = this.all().filter((fact) => mentionsForgotten(fact.text, [topic]));
+    return (await this.forget(about.map((fact) => fact.id))).map((fact) => fact.text);
+  }
+
+  async context(query: string): Promise<string> {
+    return factsNote(await this.recall(query, 15));
+  }
+
+  learn(): void {}
 }
 
 /**

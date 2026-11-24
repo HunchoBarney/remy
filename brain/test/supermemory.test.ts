@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SqlMemory } from "../src/memory.ts";
+import { SupermemoryMemory } from "../src/supermemory.ts";
+import { memorySql } from "./sqlite.ts";
+
+function fake(options: { slow?: boolean; down?: boolean } = {}) {
+  const calls: { method: string; path: string; body?: any }[] = [];
+  const send = (async (url: string, init: RequestInit) => {
+    const path = url.replace("https://api.supermemory.ai", "");
+    calls.push({ method: String(init.method), path, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (options.down) return new Response("down", { status: 503 });
+    if (options.slow && (path.endsWith("/search") || path.endsWith("/profile"))) {
+      await new Promise((resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+    }
+    if (path.endsWith("/profile")) {
+      return Response.json({ profile: { static: [{ id: "m1", memory: "He works on Remy." }], dynamic: [{ id: "m2", memory: "[2026-11-24] He is testing Gmail." }] } });
+    }
+    if (path.endsWith("/search")) {
+      return Response.json({ results: [{ id: "m3", memory: "His sister is Priya." }, { id: "c1", chunk: "Dinner with Priya on Friday at 7." }] });
+    }
+    if (path.endsWith("/memories/semantic")) return Response.json({ count: 1, matches: [{ id: "m9", memory: "Titan ships in Q3." }], errors: [] });
+    return Response.json({ id: "x", status: "queued" });
+  }) as unknown as typeof fetch;
+  const pending: Promise<unknown>[] = [];
+  const sql = memorySql();
+  const local = new SqlMemory(sql);
+  let clock = 1_000_000;
+  const memory = () => new SupermemoryMemory(local, "key", "owner", (work) => pending.push(work), send, () => clock);
+  const settle = async () => { while (pending.length) await pending.shift(); };
+  return { calls, local, memory, settle, tick: (ms: number) => { clock += ms; } };
+}
+
+test("his existing facts move to Supermemory once, in the home's namespace, on the first request", async () => {
+  const { calls, local, memory, settle } = fake();
+  await local.remember("His sister is Priya.", "person");
+  await local.remember("He likes his coffee black.", "preference");
+  const store = memory();
+  await store.context("hi");
+  await store.context("hi again");
+  await settle();
+  await memory().context("a new instance doesn't resend them");
+  await settle();
+  const uploads = calls.filter((c) => c.path === "/ns/remy:owner/document");
+  assert.deepEqual(uploads.map((c) => [c.body.id, c.body.content, c.body.dreaming]),
+    [["fact-1", "His sister is Priya.", "instant"], ["fact-2", "He likes his coffee black.", "instant"]]);
+});
+
+test("each request carries the facts, the profile and hybrid search results, without repeating a fact", async () => {
+  const { calls, local, memory } = fake();
+  await local.remember("His sister is Priya.", "person");
+  const note = await memory().context("dinner with my sister");
+  assert.match(note, /#1 person: His sister is Priya\./);
+  assert.match(note, /About the person:\n- He works on Remy\./);
+  assert.match(note, /Lately:\n- \[2026-11-24\] He is testing Gmail\./);
+  assert.match(note, /Related things you know:\n- Dinner with Priya on Friday at 7\.$/);
+  assert.deepEqual(calls.find((c) => c.path.endsWith("/search"))?.body, { query: "dinner with my sister", searchMode: "hybrid", limit: 8, threshold: 0.5 });
+});
+
+test("the profile is cached for ten minutes, and a new fact refreshes it", async () => {
+  const { calls, memory, tick } = fake();
+  const store = memory();
+  await store.context("one");
+  tick(9 * 60 * 1000);
+  await store.context("two");
+  assert.equal(calls.filter((c) => c.path.endsWith("/profile")).length, 1);
+  await store.remember("He lives in Fremont.", "place");
+  await store.context("three");
+  tick(11 * 60 * 1000);
+  await store.context("four");
+  assert.equal(calls.filter((c) => c.path.endsWith("/profile")).length, 3);
+});
+
+test("a slow or failing Supermemory leaves the local facts, inside the time limit", async () => {
+  for (const options of [{ slow: true }, { down: true }]) {
+    const { local, memory } = fake(options);
+    await local.remember("His sister is Priya.", "person");
+    const started = Date.now();
+    assert.equal(await memory().context("my sister"), "What you remember about the person (id, kind, fact):\n#1 person: His sister is Priya.");
+    assert.ok(Date.now() - started < 1500);
+  }
+});
+
+test("forget by id drops the fact's document and what Supermemory learned of it; forget everything drops the namespace", async () => {
+  const { calls, memory, settle } = fake();
+  const store = memory();
+  const fact = await store.remember("His sister is Priya.", "person");
+  await settle();
+  await store.forget([fact.id]);
+  await settle();
+  assert.deepEqual(calls.slice(-2), [
+    { method: "DELETE", path: "/ns/remy:owner/document", body: { ids: ["fact-1"] } },
+    { method: "DELETE", path: "/ns/remy:owner/memories/semantic", body: { query: "His sister is Priya.", dryRun: false } },
+  ]);
+  await store.forget("all");
+  await settle();
+  assert.deepEqual(calls.at(-1), { method: "DELETE", path: "/ns/remy:owner", body: undefined });
+});
+
+test("replacing a fact deletes the old document; forgetting about a topic forgets by meaning too", async () => {
+  const { calls, memory, settle } = fake();
+  const store = memory();
+  const old = await store.remember("He lives in Fremont.", "place");
+  await settle();
+  await store.remember("He lives in San Jose.", "place", [old.id]);
+  await settle();
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path.endsWith("/document") && c.body.ids[0] === `fact-${old.id}`));
+  await store.remember("Project Titan ships in Q3.", "note");
+  assert.deepEqual(await store.forgetAbout("Project Titan"), ["Project Titan ships in Q3.", "Titan ships in Q3."]);
+  assert.deepEqual(calls.at(-1)?.body, { query: "Project Titan", dryRun: false });
+});
+
+test("each finished exchange is added to the day's conversation document", async () => {
+  const { calls, memory, settle } = fake();
+  memory().learn("user: hi\nassistant: hello");
+  await settle();
+  assert.deepEqual(calls.at(-1), {
+    method: "POST", path: "/ns/remy:owner/document",
+    body: { id: "chat-1970-01-01", content: "user: hi\nassistant: hello", metadata: { source: "conversation" } },
+  });
+});
