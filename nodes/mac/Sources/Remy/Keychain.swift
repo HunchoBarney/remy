@@ -1,31 +1,43 @@
 import Foundation
-import Security
 
-/// Remy's own secrets in the login Keychain, under its own service, so it
-/// never reads another app's items and macOS never asks about them.
+/// Remy's own secrets in the login Keychain, under its own service. Apple's
+/// `security` tool creates and reads them, so their partition is
+/// `apple-tool:` and their access list is any app: a rebuilt Remy (new
+/// cdhash) never raises a Keychain prompt. Revert to SecItem calls once Remy
+/// is signed with a Developer ID Team ID, whose partition survives rebuilds.
 enum Keychain {
     static let service = "com.karanvirkang.remy.node"
+    private static let tool = URL(fileURLWithPath: "/usr/bin/security")
 
     static func read(_ account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-            kSecAttrAccount as String: account, kSecReturnData as String: true,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard let (status, out) = run(["find-generic-password", "-s", service, "-a", account, "-w"]), status == 0 else { return nil }
+        let value = String(decoding: out, as: UTF8.self).trimmingCharacters(in: .newlines)
+        return value.isEmpty ? nil : value
     }
 
+    /// The value goes in on stdin through `security -i`, never on a command line.
     @discardableResult
     static func write(_ account: String, _ value: String) -> Bool {
-        let match: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(match as CFDictionary)
-        var add = match
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        guard !value.isEmpty, value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.~+/=".contains($0)) }) else { return false }
+        _ = run(["-i"], stdin: "add-generic-password -U -A -s \(service) -a \(account) -w \"\(value)\"\n")
+        return read(account) == value
+    }
+
+    private static func run(_ arguments: [String], stdin: String? = nil) -> (Int32, Data)? {
+        let process = Process()
+        process.executableURL = tool
+        process.arguments = arguments
+        let output = Pipe(), input = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = stdin == nil ? FileHandle.nullDevice : input
+        do { try process.run() } catch { return nil }
+        if let stdin {
+            input.fileHandleForWriting.write(Data(stdin.utf8))
+            try? input.fileHandleForWriting.close()
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, data)
     }
 }

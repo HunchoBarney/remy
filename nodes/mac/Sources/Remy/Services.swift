@@ -8,7 +8,7 @@ enum Services {
 
     /// This Mac's jarvis-keys install token, registered on first use.
     static func installToken() async throws -> String {
-        if let token = Keychain.read("keys-install-token") { return token }
+        if let token = Keychain.read("install-token") { return token }
         var request = URLRequest(url: keys.appending(path: "v1/installs"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -18,14 +18,14 @@ enum Services {
               let token = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["token"] as? String else {
             throw VoiceError("Remy's voice service didn't register this Mac.")
         }
-        Keychain.write("keys-install-token", token)
+        Keychain.write("install-token", token)
         return token
     }
 
     /// This Mac's node token for the brain. The first launch trades the
     /// one-time pairing code (REMY_PAIR_CODE in the launch environment) for it.
     static func nodeToken() async throws -> String {
-        if let token = Keychain.read("brain-node-token") { return token }
+        if let token = Keychain.read("node-token") { return token }
         guard let code = ProcessInfo.processInfo.environment["REMY_PAIR_CODE"], !code.isEmpty else {
             throw VoiceError("This Mac isn't paired with Remy's brain yet.")
         }
@@ -37,7 +37,7 @@ enum Services {
               let token = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["token"] as? String else {
             throw VoiceError("The pairing code was refused.")
         }
-        Keychain.write("brain-node-token", token)
+        Keychain.write("node-token", token)
         return token
     }
 }

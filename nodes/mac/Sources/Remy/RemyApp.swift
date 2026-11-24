@@ -30,7 +30,10 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var failure: Error?
         Task.detached {
-            do { _ = try await Services.nodeToken() } catch { failure = error }
+            do {
+                _ = try await Services.nodeToken()
+                _ = try await Services.installToken()
+            } catch { failure = error }
             done.signal()
         }
         done.wait()
