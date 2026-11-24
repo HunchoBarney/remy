@@ -105,8 +105,8 @@ asks for every permission once more whatever else changes. Change the
 bundle id in the same release, so people grant them once.
 
 - **Bundle id.** `CFBundleIdentifier` in Info.plist moves from
-  `com.karanvirkang.jarvis` to the final id (the owner's choice;
-  `com.karanvirkang.remy` matches the log subsystem). jarvis-keys accepts
+  `com.karanvirkang.jarvis` to `com.karanvirkang.remy` (owner decision,
+  2026-11-24), in the same release as the Team ID. jarvis-keys accepts
   crash reports only from listed bundles, so add the new id to its
   `CRASH_BUNDLES` in the same release.
 - **Preferences.** `LegacyDefaults.migrateOnce()` copies the old domain
@@ -145,7 +145,9 @@ relaunches with every permission still allowed and no Keychain prompt.
 - **Open at Login** is turned on once, the first time an installed copy
   runs (/Applications, ~/Applications or ~/remy-local), and is the
   person's choice in the menu after that.
-- **Send Crash Reports** is on by default and in the menu. MetricKit's
+- **Send Crash Reports** is on by default and in the menu. That default is
+  for the owner's own builds: before any other tester gets a build, it
+  becomes an opt-in toggle in onboarding (owner decision, 2026-11-24). MetricKit's
   crash, hang and resource reports go to jarvis-keys'
   `POST /v1/crash-reports` with the install token as bearer, scrubbed of
   exception messages and home folders, and R2 deletes them after 90 days.
