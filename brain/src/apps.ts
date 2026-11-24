@@ -71,6 +71,7 @@ export class ComposioApps implements Apps {
       toolkits: { enable: Object.keys(APPS) },
       manage_connections: { enable: false },
       workbench: { enable: false },
+      instant: false,
     });
     if (!reply.ok) throw new Error(`Composio refused the session (${reply.status}).`);
     const { session_id } = (await reply.json()) as { session_id: string };

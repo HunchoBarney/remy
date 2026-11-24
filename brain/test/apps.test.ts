@@ -53,7 +53,7 @@ test("one Composio session per home, made on first use with only the four apps, 
   assert.deepEqual(await apps.connected(), ["gmail"]);
   assert.equal(await apps.connect("gmail"), "https://connect.composio.dev/link/lk_1");
   assert.deepEqual(calls.filter((c) => c.path === "/tool_router/session").map((c) => c.body), [{
-    user_id: "owner", toolkits: { enable: ["gmail", "googlecalendar", "slack", "notion"] }, manage_connections: { enable: false }, workbench: { enable: false },
+    user_id: "owner", toolkits: { enable: ["gmail", "googlecalendar", "slack", "notion"] }, manage_connections: { enable: false }, workbench: { enable: false }, instant: false,
   }]);
   assert.deepEqual(calls[2], { method: "POST", path: "/tool_router/session/trs_1/link", body: { toolkit: "gmail" } });
   drop();
