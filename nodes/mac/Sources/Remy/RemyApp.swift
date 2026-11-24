@@ -182,6 +182,9 @@ final class RemyApp: NSObject, NSApplicationDelegate {
                 result = NodeResult(text: "Stopped scrolling.")
             case .back: result = try await tools.goBack()
             case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
+            case .media(let key): result = await tools.media(key)
+            case .system(let action): result = SystemControls.run(["action": .string(action)])
+            case .desktop(let to): result = await Desktops.go(to: to)
             }
         } catch {
             result = .failed(error.localizedDescription)

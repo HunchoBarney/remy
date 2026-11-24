@@ -37,6 +37,7 @@ final class NodeTools {
     static let passthrough: Set<String> = [
         "list_apps", "list_windows", "get_window_state", "click", "type_text", "set_value",
         "press_key", "hotkey", "scroll", "invoke_menu",
+        "run_steps", "set_window_frame", "clipboard_read", "clipboard_write", "right_click", "double_click", "launch_app",
     ]
     /// cua-driver session label; a new one after each run, since an ended session rejects later calls.
     private var session = "remy"
@@ -95,6 +96,8 @@ final class NodeTools {
             case "scroll_until":
                 return try await scrollUntil(args["text"]?.string ?? "", direction: args["direction"]?.string ?? "down", pane: args["pane"]?.string)
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
+            case "window": return Windows.run(args)
+            case "system": return SystemControls.run(args)
             case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
             case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
             case _ where RemindersTool.names.contains(tool): return await RemindersTool.run(tool, args, integrations)
@@ -463,13 +466,35 @@ final class NodeTools {
         let approved = args["approved"]?.string
         var args = args.filter { $0.key != "approved" }
         args["session"] = .string(session)
-        if tool == "click" || tool == "scroll" {
-            if args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" {
-                return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token.")
+        if tool == "run_steps" {
+            if args["foreground_fallback"]?.bool == true { return .failed("Remy only acts in the background; run the steps without foreground_fallback.") }
+            var questions: [NodeResult] = []
+            var acted = false
+            for step in args["steps"]?.array ?? [] {
+                guard let (name, stepArgs) = Self.batchStep(step) else {
+                    return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
+                }
+                guard !name.isEmpty else { continue }
+                if let stop = Self.takesThePointer(stepArgs) { return stop }
+                let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
+                let label = stepArgs["element_token"]?.string.flatMap { labels[$0] } ?? stepArgs["name"]?.string ?? stepArgs["label"]?.string
+                if CuaPolicy.typingTools.contains(name) {
+                    if focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
+                    if acted && label == nil {
+                        return .failed("An earlier step may move focus, so I can't check where this typing lands. Name its field, or type in its own call.")
+                    }
+                }
+                acted = true
+                guard let stop = check(name, stepArgs, label: label, approved: approved) else { continue }
+                guard stop.consent != nil else { return stop }
+                questions.append(stop)
             }
-            if args["delivery_mode"]?.string == "foreground" {
-                return .failed("Remy only clicks and scrolls in the background; foreground delivery would take the person's pointer.")
-            }
+            if questions.count > 1 { return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.") }
+            if let question = questions.first { return question }
+        }
+        if let stop = Self.takesThePointer(args) { return stop }
+        if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
+            return .failed(why)
         }
         let pid = args["pid"]?.integer.map { Int32($0) } ?? workingPID
         if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
@@ -484,6 +509,58 @@ final class NodeTools {
         if tool == "get_window_state" { remember(result.structured) }
         let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
         return NodeResult(text: String(text.prefix(20_000)))
+    }
+
+    /// Desktop scope or foreground delivery: either would take the person's
+    /// pointer or front the window. run_steps' own delivery_mode is the
+    /// default for its steps, so it is checked the same way.
+    private static func takesThePointer(_ args: [String: JSONValue]) -> NodeResult? {
+        if args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" {
+            return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token.")
+        }
+        if args["delivery_mode"]?.string == "foreground" {
+            return .failed("Remy only acts in the background; foreground delivery would take the person's pointer.")
+        }
+        return nil
+    }
+
+    /// The tools cua-driver 0.38.0 runs inside run_steps.
+    private static let batchable: Set<String> = [
+        "click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor",
+    ]
+
+    /// One run_steps step as cua-driver 0.38.0 resolves it: {tool, args} or
+    /// {<tool>: args}, its aliases ("type", "press", "key"), a key name as
+    /// the tool ("return"), and "triple_click". Each step then gets the
+    /// checks its direct call would. An empty name is a step that only
+    /// waits or checks; nil is a step Remy can't read, which is refused.
+    private static func batchStep(_ step: JSONValue) -> (String, [String: JSONValue])? {
+        guard let object = step.object else { return nil }
+        let stepKeys: Set<String> = ["tool", "args", "wait_for", "expect", "timeout_ms"]
+        let actions = object.filter { key, value in
+            if stepKeys.contains(key) { return false }
+            if case .null = value { return false }
+            return true
+        }
+        var name: String, args: [String: JSONValue]
+        switch (object["tool"], actions.count) {
+        case (nil, 0): return ("", [:])
+        case (nil, 1): (name, args) = (actions.first!.key, actions.first!.value.object ?? [:])
+        case (.string(let tool)?, 0): (name, args) = (tool, object["args"]?.object ?? [:])
+        default: return nil
+        }
+        let keys: Set<String> = ["return", "enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
+        let aliases = ["key": "press_key", "keypress": "press_key", "type": "type_text", "set": "set_value",
+                       "hover": "move_cursor", "mouse_move": "move_cursor", "triple_click": "click"]
+        if name == "press" {
+            name = args["key"] == nil ? "click" : "press_key"
+        } else if keys.contains(name.lowercased()) {
+            args["key"] = args["key"] ?? .string(name.lowercased())
+            name = "press_key"
+        } else {
+            name = aliases[name] ?? name
+        }
+        return batchable.contains(name) ? (name, args) : nil
     }
 
     private func remember(_ state: JSONValue) {
@@ -657,7 +734,7 @@ final class NodeTools {
         return NodeResult(text: "Nothing is playing.")
     }
 
-    private func media(_ key: String) async -> NodeResult {
+    func media(_ key: String) async -> NodeResult {
         let volume: [String: String] = [
             "volume_up": "set volume output volume ((output volume of (get volume settings)) + 10)",
             "volume_down": "set volume output volume ((output volume of (get volume settings)) - 10)",
