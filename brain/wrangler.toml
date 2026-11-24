@@ -14,6 +14,17 @@ compatibility_date = "2026-11-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
+# Workers Logs keeps the brain's own log lines (every answered request, and
+# failures with their cause but never the person's words) for later reading,
+# so a dropped `wrangler tail` loses nothing. Invocation logs stay off: they
+# record request headers, and the request a home gets carries the install token.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+invocation_logs = false
+
 [[durable_objects.bindings]]
 name = "HOME"
 class_name = "Home"

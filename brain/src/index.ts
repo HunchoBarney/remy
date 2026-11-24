@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
-import { type AppAction, ComposioApps } from "./apps.ts";
+import { type AppAction, ComposioApps, ComposioError } from "./apps.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply } from "./keys.ts";
 import { itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
@@ -228,7 +228,12 @@ export class Home extends DurableObject<Env> {
         if (this.turn !== turn) return;
         reply = "Okay, I stopped.";
       } else {
-        console.error("run failed", error);
+        const status = (error as { status?: unknown } | null | undefined)?.status;
+        console.error(JSON.stringify({
+          event: "run_failed",
+          error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error",
+          ...(typeof status === "number" ? { status } : {}),
+        }));
         reply = limitReply(error) ?? "Sorry, that didn't work.";
         state = "error";
       }
