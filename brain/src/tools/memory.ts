@@ -25,7 +25,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       } as any,
       strict: false,
       execute: async (args: any) => {
-        if (/\b(password|passcode|pin|card number|cvv|social security)\b/i.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
+        if (/\b(passwords?|passcodes?|pins?|(?:pin|door|gate|garage|alarm|lock|access|security|verification|one[- ]time) codes?|card numbers?|cvv|ssn|social security)\b/i.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
         const kind: FactKind = FACT_KINDS.includes(args.kind) ? args.kind : "note";
         const fact = await memory.remember(String(args.fact), kind, Array.isArray(args.replaces) ? args.replaces.map(Number) : []);
         turn.actions.push(`remembered ${kinds(fact)}`);

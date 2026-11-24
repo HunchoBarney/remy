@@ -65,6 +65,9 @@ test("the remember tool saves, refuses secrets and ends the run only when final"
   const [remember, forget, recall] = memoryTools(memory, turn as any) as any[];
   const run = (t: any, args: unknown) => t.invoke({}, JSON.stringify(args));
   assert.match(await run(remember, { fact: "His wifi password is hunter2.", kind: "note" }), /Not saved/);
+  for (const fact of ["His garage code is 4821.", "His door codes are 1234 and 5678.", "His bank PIN is 0000.", "His card numbers end in 4242."])
+    assert.match(await run(remember, { fact, kind: "note" }), /Not saved/, fact);
+  assert.deepEqual(await memory.recall("", 10), []);
   assert.match(await run(remember, { fact: "His sister is Priya.", kind: "person" }), /Saved #\d+ person/);
   assert.equal(turn.finalText, undefined);
   await run(remember, { fact: "He lives in Fremont.", kind: "place", final: true });
