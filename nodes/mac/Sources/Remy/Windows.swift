@@ -123,6 +123,7 @@ enum Windows {
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)
         guard let now = frame(of: window) else { return .failed("\(name)'s window didn't answer.") }
         let close = abs(now.minX - target.minX) < 40 && abs(now.minY - target.minY) < 40
+            && abs(now.width - target.width) < 40 && abs(now.height - target.height) < 40
         let text = "\(name) \(what): \(Int(now.width))×\(Int(now.height)) at \(Int(now.minX)),\(Int(now.minY))."
         return close ? NodeResult(text: text) : .failed("\(name) didn't fully move; it's \(Int(now.width))×\(Int(now.height)) at \(Int(now.minX)),\(Int(now.minY)).")
     }
