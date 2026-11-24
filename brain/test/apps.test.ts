@@ -102,6 +102,7 @@ test("an app Composio can't sign in to by itself, or that needs no sign-in, says
   assert.deepEqual(await apps.connect("Salesforce"), { refused: "Salesforce can't be connected yet: it needs its own sign-in setup, which Remy doesn't have." });
   assert.deepEqual(await apps.connect("Hacker News"), { refused: "Hacker News needs no sign-in, so there's nothing to connect. Just ask for what you want from it." });
   assert.deepEqual(await apps.connect("Zzyzx"), { refused: "Composio has no app called Zzyzx." });
+  assert.deepEqual(await apps.connect("lin"), { refused: "No app is called exactly lin. Did they mean Linear, LinkedIn? Connect again with the exact name." });
   assert.equal(calls.some((c) => c.path === "/auth_configs" || c.path.endsWith("/link")), false);
 });
 

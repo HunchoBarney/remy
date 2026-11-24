@@ -100,12 +100,15 @@ export class ComposioApps implements Apps {
     });
   }
 
-  /** The toolkit Composio's catalog has for `name`: an exact slug or name match, else its best search hit. */
-  private async toolkit(name: string): Promise<{ slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] } | undefined> {
+  /**
+   * The toolkit Composio's catalog has for `name`: an exact slug or name match, or the only search hit.
+   * Several loose hits come back as their names, since Composio doesn't rank them and a wrong guess would open another app's sign-in.
+   */
+  private async toolkit(name: string): Promise<{ slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] } | string[]> {
     const reply = await this.request("GET", `/toolkits?search=${encodeURIComponent(name)}&limit=20`);
     if (!reply.ok) throw new ComposioError(reply.status, "/toolkits", await failure(reply));
     const { items = [] } = (await reply.json()) as { items?: { slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] }[] };
-    return items.find((item) => plain(item.slug) === plain(name) || plain(item.name) === plain(name)) ?? items[0];
+    return items.find((item) => plain(item.slug) === plain(name) || plain(item.name) === plain(name)) ?? (items.length === 1 ? items[0] : items.slice(0, 5).map((item) => item.name));
   }
 
   /** Makes the project's Composio-managed auth config for `app` unless it has one, so no toolkit needs a dashboard step. */
@@ -152,7 +155,9 @@ export class ComposioApps implements Apps {
 
   async connect(name: string): Promise<Connection> {
     const toolkit = await this.toolkit(name);
-    if (!toolkit) return { refused: `Composio has no app called ${name}.` };
+    if (Array.isArray(toolkit)) {
+      return { refused: toolkit.length ? `No app is called exactly ${name}. Did they mean ${toolkit.join(", ")}? Connect again with the exact name.` : `Composio has no app called ${name}.` };
+    }
     if (toolkit.no_auth) return { refused: `${toolkit.name} needs no sign-in, so there's nothing to connect. Just ask for what you want from it.` };
     if (!toolkit.composio_managed_auth_schemes?.length) {
       return { refused: `${toolkit.name} can't be connected yet: it needs its own sign-in setup, which Remy doesn't have.` };
