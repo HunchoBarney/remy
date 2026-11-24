@@ -28,6 +28,7 @@ function oneComputerAction(item: unknown): unknown {
 export interface KeysEnv {
   KEYS?: Fetcher;
   KEYS_URL: string;
+  /** The brain's own install token, billed for nodes that connect without one (the owner's Mac before its update). */
   KEYS_TOKEN: string;
   /**
    * The processing tier, such as "ultrafast", for calls that carry a fresh
@@ -37,9 +38,22 @@ export interface KeysEnv {
   SERVICE_TIER?: string;
 }
 
-/** An OpenAI client whose every call goes through jarvis-keys with this home's install token. */
-export function keysClient(env: KeysEnv): OpenAI {
-  const send = (request: Request) => (env.KEYS ? env.KEYS.fetch(request) : fetch(request));
+/** Sends a request to jarvis-keys, through the service binding when there is one. */
+export const keysFetch = (env: KeysEnv) => (request: Request) => (env.KEYS ? env.KEYS.fetch(request) : fetch(request));
+
+/** What Remy says when jarvis-keys refused a call for a limit or a revoked install; undefined for any other failure. */
+export function limitReply(error: unknown): string | undefined {
+  switch ((error as { code?: unknown } | null)?.code) {
+    case "daily_limit": return "I've reached today's usage limit for this Mac, so I can't do that until it resets.";
+    case "service_daily_limit": return "Remy's service has reached its limit for today, so I can't do that right now.";
+    case "revoked": return "This Mac's access to Remy has been turned off.";
+    default: return undefined;
+  }
+}
+
+/** An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the brain's own. */
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN): OpenAI {
+  const send = keysFetch(env);
   const shaped: typeof fetch = async (input, init) => {
     let body = init?.body;
     if (typeof body === "string") {
@@ -55,10 +69,10 @@ export function keysClient(env: KeysEnv): OpenAI {
     }
     for (let attempt = 0; ; attempt++) {
       const reply = await send(new Request(input as RequestInfo, { ...init, body }));
-      if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503)) return reply;
-      const wait = Math.min(Number(reply.headers.get("retry-after")) || 2, 10);
+      const wait = Number(reply.headers.get("retry-after")) || 2;
+      if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) return reply;
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
     }
   };
-  return new OpenAI({ apiKey: env.KEYS_TOKEN, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });
+  return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });
 }

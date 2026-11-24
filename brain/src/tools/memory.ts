@@ -35,7 +35,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
     }),
     tool({
       name: "forget",
-      description: "Forget facts by id, or everything when the person asks to forget everything.",
+      description: "Forget facts by id, or everything (every fact and the conversation so far) when the person asks to forget everything.",
       parameters: {
         type: "object",
         properties: {
@@ -47,7 +47,13 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       } as any,
       strict: false,
       execute: async (args: any) => {
-        const gone = await memory.forget(args.all === true ? "all" : (Array.isArray(args.ids) ? args.ids.map(Number) : []));
+        const all = args.all === true;
+        const gone = await memory.forget(all ? "all" : (Array.isArray(args.ids) ? args.ids.map(Number) : []));
+        if (all) turn.forgotAll = true;
+        if (all && !gone.length) {
+          if (args.final === true) turn.finalText = "Done, I've forgotten everything.";
+          return "There were no facts; the conversation history is cleared.";
+        }
         if (!gone.length) return "Nothing matched those ids. Call recall to find the fact first.";
         turn.forgotten.push(...gone.map((fact) => fact.text));
         turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);

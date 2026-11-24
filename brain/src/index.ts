@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
-import { keysClient, type KeysEnv } from "./keys.ts";
+import { OWNER, route, sha256 } from "./homes.ts";
+import { keysClient, keysFetch, type KeysEnv, limitReply } from "./keys.ts";
 import { factsNote, itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
 import { spoken } from "./tools/web-search.ts";
 
@@ -9,8 +10,8 @@ setTracingDisabled(true);
 
 interface Env extends KeysEnv, BrainEnv {
   HOME: DurableObjectNamespace<Home>;
+  DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
-  PAIR_CODE?: string;
 }
 
 /** Node → brain. */
@@ -20,30 +21,59 @@ type Inbound =
   | { type: "result"; id: string } & NodeResult
   | { type: "stop" };
 
-interface Attachment { device: string; tools: NodeTool[]; timeZone: string; screen: boolean }
+/** The connection's device, from its hello, and the install token its model calls bill to (none: the brain's own). */
+interface Attachment { device: string; tools: NodeTool[]; timeZone: string; screen: boolean; install?: string }
 
 const HISTORY_ITEMS = 30;
-const HISTORY_IDLE_MS = 60 * 60 * 1000;
+/** The conversation is dropped an hour after the last request. */
+const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
-
-async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-const bearer = (request: Request) => /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
+/** Set only by the Worker on a connection it routed: the install token to bill. */
+const BILLING = "x-remy-billing";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
-    // One home for now: the owner's. Accounts and more homes come with sign-in.
-    const home = env.HOME.get(env.HOME.idFromName("owner"));
-    if (pathname === "/v1/pair" && request.method === "POST") return home.fetch(request);
-    if (pathname === "/v1/node") return home.fetch(request);
     if (pathname === "/") return new Response("Remy brain\n");
-    return new Response("Not found\n", { status: 404 });
+    if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
+    const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
+    const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
+    const found = await route(request, {
+      checkInstall: async (token) => {
+        const reply = await keysFetch(env)(new Request(`${env.KEYS_URL}/v1/usage`, { headers: { authorization: `Bearer ${token}` } }));
+        await reply.body?.cancel();
+        return reply.status;
+      },
+      directory: { home: (install) => directory.home(install), bind: (install, name) => directory.bind(install, name) },
+      ownsNode: (token) => home(OWNER).ownsNode(token),
+    });
+    if ("refused" in found) return new Response(`${found.reason}\n`, { status: found.refused });
+    const headers = new Headers(request.headers);
+    headers.delete(BILLING);
+    if (found.install) headers.set(BILLING, found.install);
+    return home(found.home).fetch(new Request(request, { headers }));
   },
 };
+
+/** Which home each install belongs to, by the SHA-256 of its token. */
+export class Directory extends DurableObject<Env> {
+  private readonly sql = this.ctx.storage.sql;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS homes (install TEXT PRIMARY KEY, home TEXT NOT NULL, at INTEGER NOT NULL)");
+  }
+
+  home(install: string): string | null {
+    const row = this.sql.exec<{ home: string }>("SELECT home FROM homes WHERE install = ?", install).toArray()[0];
+    return row?.home ?? null;
+  }
+
+  bind(install: string, home: string): string {
+    this.sql.exec("INSERT OR IGNORE INTO homes (install, home, at) VALUES (?, ?, ?)", install, home, Date.now());
+    return this.home(install) ?? home;
+  }
+}
 
 /**
  * One home: its conversation, its connected devices and the one agent run
@@ -56,28 +86,25 @@ export class Home extends DurableObject<Env> {
   private pending?: string;
   private readonly memory: Memory = new SqlMemory(this.ctx.storage.sql);
 
+  /** Only the Worker reaches a home, after it has checked the connection. */
   async fetch(request: Request): Promise<Response> {
-    const { pathname } = new URL(request.url);
-    if (pathname === "/v1/pair") return this.pair(request);
-    const hash = await this.ctx.storage.get<string>("nodeTokenHash");
-    if (!hash || hash !== (await sha256(bearer(request)))) return new Response("Unknown node\n", { status: 401 });
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket only\n", { status: 426 });
     for (const old of this.ctx.getWebSockets()) old.close(4000, "replaced by a new connection");
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined } satisfies Partial<Attachment>);
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** Trades the one-time PAIR_CODE secret for this home's node token. A code works once. */
-  private async pair(request: Request): Promise<Response> {
-    const { code } = (await request.json().catch(() => ({}))) as { code?: string };
-    const expected = this.env.PAIR_CODE;
-    if (!expected || typeof code !== "string" || code !== expected) return new Response("Wrong code\n", { status: 403 });
-    const used = await sha256(code);
-    if ((await this.ctx.storage.get<string>("pairCodeUsed")) === used) return new Response("Code already used\n", { status: 409 });
-    const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    await this.ctx.storage.put({ nodeTokenHash: await sha256(token), pairCodeUsed: used });
-    return Response.json({ token });
+  /** Whether `token` is this home's node token, from the pairing before installs had homes. */
+  async ownsNode(token: string): Promise<boolean> {
+    const hash = await this.ctx.storage.get<string>("nodeTokenHash");
+    return hash !== undefined && hash === (await sha256(token));
+  }
+
+  async alarm(): Promise<void> {
+    const at = (await this.ctx.storage.get<number>("historyAt")) ?? 0;
+    if (Date.now() - at >= HISTORY_TTL_MS) await this.ctx.storage.delete(["history", "historyAt"]);
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
@@ -86,6 +113,7 @@ export class Home extends DurableObject<Env> {
     switch (message.type) {
       case "hello":
         ws.serializeAttachment({
+          ...(ws.deserializeAttachment() as Partial<Attachment> | null),
           device: message.device, tools: message.tools ?? [], timeZone: message.time_zone ?? "America/Los_Angeles",
           screen: message.screen !== false,
         } satisfies Attachment);
@@ -133,8 +161,9 @@ export class Home extends DurableObject<Env> {
 
   private async history(): Promise<AgentInputItem[]> {
     const at = (await this.ctx.storage.get<number>("historyAt")) ?? 0;
-    if (Date.now() - at > HISTORY_IDLE_MS) return [];
-    return (await this.ctx.storage.get<AgentInputItem[]>("history")) ?? [];
+    if (Date.now() - at <= HISTORY_TTL_MS) return (await this.ctx.storage.get<AgentInputItem[]>("history")) ?? [];
+    await this.ctx.storage.delete(["history", "historyAt"]);
+    return [];
   }
 
   private async answer(ws: WebSocket, id: string, text: string, apps: string[]): Promise<void> {
@@ -146,8 +175,9 @@ export class Home extends DurableObject<Env> {
     this.pending = undefined;
     this.turn = turn;
     const history = await this.history();
-    const timeZone = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).timeZone ?? "America/Los_Angeles";
-    const agent = buildAgent(keysClient(this.env), this.env.MODEL, turn, this.env, timeZone, this.memory);
+    const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    const timeZone = attachment.timeZone ?? "America/Los_Angeles";
+    const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, this.memory);
     const facts = factsNote(await this.memory.recall(text, 15));
     const runner = new Runner({
       tracingDisabled: true,
@@ -170,7 +200,7 @@ export class Home extends DurableObject<Env> {
         reply = "Okay, I stopped.";
       } else {
         console.error("run failed", error);
-        reply = "Sorry, that didn't work.";
+        reply = limitReply(error) ?? "Sorry, that didn't work.";
         state = "error";
       }
     }
@@ -178,8 +208,9 @@ export class Home extends DurableObject<Env> {
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
     items.push(assistant(reply));
-    const kept = [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    const kept = turn.forgotAll ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
     await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
+    await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
     const ms = Date.now() - started;
     console.log(JSON.stringify({ event: "answered", ms, state, steps: turn.actions.length }));
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
