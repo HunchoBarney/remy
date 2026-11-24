@@ -45,11 +45,11 @@ const RESPONSES_FIELDS_ALLOWED = new Set([
   "tools", "tool_choice", "parallel_tool_calls", "include", "service_tier",
 ]);
 /**
- * Tools the Mac runs itself. Hosted tools (web search, file search, code
- * interpreter, MCP, shell, image generation) spend on OpenAI's side or reach
- * the network, so they're refused.
+ * Tools the Mac runs itself, plus OpenAI's web search, which is charged per
+ * search on top of its tokens. Other hosted tools (file search, code
+ * interpreter, MCP, shell, image generation) are refused.
  */
-const RESPONSES_TOOL_TYPES = new Set(["function", "computer"]);
+const RESPONSES_TOOL_TYPES = new Set(["function", "computer", "web_search"]);
 const MAX_RESPONSES_TOOLS = 32;
 const RESPONSES_TOOL_CHOICES = new Set(["auto", "none", "required"]);
 /** With `store: false` forced, reasoning carries over between turns only encrypted. */
@@ -190,10 +190,10 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
     && RESPONSES_TOOL_TYPES.has((tool as { type: string }).type);
   const { tools, tool_choice: choice, parallel_tool_calls: parallel, include } = request;
   if (tools !== undefined && !(Array.isArray(tools) && tools.length <= MAX_RESPONSES_TOOLS && tools.every(offered))) {
-    return `\`tools\` may hold only function and computer tools, at most ${MAX_RESPONSES_TOOLS}.`;
+    return `\`tools\` may hold only function, computer and web_search tools, at most ${MAX_RESPONSES_TOOLS}.`;
   }
   if (choice !== undefined && !(typeof choice === "string" ? RESPONSES_TOOL_CHOICES.has(choice) : offered(choice))) {
-    return "`tool_choice` may be auto, none, required, or a function or computer tool.";
+    return "`tool_choice` may be auto, none, required, or a function, computer or web_search tool.";
   }
   if (parallel !== undefined && typeof parallel !== "boolean") return "`parallel_tool_calls` must be true or false.";
   if (include !== undefined && !(Array.isArray(include) && include.every((item) => RESPONSES_INCLUDES.has(item)))) {
@@ -889,14 +889,17 @@ export function createApp(deps: Deps) {
     if (!reply.ok) return fail(c, upstreamFailure(reply.status));
     let usage: { input_tokens?: unknown; output_tokens?: unknown; input_tokens_details?: { cached_tokens?: unknown } } | undefined;
     let served: unknown;
-    try { ({ usage, service_tier: served } = JSON.parse(text) ?? {}); } catch {}
+    let items: unknown;
+    try { ({ usage, service_tier: served, output: items } = JSON.parse(text) ?? {}); } catch {}
+    const searches = Array.isArray(items) ? items.filter((item) => item?.type === "web_search_call").length : 0;
     const input = tokens(usage?.input_tokens);
     const cached = Math.min(tokens(usage?.input_tokens_details?.cached_tokens), input);
     const output = usage ? tokens(usage.output_tokens) : (request.max_output_tokens as number);
     const price = config.prices.responses[request.model];
     const tier = typeof served === "string" && Object.hasOwn(SERVICE_TIER_MULTIPLIERS, served) ? served : request.service_tier;
     const multiplier = serviceTierMultiplier(tier, now()) ?? 1;
-    c.set("spentCents", multiplier * ((input - cached) * price.input + cached * price.cachedInput + output * price.output) / 1e6);
+    c.set("spentCents", multiplier * ((input - cached) * price.input + cached * price.cachedInput + output * price.output) / 1e6
+      + searches * config.prices.webSearchCallCents);
     return c.body(text, 200, { "content-type": "application/json" });
   });
 

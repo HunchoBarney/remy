@@ -20,6 +20,8 @@ export interface Config {
     responsesReserveCents: number;
     /** Every allowed Responses model's price in cents per million tokens. */
     responses: Record<string, ResponsesPrice>;
+    /** OpenAI's fee per web search a Responses call runs, beside the tokens it reads. */
+    webSearchCallCents: number;
     jevCallCents: number;
   };
   /** Sign in with Google; null until GOOGLE_CLIENT_ID and the GOOGLE_CLIENT_SECRET secret are both set. */
@@ -189,6 +191,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
       liveSessionCents: number("LIVE_SESSION_CENTS", 8),
       responsesReserveCents: number("RESPONSES_RESERVE_CENTS", 5),
       responses: loadResponsesPrices(text("RESPONSES_CENTS_PER_MTOK"), responsesModels),
+      webSearchCallCents: number("WEB_SEARCH_CALL_CENTS", 1),
       jevCallCents: number("JEV_CALL_CENTS", 0.5),
     },
     crashReports: {

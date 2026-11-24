@@ -570,7 +570,7 @@ describe("Responses proxy", () => {
     const { token } = await h.register();
     for (const body of [
       { ...terra, model: "gpt-6.2-astra" },
-      { ...terra, tools: [{ type: "web_search" }] },
+      { ...terra, tools: [{ type: "file_search" }] },
       { ...terra, stream: true },
       { ...terra, previous_response_id: "resp_1" },
       { ...terra, service_tier: "flex" },
@@ -620,7 +620,7 @@ describe("Responses proxy", () => {
   it("refuses hosted tools, more than 32 tools and any other include", async () => {
     const h = harness();
     const { token } = await h.register();
-    const hosted = ["web_search", "web_search_preview", "file_search", "code_interpreter", "mcp", "shell", "local_shell",
+    const hosted = ["web_search_preview", "file_search", "code_interpreter", "mcp", "shell", "local_shell",
       "image_generation", "computer_use_preview"];
     for (const request of [
       ...hosted.map((type) => ({ ...sol, tools: [{ type: "computer" }, { type }] })),
@@ -641,6 +641,20 @@ describe("Responses proxy", () => {
       expect((await body(response)).error.code).toBe("field_not_allowed");
     }
     expect(h.calls).toHaveLength(0);
+  });
+
+  it("forwards web search and charges each search it ran on top of the tokens", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    const search = { type: "web_search", search_context_size: "low", user_location: { type: "approximate", timezone: "America/Los_Angeles" } };
+    h.setReply(() => Response.json({
+      output: [{ type: "web_search_call", id: "ws_1" }, { type: "web_search_call", id: "ws_2" }, { type: "message", content: [] }],
+      usage: { input_tokens: 10_000, output_tokens: 100 },
+    }));
+    const request = { ...sol, tools: [{ type: "function", name: "open_app", parameters: {} }, search], tool_choice: "auto" };
+    expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+    expect(h.calls[0].body).toEqual({ ...request, store: false });
+    expect((await body(await h.admin("/admin/usage", "GET"))).globalCents).toBeCloseTo((10_000 * 200 + 100 * 1000) / 1e6 + 2, 6);
   });
 
   it("forwards each allowed service tier and refuses any other", async () => {
