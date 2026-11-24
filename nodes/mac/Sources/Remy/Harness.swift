@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import ApplicationServices
+import Contacts
 import CoreBluetooth
 import EventKit
 import Foundation
@@ -52,6 +53,18 @@ enum Harness {
                 case "mail_me": result = NodeResult(text: await AppIntegrations.live.script(
                     "tell application id \"com.apple.mail\" to return item 1 of email addresses of account 1", []) ?? "")
                 case "messages_me": result = NodeResult(text: ((UserDefaults(suiteName: "com.apple.madrid")?.dictionary(forKey: "IMD-IDS-Aliases")?["selectedAliases"] as? [String])?.first) ?? "")
+                case "osascript_errors":
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                    process.arguments = ["-e", args["source"]?.string ?? ""] + ["remy"] + (args["argv"]?.array ?? []).compactMap(\.string)
+                    let err = Pipe(), out = Pipe()
+                    process.standardError = err
+                    process.standardOutput = out
+                    try? process.run()
+                    process.waitUntilExit()
+                    let e = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    let o = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    result = NodeResult(text: "exit \(process.terminationStatus); stderr \(e); stdout chars \(o.count)")
                 case "ax_dump":
                     var item: AXUIElement?
                     if args["open_control_center"]?.bool == true, let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.controlcenter").first?.processIdentifier {
@@ -85,7 +98,24 @@ enum Harness {
                             }
                         }
                     }
+                    var search: AXUIElement?
+                    if let query = args["search"]?.string, let pid = NSRunningApplication.runningApplications(withBundleIdentifier: args["bundle"]?.string ?? "").first?.processIdentifier {
+                        func find(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
+                            var sub: CFTypeRef?, kids: CFTypeRef?
+                            AXUIElementCopyAttributeValue(e, kAXSubroleAttribute as CFString, &sub)
+                            if sub as? String == "AXSearchField" { return e }
+                            guard depth < 12 else { return nil }
+                            AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids)
+                            return (kids as? [AXUIElement] ?? []).lazy.compactMap { find($0, depth + 1) }.first
+                        }
+                        var windows: CFTypeRef?
+                        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &windows)
+                        search = (windows as? [AXUIElement] ?? []).lazy.compactMap { find($0, 0) }.first
+                        if let search { AXUIElementSetAttributeValue(search, kAXValueAttribute as CFString, query as CFTypeRef) }
+                        try? await Task.sleep(for: .milliseconds(1200))
+                    }
                     result = NodeResult(text: axDump(bundle: args["bundle"]?.string ?? "", keep: args["keep"]?.string ?? "\u{0}"))
+                    if let search { AXUIElementSetAttributeValue(search, kAXValueAttribute as CFString, "" as CFTypeRef) }
                     if let item, args["leave_open"]?.bool != true { AXUIElementPerformAction(item, kAXPressAction as CFString) }
                 default: result = await tools.run(step.tool, args)
                 }
@@ -192,7 +222,7 @@ enum Harness {
             }
             return "\(bundle) \(word)"
         }
-        return NodeResult(text: "calendar \(name(EKEventStore.authorizationStatus(for: .event))); reminders \(name(EKEventStore.authorizationStatus(for: .reminder))); notifications \(notifications); bluetooth \(CBManager.authorization == .allowedAlways ? "allowed" : CBManager.authorization == .notDetermined ? "not asked" : "denied"); accessibility \(AXIsProcessTrusted() ? "allowed" : "not allowed"); automation: \(automation.joined(separator: ", "))")
+        return NodeResult(text: "calendar \(name(EKEventStore.authorizationStatus(for: .event))); reminders \(name(EKEventStore.authorizationStatus(for: .reminder))); notifications \(notifications); bluetooth \(CBManager.authorization == .allowedAlways ? "allowed" : CBManager.authorization == .notDetermined ? "not asked" : "denied"); contacts \(CNContactStore.authorizationStatus(for: .contacts) == .authorized ? "allowed" : CNContactStore.authorizationStatus(for: .contacts) == .notDetermined ? "not asked" : "limited or denied"); accessibility \(AXIsProcessTrusted() ? "allowed" : "not allowed"); automation: \(automation.joined(separator: ", "))")
     }
 }
 #endif

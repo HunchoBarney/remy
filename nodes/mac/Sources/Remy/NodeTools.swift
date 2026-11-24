@@ -117,6 +117,48 @@ final class NodeTools {
         }
     }
 
+    /// The app a call works in, for the buddy: the app its pid, name or
+    /// chat points at, else the window Remy works in. Nil when it works in
+    /// no app.
+    func targetApp(_ tool: String, _ args: [String: JSONValue]) -> String? {
+        func named(_ pid: Int32?) -> String? { pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } }
+        if let pid = args["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
+            return named(Int32(pid))
+        }
+        switch tool {
+        case "window": return try? Windows.application(named: args["app"]?.string).get().localizedName
+        case "open_app":
+            let asked = args["name"]?.string ?? ""
+            if Self.isBrowser(asked) { return Self.handler(for: "https://example.com") }
+            if case .one(let found) = AppNames.match(asked, among: AppNames.running.compactMap(\.localizedName) + AppNames.installed) { return found }
+            return asked.isEmpty ? nil : asked
+        case "open_url":
+            if let app = args["app"]?.string, !Self.isBrowser(app) {
+                return NSWorkspace.shared.runningApplications.first { $0.localizedName?.localizedCaseInsensitiveContains(app) == true }?.localizedName ?? app
+            }
+            return Self.handler(for: args["url"]?.string ?? "")
+        case "spotify_play": return "Spotify"
+        case "new_note": return "Notes"
+        case "new_event": return "Calendar"
+        case "computer" where args["action"]?["type"]?.string != "screenshot" && shot != nil: return named(shot?.pid)
+        case "computer", "scroll_page", "scroll_until": return named(Self.taskWindow(preferring: workingPID)?.pid)
+        case _ where CalendarTool.names.contains(tool): return "Calendar"
+        case _ where MailTool.names.contains(tool): return "Mail"
+        case _ where MessagesTool.names.contains(tool): return "Messages"
+        case _ where RemindersTool.names.contains(tool): return "Reminders"
+        case "launch_app":
+            if let name = args["name"]?.string, !name.isEmpty { return name }
+            return args["bundle_id"]?.string.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }?.deletingPathExtension().lastPathComponent
+        case "list_apps", "list_windows", "clipboard_read", "clipboard_write": return nil
+        case _ where Self.passthrough.contains(tool): return named(workingPID)
+        default: return nil
+        }
+    }
+
+    private static func handler(for url: String) -> String? {
+        URL(string: url).flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }?.deletingPathExtension().lastPathComponent
+    }
+
     // MARK: consent
 
     /// The deny list and the consequential-press check for one step.
@@ -596,7 +638,7 @@ final class NodeTools {
         guard !asked.isEmpty else { return .failed("Which app?") }
         let name: String
         if Self.isBrowser(asked) {
-            name = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)?.deletingPathExtension().lastPathComponent ?? asked
+            name = Self.handler(for: "https://example.com") ?? asked
         } else {
             switch AppNames.match(asked, among: AppNames.running.compactMap(\.localizedName) + AppNames.installed) {
             case .one(let found): name = found
@@ -636,10 +678,22 @@ final class NodeTools {
 
     private func openURL(_ url: String, app asked: String?, background: Bool) async throws -> NodeResult {
         let app = asked.flatMap { Self.isBrowser($0) ? nil : $0 }
-        guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
-            return .failed("Only web addresses open this way.")
+        guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(),
+              ["http", "https", "x-apple.systempreferences"].contains(scheme) else {
+            return .failed("Only web addresses and Settings pages open this way.")
         }
         if let stop = check("browser_navigate", ["url": .string(url)], label: app, approved: nil) { return stop }
+        if scheme == "x-apple.systempreferences" {
+            guard await open([parsed.absoluteString]) else { return .failed("That Settings page didn't open.") }
+            for _ in 0..<20 {
+                if let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first {
+                    workingPID = settings.processIdentifier
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            return NodeResult(text: "System Settings is open at that page.")
+        }
         let running = Self.browser(app, for: parsed)
         if let running, let shown = await ScriptableBrowser.show(parsed, in: running, front: !background) {
             workingPID = running.processIdentifier

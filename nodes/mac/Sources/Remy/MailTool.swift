@@ -23,8 +23,15 @@ enum MailTool {
             guard let id = args["id"]?.integer else { return .failed("Which message? Use an id from the inbox or a search.") }
             return await read(integrations, id)
         case "mail_draft":
-            let to = args["to"]?.string ?? "", subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
-            guard to.contains("@") else { return .failed("A new email needs the recipient's address.") }
+            var to = args["to"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
+            let subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
+            guard !to.isEmpty else { return .failed("Who's the email to?") }
+            if !to.contains("@") {
+                let people = (await ContactsLookup.people(named: to) ?? []).filter { !$0.emails.isEmpty }
+                if people.count > 1 { return .failed("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
+                guard let person = people.first else { return .failed("I can't find an email address for \(to) in Contacts. What's their address?") }
+                to = person.emails[0]
+            }
             guard let id = await integrations.script(AppIntegrations.mailDraftScript, [subject, body, to]), Int(id) != nil else {
                 return .failed(automationHint("Mail didn't make the draft"))
             }
@@ -55,6 +62,9 @@ enum MailTool {
     /// Newest first: "id 4127: from Alex <alex@x.com>, “Dinner”, Tue, Nov 24 at 9:12 AM, unread".
     private static func list(_ integrations: AppIntegrations, _ arguments: [String], empty: String) async -> NodeResult {
         guard let output = await integrations.script(listScript, arguments) else { return .failed(automationHint("Mail didn't answer")) }
+        if output == "no account" {
+            return .failed("Apple Mail isn't signed in to an account, so there's no email there to read. Which app do you use for email?")
+        }
         let now = Date()
         let rows = output.components(separatedBy: record).compactMap { row -> (id: String, from: String, subject: String, date: Date, read: Bool)? in
             let fields = row.components(separatedBy: unit)
@@ -62,6 +72,9 @@ enum MailTool {
             return (fields[0], fields[1], fields[2], now.addingTimeInterval(offset), fields[4] == "true")
         }.sorted { $0.date > $1.date }
         guard !rows.isEmpty else { return NodeResult(text: empty) }
+        if arguments[1] == "false", arguments[2].isEmpty, let newest = rows.first?.date, now.timeIntervalSince(newest) > 30 * 86_400 {
+            return .failed("The newest email in Apple Mail is from \(newest.formatted(date: .abbreviated, time: .omitted)), so its account has stopped syncing. Open Mail and sign in again, or tell me which app you use for email.")
+        }
         let count = Int(arguments[0]) ?? 10
         return NodeResult(text: rows.prefix(count).map { row in
             "id \(row.id): from \(row.from), “\(row.subject)”, \(CalendarTool.when(row.date, allDay: false))\(row.read ? "" : ", unread")"
@@ -113,6 +126,7 @@ enum MailTool {
             set unreadOnly to (item 3 of argv) is "true"
             set theQuery to item 4 of argv
             tell application id "com.apple.mail"
+                if (count of (accounts whose enabled is true)) = 0 then return "no account"
                 if theQuery is not "" then
                     set found to a reference to (messages of inbox whose subject contains theQuery or sender contains theQuery)
                 else if unreadOnly then
@@ -123,16 +137,16 @@ enum MailTool {
                     if n > 60 then set n to 60
                     set found to a reference to (messages 1 thru n of inbox)
                 end if
-                set ids to id of found
-                set senders to sender of found
-                set subjects to subject of found
-                set dates to date received of found
-                set reads to read status of found
+                set theIDs to id of found
+                set theSenders to sender of found
+                set theSubjects to subject of found
+                set theDates to date received of found
+                set theReads to read status of found
             end tell
             set now to current date
             set out to ""
-            repeat with i from 1 to count of ids
-                set out to out & (item i of ids) & (character id 31) & (item i of senders) & (character id 31) & (item i of subjects) & (character id 31) & ((item i of dates) - now) & (character id 31) & (item i of reads) & (character id 30)
+            repeat with i from 1 to count of theIDs
+                set out to out & (item i of theIDs) & (character id 31) & (item i of theSenders) & (character id 31) & (item i of theSubjects) & (character id 31) & ((item i of theDates) - now) & (character id 31) & (item i of theReads) & (character id 30)
             end repeat
             return out
         end run
