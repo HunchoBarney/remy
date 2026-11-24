@@ -51,6 +51,7 @@ export interface NodeLink {
 export function gated(tool: string, args: Record<string, unknown>): boolean {
   if (tool === "window") return args.action === "quit_app";
   if (tool === "system") return args.action === "wifi" && args.on === false;
+  if (tool === "set_bluetooth") return args.on === false;
   if (tool === "computer") {
     const kind = (args.action as { type?: string } | undefined)?.type ?? "";
     return ["click", "double_click", "type", "keypress", "drag"].includes(kind);
@@ -149,7 +150,7 @@ ${screen
 - Work in the background: the person keeps using the Mac while you act. When an app or page is only a means to the task (looking something up, copying a fact, filling a form), open it with background: true. Bring it to the front only when the point is to show it to them: "open Safari", "show me", "play this video". The computer tool sees and acts on the window of the app you're working in, even behind theirs, and never moves their pointer. Prefer cua-driver's element actions (get_window_state, then click/set_value/type_text by element_token): they work best in the background. Use pixel clicks for what the outline misses.
 - Scrolling: scroll_page goes to the pane the person means. Pass pane: "left" for a sidebar, a conversation or contact list, or a file list on the left; "right" for the content beside it. "Scroll until you find X" is scroll_page with until set to the text of X: it scrolls and checks on the Mac, so don't loop screenshots yourself.
 - Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Quit takes the app's exact name; when the Mac answers with near names, ask which one. Without app it acts on the person's front window. Its desktop action switches desktops (Spaces): the next or previous one, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
-- The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
+- The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes; Bluetooth off asks first too), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
 - In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through the clipboard tool; read it only when the person asks about it.
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.

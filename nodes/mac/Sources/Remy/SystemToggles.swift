@@ -12,10 +12,10 @@ import Foundation
 enum SystemToggles {
     static let names: Set<String> = ["set_bluetooth", "set_night_shift", "set_focus"]
 
-    static func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
+    static func run(_ tool: String, _ args: [String: JSONValue], confirm: (String) -> NodeResult?) async -> NodeResult {
         let on = args["on"]?.bool ?? true
         switch tool {
-        case "set_bluetooth": return await bluetooth(on)
+        case "set_bluetooth": return await bluetooth(on, confirm: confirm)
         case "set_night_shift": return nightShift(on)
         default: return await focus(on, mode: args["mode"]?.string)
         }
@@ -26,7 +26,7 @@ enum SystemToggles {
     private typealias GetPower = @convention(c) () -> Int32
     private typealias SetPower = @convention(c) (Int32) -> Void
 
-    private static func bluetooth(_ on: Bool) async -> NodeResult {
+    private static func bluetooth(_ on: Bool, confirm: (String) -> NodeResult?) async -> NodeResult {
         switch CBManager.authorization {
         case .allowedAlways, .notDetermined: break
         default: return .failed("Remy isn't allowed to use Bluetooth. Turn it on for Remy in System Settings → Privacy & Security → Bluetooth.")
@@ -38,6 +38,7 @@ enum SystemToggles {
         }
         let get = unsafeBitCast(getter, to: GetPower.self), set = unsafeBitCast(setter, to: SetPower.self)
         if (get() != 0) == on { return NodeResult(text: "Bluetooth is already \(on ? "on" : "off").") }
+        if !on, let stop = confirm("Turning Bluetooth off can cut your keyboard, mouse or AirPods. Turn it off?") { return stop }
         set(on ? 1 : 0)
         for _ in 0..<30 {
             try? await Task.sleep(for: .milliseconds(100))

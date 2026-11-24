@@ -9,19 +9,34 @@ import IOKit.ps
 /// (volume, brightness, Wi-Fi, battery). Nothing here fronts an app.
 @MainActor
 enum SystemControls {
-    /// Turns Wi-Fi back on after the given time. Checks every 10 seconds and
-    /// stops as soon as Wi-Fi is on, so once he turns it on by hand, a later
-    /// off by hand stays off.
-    private static func restoreWifi(after seconds: Int) async {
-        for _ in 0..<(seconds / 10) {
-            try? await Task.sleep(for: .seconds(10))
-            guard !Task.isCancelled, let interface = CWWiFiClient.shared().interface(), !interface.powerOn() else { return }
-        }
-        try? CWWiFiClient.shared().interface()?.setPower(true)
-    }
+    /// When Wi-Fi that Remy turned off comes back on. Kept on disk so a
+    /// restart of Remy still brings it back.
+    private static let wifiRestoreKey = "wifiRestoreAt"
 
     /// Brings back Wi-Fi that Remy turned off, unless it comes on sooner.
     private static var wifiRestore: Task<Void, Never>?
+
+    /// Resumes a Wi-Fi restore that was still waiting when Remy quit.
+    static func resumeWifiRestore() {
+        guard let deadline = UserDefaults.standard.object(forKey: wifiRestoreKey) as? Date else { return }
+        wifiRestore = Task { await restoreWifi(at: deadline) }
+    }
+
+    /// Turns Wi-Fi back on at the deadline. Checks every 10 seconds and
+    /// stops as soon as Wi-Fi is on, so once he turns it on by hand, a later
+    /// off by hand stays off.
+    private static func restoreWifi(at deadline: Date) async {
+        while true {
+            try? await Task.sleep(for: .seconds(min(10, max(deadline.timeIntervalSinceNow, 0))))
+            if Task.isCancelled { return }
+            guard let interface = CWWiFiClient.shared().interface(), !interface.powerOn() else { break }
+            if deadline.timeIntervalSinceNow <= 0 {
+                try? interface.setPower(true)
+                break
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: wifiRestoreKey)
+    }
 
     static func run(_ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
         let level = args["level"]?.double
@@ -48,8 +63,13 @@ enum SystemControls {
             }
             wifiRestore?.cancel()
             wifiRestore = nil
+            UserDefaults.standard.removeObject(forKey: wifiRestoreKey)
             do { try interface.setPower(on) } catch { return .failed("Wi-Fi didn't turn \(on ? "on" : "off"): \(error.localizedDescription)") }
-            if !on { wifiRestore = Task { await restoreWifi(after: 600) } }
+            if !on {
+                let deadline = Date().addingTimeInterval(600)
+                UserDefaults.standard.set(deadline, forKey: wifiRestoreKey)
+                wifiRestore = Task { await restoreWifi(at: deadline) }
+            }
             return NodeResult(text: "Wi-Fi is \(interface.powerOn() ? "on" : "off").")
         case "lock":
             guard let lock = lockScreen else { return .failed("I can't lock this Mac.") }

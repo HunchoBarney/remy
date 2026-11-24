@@ -7,6 +7,8 @@ test("quit and Wi-Fi off spend an approval; Wi-Fi on, close and clipboard don't"
   assert.equal(gated("system", { action: "wifi", on: false }), true);
   assert.equal(gated("system", { action: "wifi", on: true }), false);
   assert.equal(gated("system", { action: "wifi" }), false);
+  assert.equal(gated("set_bluetooth", { on: false }), true);
+  assert.equal(gated("set_bluetooth", { on: true }), false);
   assert.equal(gated("window", { action: "close" }), false);
   assert.equal(gated("window", { action: "hide_app" }), false);
   assert.equal(gated("clipboard_write", { text: "hi" }), false);
