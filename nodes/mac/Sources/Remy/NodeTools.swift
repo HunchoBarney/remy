@@ -277,7 +277,7 @@ final class NodeTools {
     /// to the top or bottom.
     func scrollPage(_ direction: String, amount: String, pane: String? = nil) async throws -> NodeResult {
         guard let target = try await scrollTarget(pane: pane) else { return .failed("There's no window to scroll.") }
-        let down = direction != "up"
+        let down = amount == "top" || amount == "bottom" ? amount == "bottom" : direction != "up"
         if amount == "top" || amount == "bottom" {
             if pane == nil {
                 _ = try await cuaCall("press_key", ["pid": target.args["pid"]!, "window_id": target.args["window_id"]!,
