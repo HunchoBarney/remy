@@ -24,7 +24,8 @@ function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean } 
       return Response.json({ profile: { static: [{ id: "m1", memory: "He works on Remy." }], dynamic: [{ id: "m2", memory: "[2026-11-24] He is testing Gmail." }] } });
     }
     if (path.endsWith("/search")) {
-      return Response.json({ results: [{ id: "m3", memory: "His sister is Priya." }, { id: "c1", chunk: "Dinner with Priya on Friday at 7." }] });
+      const chunks = body.searchMode === "memories" ? [] : [{ id: "c1", chunk: "user: remember Project Titan ships in Q3" }];
+      return Response.json({ results: [{ id: "m3", memory: "His sister is Priya." }, { id: "m4", memory: "Dinner with Priya on Friday at 7." }, ...chunks] });
     }
     if (path.endsWith("/memories/semantic")) return Response.json({ count: 1, matches: [{ id: "m9", memory: "Titan ships in Q3." }], errors: [] });
     return Response.json({ id: "x", status: "queued" });
@@ -53,7 +54,7 @@ test("his existing facts move to Supermemory once, in the home's namespace, on t
     [["fact-1", "His sister is Priya.", "instant"], ["fact-2", "He likes his coffee black.", "instant"]]);
 });
 
-test("each request carries the facts, the profile and hybrid search results, without repeating a fact", async () => {
+test("each request carries the facts, the profile and related memories, without repeating a fact or raw conversation chunks", async () => {
   const { calls, local, memory } = fake();
   await local.remember("His sister is Priya.", "person");
   const note = await memory().context("dinner with my sister");
@@ -61,7 +62,8 @@ test("each request carries the facts, the profile and hybrid search results, wit
   assert.match(note, /About the person:\n- He works on Remy\./);
   assert.match(note, /Lately:\n- \[2026-11-24\] He is testing Gmail\./);
   assert.match(note, /Related things you know:\n- Dinner with Priya on Friday at 7\.$/);
-  assert.deepEqual(calls.find((c) => c.path.endsWith("/search"))?.body, { query: "dinner with my sister", searchMode: "hybrid", limit: 8, threshold: 0.5 });
+  assert.doesNotMatch(note, /Titan/);
+  assert.deepEqual(calls.find((c) => c.path.endsWith("/search"))?.body, { query: "dinner with my sister", searchMode: "memories", limit: 8, threshold: 0.5 });
 });
 
 test("the profile is cached for ten minutes, and a new fact refreshes it", async () => {

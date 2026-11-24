@@ -13,7 +13,7 @@ const API = "https://api.supermemory.ai";
 const READ_MS = 400;
 const PROFILE_TTL_MS = 10 * 60 * 1000;
 
-interface Entry { id: string; memory?: string; chunk?: string }
+interface Entry { id: string; memory?: string }
 
 export class SupermemoryMemory implements Memory {
   private profile?: { at: number; text: string };
@@ -131,12 +131,12 @@ export class SupermemoryMemory implements Memory {
       this.local.recall(query, 15),
       this.profileNote(),
       query.trim()
-        ? this.call<{ results?: Entry[] }>("POST", "/search", { query, searchMode: "hybrid", limit: 8, threshold: 0.5 }, READ_MS)
+        ? this.call<{ results?: Entry[] }>("POST", "/search", { query, searchMode: "memories", limit: 8, threshold: 0.5 }, READ_MS)
           .then((found) => found.results ?? []).catch(() => [] as Entry[])
         : Promise.resolve([] as Entry[]),
     ]);
     const known = new Set(facts.map((fact) => fact.text.toLowerCase()));
-    const lines = related.map((entry) => (entry.memory ?? entry.chunk ?? "").replace(/\s+/g, " ").trim().slice(0, 400))
+    const lines = related.map((entry) => (entry.memory ?? "").replace(/\s+/g, " ").trim().slice(0, 400))
       .filter((line) => line && !known.has(line.toLowerCase()));
     return [
       factsNote(facts),
