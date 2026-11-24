@@ -11,10 +11,12 @@ import os
 final class Voice {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "voice")
     static let name = "Remy"
-    /// Quiet this long, the session stops hearing the room; the wake word takes over.
+    /// This long with no word to or from Remy, the session stops hearing the room; the wake word takes over.
     private static let listenFor: TimeInterval = 25
-    /// Quiet this long after the person last spoke, the session closes.
-    private static let standbyFor: TimeInterval = 600
+    /// This long after the person last spoke to Remy, the session closes.
+    private static let standbyFor: TimeInterval = 60
+    /// Said to someone else in the room: Live closes at once.
+    private static let dismissals = ["not talking to you", "wasn't talking to you", "talking to someone else"]
     /// How long a request's transcript may trail its delegation.
     private static let trailing: TimeInterval = 0.6
 
@@ -33,12 +35,19 @@ final class Voice {
     /// What the person said since the last delegation.
     private var heard = ""
     private var working: Set<String> = []
-    private var lastActivity = ProcessInfo.processInfo.systemUptime
+    /// When the person last spoke to Remy (a wake or a request) or Remy last
+    /// spoke. Speech that gets no answer doesn't count: that's the room.
+    private var lastActivity = ProcessInfo.processInfo.systemUptime { didSet { ambient = false } }
+    /// Live has heard speech since `lastActivity` that wasn't for Remy.
+    private var ambient = false
     private var wokeAt: TimeInterval?
     /// The session is ready to hear audio.
     private var sessionReady = false
-    /// Minted on the listener's hit; the checker hasn't confirmed the wake yet.
+    /// Prepared on the listener's hit, not yet created: the checker hasn't
+    /// confirmed the wake, and an unconfirmed wake must not bill.
     private var awaitingConfirm = false
+    /// `start` has been called on the session.
+    private var starting = false
     /// Connected in Standby but not hearing the room: only the wake word listens.
     private var gated = false
     /// The request just sent, which a trailing transcript completes.
@@ -135,13 +144,16 @@ final class Voice {
         }
     }
 
-    /// The listener heard "Hey Remy": start connecting now, a second before
-    /// the checker confirms it, so the session is ready sooner.
+    /// The listener heard "Hey Remy": a second before the checker confirms
+    /// it, do the free part of connecting (the WebRTC offer and the broker's
+    /// connection). The billed session is created only once the wake is confirmed.
     private func prewarm() {
         guard armed, session == nil else { return }
         Self.log.notice("wake_hit")
         awaitingConfirm = true
-        openSession()
+        makeSession().prepare()
+        let broker = broker
+        Task { await broker.warm() }
     }
 
     private func dropPrewarm() {
@@ -175,29 +187,36 @@ final class Voice {
         heard = ""
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
-        if session == nil { openSession() } else if sessionReady { startListening() }
+        if let session, !starting { start(session) } else if session == nil { start(makeSession()) } else if sessionReady { startListening() }
     }
 
-    private func openSession() {
+    private func makeSession() -> LiveSession {
         let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
                                   config: LiveSessionConfig(instructions: Self.instructions, idleTimeoutS: 8))
         self.session = session
         sessionReady = false
+        starting = false
         lastActivity = ProcessInfo.processInfo.systemUptime
         session.onEvent = { [weak self, weak session] event in
             guard let self, let session, self.session === session else { return }
             self.receive(event)
         }
+        return session
+    }
+
+    private func start(_ session: LiveSession) {
+        starting = true
         Task { [weak self] in
             do {
                 try await session.start()
+                let steps = session.startSteps.map { "\($0.step)=\((($0.seconds * 1000).rounded() / 1000))" }.joined(separator: " ")
+                Self.log.notice("live_start_steps \(steps, privacy: .public)")
                 guard let self, self.session === session else { return }
                 self.sessionReady = true
                 if !self.awaitingConfirm, !self.gated { self.startListening() }
             } catch {
                 Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
                 guard let self, self.session === session else { return }
-                if self.awaitingConfirm { self.awaitingConfirm = false; self.session = nil; return }
                 self.onState?(.error("Remy's voice couldn't connect."))
                 self.ended()
             }
@@ -214,7 +233,6 @@ final class Voice {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
-            lastActivity = now
             if var flight = inFlight, now - flight.at < Self.trailing {
                 flight.text += delta.text
                 inFlight = flight
@@ -226,6 +244,12 @@ final class Voice {
                 }
             } else {
                 heard += delta.text
+                ambient = true
+                if let session, Self.dismisses(heard) {
+                    Self.log.notice("live_dismissed")
+                    ended(closing: session)
+                    return
+                }
             }
             onState?(.listening)
         case .outputTranscript:
@@ -254,7 +278,6 @@ final class Voice {
                 self.reply(to: delegation.id, text: "I didn't catch that. Say it again?")
             }
         case .resumed:
-            lastActivity = now
             onState?(.listening)
         case .error(let error):
             Self.log.error("live_error \(error.type, privacy: .public) \(error.message, privacy: .public)")
@@ -274,15 +297,19 @@ final class Voice {
         }
     }
 
-    /// After `listenFor` of quiet the session stops hearing the room and the
-    /// wake word takes over, but it stays connected in Standby until
-    /// `standbyFor` after the person last spoke, so the next "Hey Remy"
-    /// needs no new connection.
+    /// After `listenFor` with no word to or from Remy the session stops hearing
+    /// the room and the wake word takes over. It stays connected in Standby
+    /// until `standbyFor` after the person last spoke to Remy, so the next
+    /// "Hey Remy" needs no new connection, unless it heard speech that wasn't
+    /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
         guard let session, working.isEmpty, !awaitingConfirm, holdOpen?() != true else { return }
         let quiet = ProcessInfo.processInfo.systemUptime - lastActivity
         if quiet > Self.standbyFor {
             Self.log.notice("live_idle_close")
+            ended(closing: session)
+        } else if quiet > Self.listenFor, ambient {
+            Self.log.notice("live_ambient_close")
             ended(closing: session)
         } else if quiet > Self.listenFor, !gated {
             Self.log.notice("live_standby_gated")
@@ -336,6 +363,15 @@ final class Voice {
             Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
             onState?(.error("The microphone stopped."))
         }
+    }
+
+    /// Whole words only, so "not talking to your sister" isn't a dismissal.
+    static func dismisses(_ said: String) -> Bool {
+        let words = said.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .components(separatedBy: CharacterSet.letters.union(CharacterSet(charactersIn: "'")).inverted)
+            .filter { !$0.isEmpty }
+        let spaced = " " + words.joined(separator: " ") + " "
+        return dismissals.contains { spaced.contains(" \($0) ") }
     }
 
     private func since(_ moment: TimeInterval) -> Double {
