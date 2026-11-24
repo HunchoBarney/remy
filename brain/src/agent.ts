@@ -4,7 +4,7 @@ import {
 import type OpenAI from "openai";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import type { Memory } from "./memory.ts";
-import { findTrack, type SpotifyEnv } from "./spotify.ts";
+import { findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
 import { WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
 import { calendarTool } from "./tools/calendar.ts";
@@ -157,7 +157,7 @@ ${screen
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.
 
-Be exact: the exact song, page, event, text or setting. A near match is wrong. Every tool reports what it found afterwards; read it before you say something is done. If spotify_play says the song does NOT match, it isn't done: try again (skip to another version, or a better title). Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
+Be exact: the exact song, page, event, text or setting. A near match is wrong. Every tool reports what it found afterwards; read it before you say something is done. If spotify_play says the song does NOT match, it isn't done: try again (web_search for the right version's open.spotify.com/track page and pass that url). Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
 
 Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If the request is ambiguous, ask one short question instead of guessing. If something fails, say plainly what happened.
 
@@ -201,16 +201,17 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     }),
     tool({
       name: "spotify_play",
-      description: "Play an exact song on Spotify. Returns what is playing afterwards; check it is the right song.",
+      description: "Play an exact song on Spotify. First find the song's open.spotify.com/track page with web_search (for another version, search for that version) and pass it as url. Returns what is playing afterwards; check it is the right song.",
       parameters: object({
         track: { type: "string" }, artist: { type: "string" },
-        skip: { type: "integer", description: "Skip this many matching results, to play a different version." },
+        url: { type: "string", description: "The song's open.spotify.com/track/... page from web_search." },
+        skip: { type: "integer", description: "Without url: skip this many matching results, to play a different version." },
       }, ["track"]),
       strict: false,
       execute: async (args: any) => {
         const query = [args.track, args.artist].filter(Boolean).join(" ");
-        const found = await findTrack(env, args.track, args.artist, args.skip ?? 0);
-        return call("spotify_play", found ? { uri: found.uri, query, track: args.track } : { query, track: args.track }, `Playing ${query} on Spotify`);
+        const uri = trackURI(args.url) ?? (await findTrack(env, args.track, args.artist, args.skip ?? 0))?.uri;
+        return call("spotify_play", uri ? { uri, query, track: args.track } : { query, track: args.track }, `Playing ${query} on Spotify`);
       },
     }),
     tool({
