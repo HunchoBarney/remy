@@ -624,9 +624,12 @@ final class NodeTools {
 
     private func openURL(_ url: String, app asked: String?, background: Bool) async throws -> NodeResult {
         let app = asked.flatMap { Self.isBrowser($0) ? nil : $0 }
-        guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
-            return .failed("Only web addresses open this way.")
+        guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased() else { return .failed("Only web addresses open this way.") }
+        if scheme == "x-apple.systempreferences" {
+            guard await open([url]) else { return .failed("That Settings page didn't open.") }
+            return NodeResult(text: "System Settings is open at that page.")
         }
+        guard ["http", "https"].contains(scheme) else { return .failed("Only web addresses and Settings pages open this way.") }
         if let stop = check("browser_navigate", ["url": .string(url)], label: app, approved: nil) { return stop }
         guard await open((background ? ["-g"] : []) + (app.map { ["-a", $0] } ?? []) + [url]) else { return .failed("The page didn't open.") }
         try? await Task.sleep(for: .milliseconds(400))

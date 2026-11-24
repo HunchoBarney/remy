@@ -1,6 +1,7 @@
 import AppKit
 import EventKit
 import Foundation
+import os
 
 /// The apps' own interfaces, used before any UI driving: AppleScript
 /// dictionaries, EventKit, and opening a URI in a named app. Injected into
@@ -9,6 +10,7 @@ import Foundation
 /// app asks once for macOS permission (Automation, Calendars, Reminders)
 /// the first time Remy uses it.
 struct AppIntegrations: Sendable {
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "apps")
     enum Saved: Equatable, Sendable { case saved, denied, failed }
 
     /// Runs AppleScript source and returns its result as text, or nil when
@@ -40,9 +42,9 @@ struct AppIntegrations: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", source, "remy"] + arguments
-        let output = Pipe()
+        let output = Pipe(), errors = Pipe()
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = errors
         let (finished, done) = AsyncStream<Void>.makeStream()
         process.terminationHandler = { _ in done.finish() }
         do { try process.run() } catch { return nil }
@@ -57,7 +59,12 @@ struct AppIntegrations: Sendable {
             kill(pid, SIGTERM)
         }
         deadline.cancel()
-        guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let code = message.split(separator: "(").last?.split(separator: ")").first.map(String.init).flatMap { Int($0) == nil ? nil : $0 } ?? "none"
+            log.error("applescript_failed reason=\(process.terminationReason == .exit ? "exit" : "killed", privacy: .public) code=\(code, privacy: .public)")
+            return nil
+        }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
