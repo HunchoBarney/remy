@@ -68,6 +68,8 @@ export class SupermemoryMemory implements Memory {
           });
           if (this.local.sql.exec("SELECT id FROM facts WHERE id = ?", id).toArray().length) {
             this.local.sql.exec("INSERT OR IGNORE INTO supermemory_facts (fact) VALUES (?)", id);
+          } else {
+            await this.call("DELETE", "/document", { ids: [`fact-${id}`] });
           }
         } finally {
           this.sending.delete(id);

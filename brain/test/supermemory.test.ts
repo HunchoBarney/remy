@@ -4,12 +4,19 @@ import { SqlMemory } from "../src/memory.ts";
 import { SupermemoryMemory } from "../src/supermemory.ts";
 import { memorySql } from "./sqlite.ts";
 
-function fake(options: { slow?: boolean; down?: boolean } = {}) {
+function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean } = {}) {
   const calls: { method: string; path: string; body?: any }[] = [];
+  const docs = new Set<string>();
   const send = (async (url: string, init: RequestInit) => {
     const path = url.replace("https://api.supermemory.ai", "");
-    calls.push({ method: String(init.method), path, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method: String(init.method), path, body });
     if (options.down) return new Response("down", { status: 503 });
+    if (path.endsWith("/document") && init.method === "POST") {
+      if (options.slowWrites) await new Promise((resolve) => setTimeout(resolve, 20));
+      docs.add(body.id);
+    }
+    if (path.endsWith("/document") && init.method === "DELETE") for (const id of body.ids) docs.delete(id);
     if (options.slow && (path.endsWith("/search") || path.endsWith("/profile"))) {
       await new Promise((resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
     }
@@ -28,7 +35,7 @@ function fake(options: { slow?: boolean; down?: boolean } = {}) {
   let clock = 1_000_000;
   const memory = () => new SupermemoryMemory(local, "key", "owner", (work) => pending.push(work), send, () => clock);
   const settle = async () => { while (pending.length) await pending.shift(); };
-  return { calls, local, memory, settle, tick: (ms: number) => { clock += ms; } };
+  return { calls, docs, local, memory, settle, tick: (ms: number) => { clock += ms; } };
 }
 
 test("his existing facts move to Supermemory once, in the home's namespace, on the first request", async () => {
@@ -95,6 +102,15 @@ test("forget by id drops the fact's document and what Supermemory learned of it;
   await store.forget("all");
   await settle();
   assert.deepEqual(calls.at(-1), { method: "DELETE", path: "/ns/remy:owner", body: undefined });
+});
+
+test("a fact forgotten while its upload is still on the way doesn't stay in Supermemory", async () => {
+  const { docs, memory, settle } = fake({ slowWrites: true });
+  const store = memory();
+  const fact = await store.remember("His sister is Priya.", "person");
+  await store.forget([fact.id]);
+  await settle();
+  assert.ok(!docs.has(`fact-${fact.id}`));
 });
 
 test("replacing a fact deletes the old document; forgetting about a topic forgets by meaning too", async () => {
