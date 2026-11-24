@@ -666,8 +666,8 @@ final class NodeTools {
 
     private static func plain(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == " " }
-            .map(String.init).joined().split(separator: " ").joined(separator: " ")
+            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+            .map(String.init).joined()
     }
 
     /// Without a track URI: Spotify's own search, then Play on the result
