@@ -140,6 +140,7 @@ final class NodeTools {
         case "spotify_play": return "Spotify"
         case "new_note": return "Notes"
         case "new_event": return "Calendar"
+        case "computer" where args["action"]?["type"]?.string != "screenshot" && shot != nil: return named(shot?.pid)
         case "computer", "scroll_page", "scroll_until": return named(Self.taskWindow(preferring: workingPID)?.pid)
         case _ where CalendarTool.names.contains(tool): return "Calendar"
         case _ where MailTool.names.contains(tool): return "Mail"
