@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { factsNote, keywords, SqlMemory } from "../src/memory.ts";
+import { assistant, system, user } from "@openai/agents";
+import { factsNote, keywords, mentionsForgotten, SqlMemory } from "../src/memory.ts";
 import { memoryTools } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -62,7 +63,7 @@ test("the facts note lists each fact with its id, and is empty with no facts", a
 
 test("the remember tool saves, refuses secrets and ends the run only when final", async () => {
   const memory = store();
-  const turn = { actions: [] as string[], finalText: undefined as string | undefined };
+  const turn = { actions: [] as string[], forgotten: [] as string[], finalText: undefined as string | undefined };
   const [remember, forget, recall] = memoryTools(memory, turn as any) as any[];
   const run = (t: any, args: unknown) => t.invoke({}, JSON.stringify(args));
   assert.match(await run(remember, { fact: "His wifi password is hunter2.", kind: "note" }), /Not saved/);
@@ -78,4 +79,29 @@ test("the remember tool saves, refuses secrets and ends the run only when final"
   assert.match(await run(forget, { ids: [priya.id], final: true }), /Forgot/);
   assert.equal(turn.finalText, "Okay, I've forgotten that.");
   assert.doesNotMatch(await run(recall, {}), /Priya/);
+});
+
+test("history lines that mention a forgotten fact are dropped, and the rest stay", () => {
+  const forgotten = ["The user's sister's name is Priya."];
+  const history = [
+    user("Remember that my sister's name is Priya."),
+    system("What Remy did on the mac: remembered #1 person: The user's sister's name is Priya."),
+    assistant("Got it, I'll remember that."),
+    user("Remember that I live in San Francisco."),
+    assistant("I remember that you live in San Francisco and your sister's name is Priya."),
+    user("Open Notes."),
+  ];
+  assert.deepEqual(history.filter((item) => !mentionsForgotten(JSON.stringify(item), forgotten)).map((item) => JSON.stringify(item)),
+    [history[2], history[3], history[5]].map((item) => JSON.stringify(item)));
+  assert.equal(mentionsForgotten("Priya called.", ["Priya"]), true);
+  assert.equal(mentionsForgotten("anything", []), false);
+});
+
+test("the forget tool records what it forgot on the turn", async () => {
+  const memory = store();
+  const fact = await memory.remember("His sister is Priya.", "person");
+  const turn = { actions: [] as string[], forgotten: [] as string[] };
+  const [, forget] = memoryTools(memory, turn as any) as any[];
+  await forget.invoke({}, JSON.stringify({ ids: [fact.id] }));
+  assert.deepEqual(turn.forgotten, ["His sister is Priya."]);
 });

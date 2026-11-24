@@ -60,6 +60,8 @@ export class Turn {
   /** The approved question, sent once with the next step so the node lets exactly that step through. */
   approved?: string;
   actions: string[] = [];
+  /** Facts forgotten this turn, so the conversation history drops what mentioned them. */
+  forgotten: string[] = [];
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
 

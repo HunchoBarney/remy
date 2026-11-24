@@ -80,6 +80,19 @@ export class SqlMemory implements Memory {
   }
 }
 
+/**
+ * Whether `text` mentions one of the forgotten facts: it shares two of the
+ * fact's words (all of them for a one-word fact), so a forgotten fact can't
+ * come back from the conversation history.
+ */
+export function mentionsForgotten(text: string, forgotten: string[]): boolean {
+  const words = keywords(text);
+  return forgotten.some((fact) => {
+    const wanted = keywords(fact);
+    return [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
+  });
+}
+
 /** The facts a request carries, one per line with its id so the agent can forget or replace it. */
 export function factsNote(facts: Fact[]): string {
   return facts.length
