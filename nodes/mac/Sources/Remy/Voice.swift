@@ -46,6 +46,11 @@ final class Voice {
     private var resend: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var meter: Task<Void, Never>?
+    /// Uptime of the newest microphone buffer.
+    private let heardAt = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
+    /// Wake checks in a row that heard no words at all.
+    private var deafChecks = 0
+    private var recoveredAt: TimeInterval = 0
 
     init(broker: HostedLiveSessions) {
         self.broker = broker
@@ -55,7 +60,10 @@ final class Voice {
         guard !armed else { return }
         let detector = wakeWord
         let level = OSAllocatedUnfairLock(initialState: Double(0))
+        let heardAt = heardAt
+        heardAt.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         microphone.onInput = { buffer, time in
+            heardAt.withLock { $0 = ProcessInfo.processInfo.systemUptime }
             detector.hear(buffer, at: time)
             let rms = Self.rms(buffer)
             level.withLock { $0 = rms }
@@ -68,6 +76,9 @@ final class Voice {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard let self else { return }
                 self.closeIfIdle()
+                if self.session == nil, ProcessInfo.processInfo.systemUptime - self.heardAt.withLock({ $0 }) > 3 {
+                    self.recoverMicrophone("no_input")
+                }
             }
         }
         meter = Task { [weak self] in
@@ -113,8 +124,13 @@ final class Voice {
             guard let self else { return }
             switch event {
             case .hit: self.prewarm()
-            case .unconfirmed: self.dropPrewarm()
-            case .confirmed(let moment): self.wake(at: moment)
+            case .unconfirmed(let heardNothing):
+                self.dropPrewarm()
+                self.deafChecks = heardNothing ? self.deafChecks + 1 : 0
+                if self.deafChecks >= 2 { self.recoverMicrophone("deaf_checker") }
+            case .confirmed(let moment):
+                self.deafChecks = 0
+                self.wake(at: moment)
             }
         }
     }
@@ -290,6 +306,25 @@ final class Voice {
                 Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
                 self.onState?(.error("The microphone stopped."))
             }
+        }
+    }
+
+    /// The microphone stopped delivering audio, or delivers audio the wake
+    /// check hears no words in twice in a row: start it over, at most every 30 s.
+    private func recoverMicrophone(_ reason: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard armed, session == nil, now - recoveredAt > 30 else { return }
+        recoveredAt = now
+        deafChecks = 0
+        Self.log.notice("mic_recover reason=\(reason, privacy: .public)")
+        heardAt.withLock { $0 = now }
+        microphone.stop()
+        do {
+            try microphone.start()
+            try listenForWake()
+        } catch {
+            Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
+            onState?(.error("The microphone stopped."))
         }
     }
 

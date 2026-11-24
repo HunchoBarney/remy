@@ -146,7 +146,7 @@ final class Vosk: @unchecked Sendable {
 enum WakeEvent: Sendable, Equatable {
     case hit
     case confirmed(at: TimeInterval)
-    case unconfirmed
+    case unconfirmed(heardNothing: Bool)
     static func confirmed(phraseEndedBefore back: TimeInterval) -> WakeEvent { .confirmed(at: back) }
 }
 
@@ -226,7 +226,8 @@ final class WakePhraseSpotter {
         if let remaining = awaiting {
             guard remaining <= samples.count else { awaiting = remaining - samples.count; return nil }
             awaiting = nil
-            guard let end = confirmed(recent) else { return .unconfirmed }
+            let heard = checker.words(in: recent + [Int16](repeating: 0, count: Int(Self.sampleRate / 2)))
+            guard let end = confirmed(heard, window: recent) else { return .unconfirmed(heardNothing: heard.isEmpty) }
             return .confirmed(phraseEndedBefore: max(0, Double(recent.count) / Self.sampleRate - end))
         }
         guard Self.contains(phrase, in: listener.hear(samples).split(separator: " ").map(String.init)) else { return nil }
@@ -237,8 +238,7 @@ final class WakePhraseSpotter {
 
     /// Where in `window` the phrase ended, in seconds, when the checker
     /// hears it; the listener's hit when Vosk gives no word times.
-    private func confirmed(_ window: [Int16]) -> TimeInterval? {
-        let heard = checker.words(in: window + [Int16](repeating: 0, count: Int(Self.sampleRate / 2)))
+    private func confirmed(_ heard: [Vosk.Recognizer.Word], window: [Int16]) -> TimeInterval? {
         let span = heard.indices.map { heard[$0...].prefix(phrase.count) }
             .first { $0.map(\.word) == phrase && $0.allSatisfy { $0.conf >= Self.confidence } }
         guard let span else {
