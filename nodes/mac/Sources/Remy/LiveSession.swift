@@ -64,11 +64,21 @@ final class LiveSession: LiveSessionSending {
     /// first arrival is logged, to time where a first word goes.
     private var startedAt: ContinuousClock.Instant?
     private var seenTypes: Set<String> = []
+    /// The offer made ahead by `prepare`, which `start` uses.
+    private var offering: Task<String, Error>?
 
     init(transport: LiveTransport, broker: LiveSessionCreating, config: LiveSessionConfig) {
         self.transport = transport
         self.broker = broker
         self.config = config
+    }
+
+    /// The free half of a start: builds the connection and its offer, so a
+    /// later `start` only creates the session, which is what bills.
+    func prepare() {
+        guard phase == .idle, offering == nil else { return }
+        let transport = transport
+        offering = Task { try await transport.offer() }
     }
 
     /// Connects and returns once session.started arrives.
@@ -86,7 +96,9 @@ final class LiveSession: LiveSessionSending {
             startSteps.append((name, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18))
         }
         do {
-            let offer = try await transport.offer()
+            let transport = transport
+            let offer = try await (offering ?? Task { try await transport.offer() }).value
+            offering = nil
             try stillConnecting()
             step("offer")
             let answer = try await broker.createSession(offer: offer, config: config)
