@@ -54,7 +54,16 @@ final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
             throw VoiceError("Couldn't open the voice event channel.")
         }
         channel.delegate = self
-        lock.withLock { self.peer = peer; self.channel = channel }
+        let closed = lock.withLock { () -> Bool in
+            if finished { return true }
+            self.peer = peer; self.channel = channel
+            return false
+        }
+        if closed {
+            channel.close()
+            peer.close()
+            throw VoiceError("The voice connection closed.")
+        }
         let offer = try await peer.offer(for: none)
         try await peer.setLocalDescription(offer)
         await withTaskGroup(of: Void.self) { group in
