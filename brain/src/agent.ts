@@ -7,6 +7,9 @@ import type { Memory } from "./memory.ts";
 import { findTrack, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
 import { WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
+import { calendarTool } from "./tools/calendar.ts";
+import { remindersTool } from "./tools/reminders.ts";
+import { shortcutTool } from "./tools/shortcuts.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step. */
 export interface NodeResult {
@@ -48,7 +51,7 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
     const kind = (args.action as { type?: string } | undefined)?.type ?? "";
     return ["click", "double_click", "type", "keypress", "drag"].includes(kind);
   }
-  return ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps"].includes(tool);
+  return ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps", "move_event", "delete_event", "run_shortcut"].includes(tool);
 }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
@@ -60,6 +63,8 @@ export class Turn {
   /** The approved question, sent once with the next step so the node lets exactly that step through. */
   approved?: string;
   actions: string[] = [];
+  /** Facts forgotten this turn, so the conversation history drops what mentioned them. */
+  forgotten: string[] = [];
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
 
@@ -117,7 +122,7 @@ const CUA_TOOLS = new Set([
   "list_windows", "get_window_state", "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps",
 ]);
 
-const object = (properties: Record<string, unknown>, required: string[] = []): any =>
+export const object = (properties: Record<string, unknown>, required: string[] = []): any =>
   ({ type: "object", properties, required, additionalProperties: false });
 
 /** A clear yes with no negation, as the old app's DriveLoop.affirmative reads one. */
@@ -133,7 +138,7 @@ export function instructions(now: Date, timeZone: string, screen: boolean): stri
   return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence with no markdown, lists or URLs. It is ${local} (${timeZone}).
 
 You act on the person's Mac through tools. Choose the fastest path:
-- Direct tools first: open (an app, or a url; searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, new_note, new_event, scroll_page, window, system, clipboard. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
+- Direct tools first: open (an app, or a url; searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, new_note, scroll_page, window, system, clipboard, calendar, reminders (and timers), shortcut (one he already made, by name). Never use the screen for what those cover. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
 ${screen
     ? "- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker."
     : "- This Mac hasn't allowed Screen Recording, so there are no screenshots: use cua-driver's accessibility tools (list_windows, get_window_state for the text outline, then click/set_value/type_text by element_token, press_key, hotkey)."}
@@ -158,13 +163,16 @@ export type BrainEnv = SpotifyEnv;
 const PANE = { type: "string", description: "Which scroll area: \"left\" (a sidebar or list on the left) or \"right\" (the content beside it). Leave it off for the main content." };
 export const FINAL = { type: "boolean", description: "true when this call is the whole request: its report is then spoken as your answer and you don't reply. Leave it off if you'll do more afterwards." };
 
+/** Runs one direct tool on the node and returns its report; with final: true the report is the answer. */
+export type Direct = (name: string, args: Record<string, unknown>, step: string) => Promise<string>;
+
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory): Agent {
   const call = (name: string, args: Record<string, unknown>, step: string) =>
     turn.call(name, args, step).then((result) => turn.text(result));
-  const direct = async (name: string, args: Record<string, unknown>, step: string) => {
+  const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
     const result = await turn.call(name, rest, step);
     if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
@@ -210,12 +218,6 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       name: "new_note", description: "Create a note in Apple Notes and show it.",
       parameters: object({ title: { type: "string" }, body: { type: "string" }, final: FINAL }, ["title", "body"]), strict: false,
       execute: (args: any) => direct("new_note", args, "Writing a note"),
-    }),
-    tool({
-      name: "new_event", description: "Add an event to the person's default calendar. Times are ISO 8601 with offset.",
-      parameters: object({ title: { type: "string" }, start: { type: "string" }, end: { type: "string" }, final: FINAL }, ["title", "start", "end"]),
-      strict: false,
-      execute: (args: any) => direct("new_event", args, `Adding ${args.title} to Calendar`),
     }),
     tool({
       name: "scroll_page",
@@ -310,7 +312,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), ...passthrough],
+    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), ...passthrough],
   });
 }
 

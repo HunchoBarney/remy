@@ -95,6 +95,10 @@ final class NodeTools {
             case "scroll_until":
                 return try await scrollUntil(args["text"]?.string ?? "", direction: args["direction"]?.string ?? "down", pane: args["pane"]?.string)
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
+            case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
+            case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
+            case _ where RemindersTool.names.contains(tool): return await RemindersTool.run(tool, args, integrations)
+            case _ where TimersTool.names.contains(tool): return await TimersTool.run(tool, args)
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -123,6 +127,15 @@ final class NodeTools {
             asked.insert(question)
             return NodeResult(ok: false, consent: question)
         }
+    }
+
+    /// Asks before a step only the person can approve, such as a send or a
+    /// delete: the first call returns the question, and the same call with
+    /// that question as `approved` goes ahead, once.
+    func confirm(_ question: String, approved: String?) -> NodeResult? {
+        if approved == question, asked.remove(question) != nil { return nil }
+        asked.insert(question)
+        return NodeResult(ok: false, consent: question)
     }
 
     // MARK: computer tool
