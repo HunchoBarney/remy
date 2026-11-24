@@ -27,6 +27,7 @@ const STOP = new Set([
   "the", "and", "for", "you", "your", "what", "who", "whats", "where", "when", "how", "does", "did", "are", "was", "is",
   "about", "that", "this", "with", "from", "have", "has", "remy", "please", "can", "could", "would", "tell", "me", "my",
   "mine", "its", "it's", "do", "of", "to", "in", "on", "at", "a", "an", "i", "im", "i'm",
+  "he", "his", "him", "she", "her", "hers", "they", "them", "their", "user",
 ]);
 
 /** The words of `text` worth matching on: lower case, no punctuation, no filler, a trailing plural s dropped. */
@@ -78,6 +79,27 @@ export class SqlMemory implements Memory {
     for (const fact of gone) this.sql.exec("DELETE FROM facts WHERE id = ?", fact.id);
     return gone;
   }
+}
+
+/**
+ * Whether `text` mentions one of the forgotten facts: it shares two of the
+ * fact's words (all of them for a one-word fact), so a forgotten fact can't
+ * come back from the conversation history.
+ */
+export function mentionsForgotten(text: string, forgotten: string[]): boolean {
+  const words = keywords(text);
+  return forgotten.some((fact) => {
+    const wanted = keywords(fact);
+    return wanted.size > 0 && [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
+  });
+}
+
+/** The words a history item says: its text content, without the item's JSON keys such as "user", "message" or "text". */
+export function itemText(item: unknown): string {
+  const content = (item as { content?: unknown })?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join(" ");
 }
 
 /** The facts a request carries, one per line with its id so the agent can forget or replace it. */

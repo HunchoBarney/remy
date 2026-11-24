@@ -49,6 +49,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       execute: async (args: any) => {
         const gone = await memory.forget(args.all === true ? "all" : (Array.isArray(args.ids) ? args.ids.map(Number) : []));
         if (!gone.length) return "Nothing matched those ids. Call recall to find the fact first.";
+        turn.forgotten.push(...gone.map((fact) => fact.text));
         turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);
         if (args.final === true) turn.finalText = args.all === true ? "Done, I've forgotten everything." : "Okay, I've forgotten that.";
         return `Forgot ${gone.map(kinds).join("; ")}`;
