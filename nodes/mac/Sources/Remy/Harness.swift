@@ -210,7 +210,7 @@ enum Harness {
         case .denied: "denied"
         @unknown default: "unknown"
         }
-        let automation = ["com.apple.mail", "com.apple.MobileSMS", "com.apple.systemevents"].map { bundle -> String in
+        let automation = ["com.apple.mail", "com.apple.MobileSMS", "com.apple.systemevents", "at.studio.AsideBrowser"].map { bundle -> String in
             let target = NSAppleEventDescriptor(bundleIdentifier: bundle)
             let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
             let word = switch status {
