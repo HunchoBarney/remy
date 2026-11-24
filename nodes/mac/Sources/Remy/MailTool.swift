@@ -61,6 +61,9 @@ enum MailTool {
     /// Newest first: "id 4127: from Alex <alex@x.com>, “Dinner”, Tue, Nov 24 at 9:12 AM, unread".
     private static func list(_ integrations: AppIntegrations, _ arguments: [String], empty: String) async -> NodeResult {
         guard let output = await integrations.script(listScript, arguments) else { return .failed(automationHint("Mail didn't answer")) }
+        if output == "no account" {
+            return .failed("Apple Mail isn't signed in to an account, so there's no email there to read. Which app do you use for email?")
+        }
         let now = Date()
         let rows = output.components(separatedBy: record).compactMap { row -> (id: String, from: String, subject: String, date: Date, read: Bool)? in
             let fields = row.components(separatedBy: unit)
@@ -68,6 +71,9 @@ enum MailTool {
             return (fields[0], fields[1], fields[2], now.addingTimeInterval(offset), fields[4] == "true")
         }.sorted { $0.date > $1.date }
         guard !rows.isEmpty else { return NodeResult(text: empty) }
+        if arguments[1] == "false", arguments[2].isEmpty, let newest = rows.first?.date, now.timeIntervalSince(newest) > 30 * 86_400 {
+            return .failed("The newest email in Apple Mail is from \(newest.formatted(date: .abbreviated, time: .omitted)), so its account has stopped syncing. Open Mail and sign in again, or tell me which app you use for email.")
+        }
         let count = Int(arguments[0]) ?? 10
         return NodeResult(text: rows.prefix(count).map { row in
             "id \(row.id): from \(row.from), “\(row.subject)”, \(CalendarTool.when(row.date, allDay: false))\(row.read ? "" : ", unread")"
@@ -119,6 +125,7 @@ enum MailTool {
             set unreadOnly to (item 3 of argv) is "true"
             set theQuery to item 4 of argv
             tell application id "com.apple.mail"
+                if (count of (accounts whose enabled is true)) = 0 then return "no account"
                 if theQuery is not "" then
                     set found to a reference to (messages of inbox whose subject contains theQuery or sender contains theQuery)
                 else if unreadOnly then
