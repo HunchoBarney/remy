@@ -38,7 +38,8 @@ final class NodeTools {
         "list_apps", "list_windows", "get_window_state", "click", "type_text", "set_value",
         "press_key", "hotkey", "scroll", "invoke_menu",
     ]
-    private static let session = "remy"
+    /// cua-driver session label; a new one after each run, since an ended session rejects later calls.
+    private var session = "remy"
     /// The long edge of the screenshots the brain sees: small enough to keep a
     /// GPT-6.2 call near a few cents, sharp enough to read a page.
     private static let screenshotEdge = 1280
@@ -164,7 +165,7 @@ final class NodeTools {
             _ = try await cua().callResult("get_window_state", arguments: [
                 "pid": .number(Double(front.pid)), "window_id": .number(Double(front.windowID)),
                 "include_accessibility_tree": .bool(false), "max_image_dimension": .number(Double(Self.screenshotEdge)),
-                "screenshot_out_file": .string(file.path), "session": .string(Self.session)])
+                "screenshot_out_file": .string(file.path), "session": .string(session)])
             let png = try Data(contentsOf: file)
             guard let source = CGImageSourceCreateWithData(png as CFData, nil),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -181,7 +182,7 @@ final class NodeTools {
         }
         guard let shot else { return .failed("Take a screenshot first: actions go to the window it shows.") }
         let window: [String: JSONValue] = [
-            "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID)), "session": .string(Self.session)]
+            "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID)), "session": .string(session)]
         switch kind {
         case "click", "double_click":
             let label = elementLabel(atPixel: x, y)
@@ -220,7 +221,7 @@ final class NodeTools {
                 "x": .number(x), "y": .number(y), "direction": .string(direction), "amount": .number(Double(notches))]) { $1 })
         case "move":
             return try await cuaCall("move_cursor", [
-                "x": .number(x), "y": .number(y), "session": .string(Self.session),
+                "x": .number(x), "y": .number(y), "session": .string(session),
                 "target": .object(["kind": .string("window"), "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID))])])
         case "drag":
             let path = (action["path"]?.array ?? []).compactMap { point -> (Double, Double)? in
@@ -258,7 +259,7 @@ final class NodeTools {
         _ = try await cua().callResult("get_window_state", arguments: [
             "pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
             "include_accessibility_tree": .bool(false), "max_image_dimension": .number(Double(Self.screenshotEdge)),
-            "screenshot_out_file": .string(file.path), "session": .string(Self.session)])
+            "screenshot_out_file": .string(file.path), "session": .string(session)])
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
@@ -268,7 +269,7 @@ final class NodeTools {
         let x = area.map { ($0.frame.midX - window.frame.minX) * scale } ?? Double(width / 2)
         let y = area.map { ($0.frame.midY - window.frame.minY) * scale } ?? Double(height / 2)
         return ScrollTarget(args: ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
-                                   "x": .number(x.rounded()), "y": .number(y.rounded()), "session": .string(Self.session)],
+                                   "x": .number(x.rounded()), "y": .number(y.rounded()), "session": .string(session)],
                             area: area, pid: window.pid)
     }
 
@@ -280,7 +281,7 @@ final class NodeTools {
         if amount == "top" || amount == "bottom" {
             if pane == nil {
                 _ = try await cuaCall("press_key", ["pid": target.args["pid"]!, "window_id": target.args["window_id"]!,
-                                                    "key": .string(amount == "top" ? "home" : "end"), "session": .string(Self.session)])
+                                                    "key": .string(amount == "top" ? "home" : "end"), "session": .string(session)])
             } else {
                 for _ in 0..<4 {
                     _ = try await cuaCall("scroll", target.args.merging(["direction": .string(down ? "down" : "up"), "amount": .number(50)]) { $1 })
@@ -320,7 +321,9 @@ final class NodeTools {
     /// the screen. A continuous scroll keeps it until it stops.
     func endRun() async {
         guard scroller == nil else { return }
-        _ = try? await cua().callResult("end_session", arguments: ["session": .string(Self.session)])
+        let ended = session
+        session = "remy-\(UUID().uuidString.prefix(8).lowercased())"
+        _ = try? await cua().callResult("end_session", arguments: ["session": .string(ended)])
     }
 
     private var scroller: Task<Void, Never>?
@@ -364,7 +367,7 @@ final class NodeTools {
     func goBack() async throws -> NodeResult {
         guard let window = Self.taskWindow(preferring: workingPID) else { return .failed("There's no window to go back in.") }
         _ = try await cuaCall("press_key", ["pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
-                                            "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(Self.session)])
+                                            "key": .string("["), "modifiers": .array([.string("cmd")]), "session": .string(session)])
         return NodeResult(text: "Went back.")
     }
 
@@ -442,6 +445,7 @@ final class NodeTools {
     private func passthrough(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let approved = args["approved"]?.string
         var args = args.filter { $0.key != "approved" }
+        args["session"] = .string(session)
         if tool == "click" || tool == "scroll" {
             if args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" {
                 return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token.")
