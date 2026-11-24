@@ -34,6 +34,20 @@ async function failure(reply: Response): Promise<string> {
     return text.slice(0, 300);
   }
 }
+
+/**
+ * A Composio refusal. The model hears all of it; the log gets Composio's
+ * words only where they can't repeat a tool's arguments, such as an email body.
+ */
+export class ComposioError extends Error {
+  constructor(readonly status: number, readonly path: string, detail: string) {
+    super(`Composio answered ${status} to ${path}: ${detail}`);
+  }
+
+  get logged(): string {
+    return this.path === "/execute" ? `Composio answered ${this.status} to /execute` : this.message;
+  }
+}
 const MAX_RESULT = 8000;
 
 /** The app a tool belongs to, by its slug's prefix (GMAIL_FETCH_EMAILS is Gmail's). */
@@ -78,17 +92,44 @@ export class ComposioApps implements Apps {
     });
   }
 
+  /**
+   * The project's Composio-managed auth config for each app, made on first
+   * use, so a new Composio project needs no dashboard step. An app whose
+   * config can't be made is left out; connecting it then says why.
+   */
+  private async authConfigs(): Promise<Partial<Record<App, string>>> {
+    const listed = await this.request("GET", `/auth_configs?toolkit_slug=${Object.keys(APPS).join(",")}&is_composio_managed=true&limit=200`);
+    if (!listed.ok) throw new ComposioError(listed.status, "/auth_configs", await failure(listed));
+    const { items = [] } = (await listed.json()) as { items?: { id: string; status?: string; toolkit?: { slug?: string } }[] };
+    const configs: Partial<Record<App, string>> = {};
+    for (const item of items) {
+      const app = item.toolkit?.slug;
+      if (isApp(app) && item.status !== "DISABLED" && !configs[app]) configs[app] = item.id;
+    }
+    for (const app of Object.keys(APPS) as App[]) {
+      if (configs[app]) continue;
+      const made = await this.request("POST", "/auth_configs", { toolkit: { slug: app }, auth_config: { type: "use_composio_managed_auth" } });
+      if (!made.ok) {
+        console.error(JSON.stringify({ event: "composio_auth_config_failed", app, status: made.status, error: await failure(made) }));
+        continue;
+      }
+      configs[app] = ((await made.json()) as { auth_config: { id: string } }).auth_config.id;
+    }
+    return configs;
+  }
+
   private async session(): Promise<string> {
     const saved = await this.store.get();
     if (saved) return saved;
     const reply = await this.request("POST", "/tool_router/session", {
       user_id: this.user,
       toolkits: { enable: Object.keys(APPS) },
+      auth_configs: await this.authConfigs(),
       manage_connections: { enable: false },
       workbench: { enable: false },
       instant: false,
     });
-    if (!reply.ok) throw new Error(`Composio refused the session (${reply.status}): ${await failure(reply)}`);
+    if (!reply.ok) throw new ComposioError(reply.status, "/tool_router/session", await failure(reply));
     const { session_id } = (await reply.json()) as { session_id: string };
     await this.store.put(session_id);
     return session_id;
@@ -102,7 +143,7 @@ export class ComposioApps implements Apps {
         await this.store.put(undefined);
         continue;
       }
-      if (!reply.ok) throw new Error(`Composio answered ${reply.status} to ${path}: ${await failure(reply)}`);
+      if (!reply.ok) throw new ComposioError(reply.status, path, await failure(reply));
       return (await reply.json().catch(() => ({}))) as T;
     }
   }
