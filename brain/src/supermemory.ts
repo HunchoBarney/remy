@@ -1,4 +1,4 @@
-import { type Fact, type FactKind, factsNote, type Memory, type SqlMemory } from "./memory.ts";
+import { type Fact, type FactKind, factsNote, type Memory, mentionsForgotten, type SqlMemory } from "./memory.ts";
 
 /**
  * Memory in Supermemory, on top of the home's SQLite facts. Each home is one
@@ -105,7 +105,9 @@ export class SupermemoryMemory implements Memory {
     }
     if (gone.length) {
       this.write(async () => {
-        await this.call("DELETE", "/document", { ids: gone.map((fact) => `fact-${fact.id}`) });
+        for (let i = 0; i < gone.length; i += 100) {
+          await this.call("DELETE", "/document", { ids: gone.slice(i, i + 100).map((fact) => `fact-${fact.id}`) });
+        }
         for (const fact of gone) await this.call("DELETE", "/memories/semantic", { query: fact.text, dryRun: false });
       });
     }
@@ -113,7 +115,8 @@ export class SupermemoryMemory implements Memory {
   }
 
   async forgetAbout(topic: string): Promise<string[]> {
-    const local = await this.local.forgetAbout(topic);
+    const about = (await this.local.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => mentionsForgotten(fact.text, [topic]));
+    const local = (about.length ? await this.forget(about.map((fact) => fact.id)) : []).map((fact) => fact.text);
     this.profile = undefined;
     const remote = await this.call<{ matches?: { memory: string }[] }>("DELETE", "/memories/semantic", { query: topic, dryRun: false })
       .catch((error) => { console.error("supermemory forget failed", String(error)); return { matches: [] }; });

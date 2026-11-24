@@ -105,9 +105,12 @@ test("replacing a fact deletes the old document; forgetting about a topic forget
   await store.remember("He lives in San Jose.", "place", [old.id]);
   await settle();
   assert.ok(calls.some((c) => c.method === "DELETE" && c.path.endsWith("/document") && c.body.ids[0] === `fact-${old.id}`));
-  await store.remember("Project Titan ships in Q3.", "note");
+  const titan = await store.remember("Project Titan ships in Q3.", "note");
+  await settle();
   assert.deepEqual(await store.forgetAbout("Project Titan"), ["Project Titan ships in Q3.", "Titan ships in Q3."]);
-  assert.deepEqual(calls.at(-1)?.body, { query: "Project Titan", dryRun: false });
+  await settle();
+  assert.ok(calls.some((c) => c.path.endsWith("/memories/semantic") && c.body.query === "Project Titan" && c.body.dryRun === false));
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path.endsWith("/document") && c.body.ids.includes(`fact-${titan.id}`)));
 });
 
 test("each finished exchange is added to the day's conversation document", async () => {
