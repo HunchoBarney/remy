@@ -21,7 +21,9 @@ enum Windows {
         }
         guard let window = window(of: app), let frame = frame(of: window) else { return .failed("\(name) has no window to move.") }
         let screens = displays()
-        let here = screens.first { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) } ?? screens[0]
+        guard let here = screens.first(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) ?? screens.first else {
+            return .failed("I can't read this Mac's displays.")
+        }
         switch action {
         case "left", "right", "top", "bottom", "fill", "maximize", "center", "centre":
             let target: CGRect
