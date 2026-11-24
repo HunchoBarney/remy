@@ -28,6 +28,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
         if (SECRETS.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
         const kind: FactKind = FACT_KINDS.includes(args.kind) ? args.kind : "note";
         const fact = await memory.remember(String(args.fact), kind, Array.isArray(args.replaces) ? args.replaces.map(Number) : []);
+        turn.remembered.push(fact.id);
         turn.actions.push(`remembered ${kinds(fact)}`);
         if (args.final === true) turn.finalText = "Got it, I'll remember that.";
         return `Saved ${kinds(fact)}`;

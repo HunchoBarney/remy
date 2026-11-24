@@ -4,7 +4,7 @@ import { SqlMemory } from "../src/memory.ts";
 import { SupermemoryMemory } from "../src/supermemory.ts";
 import { memorySql } from "./sqlite.ts";
 
-function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean } = {}) {
+function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; stuck?: number; slowForget?: boolean } = {}) {
   const calls: { method: string; path: string; body?: any }[] = [];
   const docs = new Set<string>();
   const send = (async (url: string, init: RequestInit) => {
@@ -16,7 +16,13 @@ function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean } 
       if (options.slowWrites) await new Promise((resolve) => setTimeout(resolve, 20));
       docs.add(body.id);
     }
-    if (path.endsWith("/document") && init.method === "DELETE") for (const id of body.ids) docs.delete(id);
+    if (path.endsWith("/document") && init.method === "DELETE") {
+      if (options.stuck && options.stuck-- > 0) return Response.json({ count: 0, errors: body.ids.map((id: string) => ({ id, error: "Document is still processing" })) });
+      for (const id of body.ids) docs.delete(id);
+    }
+    if (options.slowForget && path.endsWith("/memories/semantic")) {
+      await new Promise((resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+    }
     if (options.slow && (path.endsWith("/search") || path.endsWith("/profile"))) {
       await new Promise((resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
     }
@@ -154,13 +160,102 @@ test("replacing a fact deletes the old document; forgetting about a topic forget
   assert.ok(calls.some((c) => c.method === "DELETE" && c.path.endsWith("/document") && c.body.ids.includes(`fact-${titan.id}`)));
 });
 
-test("each finished exchange is added to the day's conversation document, unless it mentions a secret", async () => {
-  const { calls, memory, settle } = fake();
-  memory().learn("user: hi\nassistant: hello");
-  memory().learn("user: the garage code is 4821\nassistant: Okay.");
+test("each finished exchange is its own document, dated in the home's time zone, unless it mentions a secret", async () => {
+  const { calls, memory, settle, tick } = fake();
+  tick(Date.UTC(2026, 10, 25, 3, 0) - 1_000_000);
+  const store = memory();
+  store.learn("user: hi\nassistant: hello", "America/Los_Angeles");
+  store.learn("user: the garage code is 4821\nassistant: Okay.", "America/Los_Angeles");
+  store.learn("user: hi from Tokyo\nassistant: hello", "Asia/Tokyo");
   await settle();
-  assert.deepEqual(calls.at(-1), {
-    method: "POST", path: "/ns/remy:owner/document",
-    body: { id: "chat-1970-01-01", content: "user: hi\nassistant: hello", metadata: { source: "conversation" } },
-  });
+  assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => [c.body.id, c.body.metadata.day]), [
+    [`chat-2026-11-24-${Date.UTC(2026, 10, 25, 3, 0)}`, "2026-11-24"],
+    [`chat-2026-11-25-${Date.UTC(2026, 10, 25, 3, 0)}`, "2026-11-25"],
+  ]);
+  assert.ok(calls.every((c) => !JSON.stringify(c.body ?? "").includes("4821")));
+});
+
+test("forgetting a fact or a topic deletes every exchange that mentions it, with what was learned from it", async () => {
+  const { docs, local, memory, settle, tick } = fake();
+  const store = memory();
+  const sister = await store.remember("His sister is Priya.", "person");
+  for (const exchange of ["user: my sister Priya is visiting\nassistant: Nice.", "user: Project Titan ships in Q3\nassistant: Noted.", "user: play jazz\nassistant: Playing jazz."]) {
+    tick(1000);
+    store.learn(exchange, "UTC");
+  }
+  await settle();
+  assert.equal([...docs].filter((id) => id.startsWith("chat-")).length, 3);
+  await store.forget([sister.id]);
+  await store.forgetAbout("Project Titan");
+  await settle();
+  const left = local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => String(row.text));
+  assert.deepEqual(left, ["user: play jazz\nassistant: Playing jazz."]);
+  assert.deepEqual([...docs].filter((id) => id.startsWith("chat-")).length, 1);
+});
+
+test("an exchange forgotten while it uploads is deleted once the upload lands", async () => {
+  const { docs, memory, settle } = fake({ slowWrites: true });
+  const store = memory();
+  store.learn("user: Project Titan ships in Q3\nassistant: Noted.", "UTC");
+  await store.forgetAbout("Project Titan");
+  await settle();
+  await settle();
+  assert.deepEqual([...docs], []);
+});
+
+test("a delete Supermemory reports as still processing is kept and retried", async () => {
+  const { docs, local, memory, settle } = fake({ stuck: 1 });
+  const store = memory();
+  const fact = await store.remember("His sister is Priya.", "person");
+  await settle();
+  await store.forget([fact.id]);
+  await settle();
+  assert.ok(docs.has(`fact-${fact.id}`));
+  assert.equal(local.sql.exec("SELECT op FROM supermemory_deletes").toArray().length > 0, true);
+  await store.context("");
+  await settle();
+  assert.ok(!docs.has(`fact-${fact.id}`));
+});
+
+test("forget about a topic waits at most 1.5 s for Supermemory, then queues it", async () => {
+  const { local, memory } = fake({ slowForget: true });
+  const started = Date.now();
+  await memory().forgetAbout("Project Titan");
+  assert.ok(Date.now() - started < 2500);
+  assert.ok(local.sql.exec("SELECT op FROM supermemory_deletes").toArray().some((row) => String(row.op).includes("Project Titan")));
+});
+
+test("forgetting or replacing a fact deletes the exchange that taught it, even when it shares too few words", async () => {
+  const { docs, local, memory, settle, tick } = fake();
+  const store = memory();
+  const son = await store.remember("Has a son named Leo.", "person");
+  tick(1000);
+  store.learn("user: my kid is called Leo\nassistant: Got it.", "UTC", [son.id]);
+  const home = await store.remember("He lives in Oakland.", "place");
+  tick(1000);
+  store.learn("user: we just moved\nassistant: Noted.", "UTC", [home.id]);
+  tick(1000);
+  store.learn("user: play jazz\nassistant: Playing jazz.", "UTC");
+  await settle();
+  await store.forget([son.id]);
+  await store.remember("He lives in Seattle.", "place", [home.id]);
+  await settle();
+  const left = local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => String(row.text));
+  assert.deepEqual(left, ["user: play jazz\nassistant: Playing jazz."]);
+  assert.deepEqual([...docs].filter((id) => id.startsWith("chat-")).length, 1);
+});
+
+test("a home that used the day documents deletes them on its next request; a new home doesn't", async () => {
+  const legacy = fake();
+  legacy.local.sql.exec("CREATE TABLE supermemory_facts (fact INTEGER PRIMARY KEY)");
+  legacy.tick(Date.UTC(2026, 10, 25, 12) - 1_000_000);
+  await legacy.memory().context("");
+  await legacy.settle();
+  assert.deepEqual(legacy.calls.filter((c) => c.method === "DELETE").map((c) => c.body.ids), [["chat-2026-11-24", "chat-2026-11-25"]]);
+  const fresh = fake();
+  fresh.tick(Date.UTC(2026, 10, 25, 12) - 1_000_000);
+  await fresh.memory().context("");
+  await fresh.memory().context("");
+  await fresh.settle();
+  assert.deepEqual(fresh.calls.filter((c) => c.method === "DELETE"), []);
 });

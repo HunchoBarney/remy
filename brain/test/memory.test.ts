@@ -63,7 +63,7 @@ test("the facts note lists each fact with its id, and is empty with no facts", a
 
 test("the remember tool saves, refuses secrets and ends the run only when final", async () => {
   const memory = store();
-  const turn = { actions: [] as string[], forgotten: [] as string[], finalText: undefined as string | undefined };
+  const turn = { actions: [] as string[], remembered: [] as number[], forgotten: [] as string[], finalText: undefined as string | undefined };
   const [remember, forget, recall] = memoryTools(memory, turn as any) as any[];
   const run = (t: any, args: unknown) => t.invoke({}, JSON.stringify(args));
   assert.match(await run(remember, { fact: "His wifi password is hunter2.", kind: "note" }), /Not saved/);

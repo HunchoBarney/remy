@@ -238,7 +238,7 @@ export class Home extends DurableObject<Env> {
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
     items.push(assistant(reply));
     const kept = turn.forgotAll ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
-    if (state === "done" && !turn.forgotAll && !turn.forgotten.length) memory.learn(`user: ${text}\nassistant: ${reply}`);
+    if (state === "done" && !turn.forgotAll && !turn.forgotten.length) memory.learn(`user: ${text}\nassistant: ${reply}`, timeZone, turn.remembered);
     await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
     await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
     const ms = Date.now() - started;

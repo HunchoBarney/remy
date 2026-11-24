@@ -21,9 +21,9 @@ The agent's tools: the computer tool (each action is a `computer` call on the no
 
 Memory lives in the home's SQLite (`facts` table) behind the small `Memory` interface in src/memory.ts. With the `SUPERMEMORY_API_KEY` secret, src/supermemory.ts puts [Supermemory](https://supermemory.ai/docs) on top. Each home is the namespace `remy:<home>`.
 - **Facts.** Every fact is also a Supermemory document, `fact-<id>`. A home's existing facts are sent on its first request, and a failed write is retried the same way. The facts table stays the exact record and is the fallback.
-- **Learning.** Each finished exchange is added to the day's conversation document, which is what Supermemory's profile learns from. Exchanges that forget something are left out.
-- **Each request** carries the facts that match it, the profile (static and recent, cached 10 minutes), and up to 8 related memories from search (memories only: forgetting reaches memories, not the raw text of past conversations). Supermemory has 400 ms to answer; after that the request goes ahead with the facts alone.
-- **Forget.** Forgetting a fact deletes its document and, by meaning, what Supermemory learned of it. "Forget everything about X" forgets by meaning. "Forget everything" deletes the namespace.
+- **Learning.** Each finished exchange becomes its own conversation document, `chat-<local day>-<ms>`, dated in the home's time zone. Supermemory's profile learns from these documents, and the home keeps a copy of each one. Exchanges that forget something, or that mention a secret, aren't sent.
+- **Each request** carries the facts that match it, the profile (static and recent, cached 10 minutes), and up to 8 related memories from search (memories only, so raw conversation text never comes back through search). Supermemory has 400 ms to answer; after that the request goes ahead with the facts alone.
+- **Forget.** Forgetting a fact deletes its document, forgets by meaning what Supermemory learned of it, and deletes every stored exchange that mentions it, together with what was learned from those exchanges. "Forget everything about X" does the same for X, and waits at most 1.5 s before queueing the rest. "Forget everything" deletes the namespace. A delete that fails, or that Supermemory reports as still processing, is retried on the next request.
 
 Without the key, each request carries the 15 facts most related to what was said.
 

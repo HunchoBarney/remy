@@ -1,16 +1,30 @@
 import { type Fact, type FactKind, factsNote, type Memory, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
 
+/** The day `at` falls on in `timeZone`, as YYYY-MM-DD. */
+export function localDay(at: number, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  } catch {
+    return new Date(at).toISOString().slice(0, 10);
+  }
+}
+
 /**
  * Memory in Supermemory, on top of the home's SQLite facts. Each home is one
  * Supermemory namespace. The facts table stays the exact record: every fact
  * is also a Supermemory document (`fact-<id>`), so the profile and search
  * see it, and switching vendors never starts from zero. Each finished
- * exchange goes in as the day's conversation document, which is what the
- * profile learns from. Reads on the request path wait at most READ_MS and
- * fall back to the local facts; writes run after the reply.
+ * exchange goes in as its own conversation document, which is what the
+ * profile learns from, and the home keeps a copy of each so a forget can
+ * find the exchanges that mention what was forgotten and delete them, with
+ * what was learned from them: no raw text of a forgotten fact stays behind.
+ * Reads on the request path wait at most READ_MS and fall back to the local
+ * facts; writes run after the reply.
  */
 const API = "https://api.supermemory.ai";
 const READ_MS = 400;
+/** How long "forget about X" waits for Supermemory before queueing the forget for retry. */
+const FORGET_MS = 1500;
 const PROFILE_TTL_MS = 10 * 60 * 1000;
 
 interface Entry { id: string; memory?: string }
@@ -36,8 +50,24 @@ export class SupermemoryMemory implements Memory {
     private readonly now: () => number = Date.now,
   ) {
     this.namespace = `remy:${home}`;
+    const tables = new Set(local.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((row) => String(row.name)));
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_facts (fact INTEGER PRIMARY KEY)");
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_deletes (op TEXT PRIMARY KEY)");
+    local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_exchanges (id TEXT PRIMARY KEY, text TEXT NOT NULL, at INTEGER NOT NULL, facts TEXT NOT NULL DEFAULT '')");
+    if (tables.has("supermemory_facts") && !tables.has("supermemory_exchanges")) this.queueLegacyDays();
+  }
+
+  /**
+   * Queues deletes for the day documents (`chat-<UTC day>`) a home wrote before
+   * exchanges were kept one by one, which no forget could reach. They exist only
+   * in homes that used Supermemory then, from 2026-11-24 on; the next request sends them.
+   */
+  private queueLegacyDays(): void {
+    const ids: string[] = [];
+    for (let at = Date.UTC(2026, 10, 24); at <= this.now(); at += 86_400_000) ids.push(`chat-${new Date(at).toISOString().slice(0, 10)}`);
+    for (let i = 0; i < ids.length; i += 100) {
+      this.local.sql.exec("INSERT OR IGNORE INTO supermemory_deletes (op) VALUES (?)", JSON.stringify({ path: "/document", body: { ids: ids.slice(i, i + 100) } }));
+    }
   }
 
   private async call<T>(method: string, path: string, body?: unknown, timeout?: number): Promise<T> {
@@ -73,9 +103,13 @@ export class SupermemoryMemory implements Memory {
     const { path, body } = JSON.parse(op) as { path: string; body?: unknown };
     this.write(async () => {
       try {
-        await this.call("DELETE", path, body).catch((error) => {
-          if ((error as { status?: number }).status !== 404) throw error;
-        });
+        const result: { errors?: { id?: string; error?: string }[] } = await this.call<{ errors?: { id?: string; error?: string }[] }>("DELETE", path, body)
+          .catch((error) => {
+            if ((error as { status?: number }).status !== 404) throw error;
+            return {};
+          });
+        const stuck = (result.errors ?? []).filter((failed) => !/not found|missing|already/i.test(failed.error ?? ""));
+        if (stuck.length) throw new Error(`Supermemory kept ${stuck.length} of them: ${stuck.map((failed) => failed.error).join("; ")}`);
         this.local.sql.exec("DELETE FROM supermemory_deletes WHERE op = ?", op);
         if (path === "") this.local.sql.exec("DELETE FROM supermemory_facts");
       } finally {
@@ -110,6 +144,16 @@ export class SupermemoryMemory implements Memory {
     }
   }
 
+  /** Deletes the exchanges that mention any of `forgotten` or taught one of `facts`, with what Supermemory learned from them. */
+  private dropExchanges(forgotten: string[], facts: number[] = []): void {
+    if (!forgotten.length && !facts.length) return;
+    const ids = this.local.sql.exec("SELECT id, text, facts FROM supermemory_exchanges").toArray()
+      .filter((row) => mentionsForgotten(String(row.text), forgotten) || facts.some((fact) => String(row.facts).includes(`,${fact},`)))
+      .map((row) => String(row.id));
+    for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
+    for (let i = 0; i < ids.length; i += 100) this.delete("/document", { ids: ids.slice(i, i + 100) });
+  }
+
   private unsync(facts: Fact[]): void {
     for (const fact of facts) this.local.sql.exec("DELETE FROM supermemory_facts WHERE fact = ?", fact.id);
   }
@@ -124,6 +168,7 @@ export class SupermemoryMemory implements Memory {
     const dropped = replaced.filter((old) => old.id !== fact.id);
     this.unsync([fact, ...dropped]);
     if (dropped.length) this.delete("/document", { ids: dropped.map((old) => `fact-${old.id}`) });
+    this.dropExchanges(dropped.map((old) => old.text), dropped.map((old) => old.id));
     this.sync();
     this.profile = undefined;
     return fact;
@@ -134,11 +179,13 @@ export class SupermemoryMemory implements Memory {
     this.unsync(gone);
     this.profile = undefined;
     if (ids === "all") {
+      this.local.sql.exec("DELETE FROM supermemory_exchanges");
       this.delete("");
       return gone;
     }
     for (let i = 0; i < gone.length; i += 100) this.delete("/document", { ids: gone.slice(i, i + 100).map((fact) => `fact-${fact.id}`) });
     for (const fact of gone) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
+    this.dropExchanges(gone.map((fact) => fact.text), gone.map((fact) => fact.id));
     return gone;
   }
 
@@ -146,7 +193,8 @@ export class SupermemoryMemory implements Memory {
     const about = (await this.local.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => mentionsForgotten(fact.text, [topic]));
     const local = (about.length ? await this.forget(about.map((fact) => fact.id)) : []).map((fact) => fact.text);
     this.profile = undefined;
-    const remote = await this.call<{ matches?: { memory: string }[] }>("DELETE", "/memories/semantic", { query: topic, dryRun: false })
+    this.dropExchanges([topic]);
+    const remote = await this.call<{ matches?: { memory: string }[] }>("DELETE", "/memories/semantic", { query: topic, dryRun: false }, FORGET_MS)
       .catch((error) => {
         console.error("supermemory forget failed", String(error));
         this.delete("/memories/semantic", { query: topic, dryRun: false });
@@ -193,9 +241,16 @@ export class SupermemoryMemory implements Memory {
     }
   }
 
-  learn(exchange: string): void {
+  learn(exchange: string, timeZone: string, facts: number[] = []): void {
     if (SECRETS.test(exchange)) return;
-    const day = new Date(this.now()).toISOString().slice(0, 10);
-    this.write(() => this.call("POST", "/document", { id: `chat-${day}`, content: exchange, metadata: { source: "conversation" } }));
+    const at = this.now();
+    const day = localDay(at, timeZone);
+    const id = `chat-${day}-${at}`;
+    this.local.sql.exec("INSERT OR REPLACE INTO supermemory_exchanges (id, text, at, facts) VALUES (?, ?, ?, ?)",
+      id, exchange, at, facts.length ? `,${facts.join(",")},` : "");
+    this.write(async () => {
+      await this.call("POST", "/document", { id, content: exchange, metadata: { source: "conversation", day } });
+      if (!this.local.sql.exec("SELECT id FROM supermemory_exchanges WHERE id = ?", id).toArray().length) this.delete("/document", { ids: [id] });
+    });
   }
 }
