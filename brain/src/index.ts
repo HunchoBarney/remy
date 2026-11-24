@@ -228,7 +228,7 @@ export class Home extends DurableObject<Env> {
         if (this.turn !== turn) return;
         reply = "Okay, I stopped.";
       } else {
-        const status = (error as { status?: unknown }).status;
+        const status = (error as { status?: unknown } | null | undefined)?.status;
         console.error(JSON.stringify({
           event: "run_failed",
           error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error",
