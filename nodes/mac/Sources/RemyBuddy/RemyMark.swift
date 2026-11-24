@@ -33,8 +33,6 @@ struct RemyMark: View {
                     .transaction { $0.animation = nil }
             }
         }
-        .compositingGroup()
-        .shadow(color: .black.opacity(model.lifted ? 0.28 : 0.18), radius: model.lifted ? 10 : 5, y: model.lifted ? 5 : 2)
     }
 }
 

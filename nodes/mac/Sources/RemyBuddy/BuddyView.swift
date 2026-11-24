@@ -1,14 +1,73 @@
 import SwiftUI
 
-/// The mark with its caption or confirm card beside it. The card opens on
-/// whichever side of the screen has room and grows away from the mark.
-struct BuddyView: View {
+/// The mark in its own panel. The whole panel takes the mouse, so a press
+/// anywhere on it starts a drag.
+struct MarkView: View {
     let model: BuddyModel
     let onDrag: (_ ended: Bool) -> Void
-    let onCardFrame: (CGRect?) -> Void
 
     var body: some View {
         RemyMark(model: model)
+            .modifier(MarkMotion(model: model))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .pointerStyle(model.lifted ? .grabActive : .grabIdle)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in onDrag(false) }
+                    .onEnded { _ in onDrag(true) }
+            )
+            .accessibilityElement()
+            .accessibilityLabel("Remy")
+            .accessibilityValue(description)
+    }
+
+    private var description: String {
+        switch model.state {
+        case .idle: "Ready"
+        case .listening: "Listening"
+        case .thinking: "Thinking"
+        case let .acting(device, app, step): "\(step), in \(app) on \(device)"
+        case let .confirm(prompt): "Asking: \(prompt)"
+        case .done: "Done"
+        case let .error(message): message ?? "Something went wrong"
+        }
+    }
+}
+
+/// The mark's drop shadow, in its own panel under the mark that never takes
+/// the mouse, so the mark's panel can stay the size of the mark.
+struct MarkShadow: View {
+    let model: BuddyModel
+
+    var body: some View {
+        silhouette
+            .compositingGroup()
+            .shadow(color: .black.opacity(model.lifted ? 0.28 : 0.18), radius: model.lifted ? 10 : 5, y: model.lifted ? 5 : 2)
+            .overlay { silhouette.blendMode(.destinationOut) }
+            .compositingGroup()
+            .modifier(MarkMotion(model: model))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+    }
+
+    private var silhouette: some View {
+        ZStack {
+            ForEach(Arm.allCases) { arm in
+                ArmShape(arm: arm, press: model.presses[arm.rawValue]).fill(.black)
+            }
+            Circle().fill(.black).scaleEffect(0.38)
+        }
+    }
+}
+
+/// The lift and the error shake, shared by the mark and its shadow so the
+/// two panels move as one.
+struct MarkMotion: ViewModifier {
+    let model: BuddyModel
+
+    func body(content: Content) -> some View {
+        content
             .frame(width: model.size, height: model.size)
             .scaleEffect(model.lifted ? 1.06 : 1)
             .keyframeAnimator(initialValue: 0.0, trigger: model.shakes) { mark, x in
@@ -22,28 +81,26 @@ struct BuddyView: View {
                     SpringKeyframe(0, duration: 0.15)
                 }
             }
-            .contentShape(Rectangle())
-            .pointerStyle(model.lifted ? .grabActive : .grabIdle)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in onDrag(false) }
-                    .onEnded { _ in onDrag(true) }
-            )
-            .accessibilityElement()
-            .accessibilityLabel("Remy")
-            .accessibilityValue(description)
-            .overlay(alignment: alignment) {
-                if let card = model.card {
-                    cardView(card)
-                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: onCardFrame)
-                        .onDisappear { onCardFrame(nil) }
-                        .offset(x: model.cardOnLeading ? -(model.size + 10) : model.size + 10)
-                        .transition(transition)
-                }
+    }
+}
+
+/// The caption or confirm card in its own panel. It reports its size so the
+/// buddy can fit the panel to it and put it beside the mark, toward the room.
+struct CardView: View {
+    let model: BuddyModel
+    let onSize: (CGSize) -> Void
+
+    var body: some View {
+        CardLayout(alignment: alignment) {
+            if let card = model.card {
+                cardView(card).transition(transition)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onGeometryChange(for: CGSize.self, of: \.size, action: onSize)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
     }
 
+    /// The corner that sits against the mark.
     private var alignment: Alignment {
         switch (model.cardOnLeading, model.cardHangsDown) {
         case (true, true): .topTrailing
@@ -116,8 +173,6 @@ struct BuddyView: View {
                     .glassEffect(.regular, in: .rect(cornerRadius: 17))
             }
         }
-        .frame(width: 300, alignment: model.cardOnLeading ? .trailing : .leading)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var stopButton: some View {
@@ -128,16 +183,28 @@ struct BuddyView: View {
         }
         .buttonStyle(BuddyButtonStyle())
     }
+}
 
-    private var description: String {
-        switch model.state {
-        case .idle: "Ready"
-        case .listening: "Listening"
-        case .thinking: "Thinking"
-        case let .acting(device, app, step): "\(step), in \(app) on \(device)"
-        case let .confirm(prompt): "Asking: \(prompt)"
-        case .done: "Done"
-        case let .error(message): message ?? "Something went wrong"
+/// Offers each card at most 300 points of width and takes the size it asks
+/// for, whatever the panel offers, so the panel can be fitted to the card.
+/// During a handoff the outgoing and incoming cards share the corner.
+struct CardLayout: Layout {
+    let alignment: Alignment
+
+    private static let offer = ProposedViewSize(width: 300, height: nil)
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.reduce(.zero) { size, card in
+            let fit = card.sizeThatFits(Self.offer)
+            return CGSize(width: max(size.width, fit.width), height: max(size.height, fit.height))
+        }
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let anchor = UnitPoint(x: alignment.horizontal == .leading ? 0 : 1, y: alignment.vertical == .top ? 0 : 1)
+        let corner = CGPoint(x: bounds.minX + anchor.x * bounds.width, y: bounds.minY + anchor.y * bounds.height)
+        for card in subviews {
+            card.place(at: corner, anchor: anchor, proposal: Self.offer)
         }
     }
 }

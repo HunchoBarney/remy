@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Remy's floating character: the logo, animated for each state, in a small
-/// panel the user can drag anywhere. It sits on every Space and over
-/// full-screen apps at the same spot, never takes focus, and lets clicks
-/// through everywhere except on the mark and its card. Its position is
-/// remembered per display.
+/// Remy's floating character: the logo, animated for each state, which the
+/// user can drag anywhere on any display. It sits on every Space and over
+/// full-screen apps at the same spot, above the Dock and the menu bar, and
+/// never takes focus. It is three panels that move together: the mark, which
+/// always takes the mouse, its shadow, which never does, and the card, sized
+/// to what it shows. No panel covers more than it draws, so a press on the
+/// mark always grabs it and a click anywhere else lands on what's underneath.
+/// Its position is remembered per display.
 @MainActor
 public final class RemyBuddy {
     public var state: BuddyState {
@@ -37,61 +40,61 @@ public final class RemyBuddy {
     private let model: BuddyModel
     private let defaults: UserDefaults
     private var panel: BuddyPanel?
+    private var cardPanel: BuddyPanel?
     private var center = CGPoint.zero
     private var dragOffset: CGPoint?
-    private var cardFrame: CGRect?
-    private var monitors: [Any] = []
+    private var cardSize = CGSize.zero
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
-    private static let panelSize = CGSize(width: 640, height: 300)
+    private static let shadowMargin: CGFloat = 24
+    private static let cardGap: CGFloat = 10
 
     public init(size: CGFloat = 64, defaults: UserDefaults = .standard) {
         model = BuddyModel(size: size)
         self.defaults = defaults
     }
 
+    /// The mark's panel is the mark with room for its lift, and all of it
+    /// takes the mouse.
+    private var markSide: CGFloat { (model.size * 1.125).rounded() }
+
     public func show() {
-        let panel = panel ?? makePanel()
+        let panel = panel ?? makePanels()
         self.panel = panel
         restore()
         panel.orderFrontRegardless()
-        guard monitors.isEmpty else { return }
-        let track: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.updateHitTesting() } }
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: track) {
-            monitors.append(global)
-        }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { track($0); return $0 }) {
-            monitors.append(local)
-        }
+        guard observers.isEmpty else { return }
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { $0.restore() }
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) {
             $0.model.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         }
-        updateHitTesting()
     }
 
     public func hide() {
         panel?.orderOut(nil)
-        monitors.forEach(NSEvent.removeMonitor)
-        monitors = []
         observers.forEach { $0.0.removeObserver($0.1) }
         observers = []
     }
 
-    private func makePanel() -> BuddyPanel {
-        let panel = BuddyPanel(contentRect: NSRect(origin: .zero, size: Self.panelSize))
-        let view = BuddyView(
-            model: model,
-            onDrag: { [weak self] ended in self?.drag(ended: ended) },
-            onCardFrame: { [weak self] frame in
-                self?.cardFrame = frame
-                self?.updateHitTesting()
-            }
-        )
+    private func makePanels() -> BuddyPanel {
+        let panel = BuddyPanel(size: CGSize(width: markSide, height: markSide), takesMouse: true)
+        panel.contentView = host(MarkView(model: model) { [weak self] ended in self?.drag(ended: ended) })
+        let margin = Self.shadowMargin
+        let shadow = BuddyPanel(size: CGSize(width: markSide + 2 * margin, height: markSide + 2 * margin), takesMouse: false)
+        shadow.setFrameOrigin(CGPoint(x: -margin, y: -margin))
+        shadow.contentView = host(MarkShadow(model: model))
+        let card = BuddyPanel(size: .zero, takesMouse: false)
+        card.contentView = host(CardView(model: model) { [weak self] size in self?.resizeCard(size) })
+        panel.addChildWindow(shadow, ordered: .below)
+        panel.addChildWindow(card, ordered: .above)
+        cardPanel = card
+        return panel
+    }
+
+    private func host(_ view: some View) -> NSView {
         let host = BuddyHostingView(rootView: view)
         host.sizingOptions = []
-        panel.contentView = host
-        return panel
+        return host
     }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ action: @escaping @MainActor (RemyBuddy) -> Void) {
@@ -121,33 +124,39 @@ public final class RemyBuddy {
     }
 
     /// After a drag: keep the mark fully on the display it was dropped on,
-    /// open the card toward the room, and remember the spot for that display.
+    /// Dock and menu bar included, open the card toward the room, and
+    /// remember the spot for that display.
     private func settle() {
         let screen = NSScreen.screens.first { $0.frame.contains(center) } ?? nearestScreen(to: center)
-        let bounds = screen.visibleFrame.insetBy(dx: model.size / 2 + 8, dy: model.size / 2 + 8)
+        let frame = screen.frame
+        let bounds = frame.insetBy(dx: model.size / 2, dy: model.size / 2)
         let target = CGPoint(x: min(max(center.x, bounds.minX), bounds.maxX), y: min(max(center.y, bounds.minY), bounds.maxY))
         place(target, on: screen, animated: true)
-        let visible = screen.visibleFrame
-        defaults.set([(target.x - visible.minX) / visible.width, (target.y - visible.minY) / visible.height], forKey: "RemyBuddy.position.\(screen.buddyID)")
+        defaults.set([(target.x - frame.minX) / frame.width, (target.y - frame.minY) / frame.height], forKey: "RemyBuddy.position.\(screen.buddyID)")
         defaults.set(screen.buddyID, forKey: "RemyBuddy.display")
     }
 
     private func restore() {
         let lastID = defaults.string(forKey: "RemyBuddy.display")
         guard let screen = NSScreen.screens.first(where: { $0.buddyID == lastID }) ?? NSScreen.main ?? NSScreen.screens.first else { return }
-        let visible = screen.visibleFrame
-        let saved = defaults.array(forKey: "RemyBuddy.position.\(screen.buddyID)") as? [Double]
-        let inset = (model.size / 2 + 24)
-        let fraction = saved.map { CGPoint(x: $0[0], y: $0[1]) }
-            ?? CGPoint(x: (visible.width - inset) / visible.width, y: inset / visible.height)
-        place(CGPoint(x: visible.minX + fraction.x * visible.width, y: visible.minY + fraction.y * visible.height), on: screen, animated: false)
+        let frame = screen.frame
+        let point: CGPoint
+        if let saved = defaults.array(forKey: "RemyBuddy.position.\(screen.buddyID)") as? [Double], saved.count == 2 {
+            point = CGPoint(x: frame.minX + saved[0] * frame.width, y: frame.minY + saved[1] * frame.height)
+        } else {
+            let visible = screen.visibleFrame
+            let inset = model.size / 2 + 24
+            point = CGPoint(x: visible.maxX - inset, y: visible.minY + inset)
+        }
+        place(point, on: screen, animated: false)
     }
 
     private func place(_ point: CGPoint, on screen: NSScreen, animated: Bool) {
         center = point
-        model.setCardSide(leading: point.x > screen.visibleFrame.midX, hangsDown: point.y > screen.visibleFrame.midY)
+        model.setCardSide(leading: point.x > screen.frame.midX, hangsDown: point.y > screen.frame.midY)
+        placeCard()
         guard let panel else { return }
-        let frame = NSRect(origin: origin(for: point), size: Self.panelSize)
+        let frame = NSRect(origin: origin(for: point), size: panel.frame.size)
         guard animated, !model.reduceMotion else {
             panel.setFrame(frame, display: true)
             return
@@ -160,7 +169,7 @@ public final class RemyBuddy {
     }
 
     private func origin(for center: CGPoint) -> CGPoint {
-        CGPoint(x: (center.x - Self.panelSize.width / 2).rounded(), y: (center.y - Self.panelSize.height / 2).rounded())
+        CGPoint(x: (center.x - markSide / 2).rounded(), y: (center.y - markSide / 2).rounded())
     }
 
     private func nearestScreen(to point: CGPoint) -> NSScreen {
@@ -171,38 +180,45 @@ public final class RemyBuddy {
         hypot(max(frame.minX - point.x, 0, point.x - frame.maxX), max(frame.minY - point.y, 0, point.y - frame.maxY))
     }
 
-    // MARK: Click-through
+    // MARK: The card
 
-    /// The panel is larger than what it draws, so it only takes the mouse
-    /// over the mark and the card and lets every other click through.
-    private func updateHitTesting() {
-        guard let panel else { return }
-        let mouse = NSEvent.mouseLocation
-        let half = model.size / 2 + 4
-        var hit = dragOffset != nil || CGRect(x: center.x - half, y: center.y - half, width: half * 2, height: half * 2).contains(mouse)
-        if !hit, let cardFrame {
-            let frame = panel.frame
-            hit = CGRect(x: frame.minX + cardFrame.minX, y: frame.maxY - cardFrame.maxY, width: cardFrame.width, height: cardFrame.height).contains(mouse)
-        }
-        if panel.ignoresMouseEvents == hit { panel.ignoresMouseEvents = !hit }
+    private func resizeCard(_ size: CGSize) {
+        cardSize = CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+        placeCard()
+    }
+
+    /// Puts the card's panel beside the mark where it is now, level with its
+    /// bottom, or its top when the card hangs down. As a child of the mark's
+    /// panel it then moves with the mark. With no card it lets every click
+    /// through.
+    private func placeCard() {
+        guard let panel, let cardPanel else { return }
+        let empty = cardSize.width < 1 || cardSize.height < 1
+        if cardPanel.ignoresMouseEvents != empty { cardPanel.ignoresMouseEvents = empty }
+        guard !empty else { return }
+        let inset = (markSide - model.size) / 2
+        let mark = panel.frame.insetBy(dx: inset, dy: inset)
+        let x = model.cardOnLeading ? mark.minX - Self.cardGap - cardSize.width : mark.maxX + Self.cardGap
+        let y = model.cardHangsDown ? mark.maxY - cardSize.height : mark.minY
+        cardPanel.setFrame(NSRect(origin: CGPoint(x: x.rounded(), y: y.rounded()), size: cardSize), display: true)
     }
 }
 
 final class BuddyPanel: NSPanel {
-    init(contentRect: NSRect) {
-        super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    init(size: CGSize, takesMouse: Bool) {
+        super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isFloatingPanel = true
-        level = .floating
+        level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
         hidesOnDeactivate = false
         isMovable = false
-        acceptsMouseMovedEvents = true
+        acceptsMouseMovedEvents = takesMouse
         animationBehavior = .none
         isReleasedWhenClosed = false
-        ignoresMouseEvents = true
+        ignoresMouseEvents = !takesMouse
     }
 
     override var canBecomeKey: Bool { false }
