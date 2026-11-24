@@ -37,7 +37,7 @@ export interface NodeLink {
 
 /**
  * Whether the node runs its consent check on this step, so an approval is
- * spent on it. Screenshots, reads, scrolls and moves never ask, and the
+ * spent on it. Screenshots, reads, scrolls, moves and right-clicks never ask, and the
  * step the person approved usually comes after one of them.
  */
 export function gated(tool: string, args: Record<string, unknown>): boolean {
@@ -45,7 +45,7 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
     const kind = (args.action as { type?: string } | undefined)?.type ?? "";
     return ["click", "double_click", "type", "keypress", "drag"].includes(kind);
   }
-  return ["click", "double_click", "right_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps"].includes(tool);
+  return ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps"].includes(tool);
 }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
