@@ -34,6 +34,12 @@ function fakeComposio() {
     const path = url.replace("https://backend.composio.dev/api/v3.1", "");
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method: String(init.method), path, body });
+    if (path.startsWith("/auth_configs?")) return Response.json({ items: [{ id: "ac_gmail", status: "ENABLED", toolkit: { slug: "gmail" } }] });
+    if (path === "/auth_configs") {
+      return body.toolkit.slug === "notion"
+        ? Response.json({ error: { message: "No managed auth for notion" } }, { status: 400 })
+        : Response.json({ toolkit: body.toolkit, auth_config: { id: `ac_${body.toolkit.slug}` } }, { status: 201 });
+    }
     if (path === "/tool_router/session") return Response.json({ session_id: `trs_${++sessions}` }, { status: 201 });
     if (dropped && path.startsWith("/tool_router/session/trs_1/")) return Response.json({ error: { message: "gone" } }, { status: 404 });
     if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: { messages: [{ subject: "Hi" }] }, error: null, log_id: "l" });
@@ -55,9 +61,12 @@ test("one Composio session per home, made on first use with only the four apps, 
   assert.deepEqual(await apps.connected(), ["gmail"]);
   assert.equal(await apps.connect("gmail"), "https://connect.composio.dev/link/lk_1");
   assert.deepEqual(calls.filter((c) => c.path === "/tool_router/session").map((c) => c.body), [{
-    user_id: "owner", toolkits: { enable: ["gmail", "googlecalendar", "slack", "notion"] }, manage_connections: { enable: false }, workbench: { enable: false }, instant: false,
+    user_id: "owner", toolkits: { enable: ["gmail", "googlecalendar", "slack", "notion"] },
+    auth_configs: { gmail: "ac_gmail", googlecalendar: "ac_googlecalendar", slack: "ac_slack" },
+    manage_connections: { enable: false }, workbench: { enable: false }, instant: false,
   }]);
-  assert.deepEqual(calls[2], { method: "POST", path: "/tool_router/session/trs_1/link", body: { toolkit: "gmail" } });
+  assert.deepEqual(calls.filter((c) => c.path === "/auth_configs").map((c) => c.body.toolkit.slug), ["googlecalendar", "slack", "notion"]);
+  assert.deepEqual(calls.find((call) => call.path.endsWith("/link")), { method: "POST", path: "/tool_router/session/trs_1/link", body: { toolkit: "gmail" } });
   drop();
   assert.deepEqual(await apps.run({ tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } }), { ok: true, text: '{"messages":[{"subject":"Hi"}]}' });
   assert.deepEqual(calls.slice(-1)[0], { method: "POST", path: "/tool_router/session/trs_2/execute", body: { tool_slug: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } } });
@@ -121,4 +130,22 @@ test("a Composio refusal reaches the model and the log in Composio's own words",
   const run = appsTool(apps, turn, async () => "") as any;
   assert.equal(await run.invoke({}, JSON.stringify({ action: "connect", app: "gmail" })),
     "Failed: Composio answered 400 to /link: No auth config found for toolkit gmail Create one.");
+});
+
+test("a failed tool run is logged without Composio's words, which can repeat the email", async () => {
+  const send = (async (url: string) => url.endsWith("/execute")
+    ? Response.json({ error: { message: "Invalid body 'Dear Priya, the secret plan'" } }, { status: 400 })
+    : Response.json({ items: [] })) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send);
+  const turn = new Turn(node([]), "read my mail");
+  const run = appsTool(apps, turn, async () => "") as any;
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (line: string) => { logged.push(line); };
+  try {
+    assert.match(await run.invoke({}, JSON.stringify({ action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: {} })), /secret plan/);
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(logged.map((line) => JSON.parse(line).error), ["Composio answered 400 to /execute"]);
 });
