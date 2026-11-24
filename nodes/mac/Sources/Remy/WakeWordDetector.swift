@@ -241,15 +241,16 @@ final class WakePhraseSpotter {
     private func confirmed(_ heard: [Vosk.Recognizer.Word], window: [Int16]) -> TimeInterval? {
         let span = heard.indices.map { heard[$0...].prefix(phrase.count) }
             .first { $0.map(\.word) == phrase && $0.allSatisfy { $0.conf >= Self.confidence } }
+        let words = heard.map { "\($0.word):\(($0.conf * 100).rounded() / 100)" }.joined(separator: " ")
         guard let span else {
-            let words = heard.map { "\($0.word):\(($0.conf * 100).rounded() / 100)" }.joined(separator: " ")
             Self.log.notice("wake_word_unconfirmed heard=\(words, privacy: .public)")
             return nil
         }
+        Self.log.notice("wake_word_confirmed heard=\(words, privacy: .public)")
         return span.last?.end ?? Double(window.count - after) / Self.sampleRate
     }
 
-    private static let log = Logger(subsystem: "com.karanvirkang.jarvis.voice", category: "wake-word")
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "wake-word")
 
     private static func contains(_ phrase: [String], in words: [String]) -> Bool {
         words.count >= phrase.count && (0...(words.count - phrase.count)).contains { Array(words[$0..<$0 + phrase.count]) == phrase }
@@ -292,7 +293,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
         }
     }
 
-    private static let log = Logger(subsystem: "com.karanvirkang.jarvis.voice", category: "wake-word")
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "wake-word")
 
     func problem(with name: String) -> String? {
         if let problem = AssistantName.problem(with: name) { return problem }

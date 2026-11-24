@@ -1,4 +1,5 @@
 #if DEBUG
+import AVFoundation
 import AppKit
 import ApplicationServices
 import Contacts
@@ -50,6 +51,7 @@ enum Harness {
                 var result: NodeResult
                 switch step.tool {
                 case "permissions": result = await permissions()
+                case "wake_file": result = wakeFile(args["path"]?.string ?? "")
                 case "mail_me": result = NodeResult(text: await AppIntegrations.live.script(
                     "tell application id \"com.apple.mail\" to return item 1 of email addresses of account 1", []) ?? "")
                 case "messages_me": result = NodeResult(text: ((UserDefaults(suiteName: "com.apple.madrid")?.dictionary(forKey: "IMD-IDS-Aliases")?["selectedAliases"] as? [String])?.first) ?? "")
@@ -190,6 +192,37 @@ enum Harness {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         for window in (attr(root, kAXWindowsAttribute) as? [AXUIElement]) ?? [] { walk(window, 0) }
         return lines.joined(separator: "\n")
+    }
+
+    /// Runs the wake word over an audio file, as the microphone would feed
+    /// it, then a second of silence: what each pass heard, and the events.
+    private static func wakeFile(_ path: String) -> NodeResult {
+        guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
+              let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: input)) != nil,
+              let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: WakePhraseSpotter.sampleRate, channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: file.processingFormat, to: output),
+              let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: AVAudioFrameCount(Double(input.frameLength) * 16_000 / file.processingFormat.sampleRate) + 1024)
+        else { return .failed("Can't read \(path).") }
+        var fed = false
+        converter.convert(to: converted, error: nil) { _, status in
+            if fed { status.pointee = .endOfStream; return nil }
+            fed = true
+            status.pointee = .haveData
+            return input
+        }
+        let samples = Array(UnsafeBufferPointer(start: converted.int16ChannelData![0], count: Int(converted.frameLength)))
+            + [Int16](repeating: 0, count: 24_000)
+        do {
+            let spotter = try WakePhraseSpotter(name: Voice.name, vosk: try Vosk.shared())
+            var events: [String] = []
+            for start in stride(from: 0, to: samples.count, by: 1_600) {
+                if let event = spotter.accept(Array(samples[start..<min(start + 1_600, samples.count)])) { events.append("\(event)") }
+            }
+            return NodeResult(text: "\(samples.count) samples; events: \(events.isEmpty ? "none" : events.joined(separator: ", "))")
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     private static func permissions() async -> NodeResult {

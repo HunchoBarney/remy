@@ -66,10 +66,22 @@ final class BrainLink {
                 let tools = await self.tools.describeTools()
                 send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
                       "screen": CGPreflightScreenCaptureAccess()])
+                let ponged = OSAllocatedUnfairLock(initialState: true)
                 let pinger = Task { [weak socket] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(20))
-                        socket?.sendPing { _ in }
+                        guard !Task.isCancelled, let socket else { return }
+                        guard ponged.withLock({ $0 }) else {
+                            Self.log.notice("brain_ping_unanswered")
+                            socket.cancel(with: .goingAway, reason: nil)
+                            return
+                        }
+                        ponged.withLock { $0 = false }
+                        socket.sendPing { [weak socket] error in
+                            guard let error else { return ponged.withLock { $0 = true } }
+                            Self.log.notice("brain_ping_failed \(error.localizedDescription, privacy: .public)")
+                            socket?.cancel(with: .goingAway, reason: nil)
+                        }
                     }
                 }
                 defer { pinger.cancel() }
