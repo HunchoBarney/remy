@@ -120,6 +120,7 @@ You act on the person's Mac through tools. Choose the fastest path:
 ${screen
     ? "- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker."
     : "- This Mac hasn't allowed Screen Recording, so there are no screenshots: use cua-driver's accessibility tools (list_windows, get_window_state for the text outline, then click/set_value/type_text by element_token, press_key, hotkey)."}
+- Work in the background: the person keeps using the Mac while you act. When an app or page is only a means to the task (looking something up, copying a fact, filling a form), open it with background: true. Bring it to the front only when the point is to show it to them: "open Safari", "show me", "play this video". The computer tool sees and acts on the window of the app you're working in, even behind theirs, and never moves their pointer. Prefer cua-driver's element actions (get_window_state, then click/set_value/type_text by element_token): they work best in the background. Use pixel clicks for what the outline misses.
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.
 
@@ -137,13 +138,15 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Spoti
   const fixed: Tool[] = [
     ...(turn.node.screen ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
     tool({
-      name: "open_app", description: "Open (or bring to the front) a Mac app by name.",
-      parameters: object({ name: { type: "string" } }, ["name"]), strict: false,
+      name: "open_app", description: "Open a Mac app by name. In front by default; background: true opens it without taking the person's screen, to work in it.",
+      parameters: object({ name: { type: "string" }, background: { type: "boolean" } }, ["name"]), strict: false,
       execute: (args: any) => call("open_app", args, `Opening ${args.name}`),
     }),
     tool({
-      name: "open_url", description: "Open a web address in the default browser, or in a named browser app.",
-      parameters: object({ url: { type: "string" }, app: { type: "string", description: "Optional, such as Safari." } }, ["url"]),
+      name: "open_url", description: "Open a web address in the default browser, or in a named browser app. In front by default; background: true opens it behind the person's windows, to work in it.",
+      parameters: object({
+        url: { type: "string" }, app: { type: "string", description: "Optional, such as Safari." }, background: { type: "boolean" },
+      }, ["url"]),
       strict: false,
       execute: (args: any) => call("open_url", args, "Opening the page"),
     }),
