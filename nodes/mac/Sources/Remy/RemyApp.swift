@@ -62,6 +62,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         buildMenu()
+        SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
         brain.onConnected = { [weak self] up in self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…" }
         brain.onReply = { [weak self] id, text, state, _ in

@@ -102,7 +102,7 @@ final class NodeTools {
             case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
             case _ where RemindersTool.names.contains(tool): return await RemindersTool.run(tool, args, integrations)
             case _ where TimersTool.names.contains(tool): return await TimersTool.run(tool, args)
-            case _ where SystemToggles.names.contains(tool): return await SystemToggles.run(tool, args)
+            case _ where SystemToggles.names.contains(tool): return await SystemToggles.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
             case _ where MailTool.names.contains(tool): return await MailTool.run(tool, args, integrations) { confirm($0, approved: args["approved"]?.string) }
             case _ where MessagesTool.names.contains(tool):
                 return await MessagesTool.run(tool, args, confirm: { confirm($0, approved: args["approved"]?.string) }) { pid, window in
