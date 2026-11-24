@@ -1,0 +1,202 @@
+#if canImport(LiveKitWebRTC)
+import AVFoundation
+import Foundation
+import LiveKitWebRTC
+import os
+
+/// KAR-75 L3: the one microphone owner. LiveKit's
+/// audio engine (the one WebRTC sends from) records from Asleep onward. Its
+/// input runs through Remy rather than straight into WebRTC: the wake word
+/// hears every buffer on the Mac, and the session's input track plays from
+/// `relay`, which holds the request said in the same breath as the wake word.
+final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked Sendable {
+    private static let log = Logger(subsystem: "com.karanvirkang.jarvis", category: "live")
+    static let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+
+    /// 10 s of backlog: wake (about 1.4 s), a pause, up to about 5 s of
+    /// request and the settle still end before the relay's limit, so a long
+    /// request is heard on the Mac rather than handed to Live unfinished.
+    let relay = LiveInputRelay(sampleRate: LiveMicrophone.format.sampleRate, maxBehind: 10)
+    /// Every input buffer, on the audio thread, for the wake word.
+    var onInput: (@Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void)?
+    /// L7's copy of what the session heard, as 24 kHz PCM16.
+    var recentSpeech: RecentSpeechAudio?
+
+    /// The input node's first channel at its own rate, and the converter
+    /// that brings it to 48 kHz for the relay when that rate differs.
+    private var heardFormat = LiveMicrophone.format
+    private var resampler: (converter: AVAudioConverter, out: AVAudioPCMBuffer)?
+
+    /// Takes the input node's first channel. Voice processing reports
+    /// several identical channels (7 on a MacBook Pro); a mixer between the
+    /// input node and this sink passed only silence (KAR-85), so the sink
+    /// hangs straight off the input node, as AVAudioSinkNode expects. A sink
+    /// doesn't convert, so a mic that isn't 48 kHz (AirPods, many USB mics)
+    /// is resampled for the relay; the wake word converts on its own.
+    private lazy var tap = AVAudioSinkNode { [weak self] timestamp, frames, list in
+        guard let self, frames > 0 else { return noErr }
+        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
+        guard let data = buffers.first?.mData else { return noErr }
+        var mono = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1,
+                                   mDataByteSize: frames * UInt32(MemoryLayout<Float>.size), mData: data))
+        guard let heard = AVAudioPCMBuffer(pcmFormat: self.heardFormat, bufferListNoCopy: &mono, deallocator: nil)
+        else { return noErr }
+        let host = timestamp.pointee.mHostTime
+        let end = AVAudioTime.seconds(forHostTime: host) + Double(frames) / heard.format.sampleRate
+        let relayed = self.resampler.map { Self.resample(heard, with: $0.converter, into: $0.out) } ?? heard
+        self.relay.write(UnsafeBufferPointer(start: relayed.floatChannelData![0], count: Int(relayed.frameLength)),
+                         endingAt: end)
+        self.onInput?(heard, AVAudioTime(hostTime: host))
+        return noErr
+    }
+
+    /// Streams `buffer` through `converter` into `out`, which it returns.
+    static func resample(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter,
+                         into out: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+        out.frameLength = 0
+        var fed = false
+        converter.convert(to: out, error: nil) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        return out
+    }
+    private lazy var feed = AVAudioSourceNode(format: Self.format) { [weak self] _, _, frames, list in
+        let buffers = UnsafeMutableAudioBufferListPointer(list)
+        for buffer in buffers {
+            guard let data = buffer.mData else { continue }
+            let out = UnsafeMutableBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(frames))
+            guard let self else { out.update(repeating: 0); continue }
+            if self.relay.read(into: out), let recentSpeech = self.recentSpeech {
+                recentSpeech.append(Self.pcm16At24k(out))
+            }
+        }
+        return noErr
+    }
+
+    /// The session's input. WebRTC pulls its destination only through the
+    /// input node's render, so the input node joins this mixer, muted, and
+    /// carries the feed's relay playback along with it.
+    private let sendMix = AVAudioMixerNode()
+
+    /// 48 kHz float to 24 kHz PCM16, averaging each pair of samples.
+    static func pcm16At24k(_ samples: UnsafeMutableBufferPointer<Float>) -> Data {
+        var pcm = Data(count: samples.count / 2 * 2)
+        pcm.withUnsafeMutableBytes { raw in
+            let out = raw.bindMemory(to: Int16.self)
+            for index in out.indices {
+                let mean = (samples[index * 2] + samples[index * 2 + 1]) / 2
+                out[index] = Int16(max(-1, min(1, mean)) * Float(Int16.max)).littleEndian
+            }
+        }
+        return pcm
+    }
+
+    private var module: LKRTCAudioDeviceModule { WebRTCLiveTransport.factory.audioDeviceModule }
+    private var inputUID = ""
+    #if E2E
+    /// The e2e flows speak to Remy with `say` through the Mac's own
+    /// speakers, which echo cancellation removes as Remy's echo. An e2e
+    /// build (`make e2e-app`) launched with `--e2e-no-echo-cancellation`
+    /// bypasses voice processing so it hears them; every other build,
+    /// the one customers get included, has no such flag.
+    private static let bypassesEchoCancellation = ProcessInfo.processInfo.arguments.contains("--e2e-no-echo-cancellation")
+    #endif
+    private var running = false
+
+    /// The chosen microphone's Core Audio UID; empty for the system default.
+    func useInput(uid: String) {
+        inputUID = uid
+        if running { applyInput() }
+    }
+
+    /// Which of `ids` to record from: the chosen one, else the default (nil).
+    static func inputIndex(for uid: String, ids: [String]) -> Int? {
+        uid.isEmpty ? nil : ids.firstIndex(of: uid)
+    }
+
+    private func applyInput() {
+        let devices = module.inputDevices
+        let device = Self.inputIndex(for: inputUID, ids: devices.map(\.deviceId)).map { devices[$0] }
+        if device == nil, !inputUID.isEmpty { Self.log.notice("live_microphone_missing using the default input") }
+        _ = module.trySetInputDevice(device)
+    }
+
+    /// Starts recording on LiveKit's engine, with no session open. Voice
+    /// processing ducks other apps' audio by 18 dB by default for as long as
+    /// it records, which Standby does all the time, so Remy ducks it the
+    /// least macOS allows.
+    func start() throws {
+        guard !MicrophoneTestGuard.blocksRealMicrophone else {
+            throw VoiceError("Unit tests don't open the microphone. Set JARVIS_LIVE_MIC=1 for a live test.")
+        }
+        module.observer = self
+        module.duckingLevel = .min
+        applyInput()
+        #if E2E
+        if Self.bypassesEchoCancellation { module.isVoiceProcessingBypassed = true }
+        #endif
+        let status = module.initAndStartRecording()
+        guard status == 0 else { throw VoiceError("Couldn't start the microphone (\(status)).") }
+        running = true
+    }
+
+    func stop() {
+        running = false
+        relay.stop()
+        _ = module.stopRecording()
+    }
+
+    // MARK: LKRTCAudioDeviceModuleDelegate
+
+    func audioDeviceModule(_ module: LKRTCAudioDeviceModule,
+                           didReceiveSpeechActivityEvent event: LKRTCSpeechActivityEvent) {}
+    func audioDeviceModule(_ module: LKRTCAudioDeviceModule, didCreateEngine engine: AVAudioEngine) -> Int { 0 }
+    func audioDeviceModule(_ module: LKRTCAudioDeviceModule, willStartEngine engine: AVAudioEngine,
+                           isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> Int { 0 }
+    func audioDeviceModule(_ module: LKRTCAudioDeviceModule, didStopEngine engine: AVAudioEngine,
+                           isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> Int { 0 }
+    func audioDeviceModule(_ module: LKRTCAudioDeviceModule, didDisableEngine engine: AVAudioEngine,
+                           isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> Int { 0 }
+
+    func audioDeviceModule(_ module: LKRTCAudioDeviceModule, willReleaseEngine engine: AVAudioEngine) -> Int {
+        for node in [tap, feed, sendMix] as [AVAudioNode] where node.engine === engine { engine.detach(node) }
+        return 0
+    }
+
+    func audioDeviceModule(_ module: LKRTCAudioDeviceModule, engine: AVAudioEngine,
+                           configureInputFromSource source: AVAudioNode?, toDestination destination: AVAudioNode,
+                           format: AVAudioFormat, context: [AnyHashable: Any]) -> Int {
+        for node in [tap, feed, sendMix] as [AVAudioNode] where node.engine == nil { engine.attach(node) }
+        let input = source?.outputFormat(forBus: 0)
+        let rate = input?.sampleRate ?? Self.format.sampleRate
+        heardFormat = AVAudioFormat(standardFormatWithSampleRate: rate > 0 ? rate : Self.format.sampleRate, channels: 1)!
+        resampler = nil
+        if heardFormat.sampleRate != Self.format.sampleRate,
+           let converter = AVAudioConverter(from: heardFormat, to: Self.format),
+           let out = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: 16_384) {
+            resampler = (converter, out)
+        }
+        if let source {
+            engine.connect(source, to: [AVAudioConnectionPoint(node: tap, bus: 0), AVAudioConnectionPoint(node: sendMix, bus: 0)],
+                           fromBus: 0, format: input)
+            (source as? AVAudioMixing)?.destination(forMixer: sendMix, bus: 0)?.volume = 0
+        }
+        engine.connect(feed, to: sendMix, fromBus: 0, toBus: 1, format: Self.format)
+        engine.connect(sendMix, to: destination, format: format)
+        Self.log.notice("live_microphone_configured input=\(source != nil, privacy: .public) rate=\(format.sampleRate, privacy: .public) inputRate=\(input?.sampleRate ?? 0, privacy: .public) channels=\(input?.channelCount ?? 0, privacy: .public)")
+        return 0
+    }
+
+    func audioDeviceModule(_ module: LKRTCAudioDeviceModule, engine: AVAudioEngine,
+                           configureOutputFromSource source: AVAudioNode, toDestination destination: AVAudioNode?,
+                           format: AVAudioFormat, context: [AnyHashable: Any]) -> Int {
+        if let destination { engine.connect(source, to: destination, format: format) }
+        return 0
+    }
+
+    func audioDeviceModuleDidUpdateDevices(_ module: LKRTCAudioDeviceModule) {}
+}
+#endif
