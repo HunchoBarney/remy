@@ -26,6 +26,42 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
     /// that brings it to 48 kHz for the relay when that rate differs.
     private var heardFormat = LiveMicrophone.format
     private var resampler: (converter: AVAudioConverter, out: AVAudioPCMBuffer)?
+    private let channelMeter = OSAllocatedUnfairLock(initialState: ChannelMeter())
+
+    /// Logs every input channel's level every 2 s, from the input node's own
+    /// buffer list (before the tap keeps only the first channel), to see
+    /// which one carries the voice.
+    struct ChannelMeter {
+        private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "mic")
+        private var sums: [Double] = []
+        private var frames = 0
+        private var since = ProcessInfo.processInfo.systemUptime
+
+        mutating func add(_ buffers: UnsafeMutableAudioBufferListPointer, frames count: Int) {
+            let channels = buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
+            if sums.count != channels { sums = Array(repeating: 0, count: channels); frames = 0 }
+            var channel = 0
+            for buffer in buffers {
+                let lanes = Int(buffer.mNumberChannels)
+                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { channel += lanes; continue }
+                let available = min(count, Int(buffer.mDataByteSize) / MemoryLayout<Float>.size / max(lanes, 1))
+                for lane in 0..<lanes {
+                    var sum: Double = 0
+                    for index in 0..<available { let sample = Double(data[index * lanes + lane]); sum += sample * sample }
+                    sums[channel] += sum
+                    channel += 1
+                }
+            }
+            frames += count
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - since >= 2, frames > 0 else { return }
+            let levels = sums.map { String(format: "%.0f", 10 * log10(max($0 / Double(frames), 1e-12))) }.joined(separator: " ")
+            Self.log.notice("mic_levels dbfs=\(levels, privacy: .public) buffers=\(buffers.count, privacy: .public) frames=\(count, privacy: .public)")
+            sums = Array(repeating: 0, count: channels)
+            frames = 0
+            since = now
+        }
+    }
 
     /// Takes the input node's first channel. Voice processing reports
     /// several identical channels (7 on a MacBook Pro); a mixer between the
@@ -43,6 +79,7 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
         else { return noErr }
         let host = timestamp.pointee.mHostTime
         let end = AVAudioTime.seconds(forHostTime: host) + Double(frames) / heard.format.sampleRate
+        self.channelMeter.withLock { $0.add(buffers, frames: Int(frames)) }
         let relayed = self.resampler.map { Self.resample(heard, with: $0.converter, into: $0.out) } ?? heard
         self.relay.write(UnsafeBufferPointer(start: relayed.floatChannelData![0], count: Int(relayed.frameLength)),
                          endingAt: end)
