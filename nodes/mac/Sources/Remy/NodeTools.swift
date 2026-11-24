@@ -682,9 +682,11 @@ final class NodeTools {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetAttributeValue(element, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         var results: [(name: String, element: AXUIElement)] = []
-        for _ in 0..<40 where results.isEmpty {
+        for attempt in 0..<56 where results.isEmpty {
             results = Self.spotifyPlayButtons(element)
-            if results.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+            guard results.isEmpty else { break }
+            if attempt == 16 { _ = await open([uri]) }
+            try? await Task.sleep(for: .milliseconds(250))
         }
         let shown = results.prefix(8).map(\.name).joined(separator: "; ")
         guard !results.isEmpty else { return .failed("Spotify searched for “\(query)” but showed no results.") }
