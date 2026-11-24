@@ -119,7 +119,7 @@ enum MessagesTool {
             if let title = currentTitle(window), matches(title, chat) { return title }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        return currentTitle(window)
+        return nil
     }
 
     /// A conversation row whose name (the first part of its description) is the chat.
