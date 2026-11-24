@@ -2,11 +2,19 @@
 
 APP = build/Remy.app
 VENDOR = build/vendor
+VERSION := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
+BUILD := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist)
+DMG = build/Remy-$(VERSION).dmg
+DSYM = build/Remy-$(VERSION)-$(BUILD).dSYM
 # Where the old Remy lived. Same path, bundle id and signature, so the
 # permissions the owner already gave Remy carry over.
 INSTALL_APP = $(HOME)/remy-local/Remy.app
+# HARDENED_RUNTIME=1 signs with the hardened runtime and the entitlements in
+# scripts/release/entitlements (RELEASE.md). make dmg always does.
+HARDENED_RUNTIME ?= 0
+export HARDENED_RUNTIME
 
-.PHONY: vendor build app install run clean
+.PHONY: vendor build app dmg publish-update install run clean
 
 vendor:
 	python3 -I ThirdParty/WebRTC/fetch.py "$(VENDOR)/WebRTC"
@@ -16,21 +24,41 @@ vendor:
 build: vendor
 	swift build -c release
 
-# One signed app from source: the release binary, LiveKit's WebRTC, Vosk and
-# its model, and the pinned cua-driver, signed with the local identity so
-# macOS keeps Remy's permissions across rebuilds.
+# One signed app from source: the release binary, LiveKit's WebRTC, Sparkle,
+# Vosk and its model, and the pinned cua-driver, signed with the local
+# identity (or SIGN_IDENTITY) so macOS keeps Remy's permissions across
+# rebuilds. The dSYM stays in build/ to symbolicate crash reports.
 app: build
 	rm -rf "$(APP)"
-	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle"
 	cp .build/release/Remy "$(APP)/Contents/MacOS/Remy"
 	install_name_tool -add_rpath @executable_path/../Frameworks "$(APP)/Contents/MacOS/Remy"
 	cp Info.plist "$(APP)/Contents/Info.plist"
 	ditto "$(VENDOR)/WebRTC/LiveKitWebRTC.xcframework/macos-arm64_x86_64/LiveKitWebRTC.framework" "$(APP)/Contents/Frameworks/LiveKitWebRTC.framework"
+	ditto .build/release/Sparkle.framework "$(APP)/Contents/Frameworks/Sparkle.framework"
+	rm -rf "$(APP)/Contents/Frameworks/Sparkle.framework/XPCServices" "$(APP)/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
 	cp "$(VENDOR)/Vosk/libvosk.dylib" "$(APP)/Contents/Resources/Vosk/libvosk.dylib"
 	ditto "$(VENDOR)/Vosk/model" "$(APP)/Contents/Resources/Vosk/model"
 	cp "$(VENDOR)/cua-driver" "$(APP)/Contents/Resources/cua-driver"
+	cp scripts/remove-remy.sh "$(APP)/Contents/Resources/remove-remy.sh"
 	cp ThirdParty/Cua/LICENSE.md ThirdParty/Cua/THIRD_PARTY_NOTICES.md "$(APP)/Contents/Resources/ThirdParty/CuaDriver/"
+	cp ThirdParty/Sparkle/LICENSE ThirdParty/Sparkle/README.md "$(APP)/Contents/Resources/ThirdParty/Sparkle/"
 	scripts/sign-app.sh "$(APP)"
+	rm -rf "$(DSYM)"
+	dsymutil .build/release/Remy -o "$(DSYM)"
+
+# The drag-to-Applications DMG, hardened and signed like the app, then
+# notarized and stapled when REMY_TEAM_ID and REMY_NOTARY_PROFILE are set (a
+# no-op until Remy has a Developer ID). RELEASE.md has the whole release.
+dmg: HARDENED_RUNTIME = 1
+dmg: app
+	scripts/release/make-dmg.sh "$(APP)" "$(DMG)"
+	scripts/release/notarize.sh "$(DMG)"
+
+# Owner only: signs the DMG and appcast with the Keychain's EdDSA key and
+# publishes both to R2 (scripts/release/publish-update.sh).
+publish-update:
+	scripts/release/publish-update.sh "$(DMG)"
 
 # Replaces ~/remy-local/Remy.app. It doesn't launch it.
 install: app

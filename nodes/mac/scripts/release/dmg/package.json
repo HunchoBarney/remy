@@ -1,0 +1,12 @@
+{
+  "name": "remy-dmg",
+  "private": true,
+  "description": "Pins create-dmg for scripts/release/make-dmg.sh.",
+  "packageManager": "pnpm@10.33.0",
+  "dependencies": {
+    "create-dmg": "8.1.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["fs-xattr", "macos-alias"]
+  }
+}

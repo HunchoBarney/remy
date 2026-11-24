@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- the microphone: Vosk's wake word and the Live voice -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- AppleScript Remy runs (Spotify, Notes, Mail, Messages, System Events) and the Apple Events cua-driver sends; macOS attributes them to Remy -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<!-- EventKit: the calendar tool -->
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
+	<!-- EventKit: the reminders tool; tccd checks it separately from calendars -->
+	<key>com.apple.security.personal-information.reminders</key>
+	<true/>
+	<!-- Contacts: finding the person a message or email goes to -->
+	<key>com.apple.security.personal-information.addressbook</key>
+	<true/>
+</dict>
+</plist>
