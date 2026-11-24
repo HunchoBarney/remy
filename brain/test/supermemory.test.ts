@@ -224,3 +224,38 @@ test("forget about a topic waits at most 1.5 s for Supermemory, then queues it",
   assert.ok(Date.now() - started < 2500);
   assert.ok(local.sql.exec("SELECT op FROM supermemory_deletes").toArray().some((row) => String(row.op).includes("Project Titan")));
 });
+
+test("forgetting or replacing a fact deletes the exchange that taught it, even when it shares too few words", async () => {
+  const { docs, local, memory, settle, tick } = fake();
+  const store = memory();
+  const son = await store.remember("Has a son named Leo.", "person");
+  tick(1000);
+  store.learn("user: my kid is called Leo\nassistant: Got it.", "UTC", [son.id]);
+  const home = await store.remember("He lives in Oakland.", "place");
+  tick(1000);
+  store.learn("user: we just moved\nassistant: Noted.", "UTC", [home.id]);
+  tick(1000);
+  store.learn("user: play jazz\nassistant: Playing jazz.", "UTC");
+  await settle();
+  await store.forget([son.id]);
+  await store.remember("He lives in Seattle.", "place", [home.id]);
+  await settle();
+  const left = local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => String(row.text));
+  assert.deepEqual(left, ["user: play jazz\nassistant: Playing jazz."]);
+  assert.deepEqual([...docs].filter((id) => id.startsWith("chat-")).length, 1);
+});
+
+test("a home that used the day documents deletes them on its next request; a new home doesn't", async () => {
+  const legacy = fake();
+  legacy.local.sql.exec("CREATE TABLE supermemory_facts (fact INTEGER PRIMARY KEY)");
+  legacy.tick(Date.UTC(2026, 10, 25, 12) - 1_000_000);
+  await legacy.memory().context("");
+  await legacy.settle();
+  assert.deepEqual(legacy.calls.filter((c) => c.method === "DELETE").map((c) => c.body.ids), [["chat-2026-11-24", "chat-2026-11-25"]]);
+  const fresh = fake();
+  fresh.tick(Date.UTC(2026, 10, 25, 12) - 1_000_000);
+  await fresh.memory().context("");
+  await fresh.memory().context("");
+  await fresh.settle();
+  assert.deepEqual(fresh.calls.filter((c) => c.method === "DELETE"), []);
+});

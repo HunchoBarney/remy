@@ -74,6 +74,8 @@ export class Turn {
   /** The approved question, sent once with the next step so the node lets exactly that step through. */
   approved?: string;
   actions: string[] = [];
+  /** Ids of the facts remembered this turn, so forgetting one later also deletes this exchange. */
+  remembered: number[] = [];
   /** Facts forgotten this turn, so the conversation history drops what mentioned them. */
   forgotten: string[] = [];
   /** The person asked to forget everything, so the conversation history goes too. */
