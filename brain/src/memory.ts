@@ -27,6 +27,7 @@ const STOP = new Set([
   "the", "and", "for", "you", "your", "what", "who", "whats", "where", "when", "how", "does", "did", "are", "was", "is",
   "about", "that", "this", "with", "from", "have", "has", "remy", "please", "can", "could", "would", "tell", "me", "my",
   "mine", "its", "it's", "do", "of", "to", "in", "on", "at", "a", "an", "i", "im", "i'm",
+  "he", "his", "him", "she", "her", "hers", "they", "them", "their", "user",
 ]);
 
 /** The words of `text` worth matching on: lower case, no punctuation, no filler, a trailing plural s dropped. */

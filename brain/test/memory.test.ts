@@ -103,6 +103,12 @@ test("the history filter matches what an item says, not its JSON keys", () => {
   assert.equal(mentionsForgotten(itemText(assistant("Opened Safari.")), ["He prefers text messages over calls."]), false);
 });
 
+test("a fact's pronouns don't count, so a one-word fact still matches the lines that said it", () => {
+  assert.equal(mentionsForgotten("Remember I'm vegetarian.", ["He is vegetarian."]), true);
+  assert.equal(mentionsForgotten("Got it, you're vegetarian.", ["He is vegetarian."]), true);
+  assert.equal(mentionsForgotten("Call him back.", ["He is vegetarian."]), false);
+});
+
 test("the forget tool records what it forgot on the turn", async () => {
   const memory = store();
   const fact = await memory.remember("His sister is Priya.", "person");
