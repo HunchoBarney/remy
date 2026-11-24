@@ -1,0 +1,234 @@
+import Foundation
+
+/// Mail through its AppleScript dictionary, in the background: the inbox,
+/// a search, one message and its thread, and drafts. A draft is only made;
+/// sending it asks the person first, with who it goes to and what it says.
+/// Words someone said ride the script's arguments, never its source.
+@MainActor
+enum MailTool {
+    static let names: Set<String> = ["mail_inbox", "mail_search", "mail_read", "mail_draft", "mail_reply", "mail_send"]
+    private static let unit = "\u{1F}", record = "\u{1E}"
+
+    static func run(_ tool: String, _ args: [String: JSONValue], _ integrations: AppIntegrations,
+                    confirm: (String) -> NodeResult?) async -> NodeResult {
+        let count = min(max(args["count"]?.integer ?? 10, 1), 25)
+        switch tool {
+        case "mail_inbox":
+            return await list(integrations, [String(count), args["unread_only"]?.bool == true ? "true" : "false", ""], empty: "The inbox is empty.")
+        case "mail_search":
+            let query = args["query"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !query.isEmpty else { return .failed("Search for what?") }
+            return await list(integrations, [String(count), "false", query], empty: "Nothing in the inbox matches “\(query)”.")
+        case "mail_read":
+            guard let id = args["id"]?.integer else { return .failed("Which message? Use an id from the inbox or a search.") }
+            return await read(integrations, id)
+        case "mail_draft":
+            let to = args["to"]?.string ?? "", subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
+            guard to.contains("@") else { return .failed("A new email needs the recipient's address.") }
+            guard let id = await integrations.script(AppIntegrations.mailDraftScript, [subject, body, to]), Int(id) != nil else {
+                return .failed(automationHint("Mail didn't make the draft"))
+            }
+            return NodeResult(text: "Drafted “\(subject)” to \(to) as draft \(id); it's open in Mail. Ask before sending it.")
+        case "mail_reply":
+            guard let id = args["id"]?.integer else { return .failed("Which message? Use an id from the inbox or a search.") }
+            let body = args["body"]?.string ?? ""
+            guard !body.isEmpty else { return .failed("What should the reply say?") }
+            guard let draft = await integrations.script(replyScript, [String(id), body, args["reply_all"]?.bool == true ? "true" : "false"]),
+                  Int(draft) != nil else {
+                return .failed(automationHint("Mail didn't make the reply"))
+            }
+            guard let described = await describe(integrations, draft) else { return .failed("Mail made the reply but I can't read it back.") }
+            return NodeResult(text: "Drafted a reply as draft \(draft): \(described). It's open in Mail. Ask before sending it.")
+        default:
+            guard let draft = args["draft_id"]?.integer.map(String.init) ?? args["draft_id"]?.string else { return .failed("Which draft?") }
+            guard let described = await describe(integrations, draft) else { return .failed("There's no open draft \(draft) in Mail any more.") }
+            if let stop = confirm("Send the email \(described)?") { return stop }
+            guard await integrations.script(sendScript, [draft]) == "sent" else { return .failed("Mail didn't send it; the draft is still open.") }
+            return NodeResult(text: "Sent the email \(described).")
+        }
+    }
+
+    private static func automationHint(_ what: String) -> String {
+        "\(what). If macOS asked whether Remy may control Mail, that needs a yes in System Settings → Privacy & Security → Automation."
+    }
+
+    /// Newest first: "id 4127: from Alex <alex@x.com>, “Dinner”, Tue, Nov 24 at 9:12 AM, unread".
+    private static func list(_ integrations: AppIntegrations, _ arguments: [String], empty: String) async -> NodeResult {
+        guard let output = await integrations.script(listScript, arguments) else { return .failed(automationHint("Mail didn't answer")) }
+        let now = Date()
+        let rows = output.components(separatedBy: record).compactMap { row -> (id: String, from: String, subject: String, date: Date, read: Bool)? in
+            let fields = row.components(separatedBy: unit)
+            guard fields.count == 5, let offset = Double(fields[3]) else { return nil }
+            return (fields[0], fields[1], fields[2], now.addingTimeInterval(offset), fields[4] == "true")
+        }.sorted { $0.date > $1.date }
+        guard !rows.isEmpty else { return NodeResult(text: empty) }
+        let count = Int(arguments[0]) ?? 10
+        return NodeResult(text: rows.prefix(count).map { row in
+            "id \(row.id): from \(row.from), “\(row.subject)”, \(CalendarTool.when(row.date, allDay: false))\(row.read ? "" : ", unread")"
+        }.joined(separator: "; ") + ".")
+    }
+
+    private static func read(_ integrations: AppIntegrations, _ id: Int) async -> NodeResult {
+        guard let output = await integrations.script(readScript, [String(id)]), !output.isEmpty else {
+            return .failed("There's no message \(id) in the inbox.")
+        }
+        let parts = output.components(separatedBy: record)
+        let fields = parts[0].components(separatedBy: unit)
+        guard fields.count == 5, let offset = Double(fields[3]) else { return .failed("Mail returned that message in a form I can't read.") }
+        let date = Date().addingTimeInterval(offset)
+        var text = "From \(fields[0]) to \(fields[1]), “\(fields[2])”, \(CalendarTool.when(date, allDay: false)): \(newPart(of: fields[4]).prefix(3000))"
+        let thread = parts.dropFirst().compactMap { row -> String? in
+            let f = row.components(separatedBy: unit)
+            guard f.count == 4, let offset = Double(f[2]) else { return nil }
+            return "id \(f[0]) from \(f[1]), \(CalendarTool.when(Date().addingTimeInterval(offset), allDay: false)): \(newPart(of: f[3]).prefix(300))"
+        }
+        if !thread.isEmpty { text += " Earlier in this thread: " + thread.joined(separator: "; ") }
+        return NodeResult(text: text)
+    }
+
+    /// The text a message adds, without the quoted message it replies to.
+    static func newPart(of content: String) -> String {
+        var kept: [Substring] = []
+        for line in content.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix(">") || (trimmed.hasPrefix("On ") && trimmed.hasSuffix("wrote:")) { break }
+            kept.append(line)
+        }
+        return kept.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// "to Alex <alex@x.com>, “Re: Dinner”, saying “I'll be there at 7”".
+    private static func describe(_ integrations: AppIntegrations, _ draft: String) async -> String? {
+        guard let output = await integrations.script(describeScript, [draft]), !output.isEmpty else { return nil }
+        let fields = output.components(separatedBy: unit)
+        guard fields.count == 3 else { return nil }
+        let said = newPart(of: fields[2])
+        return "to \(fields[0].isEmpty ? "nobody yet" : fields[0]), “\(fields[1])”, saying “\(said.prefix(160))\(said.count > 160 ? "…" : "")”"
+    }
+
+    /// argv: count, unread only, query. Rows of id, sender, subject, seconds from now, read.
+    static let listScript = """
+        on run argv
+            set theCount to (item 2 of argv) as integer
+            set unreadOnly to (item 3 of argv) is "true"
+            set theQuery to item 4 of argv
+            tell application id "com.apple.mail"
+                if theQuery is not "" then
+                    set found to a reference to (messages of inbox whose subject contains theQuery or sender contains theQuery)
+                else if unreadOnly then
+                    set found to a reference to (messages of inbox whose read status is false)
+                else
+                    set n to count of messages of inbox
+                    if n = 0 then return ""
+                    if n > 60 then set n to 60
+                    set found to a reference to (messages 1 thru n of inbox)
+                end if
+                set ids to id of found
+                set senders to sender of found
+                set subjects to subject of found
+                set dates to date received of found
+                set reads to read status of found
+            end tell
+            set now to current date
+            set out to ""
+            repeat with i from 1 to count of ids
+                set out to out & (item i of ids) & (character id 31) & (item i of senders) & (character id 31) & (item i of subjects) & (character id 31) & ((item i of dates) - now) & (character id 31) & (item i of reads) & (character id 30)
+            end repeat
+            return out
+        end run
+        """
+
+    /// argv: id. The message (sender, recipients, subject, seconds from now, content), marked read,
+    /// then up to five other inbox messages with the same subject.
+    static let readScript = """
+        on run argv
+            set theID to (item 2 of argv) as integer
+            set now to current date
+            tell application id "com.apple.mail"
+                set found to (messages of inbox whose id is theID)
+                if found is {} then return ""
+                set m to item 1 of found
+                set theSubject to subject of m
+                set toList to {}
+                repeat with r in to recipients of m
+                    set end of toList to address of r
+                end repeat
+                set AppleScript's text item delimiters to ", "
+                set out to (sender of m) & (character id 31) & (toList as text) & (character id 31) & theSubject & (character id 31) & ((date received of m) - now) & (character id 31) & (content of m)
+                set read status of m to true
+                set base to theSubject
+                repeat while base starts with "Re: " or base starts with "Fwd: " or base starts with "RE: " or base starts with "Fw: "
+                    set base to text ((offset of ": " in base) + 2) thru -1 of base
+                end repeat
+                if base is not "" then
+                    set others to (messages of inbox whose subject contains base and id is not theID)
+                    set k to 0
+                    repeat with o in others
+                        set k to k + 1
+                        if k > 5 then exit repeat
+                        set out to out & (character id 30) & (id of o) & (character id 31) & (sender of o) & (character id 31) & ((date received of o) - now) & (character id 31) & (content of o)
+                    end repeat
+                end if
+                return out
+            end tell
+        end run
+        """
+
+    /// argv: message id, body, reply all. Opens the reply with the body above the quote; returns its draft id.
+    static let replyScript = """
+        on run argv
+            set theID to (item 2 of argv) as integer
+            set theBody to item 3 of argv
+            set replyAll to (item 4 of argv) is "true"
+            tell application id "com.apple.mail"
+                set found to (messages of inbox whose id is theID)
+                if found is {} then return ""
+                if replyAll then
+                    set r to reply (item 1 of found) with opening window and reply to all
+                else
+                    set r to reply (item 1 of found) with opening window
+                end if
+                delay 0.3
+                set content of r to theBody
+                activate
+                return id of r as string
+            end tell
+        end run
+        """
+
+    /// argv: draft id. Recipients, subject and content of that open draft.
+    static let describeScript = """
+        on run argv
+            set theID to (item 2 of argv) as integer
+            tell application id "com.apple.mail"
+                set found to (outgoing messages whose id is theID)
+                if found is {} then return ""
+                set o to item 1 of found
+                set people to {}
+                repeat with r in to recipients of o
+                    set theName to name of r
+                    if theName is missing value or theName is "" then
+                        set end of people to address of r
+                    else
+                        set end of people to theName & " <" & address of r & ">"
+                    end if
+                end repeat
+                set AppleScript's text item delimiters to ", "
+                return (people as text) & (character id 31) & (subject of o) & (character id 31) & (content of o)
+            end tell
+        end run
+        """
+
+    /// argv: draft id. Sends that open draft.
+    static let sendScript = """
+        on run argv
+            set theID to (item 2 of argv) as integer
+            tell application id "com.apple.mail"
+                set found to (outgoing messages whose id is theID)
+                if found is {} then return ""
+                if send (item 1 of found) then return "sent"
+                return ""
+            end tell
+        end run
+        """
+}
