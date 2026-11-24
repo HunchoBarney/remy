@@ -23,8 +23,14 @@ enum MailTool {
             guard let id = args["id"]?.integer else { return .failed("Which message? Use an id from the inbox or a search.") }
             return await read(integrations, id)
         case "mail_draft":
-            let to = args["to"]?.string ?? "", subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
-            guard to.contains("@") else { return .failed("A new email needs the recipient's address.") }
+            var to = args["to"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
+            let subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
+            if !to.contains("@") {
+                let people = (await ContactsLookup.people(named: to) ?? []).filter { !$0.emails.isEmpty }
+                if people.count > 1 { return .failed("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
+                guard let person = people.first else { return .failed("I can't find an email address for \(to) in Contacts. What's their address?") }
+                to = person.emails[0]
+            }
             guard let id = await integrations.script(AppIntegrations.mailDraftScript, [subject, body, to]), Int(id) != nil else {
                 return .failed(automationHint("Mail didn't make the draft"))
             }
@@ -123,16 +129,16 @@ enum MailTool {
                     if n > 60 then set n to 60
                     set found to a reference to (messages 1 thru n of inbox)
                 end if
-                set ids to id of found
-                set senders to sender of found
-                set subjects to subject of found
-                set dates to date received of found
-                set reads to read status of found
+                set theIDs to id of found
+                set theSenders to sender of found
+                set theSubjects to subject of found
+                set theDates to date received of found
+                set theReads to read status of found
             end tell
             set now to current date
             set out to ""
-            repeat with i from 1 to count of ids
-                set out to out & (item i of ids) & (character id 31) & (item i of senders) & (character id 31) & (item i of subjects) & (character id 31) & ((item i of dates) - now) & (character id 31) & (item i of reads) & (character id 30)
+            repeat with i from 1 to count of theIDs
+                set out to out & (item i of theIDs) & (character id 31) & (item i of theSenders) & (character id 31) & (item i of theSubjects) & (character id 31) & ((item i of theDates) - now) & (character id 31) & (item i of theReads) & (character id 30)
             end repeat
             return out
         end run
