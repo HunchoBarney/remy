@@ -55,10 +55,12 @@ final class Voice {
         guard !armed else { return }
         let detector = wakeWord
         let level = OSAllocatedUnfairLock(initialState: Double(0))
+        let channels = OSAllocatedUnfairLock(initialState: ChannelMeter())
         microphone.onInput = { buffer, time in
             detector.hear(buffer, at: time)
             let rms = Self.rms(buffer)
             level.withLock { $0 = rms }
+            channels.withLock { $0.add(buffer) }
         }
         try microphone.start()
         try listenForWake()
@@ -295,6 +297,35 @@ final class Voice {
 
     private func since(_ moment: TimeInterval) -> Double {
         ((ProcessInfo.processInfo.systemUptime - moment) * 1000).rounded() / 1000
+    }
+
+    /// Logs every input channel's level every 2 s, to see which one carries the voice.
+    struct ChannelMeter {
+        private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "mic")
+        private var sums: [Double] = []
+        private var frames = 0
+        private var since = ProcessInfo.processInfo.systemUptime
+
+        mutating func add(_ buffer: AVAudioPCMBuffer) {
+            guard let data = buffer.floatChannelData else { return }
+            let channels = Int(buffer.format.channelCount), stride = buffer.stride, count = Int(buffer.frameLength)
+            let lanes = buffer.format.isInterleaved ? 1 : channels
+            if sums.count != channels { sums = Array(repeating: 0, count: channels); frames = 0 }
+            for channel in 0..<channels {
+                let base = buffer.format.isInterleaved ? data[0] + channel : data[min(channel, lanes - 1)]
+                var sum: Double = 0
+                for index in 0..<count { let sample = Double(base[index * stride]); sum += sample * sample }
+                sums[channel] += sum
+            }
+            frames += count
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - since >= 2, frames > 0 else { return }
+            let levels = sums.map { String(format: "%.0f", 10 * log10(max($0 / Double(frames), 1e-12))) }.joined(separator: " ")
+            Self.log.notice("mic_levels dbfs=\(levels, privacy: .public) interleaved=\(buffer.format.isInterleaved, privacy: .public) frames=\(count, privacy: .public)")
+            sums = Array(repeating: 0, count: channels)
+            frames = 0
+            since = now
+        }
     }
 
     nonisolated private static func rms(_ buffer: AVAudioPCMBuffer) -> Double {
