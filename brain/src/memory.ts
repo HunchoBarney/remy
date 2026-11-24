@@ -15,8 +15,8 @@ export interface Memory {
   forgetAbout(topic: string): Promise<string[]>;
   /** The note a request carries: what's worth knowing about the person for `query`. */
   context(query: string): Promise<string>;
-  /** Hands one finished exchange to the store to learn from. */
-  learn(exchange: string): void;
+  /** Hands one finished exchange to the store to learn from; `timeZone` dates it in the person's day. */
+  learn(exchange: string, timeZone: string): void;
 }
 
 /** What Remy never keeps: passwords, codes, card and social security numbers. */
