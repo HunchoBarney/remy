@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
+import { type AppAction, ComposioApps } from "./apps.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply } from "./keys.ts";
 import { factsNote, itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
@@ -12,6 +13,8 @@ interface Env extends KeysEnv, BrainEnv {
   HOME: DurableObjectNamespace<Home>;
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
+  /** Composio's project key; without it there are no cloud apps. */
+  COMPOSIO_API_KEY?: string;
 }
 
 /** Node → brain. */
@@ -21,15 +24,16 @@ type Inbound =
   | { type: "result"; id: string } & NodeResult
   | { type: "stop" };
 
-/** The connection's device, from its hello, and the install token its model calls bill to (none: the brain's own). */
-interface Attachment { device: string; tools: NodeTool[]; timeZone: string; screen: boolean; install?: string }
+/** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). */
+interface Attachment { device: string; tools: NodeTool[]; timeZone: string; screen: boolean; home?: string; install?: string }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
-/** Set only by the Worker on a connection it routed: the install token to bill. */
+/** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
+const HOME = "x-remy-home";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -51,6 +55,7 @@ export default {
     const headers = new Headers(request.headers);
     headers.delete(BILLING);
     if (found.install) headers.set(BILLING, found.install);
+    headers.set(HOME, found.home);
     return home(found.home).fetch(new Request(request, { headers }));
   },
 };
@@ -84,6 +89,7 @@ export class Home extends DurableObject<Env> {
   private calls = new Map<string, (result: NodeResult) => void>();
   private turn?: Turn;
   private pending?: string;
+  private pendingAction?: AppAction;
   private readonly memory: Memory = new SqlMemory(this.ctx.storage.sql);
 
   /** Only the Worker reaches a home, after it has checked the connection. */
@@ -92,7 +98,7 @@ export class Home extends DurableObject<Env> {
     for (const old of this.ctx.getWebSockets()) old.close(4000, "replaced by a new connection");
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined } satisfies Partial<Attachment>);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -172,12 +178,20 @@ export class Home extends DurableObject<Env> {
     const link = this.link(ws);
     const turn = new Turn(link, text);
     turn.pending = this.pending;
+    turn.pendingAction = this.pendingAction;
     this.pending = undefined;
+    this.pendingAction = undefined;
     this.turn = turn;
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
-    const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, this.memory);
+    const cloud = this.env.COMPOSIO_API_KEY && attachment.home
+      ? new ComposioApps(this.env.COMPOSIO_API_KEY, attachment.home, {
+        get: () => this.ctx.storage.get<string>("composioSession"),
+        put: (id) => (id ? this.ctx.storage.put("composioSession", id) : this.ctx.storage.delete("composioSession").then(() => {})),
+      })
+      : undefined;
+    const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, this.memory, cloud);
     const facts = factsNote(await this.memory.recall(text, 15));
     const runner = new Runner({
       tracingDisabled: true,
@@ -195,6 +209,7 @@ export class Home extends DurableObject<Env> {
         reply = turn.consent;
         state = "confirm";
         this.pending = turn.consent;
+        this.pendingAction = turn.consentAction;
       } else if (turn.abort.signal.aborted) {
         if (this.turn !== turn) return;
         reply = "Okay, I stopped.";

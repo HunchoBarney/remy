@@ -2,6 +2,7 @@ import {
   Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, tool, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
+import type { AppAction, Apps } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import type { Memory } from "./memory.ts";
 import { findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
@@ -12,6 +13,7 @@ import { mailTool } from "./tools/mail.ts";
 import { messagesTool } from "./tools/messages.ts";
 import { remindersTool } from "./tools/reminders.ts";
 import { shortcutTool } from "./tools/shortcuts.ts";
+import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step. */
 export interface NodeResult {
@@ -63,8 +65,12 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
 export class Turn {
   readonly abort = new AbortController();
   consent?: string;
+  /** A cloud app action the consent question is about; the brain runs it itself once approved. */
+  consentAction?: AppAction;
   /** The question the last turn stopped on, which confirm_pending turns into an approval. */
   pending?: string;
+  /** The cloud app action that question was about, which confirm_pending runs. */
+  pendingAction?: AppAction;
   /** The approved question, sent once with the next step so the node lets exactly that step through. */
   approved?: string;
   actions: string[] = [];
@@ -178,7 +184,7 @@ export type Direct = (name: string, args: Record<string, unknown>, step: string)
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
-export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory): Agent {
+export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps): Agent {
   const call = (name: string, args: Record<string, unknown>, step: string) =>
     turn.call(name, args, step).then((result) => turn.text(result));
   const direct: Direct = async (name, args, step) => {
@@ -290,9 +296,18 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       parameters: object({}), strict: false,
       execute: async () => {
         if (!turn.pending) return "Nothing is waiting for approval.";
+        const action = turn.pendingAction;
+        turn.pendingAction = undefined;
         if (!affirmative(turn.request)) {
           turn.pending = undefined;
           return "The person didn't clearly say yes, so nothing is approved. Treat what they said as a new request.";
+        }
+        if (action) {
+          turn.pending = undefined;
+          if (!apps) return "Cloud apps aren't available, so nothing was done.";
+          const result = await apps.run(action);
+          turn.actions.push(`${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
+          return result.ok ? `Approved and done: ${result.text}` : `It was approved but failed: ${result.text}`;
         }
         turn.approved = turn.pending;
         turn.pending = undefined;
@@ -310,7 +325,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   return new Agent({
     name: "Remy",
-    instructions: `${instructions(new Date(), timeZone, turn.node.screen)}\n\n${WEB_SEARCH_GUIDE}\n\n${MEMORY_GUIDE}`,
+    instructions: [instructions(new Date(), timeZone, turn.node.screen), WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -322,7 +337,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), mailTool(direct), messagesTool(direct), ...passthrough],
+    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), mailTool(direct), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct)] : []), ...passthrough],
   });
 }
 
