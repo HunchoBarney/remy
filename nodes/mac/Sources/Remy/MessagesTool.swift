@@ -140,7 +140,10 @@ enum MessagesTool {
             text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter { !$0.isWhitespace && !"()-.".contains($0) }
         }
         let a = plain(title), b = plain(chat)
-        return !b.isEmpty && (a == b || a.hasSuffix(b) || b.hasSuffix(a) && a.count >= 7)
+        guard !b.isEmpty else { return false }
+        if a == b { return true }
+        let number = { (text: String) in text.count >= 7 && text.allSatisfy { $0.isNumber || $0 == "+" } }
+        return number(a) && number(b) && (a.hasSuffix(b) || b.hasSuffix(a))
     }
 
     /// Each bubble's description (sender, words, time) in order, with the transcript's time stamps.
