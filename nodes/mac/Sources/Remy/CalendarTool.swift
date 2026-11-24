@@ -1,0 +1,118 @@
+import EventKit
+import Foundation
+
+/// The person's calendar through EventKit, with the same Calendar access
+/// new_event uses: read the events in a window, move one, delete one. Events
+/// reach the brain under short ids ("e3") that hold while Remy runs. A move
+/// that would notify guests, and every delete, asks the person first.
+@MainActor
+enum CalendarTool {
+    static let names: Set<String> = ["calendar_events", "move_event", "delete_event"]
+    private static var refs: [String: (id: String, start: Date)] = [:]
+    private static var nextRef = 1
+
+    static func run(_ tool: String, _ args: [String: JSONValue], confirm: (String) -> NodeResult?) async -> NodeResult {
+        guard let store = await AppIntegrations.store(for: .event) else { return .failed("Remy isn't allowed to use Calendar.") }
+        switch tool {
+        case "calendar_events": return events(in: store, args)
+        case "move_event": return move(in: store, args, confirm: confirm)
+        default: return delete(in: store, args, confirm: confirm)
+        }
+    }
+
+    private static func events(in store: EKEventStore, _ args: [String: JSONValue]) -> NodeResult {
+        let iso = ISO8601DateFormatter()
+        let from = args["from"]?.string.flatMap(iso.date(from:)) ?? Date()
+        let to = args["to"]?.string.flatMap(iso.date(from:))
+            ?? (args["from"] == nil ? Calendar.current.startOfDay(for: from).addingTimeInterval(86_400) : from.addingTimeInterval(86_400))
+        guard to > from else { return .failed("The end of the window is before its start.") }
+        let query = args["query"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
+        let found = store.events(matching: store.predicateForEvents(withStart: from, end: to, calendars: nil))
+            .filter { event in
+                query.isEmpty || [event.title, event.location, event.notes].contains { $0?.localizedCaseInsensitiveContains(query) == true }
+            }
+            .sorted { $0.startDate < $1.startDate }
+        let window = "\(when(from, allDay: false)) to \(when(to, allDay: false))"
+        guard !found.isEmpty else {
+            return NodeResult(text: query.isEmpty ? "Nothing on the calendar from \(window)." : "No events matching “\(query)” from \(window).")
+        }
+        let lines = found.prefix(30).map { event -> String in
+            var line = "\(ref(for: event)): \(event.title ?? "Untitled"), \(span(of: event))"
+            if let location = event.location, !location.isEmpty { line += ", at \(location)" }
+            if let guests = event.attendees?.count, guests > 0 { line += ", with \(guests) guest\(guests == 1 ? "" : "s")" }
+            if event.hasRecurrenceRules { line += ", repeats" }
+            return line + " (\(event.calendar.title))"
+        }
+        let more = found.count > 30 ? " And \(found.count - 30) more." : ""
+        return NodeResult(text: "From \(window): " + lines.joined(separator: "; ") + "." + more)
+    }
+
+    private static func move(in store: EKEventStore, _ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
+        let iso = ISO8601DateFormatter()
+        let ref = args["id"]?.string ?? ""
+        guard let event = occurrence(ref, in: store) else { return .failed("I can't find event \(ref); read the calendar again.") }
+        guard let start = args["start"]?.string.flatMap(iso.date(from:)) else { return .failed("The new start must be ISO 8601.") }
+        let end = args["end"]?.string.flatMap(iso.date(from:)) ?? start.addingTimeInterval(event.endDate.timeIntervalSince(event.startDate))
+        guard end > start else { return .failed("The new end is before the new start.") }
+        guard event.calendar.allowsContentModifications else { return .failed("“\(event.title ?? "That event")” is on a calendar Remy can't change.") }
+        if let organizer = event.organizer, !organizer.isCurrentUser {
+            return .failed("\(organizer.name ?? "Someone else") organizes “\(event.title ?? "that event")”, so only they can move it.")
+        }
+        if let guests = event.attendees?.count, guests > 0,
+           let stop = confirm("Move “\(event.title ?? "Untitled")” to \(when(start, allDay: event.isAllDay))? Its \(guests) guest\(guests == 1 ? "" : "s") will get an update.") {
+            return stop
+        }
+        event.startDate = start
+        event.endDate = end
+        do { try store.save(event, span: .thisEvent, commit: true) } catch { return .failed("Calendar didn't move it: \(error.localizedDescription)") }
+        refs[ref] = (event.eventIdentifier, start)
+        guard let moved = occurrence(ref, in: store), abs(moved.startDate.timeIntervalSince(start)) < 1 else {
+            return .failed("Calendar took the change but the event isn't at the new time.")
+        }
+        return NodeResult(text: "Moved “\(moved.title ?? "Untitled")” to \(span(of: moved)).")
+    }
+
+    private static func delete(in store: EKEventStore, _ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
+        let ref = args["id"]?.string ?? ""
+        guard let event = occurrence(ref, in: store) else { return .failed("I can't find event \(ref); read the calendar again.") }
+        guard event.calendar.allowsContentModifications else { return .failed("“\(event.title ?? "That event")” is on a calendar Remy can't change.") }
+        var question = "Delete “\(event.title ?? "Untitled")” on \(when(event.startDate, allDay: event.isAllDay)) from your calendar?"
+        if event.hasRecurrenceRules { question += " Only this one, not the rest of the series." }
+        if let guests = event.attendees?.count, guests > 0 { question += " Its \(guests) guest\(guests == 1 ? "" : "s") will be told." }
+        if let stop = confirm(question) { return stop }
+        let title = event.title ?? "Untitled"
+        do { try store.remove(event, span: .thisEvent, commit: true) } catch { return .failed("Calendar didn't delete it: \(error.localizedDescription)") }
+        guard occurrence(ref, in: store) == nil else { return .failed("Calendar still shows “\(title)”.") }
+        refs[ref] = nil
+        return NodeResult(text: "Deleted “\(title)”.")
+    }
+
+    /// The one occurrence a short id names: a repeating event shares its
+    /// identifier across occurrences, so the start picks the one.
+    private static func occurrence(_ ref: String, in store: EKEventStore) -> EKEvent? {
+        guard let (id, start) = refs[ref] else { return nil }
+        return store.events(matching: store.predicateForEvents(withStart: start.addingTimeInterval(-60), end: start.addingTimeInterval(60), calendars: nil))
+            .first { $0.eventIdentifier == id && abs($0.startDate.timeIntervalSince(start)) < 1 }
+    }
+
+    private static func ref(for event: EKEvent) -> String {
+        if let known = refs.first(where: { $0.value.id == event.eventIdentifier && $0.value.start == event.startDate })?.key { return known }
+        let ref = "e\(nextRef)"
+        nextRef += 1
+        refs[ref] = (event.eventIdentifier, event.startDate)
+        return ref
+    }
+
+    /// "Tue, Nov 25, 3:00 PM", or the day alone for an all-day event.
+    static func when(_ date: Date, allDay: Bool) -> String {
+        date.formatted(allDay ? .dateTime.weekday(.abbreviated).month(.abbreviated).day()
+                              : .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+    }
+
+    private static func span(of event: EKEvent) -> String {
+        if event.isAllDay { return "\(when(event.startDate, allDay: true)), all day" }
+        let sameDay = Calendar.current.isDate(event.startDate, inSameDayAs: event.endDate)
+        let end = sameDay ? event.endDate.formatted(date: .omitted, time: .shortened) : when(event.endDate, allDay: false)
+        return "\(when(event.startDate, allDay: false)) to \(end)"
+    }
+}
