@@ -1,9 +1,11 @@
 # Remy's brain: one Durable Object per home holds the conversation and runs
 # the agent; device nodes dial in over a WebSocket. Model calls go through
 # the jarvis-keys Worker, which holds the OpenAI key.
-# Secrets (wrangler secret put): KEYS_TOKEN (a jarvis-keys install token),
-# PAIR_CODE (one-time code a node trades for its own token), and optionally
-# SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET for exact-track search.
+# Each Mac connects with its own jarvis-keys install token, which the brain
+# checks and bills every model call to. Secrets (wrangler secret put):
+# KEYS_TOKEN (the brain's own install token, billed only for a Mac that
+# connects with its old node token), and optionally SPOTIFY_CLIENT_ID /
+# SPOTIFY_CLIENT_SECRET for exact-track search.
 name = "remy-brain"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
@@ -14,9 +16,17 @@ workers_dev = true
 name = "HOME"
 class_name = "Home"
 
+[[durable_objects.bindings]]
+name = "DIRECTORY"
+class_name = "Directory"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Home"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Directory"]
 
 [[services]]
 binding = "KEYS"

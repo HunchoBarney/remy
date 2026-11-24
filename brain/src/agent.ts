@@ -70,6 +70,8 @@ export class Turn {
   actions: string[] = [];
   /** Facts forgotten this turn, so the conversation history drops what mentioned them. */
   forgotten: string[] = [];
+  /** The person asked to forget everything, so the conversation history goes too. */
+  forgotAll = false;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
 

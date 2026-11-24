@@ -10,7 +10,6 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
 
     static func main() {
-        if CommandLine.arguments.contains("--pair") { return pair() }
         #if DEBUG
         if CommandLine.arguments.contains("--tool") { Harness.run(CommandLine.arguments) }
         #endif
@@ -19,33 +18,6 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
         app.run()
-    }
-
-    /// `Remy --pair` reads a one-time pairing code on stdin, trades it with
-    /// the brain for this Mac's node token, keeps that in the Keychain and
-    /// exits. Run once from a terminal; the code never lands on the command line.
-    private static func pair() {
-        guard let code = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else {
-            print("No pairing code on stdin.")
-            exit(1)
-        }
-        setenv("REMY_PAIR_CODE", code, 1)
-        let done = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var failure: Error?
-        Task.detached {
-            do {
-                _ = try await Services.nodeToken()
-                _ = try await Services.installToken()
-            } catch { failure = error }
-            done.signal()
-        }
-        done.wait()
-        if let failure {
-            print("Pairing failed: \(failure.localizedDescription)")
-            exit(1)
-        }
-        print("Paired with Remy's brain.")
-        exit(0)
     }
 
     private let tools = NodeTools()

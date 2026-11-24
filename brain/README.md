@@ -6,7 +6,11 @@ Live at `https://remy-brain.gokayakusa.workers.dev`.
 
 ## Devices
 
-A device node dials out to `GET /v1/node` (WebSocket, `Authorization: Bearer <node token>`). A node gets its token once by trading the one-time `PAIR_CODE` at `POST /v1/pair`. JSON messages:
+A device node dials out to `GET /v1/node` (WebSocket, `Authorization: Bearer <jarvis-keys install token>`). There's no pairing: the Worker checks the token with jarvis-keys (`/v1/usage`, through the service binding) and sends the connection to that install's home, which bills every model call to the same token, so jarvis-keys' caps, tiers and revocation apply per install. The `Directory` Durable Object maps each install (by its token's SHA-256) to its home, made empty on first connect. The owner's Mac, paired before homes, also sends its old node token in `X-Remy-Node`; the first time, that binds its install to the original `owner` home. A node that still sends only the old node token reaches `owner` and bills the brain's own `KEYS_TOKEN`.
+
+The conversation history is deleted an hour after the last request (a Durable Object alarm). "Forget everything" drops every fact and the history.
+
+JSON messages:
 
 | Direction | Message |
 |---|---|
@@ -27,8 +31,7 @@ New device kinds (iPhone, PC, TV) join the same way: their own `hello` and tools
 corepack pnpm install
 corepack pnpm exec tsc --noEmit
 npx wrangler deploy
-npx wrangler secret put KEYS_TOKEN   # a jarvis-keys install token, piped from a file
-npx wrangler secret put PAIR_CODE    # a fresh one-time code before pairing a node
+npx wrangler secret put KEYS_TOKEN   # the brain's own jarvis-keys install token, piped from a file
 # Optional, for exact-track Spotify search:
 npx wrangler secret put SPOTIFY_CLIENT_ID
 npx wrangler secret put SPOTIFY_CLIENT_SECRET

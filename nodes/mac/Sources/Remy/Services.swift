@@ -22,22 +22,7 @@ enum Services {
         return token
     }
 
-    /// This Mac's node token for the brain. The first launch trades the
-    /// one-time pairing code (REMY_PAIR_CODE in the launch environment) for it.
-    static func nodeToken() async throws -> String {
-        if let token = Keychain.read("node-token") { return token }
-        guard let code = ProcessInfo.processInfo.environment["REMY_PAIR_CODE"], !code.isEmpty else {
-            throw VoiceError("This Mac isn't paired with Remy's brain yet.")
-        }
-        var request = URLRequest(url: brain.appending(path: "v1/pair"))
-        request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let token = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["token"] as? String else {
-            throw VoiceError("The pairing code was refused.")
-        }
-        Keychain.write("node-token", token)
-        return token
-    }
+    /// The node token from the pairing before installs had their own homes.
+    /// The brain uses it once, to keep this Mac in the home it already had.
+    static var pairedNodeToken: String? { Keychain.read("node-token") }
 }
