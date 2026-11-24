@@ -57,6 +57,8 @@ final class Voice {
     private var meter: Task<Void, Never>?
     /// Uptime of the newest microphone buffer.
     private let heardAt = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
+    /// This clock hour's wake-word hits and confirmed wakes.
+    private var wakeHour: (start: Date, hits: Int, confirms: Int) = (Date.distantPast, 0, 0)
     /// Wake checks in a row that heard no words at all.
     private var deafChecks = 0
     private var recoveredAt: TimeInterval = 0
@@ -132,12 +134,15 @@ final class Voice {
         try wakeWord.start(name: Self.name) { [weak self] event in
             guard let self else { return }
             switch event {
-            case .hit: self.prewarm()
+            case .hit:
+                self.countWake(confirmed: false)
+                self.prewarm()
             case .unconfirmed(let heardNothing):
                 self.dropPrewarm()
                 self.deafChecks = heardNothing ? self.deafChecks + 1 : 0
                 if self.deafChecks >= 2 { self.recoverMicrophone("deaf_checker") }
             case .confirmed(let moment):
+                self.countWake(confirmed: true)
                 self.deafChecks = 0
                 self.wake(at: moment)
             }
@@ -372,6 +377,20 @@ final class Voice {
             .filter { !$0.isEmpty }
         let spaced = " " + words.joined(separator: " ") + " "
         return dismissals.contains { spaced.contains(" \($0) ") }
+    }
+
+    /// Each clock hour's wake-word hits and confirmed wakes go to the request
+    /// log when the next hour's first one arrives.
+    private func countWake(confirmed: Bool) {
+        let hour = Calendar.current.dateInterval(of: .hour, for: Date())?.start ?? Date()
+        if hour != wakeHour.start {
+            if wakeHour.hits + wakeHour.confirms > 0 {
+                RequestLog.shared.write("wake_hour", ["hour": ISO8601DateFormatter().string(from: wakeHour.start),
+                                                      "hits": wakeHour.hits, "confirms": wakeHour.confirms])
+            }
+            wakeHour = (hour, 0, 0)
+        }
+        if confirmed { wakeHour.confirms += 1 } else { wakeHour.hits += 1 }
     }
 
     private func since(_ moment: TimeInterval) -> Double {

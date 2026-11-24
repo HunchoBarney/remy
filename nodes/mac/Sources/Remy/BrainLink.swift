@@ -69,7 +69,11 @@ final class BrainLink {
                 let pinger = Task { [weak socket] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(20))
-                        socket?.sendPing { _ in }
+                        socket?.sendPing { error in
+                            guard let error else { return }
+                            Self.log.notice("brain_ping_failed \(error.localizedDescription, privacy: .public)")
+                            socket?.cancel(with: .goingAway, reason: nil)
+                        }
                     }
                 }
                 defer { pinger.cancel() }
