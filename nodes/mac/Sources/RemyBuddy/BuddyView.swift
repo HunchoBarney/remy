@@ -41,14 +41,16 @@ struct MarkShadow: View {
     let model: BuddyModel
 
     var body: some View {
-        silhouette
-            .compositingGroup()
-            .shadow(color: .black.opacity(model.lifted ? 0.28 : 0.18), radius: model.lifted ? 10 : 5, y: model.lifted ? 5 : 2)
-            .overlay { silhouette.blendMode(.destinationOut) }
-            .compositingGroup()
-            .modifier(MarkMotion(model: model))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(false)
+        ZStack {
+            silhouette
+                .compositingGroup()
+                .shadow(color: .black.opacity(model.lifted ? 0.28 : 0.18), radius: model.lifted ? 10 : 5, y: model.lifted ? 5 : 2)
+                .overlay { silhouette.blendMode(.destinationOut) }
+                .compositingGroup()
+                .modifier(MarkMotion(model: model, isShadow: true))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
     }
 
     private var silhouette: some View {
@@ -61,15 +63,41 @@ struct MarkShadow: View {
     }
 }
 
-/// The lift and the error shake, shared by the mark and its shadow so the
-/// two panels move as one.
+/// The lift, the lean, the error shake and the done hop and drop landing,
+/// shared by the mark and its shadow so the two panels move as one. The
+/// shadow stays on the ground: it shrinks while the mark is in the air.
 struct MarkMotion: ViewModifier {
     let model: BuddyModel
+    var isShadow = false
 
     func body(content: Content) -> some View {
         content
             .frame(width: model.size, height: model.size)
             .scaleEffect(model.lifted ? 1.06 : 1)
+            .rotationEffect(.degrees(isShadow ? 0 : model.tilt))
+            .keyframeAnimator(initialValue: Bounce(), trigger: model.hops) { mark, bounce in
+                mark
+                    .scaleEffect(x: isShadow ? 1 - bounce.lift / 35 : 2 - bounce.stretch, y: isShadow ? 1 - bounce.lift / 35 : bounce.stretch, anchor: .bottom)
+                    .offset(y: isShadow ? 0 : -bounce.lift)
+            } keyframes: { _ in
+                KeyframeTrack(\.lift) {
+                    CubicKeyframe(4, duration: 0.17)
+                    CubicKeyframe(0, duration: 0.15)
+                    LinearKeyframe(0, duration: 0.3)
+                }
+                KeyframeTrack(\.stretch) {
+                    CubicKeyframe(1.04, duration: 0.1)
+                    CubicKeyframe(1, duration: 0.17)
+                    CubicKeyframe(0.9, duration: 0.05)
+                    SpringKeyframe(1, duration: 0.3, spring: .init(duration: 0.3, bounce: 0.35))
+                }
+            }
+            .keyframeAnimator(initialValue: 1.0, trigger: model.landings) { mark, stretch in
+                mark.scaleEffect(x: isShadow ? 1 : 2 - stretch, y: isShadow ? 1 : stretch, anchor: .bottom)
+            } keyframes: { _ in
+                CubicKeyframe(0.92, duration: 0.07)
+                SpringKeyframe(1, duration: 0.32, spring: .init(duration: 0.32, bounce: 0.35))
+            }
             .keyframeAnimator(initialValue: 0.0, trigger: model.shakes) { mark, x in
                 mark.offset(x: x)
             } keyframes: { _ in
@@ -82,6 +110,11 @@ struct MarkMotion: ViewModifier {
                 }
             }
     }
+}
+
+struct Bounce {
+    var lift = 0.0
+    var stretch = 1.0
 }
 
 /// The caption or confirm card in its own panel. It reports its size so the

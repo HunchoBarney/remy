@@ -43,6 +43,8 @@ public final class RemyBuddy {
     private var cardPanel: BuddyPanel?
     private var center = CGPoint.zero
     private var dragOffset: CGPoint?
+    private var lastDrag: (x: CGFloat, time: TimeInterval)?
+    private var dragVelocity = 0.0
     private var cardSize = CGSize.zero
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
@@ -110,6 +112,8 @@ public final class RemyBuddy {
         let mouse = NSEvent.mouseLocation
         if ended {
             dragOffset = nil
+            lastDrag = nil
+            dragVelocity = 0
             model.setLifted(false)
             settle()
             return
@@ -118,6 +122,12 @@ public final class RemyBuddy {
             dragOffset = CGPoint(x: center.x - mouse.x, y: center.y - mouse.y)
             model.setLifted(true)
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastDrag, now > lastDrag.time {
+            dragVelocity = dragVelocity * 0.6 + Double(mouse.x - lastDrag.x) / (now - lastDrag.time) * 0.4
+            model.dragged(velocityX: dragVelocity)
+        }
+        lastDrag = (mouse.x, now)
         guard let dragOffset else { return }
         center = CGPoint(x: mouse.x + dragOffset.x, y: mouse.y + dragOffset.y)
         panel?.setFrameOrigin(origin(for: center))
