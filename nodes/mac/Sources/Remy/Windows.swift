@@ -7,15 +7,15 @@ import ApplicationServices
 /// works on a window behind his. Each action reads the frame back.
 @MainActor
 enum Windows {
-    static func run(_ args: [String: JSONValue]) -> NodeResult {
+    static func run(_ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
         let action = (args["action"]?.string ?? "").lowercased()
+        if action == "quit_app" { return quit(args["app"]?.string, confirm: confirm) }
         guard let app = application(named: args["app"]?.string) else {
             return .failed(args["app"]?.string.map { "\($0) isn't open." } ?? "No app is in front.")
         }
         let name = app.localizedName ?? "The app"
         switch action {
         case "hide_app": return app.hide() ? NodeResult(text: "Hid \(name).") : .failed("\(name) didn't hide.")
-        case "quit_app": return app.terminate() ? NodeResult(text: "Asked \(name) to quit.") : .failed("\(name) didn't quit.")
         case "show_app": return app.activate() ? NodeResult(text: "\(name) is in front.") : .failed("\(name) didn't come forward.")
         default: break
         }
@@ -76,6 +76,48 @@ enum Windows {
             return NodeResult(text: "Closed \(name)'s window.")
         default:
             return .failed("Unknown window action \(action).")
+        }
+    }
+
+    /// Apps he keeps open all day: quitting one asks first.
+    private static let alwaysOpen: Set<String> = ["messages", "mail", "aside"]
+
+    /// Quits only the app with exactly that name, else the front app. A near
+    /// name is answered with the candidates so the brain asks which one.
+    /// Asks first when the app has unsaved changes or is one he keeps open.
+    private static func quit(_ name: String?, confirm: (String) -> NodeResult?) -> NodeResult {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
+        let app: NSRunningApplication
+        if let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+            let exact = apps.filter { $0.localizedName?.compare(name, options: .caseInsensitive) == .orderedSame }
+            if exact.count > 1 { return .failed("\(exact.count) open apps are called \(name). Ask him which one to quit.") }
+            guard let match = exact.first else {
+                let near = apps.compactMap(\.localizedName).filter { $0.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0) }
+                return .failed(near.isEmpty ? "No open app is called \(name)." : "No open app is called exactly \(name). Ask him if he means \(near.joined(separator: " or ")).")
+            }
+            app = match
+        } else {
+            guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != me else { return .failed("No app is in front.") }
+            app = front
+        }
+        let label = app.localizedName ?? "The app"
+        if hasUnsavedChanges(app) {
+            if let stop = confirm("\(label) has unsaved changes. Quit it anyway?") { return stop }
+        } else if alwaysOpen.contains(label.lowercased()), let stop = confirm("Quit \(label)?") {
+            return stop
+        }
+        return app.terminate() ? NodeResult(text: "Asked \(label) to quit.") : .failed("\(label) didn't quit.")
+    }
+
+    /// Whether any of the app's windows shows a document with unsaved edits.
+    private static func hasUnsavedChanges(_ app: NSRunningApplication) -> Bool {
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute as CFString, &windows) == .success,
+              let list = windows as? [AXUIElement] else { return false }
+        return list.contains { window in
+            var edited: CFTypeRef?
+            return AXUIElementCopyAttributeValue(window, kAXEditedAttribute as CFString, &edited) == .success && (edited as? Bool) == true
         }
     }
 

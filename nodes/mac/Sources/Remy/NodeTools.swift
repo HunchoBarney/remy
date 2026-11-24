@@ -96,8 +96,8 @@ final class NodeTools {
             case "scroll_until":
                 return try await scrollUntil(args["text"]?.string ?? "", direction: args["direction"]?.string ?? "down", pane: args["pane"]?.string)
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
-            case "window": return Windows.run(args)
-            case "system": return SystemControls.run(args)
+            case "window": return Windows.run(args) { confirm($0, approved: args["approved"]?.string) }
+            case "system": return SystemControls.run(args) { confirm($0, approved: args["approved"]?.string) }
             case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
             case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
             case _ where RemindersTool.names.contains(tool): return await RemindersTool.run(tool, args, integrations)

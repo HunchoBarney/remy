@@ -183,7 +183,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             case .back: result = try await tools.goBack()
             case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
             case .media(let key): result = await tools.media(key)
-            case .system(let action): result = SystemControls.run(["action": .string(action)])
+            case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
             case .desktop(let to): result = await Desktops.go(to: to)
             }
         } catch {

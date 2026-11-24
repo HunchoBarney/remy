@@ -7,7 +7,21 @@ import IOKit.ps
 /// (volume, brightness, Wi-Fi, battery). Nothing here fronts an app.
 @MainActor
 enum SystemControls {
-    static func run(_ args: [String: JSONValue]) -> NodeResult {
+    /// Turns Wi-Fi back on after the given time. Checks every 10 seconds and
+    /// stops as soon as Wi-Fi is on, so once he turns it on by hand, a later
+    /// off by hand stays off.
+    private static func restoreWifi(after seconds: Int) async {
+        for _ in 0..<(seconds / 10) {
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let interface = CWWiFiClient.shared().interface(), !interface.powerOn() else { return }
+        }
+        try? CWWiFiClient.shared().interface()?.setPower(true)
+    }
+
+    /// Brings back Wi-Fi that Remy turned off, unless it comes on sooner.
+    private static var wifiRestore: Task<Void, Never>?
+
+    static func run(_ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
         let level = args["level"]?.double
         switch (args["action"]?.string ?? "").lowercased() {
         case "volume":
@@ -27,7 +41,13 @@ enum SystemControls {
         case "wifi":
             guard let on = args["on"]?.bool else { return .failed("Say Wi-Fi on or off.") }
             guard let interface = CWWiFiClient.shared().interface() else { return .failed("This Mac has no Wi-Fi.") }
+            if !on, let stop = confirm("Turning Wi-Fi off takes me offline until it's back. I'll turn it on again in 10 minutes. Turn it off?") {
+                return stop
+            }
+            wifiRestore?.cancel()
+            wifiRestore = nil
             do { try interface.setPower(on) } catch { return .failed("Wi-Fi didn't turn \(on ? "on" : "off"): \(error.localizedDescription)") }
+            if !on { wifiRestore = Task { await restoreWifi(after: 600) } }
             return NodeResult(text: "Wi-Fi is \(interface.powerOn() ? "on" : "off").")
         case "lock":
             guard let lock = lockScreen else { return .failed("I can't lock this Mac.") }
