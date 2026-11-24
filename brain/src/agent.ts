@@ -305,7 +305,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         if (action) {
           turn.pending = undefined;
           if (!apps) return "Cloud apps aren't available, so nothing was done.";
-          const result = await apps.run(action);
+          const result = await apps.run(action).catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
           return result.ok ? `Approved and done: ${result.text}` : `It was approved but failed: ${result.text}`;
         }
