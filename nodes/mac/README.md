@@ -1,10 +1,9 @@
 # Remy for Mac
 
-A menu-bar app and Remy's Mac node. "Hey Remy" is heard on the Mac by Vosk; GPT-Live (minted by jarvis-keys) hears the rest and talks back; every request goes to Remy's brain over one outbound WebSocket, and the brain's tool calls run here through the embedded cua-driver, AppleScript and EventKit. The deny list and the consequential-press check (`CuaPolicy`, `Consequence`, `TypedPayloadDeny`) run on the Mac whatever the brain asks. It ships under the old Remy's bundle id (`com.karanvirkang.jarvis`) and signature ("Jev Voice Local Dev") at `~/remy-local/Remy.app`, so the permissions given to the old app carry over; cua-driver runs as its child, so its access is Remy's.
+A menu-bar app and Remy's Mac node. "Hey Remy" is heard on the Mac by Vosk; GPT-Live (minted by jarvis-keys) hears the rest and talks back; every request goes to Remy's brain over one outbound WebSocket (authenticated with the Mac's jarvis-keys install token, registered on first launch, so there's no pairing step), and the brain's tool calls run here through the embedded cua-driver, AppleScript and EventKit. The deny list and the consequential-press check (`CuaPolicy`, `Consequence`, `TypedPayloadDeny`) run on the Mac whatever the brain asks. It ships under the old Remy's bundle id (`com.karanvirkang.jarvis`) and signature ("Jev Voice Local Dev") at `~/remy-local/Remy.app`, so the permissions given to the old app carry over; cua-driver runs as its child, so its access is Remy's.
 
 ```sh
 make install                                   # build, sign with the local identity, replace ~/remy-local/Remy.app
-~/remy-local/Remy.app/Contents/MacOS/Remy --pair < code-file   # once: trade the brain's PAIR_CODE for a node token
 open ~/remy-local/Remy.app
 ```
 

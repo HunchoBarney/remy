@@ -1,4 +1,10 @@
-/** Exact-track search through Spotify's Web API (client credentials), when the home has keys. */
+/**
+ * Exact tracks. Spotify's Developer Policy keeps voice assistants off its Web
+ * API, so the model finds the song's open.spotify.com page with the hosted
+ * web search and the Mac plays that track id in the Spotify app. The Web API
+ * search below is a development path for the owner's home only, the one
+ * deployment whose Worker holds Spotify keys; no other home gets them.
+ */
 export interface SpotifyEnv {
   SPOTIFY_CLIENT_ID?: string;
   SPOTIFY_CLIENT_SECRET?: string;
@@ -25,7 +31,15 @@ async function token(env: SpotifyEnv): Promise<string | undefined> {
 
 const plain = (text: string) => text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
 
-/** The best match for the track (and artist), skipping `skip` matches; undefined without keys or a match. */
+const TRACK_URL = /^(?:https?:\/\/)?open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([A-Za-z0-9]{22})(?:[/?#]|$)/;
+
+/** The Spotify URI of an open.spotify.com track page, or undefined for any other address. */
+export const trackURI = (url: string | undefined) => {
+  const id = typeof url === "string" ? TRACK_URL.exec(url.trim())?.[1] : undefined;
+  return id ? `spotify:track:${id}` : undefined;
+};
+
+/** The best Web API match for the track (and artist), skipping `skip` matches; undefined without keys or a match. */
 export async function findTrack(env: SpotifyEnv, track: string, artist: string | undefined, skip: number) {
   const bearer = await token(env);
   if (!bearer) return undefined;

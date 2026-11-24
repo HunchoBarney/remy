@@ -6,7 +6,11 @@ Live at `https://remy-brain.gokayakusa.workers.dev`.
 
 ## Devices
 
-A device node dials out to `GET /v1/node` (WebSocket, `Authorization: Bearer <node token>`). A node gets its token once by trading the one-time `PAIR_CODE` at `POST /v1/pair`. JSON messages:
+A device node dials out to `GET /v1/node` (WebSocket, `Authorization: Bearer <jarvis-keys install token>`). There's no pairing: the Worker checks the token with jarvis-keys (`/v1/usage`, through the service binding) and sends the connection to that install's home, which bills every model call to the same token, so jarvis-keys' caps, tiers and revocation apply per install. The `Directory` Durable Object maps each install (by its token's SHA-256) to its home, made empty on first connect. The owner's Mac, paired before homes, also sends its old node token in `X-Remy-Node`; the first time, that binds its install to the original `owner` home. A node that still sends only the old node token reaches `owner` and bills the brain's own `KEYS_TOKEN`.
+
+The conversation history is deleted an hour after the last request (a Durable Object alarm). "Forget everything" drops every fact and the history.
+
+JSON messages:
 
 | Direction | Message |
 |---|---|
@@ -16,6 +20,10 @@ A device node dials out to `GET /v1/node` (WebSocket, `Authorization: Bearer <no
 The agent's tools: the computer tool (each action is a `computer` call on the node), `open_app`, `open_url`, `spotify_play`, `media`, `now_playing`, `dark_mode`, `new_note`, `new_event`, `confirm_pending`, OpenAI's hosted `web_search` (quick facts, weather, scores and news answered out loud, no browser), `remember`, `forget` and `recall`, and the cua-driver tools a node lists at hello.
 
 Memory lives in the home's SQLite (`facts` table) behind the small `Memory` interface in src/memory.ts, so another store can replace it. Each request carries the 15 facts most related to what was said.
+
+## Cloud apps
+
+Gmail, Google Calendar, Slack and Notion come through [Composio](https://docs.composio.dev) (src/apps.ts), when the `COMPOSIO_API_KEY` secret is set. Each home is one Composio user, named after the home, and holds one Composio session, whose id it keeps in storage. Composio stores the OAuth tokens. The agent gets one `apps` tool. `find` searches Composio for the tools that fit a task and returns their argument schemas. `run` runs one of them. `connect` opens Composio's hosted sign-in page for an app in the Mac's browser. `connected` lists the connected apps. So the fixed tool list grows by one, whatever Composio offers. Any tool that isn't plainly a read (send, post, reply, create, change, delete, …) stops for consent. The brain keeps the exact action, and `confirm_pending` runs that action after a yes, without the model re-creating it.
 
 A node answers a consequential step (send, pay, delete, …) with `consent`; the run stops, Remy asks, and a yes comes back as `approved` on the next step. A new request stops the run in progress.
 
@@ -27,8 +35,9 @@ New device kinds (iPhone, PC, TV) join the same way: their own `hello` and tools
 corepack pnpm install
 corepack pnpm exec tsc --noEmit
 npx wrangler deploy
-npx wrangler secret put KEYS_TOKEN   # a jarvis-keys install token, piped from a file
-npx wrangler secret put PAIR_CODE    # a fresh one-time code before pairing a node
+npx wrangler secret put KEYS_TOKEN   # the brain's own jarvis-keys install token, piped from a file
+# Optional, for Gmail, Google Calendar, Slack and Notion (a Composio project API key):
+npx wrangler secret put COMPOSIO_API_KEY
 # Optional, for exact-track Spotify search:
 npx wrangler secret put SPOTIFY_CLIENT_ID
 npx wrangler secret put SPOTIFY_CLIENT_SECRET

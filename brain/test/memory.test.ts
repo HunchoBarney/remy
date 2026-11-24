@@ -121,3 +121,11 @@ test("the forget tool records what it forgot on the turn", async () => {
   await forget.invoke({}, JSON.stringify({ ids: [fact.id] }));
   assert.deepEqual(turn.forgotten, ["His sister is Priya."]);
 });
+
+test("forget everything drops the conversation history too, even with no facts", async () => {
+  const memory = store();
+  const turn = { actions: [], forgotten: [], forgotAll: false } as any;
+  const forget = memoryTools(memory, turn).find((t) => t.name === "forget") as any;
+  await forget.invoke({}, JSON.stringify({ all: true }));
+  assert.equal(turn.forgotAll, true);
+});

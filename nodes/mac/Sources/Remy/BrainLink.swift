@@ -55,10 +55,11 @@ final class BrainLink {
     private func connect(_ generation: Int) async {
         while running, generation == self.generation {
             do {
-                let token = try await Services.nodeToken()
+                let token = try await Services.installToken()
                 guard generation == self.generation else { return }
                 var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                if let node = Services.pairedNodeToken { request.setValue(node, forHTTPHeaderField: "X-Remy-Node") }
                 let socket = URLSession.shared.webSocketTask(with: request)
                 self.socket = socket
                 socket.resume()
