@@ -10,9 +10,12 @@ enum LaneCommand: Equatable {
     case faster, slower, stopScrolling
     case back
     case sleep
+    case media(String)
+    case system(String)
+    case desktop(String)
 
     static func match(_ said: String, scrolling: Bool) -> LaneCommand? {
-        var text = " " + said.lowercased().replacingOccurrences(of: "[^a-z' ]", with: " ", options: .regularExpression)
+        var text = " " + said.lowercased().replacingOccurrences(of: "[^a-z0-9' ]", with: " ", options: .regularExpression)
             .split(separator: " ").joined(separator: " ") + " "
         for filler in [" hey remy ", " remy ", " please ", " can you ", " could you ", " now ", " just ",
                        " okay ", " ok ", " alright ", " all right ", " so ", " mm ", " hmm ", " uh ", " um "] {
@@ -42,7 +45,23 @@ enum LaneCommand: Equatable {
         case "stop", "stop it", "hold on", "wait": return scrolling ? .stopScrolling : nil
         case "go back", "back", "previous page please": return .back
         case "go to sleep", "stop listening", "goodnight", "good night", "that's all", "thats all": return .sleep
-        default: return nil
+        case "pause", "pause the music", "pause music", "pause it": return .media("pause")
+        case "play", "resume", "play the music", "play music", "resume the music", "resume music": return .media("play")
+        case "next song", "next track", "skip", "skip this song", "skip song", "skip it": return .media("next")
+        case "previous song", "previous track", "last song", "go back a song": return .media("previous")
+        case "volume up", "louder", "turn it up", "turn the volume up", "turn up the volume": return .system("volume_up")
+        case "volume down", "quieter", "softer", "turn it down", "turn the volume down", "turn down the volume": return .system("volume_down")
+        case "mute", "mute it", "mute the sound": return .system("mute")
+        case "unmute", "unmute it", "unmute the sound": return .system("unmute")
+        case "next desktop", "next space", "desktop right": return .desktop("next")
+        case "previous desktop", "previous space", "last desktop", "desktop left": return .desktop("previous")
+        default: break
         }
+        let numbers = ["one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"]
+        let parts = words.split(separator: " ").map(String.init)
+        guard parts.count >= 2, parts[parts.count - 2] == "desktop",
+              ["", "go", "switch", "go to", "switch to"].contains(parts.dropLast(2).joined(separator: " ")),
+              let number = numbers[parts[parts.count - 1]] ?? Int(parts[parts.count - 1]).map(String.init) else { return nil }
+        return .desktop(number)
     }
 }

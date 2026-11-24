@@ -37,6 +37,7 @@ final class NodeTools {
     static let passthrough: Set<String> = [
         "list_apps", "list_windows", "get_window_state", "click", "type_text", "set_value",
         "press_key", "hotkey", "scroll", "invoke_menu",
+        "run_steps", "set_window_frame", "clipboard_read", "clipboard_write", "right_click", "double_click", "launch_app",
     ]
     /// cua-driver session label; a new one after each run, since an ended session rejects later calls.
     private var session = "remy"
@@ -95,6 +96,8 @@ final class NodeTools {
             case "scroll_until":
                 return try await scrollUntil(args["text"]?.string ?? "", direction: args["direction"]?.string ?? "down", pane: args["pane"]?.string)
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
+            case "window": return Windows.run(args)
+            case "system": return SystemControls.run(args)
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -450,6 +453,26 @@ final class NodeTools {
         let approved = args["approved"]?.string
         var args = args.filter { $0.key != "approved" }
         args["session"] = .string(session)
+        if tool == "run_steps" {
+            if args["foreground_fallback"]?.bool == true { return .failed("Remy only acts in the background; run the steps without foreground_fallback.") }
+            for step in args["steps"]?.array ?? [] {
+                let (name, stepArgs): (String, [String: JSONValue]) = {
+                    if let name = step["tool"]?.string { return (name, step["args"]?.object ?? [:]) }
+                    let pair = step.object?.first { Self.passthrough.contains($0.key) || ["type_text", "set_value", "click"].contains($0.key) }
+                    return (pair?.key ?? "", pair?.value.object ?? [:])
+                }()
+                if stepArgs["delivery_mode"]?.string == "foreground" || stepArgs["scope"]?.string == "desktop" {
+                    return .failed("Remy only acts in the background: no foreground or desktop-scope steps.")
+                }
+                if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: stepArgs["pid"]?.integer.map { Int32($0) } ?? workingPID) {
+                    return .failed("Refused: I never type passwords.")
+                }
+                if !name.isEmpty, !CuaPolicy.observationTools.contains(name) {
+                    let label = stepArgs["element_token"]?.string.flatMap { labels[$0] } ?? stepArgs["name"]?.string
+                    if let stop = check(name, stepArgs, label: label, approved: approved) { return stop }
+                }
+            }
+        }
         if tool == "click" || tool == "scroll" {
             if args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" {
                 return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token.")
@@ -644,7 +667,7 @@ final class NodeTools {
         return NodeResult(text: "Nothing is playing.")
     }
 
-    private func media(_ key: String) async -> NodeResult {
+    func media(_ key: String) async -> NodeResult {
         let volume: [String: String] = [
             "volume_up": "set volume output volume ((output volume of (get volume settings)) + 10)",
             "volume_down": "set volume output volume ((output volume of (get volume settings)) - 10)",
