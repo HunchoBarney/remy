@@ -598,11 +598,10 @@ final class NodeTools {
         if Self.isBrowser(asked) {
             name = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)?.deletingPathExtension().lastPathComponent ?? asked
         } else {
-            let running = AppNames.match(asked, among: AppNames.running.compactMap(\.localizedName))
-            switch running == .none ? AppNames.match(asked, among: AppNames.installed) : running {
+            switch AppNames.match(asked, among: AppNames.running.compactMap(\.localizedName) + AppNames.installed) {
             case .one(let found): name = found
             case .ask(let names): return .failed("No app is called exactly \(asked). Ask him if he means \(names.prefix(4).joined(separator: " or ")).")
-            case .none: return .failed("There's no app called \(asked) on this Mac.")
+            case .none: name = asked
             }
         }
         if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
