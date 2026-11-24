@@ -1,0 +1,223 @@
+import {
+  Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, tool, type Tool,
+} from "@openai/agents";
+import type OpenAI from "openai";
+import { MAX_OUTPUT_TOKENS } from "./keys.ts";
+import { findTrack, type SpotifyEnv } from "./spotify.ts";
+
+/** What a node answers for one tool call. `consent` is the question to ask before a consequential step. */
+export interface NodeResult {
+  ok: boolean;
+  text?: string;
+  image?: string;
+  consent?: string;
+  error?: string;
+}
+
+/** A tool a node offers beyond the fixed set, as it described it at hello (cua-driver's own tools). */
+export interface NodeTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+}
+
+export type Status =
+  | { state: "thinking" }
+  | { state: "acting"; device: string; app?: string; step: string };
+
+/** The brain's side of one connected device. */
+export interface NodeLink {
+  device: string;
+  tools: NodeTool[];
+  call(tool: string, args: Record<string, unknown>): Promise<NodeResult>;
+  status(status: Status): void;
+}
+
+/** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
+export class Turn {
+  readonly abort = new AbortController();
+  consent?: string;
+  /** The question the last turn stopped on, which confirm_pending turns into an approval. */
+  pending?: string;
+  /** The approved question, sent once with the next step so the node lets exactly that step through. */
+  approved?: string;
+  actions: string[] = [];
+
+  constructor(readonly node: NodeLink) {}
+
+  async call(tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
+    if (this.abort.signal.aborted) throw new Error("stopped");
+    this.node.status({ state: "acting", device: this.node.device, step });
+    const result = await this.node.call(tool, this.approved ? { ...args, approved: this.approved } : args);
+    if (result.consent) {
+      this.consent = result.consent;
+      this.abort.abort();
+      throw new Error("needs consent");
+    }
+    if (result.ok && this.approved) this.approved = undefined;
+    this.actions.push(`${step}: ${result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`}`);
+    return result;
+  }
+
+  text(result: NodeResult): string {
+    return result.ok ? (result.text ?? "done") : `Failed: ${result.error ?? "unknown error"}`;
+  }
+}
+
+/** GPT-6.2's computer tool, executed by the node through cua-driver's desktop scope. */
+class RemoteComputer implements Computer {
+  environment = "mac" as const;
+  constructor(private readonly turn: Turn) {}
+
+  private async act(action: Record<string, unknown>, step: string): Promise<void> {
+    const result = await this.turn.call("computer", { action }, step);
+    if (!result.ok) throw new Error(result.error ?? "computer action failed");
+  }
+
+  async screenshot(): Promise<string> {
+    const result = await this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
+    if (!result.ok || !result.image) throw new Error(result.error ?? "no screenshot");
+    return result.image;
+  }
+  click(x: number, y: number, button: string) { return this.act({ type: "click", x, y, button }, "Clicking"); }
+  doubleClick(x: number, y: number) { return this.act({ type: "double_click", x, y }, "Double-clicking"); }
+  scroll(x: number, y: number, scrollX: number, scrollY: number) {
+    return this.act({ type: "scroll", x, y, scroll_x: scrollX, scroll_y: scrollY }, "Scrolling");
+  }
+  type(text: string) { return this.act({ type: "type", text }, "Typing"); }
+  async wait() { await new Promise((resolve) => setTimeout(resolve, 800)); }
+  move(x: number, y: number) { return this.act({ type: "move", x, y }, "Moving the pointer"); }
+  keypress(keys: string[]) { return this.act({ type: "keypress", keys }, `Pressing ${keys.join("+")}`); }
+  drag(path: [number, number][]) { return this.act({ type: "drag", path }, "Dragging"); }
+}
+
+/** The cua-driver tools the brain may call directly, besides the computer tool. */
+const CUA_TOOLS = new Set([
+  "list_apps", "list_windows", "get_window_state", "click", "type_text", "set_value",
+  "press_key", "hotkey", "scroll", "invoke_menu",
+]);
+
+const object = (properties: Record<string, unknown>, required: string[] = []): any =>
+  ({ type: "object", properties, required, additionalProperties: false });
+
+export function instructions(now: Date, timeZone: string): string {
+  const local = now.toLocaleString("en-US", { timeZone, dateStyle: "full", timeStyle: "short" });
+  return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence with no markdown, lists or URLs. It is ${local} (${timeZone}).
+
+You act on the person's Mac through tools. Choose the fastest path:
+- Direct tools first: open_app, open_url (searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, now_playing, dark_mode, new_note, new_event.
+- For anything else on screen use the computer tool (screenshots plus clicks and keys), or cua-driver's accessibility tools (get_window_state, then click/set_value/type_text by element_token) when they're quicker.
+- Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
+- "What's on my screen": take a screenshot and describe what matters in a sentence.
+
+Be exact: the exact song, page, event, text or setting. A near match is wrong. After spotify_play, check what it reports is playing; if it's not the song asked for, try again with a better query or pick it on screen. Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
+
+Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If the request is ambiguous, ask one short question instead of guessing. If something fails, say plainly what happened.
+
+When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step.`;
+}
+
+export function buildAgent(client: OpenAI, model: string, turn: Turn, env: SpotifyEnv, timeZone: string): Agent {
+  const call = (name: string, args: Record<string, unknown>, step: string) =>
+    turn.call(name, args, step).then((result) => turn.text(result));
+
+  const fixed: Tool[] = [
+    computerTool({ computer: new RemoteComputer(turn) }),
+    tool({
+      name: "open_app", description: "Open (or bring to the front) a Mac app by name.",
+      parameters: object({ name: { type: "string" } }, ["name"]), strict: false,
+      execute: (args: any) => call("open_app", args, `Opening ${args.name}`),
+    }),
+    tool({
+      name: "open_url", description: "Open a web address in the default browser, or in a named browser app.",
+      parameters: object({ url: { type: "string" }, app: { type: "string", description: "Optional, such as Safari." } }, ["url"]),
+      strict: false,
+      execute: (args: any) => call("open_url", args, "Opening the page"),
+    }),
+    tool({
+      name: "spotify_play",
+      description: "Play an exact song on Spotify. Returns what is playing afterwards; check it is the right song.",
+      parameters: object({
+        track: { type: "string" }, artist: { type: "string" },
+        skip: { type: "integer", description: "Skip this many matching results, to play a different version." },
+      }, ["track"]),
+      strict: false,
+      execute: async (args: any) => {
+        const query = [args.track, args.artist].filter(Boolean).join(" ");
+        const found = await findTrack(env, args.track, args.artist, args.skip ?? 0);
+        return call("spotify_play", found ? { uri: found.uri, query } : { query }, `Playing ${query} on Spotify`);
+      },
+    }),
+    tool({
+      name: "media", description: "Press a media key: play, pause, next, previous, volume_up, volume_down or mute.",
+      parameters: object({ key: { type: "string", enum: ["play", "pause", "next", "previous", "volume_up", "volume_down", "mute"] } }, ["key"]),
+      strict: false,
+      execute: (args: any) => call("media", args, `Media ${args.key}`),
+    }),
+    tool({
+      name: "now_playing", description: "What Spotify or Music is playing now.",
+      parameters: object({}), strict: false,
+      execute: () => call("now_playing", {}, "Checking what's playing"),
+    }),
+    tool({
+      name: "dark_mode", description: "Turn macOS dark mode on or off.",
+      parameters: object({ on: { type: "boolean" } }, ["on"]), strict: false,
+      execute: (args: any) => call("dark_mode", args, `Dark mode ${args.on ? "on" : "off"}`),
+    }),
+    tool({
+      name: "new_note", description: "Create a note in Apple Notes and show it.",
+      parameters: object({ title: { type: "string" }, body: { type: "string" } }, ["title", "body"]), strict: false,
+      execute: (args: any) => call("new_note", args, "Writing a note"),
+    }),
+    tool({
+      name: "new_event", description: "Add an event to the person's default calendar. Times are ISO 8601 with offset.",
+      parameters: object({ title: { type: "string" }, start: { type: "string" }, end: { type: "string" } }, ["title", "start", "end"]),
+      strict: false,
+      execute: (args: any) => call("new_event", args, `Adding ${args.title} to Calendar`),
+    }),
+    tool({
+      name: "confirm_pending",
+      description: "The person just said yes to the consequential step you asked about. Call this, then do that step.",
+      parameters: object({}), strict: false,
+      execute: async () => {
+        if (!turn.pending) return "Nothing is waiting for approval.";
+        turn.approved = turn.pending;
+        turn.pending = undefined;
+        return `Approved: ${turn.approved} Do that step now.`;
+      },
+    }),
+  ];
+  const passthrough = turn.node.tools.filter((t) => CUA_TOOLS.has(t.name)).map((t) => tool({
+    name: t.name,
+    description: t.description.slice(0, 1000),
+    parameters: t.input_schema as any,
+    strict: false,
+    execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
+  }));
+
+  return new Agent({
+    name: "Remy",
+    instructions: instructions(new Date(), timeZone),
+    model: new OpenAIResponsesModel(client as any, model),
+    modelSettings: {
+      reasoning: { effort: "low" },
+      maxTokens: MAX_OUTPUT_TOKENS,
+      store: false,
+      parallelToolCalls: false,
+      providerData: { include: ["reasoning.encrypted_content"] },
+    },
+    tools: [...fixed, ...passthrough],
+  });
+}
+
+/** A 1×1 PNG that stands in for screenshots older than the last few, to keep each call small. */
+const BLANK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+export function trimScreenshots(input: AgentInputItem[], keep = 2): AgentInputItem[] {
+  let seen = 0;
+  return input.slice().reverse().map((item: any) => {
+    if (item?.type !== "computer_call_result" || item.output?.type !== "computer_screenshot") return item;
+    seen += 1;
+    return seen <= keep ? item : { ...item, output: { ...item.output, data: BLANK } };
+  }).reverse();
+}

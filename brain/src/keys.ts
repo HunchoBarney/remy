@@ -1,0 +1,43 @@
+import OpenAI from "openai";
+
+/** The fields jarvis-keys accepts on /v1/responses; anything else the SDK adds is dropped. */
+const ALLOWED = new Set([
+  "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store",
+  "metadata", "truncation", "prompt_cache_key", "safety_identifier",
+  "tools", "tool_choice", "parallel_tool_calls", "include",
+]);
+
+/**
+ * jarvis-keys caps output at 4000 tokens and that cap counts reasoning, so
+ * Sol runs at low effort with the whole cap; screenshots stay small (the node
+ * sends at most 1280 px) so one call stays near the Worker's 5¢ hold.
+ */
+export const MAX_OUTPUT_TOKENS = 4000;
+
+export interface KeysEnv {
+  KEYS?: Fetcher;
+  KEYS_URL: string;
+  KEYS_TOKEN: string;
+}
+
+/** An OpenAI client whose every call goes through jarvis-keys with this home's install token. */
+export function keysClient(env: KeysEnv): OpenAI {
+  const send = (request: Request) => (env.KEYS ? env.KEYS.fetch(request) : fetch(request));
+  const shaped: typeof fetch = async (input, init) => {
+    let body = init?.body;
+    if (typeof body === "string") {
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
+      parsed.store = false;
+      parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
+      body = JSON.stringify(parsed);
+    }
+    for (let attempt = 0; ; attempt++) {
+      const reply = await send(new Request(input as RequestInfo, { ...init, body }));
+      if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503)) return reply;
+      const wait = Math.min(Number(reply.headers.get("retry-after")) || 2, 10);
+      await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+    }
+  };
+  return new OpenAI({ apiKey: env.KEYS_TOKEN, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });
+}
