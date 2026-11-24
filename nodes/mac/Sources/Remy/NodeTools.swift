@@ -456,6 +456,7 @@ final class NodeTools {
         if tool == "run_steps" {
             if args["foreground_fallback"]?.bool == true { return .failed("Remy only acts in the background; run the steps without foreground_fallback.") }
             var questions: [NodeResult] = []
+            var acted = false
             for step in args["steps"]?.array ?? [] {
                 guard let (name, stepArgs) = Self.batchStep(step) else {
                     return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
@@ -463,8 +464,14 @@ final class NodeTools {
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
                 let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
-                if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] } ?? stepArgs["name"]?.string ?? stepArgs["label"]?.string
+                if CuaPolicy.typingTools.contains(name) {
+                    if focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
+                    if acted && label == nil {
+                        return .failed("An earlier step may move focus, so I can't check where this typing lands. Name its field, or type in its own call.")
+                    }
+                }
+                acted = true
                 guard let stop = check(name, stepArgs, label: label, approved: approved) else { continue }
                 guard stop.consent != nil else { return stop }
                 questions.append(stop)
@@ -473,6 +480,9 @@ final class NodeTools {
             if let question = questions.first { return question }
         }
         if let stop = Self.takesThePointer(args) { return stop }
+        if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
+            return .failed(why)
+        }
         let pid = args["pid"]?.integer.map { Int32($0) } ?? workingPID
         if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
