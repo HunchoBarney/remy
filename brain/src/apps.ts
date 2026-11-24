@@ -81,7 +81,7 @@ export class ComposioApps implements Apps {
     private readonly apiKey: string,
     private readonly user: string,
     private readonly store: SessionStore,
-    private readonly send: typeof fetch = fetch,
+    private readonly send: typeof fetch = (input, init) => fetch(input, init),
   ) {}
 
   private request(method: string, path: string, body?: unknown): Promise<Response> {

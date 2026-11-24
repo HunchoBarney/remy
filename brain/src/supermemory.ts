@@ -32,7 +32,7 @@ export class SupermemoryMemory implements Memory {
     private readonly apiKey: string,
     home: string,
     private readonly defer: (work: Promise<unknown>) => void,
-    private readonly send: typeof fetch = fetch,
+    private readonly send: typeof fetch = (input, init) => fetch(input, init),
     private readonly now: () => number = Date.now,
   ) {
     this.namespace = `remy:${home}`;
