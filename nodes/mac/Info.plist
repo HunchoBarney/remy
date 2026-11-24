@@ -32,5 +32,22 @@
     <string>Remy looks up the person you ask it to message or email.</string>
     <key>NSRemindersFullAccessUsageDescription</key>
     <string>Remy reads your reminders and adds or completes them when you ask.</string>
+    <!-- Sparkle 2 auto-update (RELEASE.md). SUPublicEDKey stays empty until the owner runs
+         scripts/release/sparkle-keys.sh; without it Remy never starts the updater. Updates and the
+         appcast itself must carry that key's EdDSA signature. SUFeedURL moves to the custom domain
+         with REMY_UPDATES_BASE in scripts/release/config.sh. -->
+    <key>SUFeedURL</key>
+    <string>https://pub-f3291f67033a4895833606d6026eb368.r2.dev/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string></string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <!-- MetricKit crash reports (CrashReportUploader) go to jarvis-keys, which keeps them in R2 for 90 days. -->
+    <key>RemyCrashReportsURL</key>
+    <string>https://jarvis-keys.gokayakusa.workers.dev/v1/crash-reports</string>
 </dict>
 </plist>

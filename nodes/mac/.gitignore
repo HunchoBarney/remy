@@ -1,3 +1,4 @@
 .build/
 build/
 .swiftpm/
+scripts/release/dmg/node_modules/

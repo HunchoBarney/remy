@@ -10,6 +10,8 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
 
     static func main() {
+        if CommandLine.arguments.contains("--remove-remy") { Uninstaller.runFromCommandLine() }
+        if CommandLine.arguments.contains("--release-check") { ReleaseCheck.run() }
         #if DEBUG
         if CommandLine.arguments.contains("--tool") { Harness.run(CommandLine.arguments) }
         #endif
@@ -25,6 +27,8 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private lazy var brain = BrainLink(tools: tools)
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     private let buddy = RemyBuddy()
+    private let diagnostics = Diagnostics()
+    private lazy var updates = Updates()
     private var statusItem: NSStatusItem?
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private let brainLine = NSMenuItem(title: "Brain: connecting…", action: nil, keyEquivalent: "")
@@ -33,6 +37,9 @@ final class RemyApp: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
+        LegacyDefaults.migrateOnce()
+        diagnostics.start()
+        OpenAtLogin.turnOnOnce()
         buildMenu()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
@@ -95,10 +102,35 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         stop.target = self
         menu.addItem(stop)
         menu.addItem(.separator())
+        menu.addItem(menuItem("Open at Login", #selector(toggleOpenAtLogin)))
+        if diagnostics.uploader != nil { menu.addItem(menuItem("Send Crash Reports", #selector(toggleCrashReports))) }
+        if updates.available { menu.addItem(menuItem("Check for Updates…", #selector(checkForUpdates))) }
+        menu.addItem(menuItem("Export Logs…", #selector(exportLogs)))
+        menu.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Remy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         statusItem = item
     }
+
+    private func menuItem(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func toggleOpenAtLogin() { OpenAtLogin.set(!OpenAtLogin.isOn) }
+
+    @objc private func toggleCrashReports() {
+        let defaults = UserDefaults.standard
+        let on = !defaults.bool(forKey: CrashReportUploader.consentKey)
+        defaults.set(on, forKey: CrashReportUploader.consentKey)
+        if !on { defaults.removeObject(forKey: CrashReportUploader.installKey) }
+    }
+
+    @objc private func checkForUpdates() { updates.checkForUpdates() }
+    @objc private func exportLogs() { diagnostics.exportLogs() }
+    @objc private func removeRemy() { Uninstaller.confirmAndRemove() }
 
     /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.
     @objc private func togglePause() {
@@ -179,5 +211,18 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private func answer(_ text: String) {
         show(.thinking)
         brain.request(id: "buddy-" + UUID().uuidString, text: text)
+    }
+}
+
+extension RemyApp: NSMenuItemValidation {
+    /// The toggles show what's true now, including a change made in System Settings.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleOpenAtLogin): item.state = OpenAtLogin.isOn ? .on : .off
+        case #selector(toggleCrashReports): item.state = UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey) ? .on : .off
+        case #selector(checkForUpdates): return updates.canCheckForUpdates
+        default: break
+        }
+        return true
     }
 }

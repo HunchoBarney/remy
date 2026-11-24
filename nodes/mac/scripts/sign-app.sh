@@ -95,9 +95,9 @@ fi
 SIGN="$IDENTITY"
 echo "sign-app: signing with '$SIGN'"
 
-# Hardened runtime, which notarization requires, stays off until the owner
-# retests the microphone, Accessibility, the Cua driver, WebRTC and Vosk on a
-# hardened build (RELEASE.md). HARDENED_RUNTIME=1 turns it on: every Mach-O
+# Hardened runtime, which notarization requires, is on for `make dmg` and off
+# for `make app` until the owner's retest on a hardened build (RELEASE.md).
+# HARDENED_RUNTIME=1 turns it on: every Mach-O
 # gets --options runtime and the entitlements in scripts/release/entitlements
 # (a secure timestamp too under a Developer ID), nested bundles are signed
 # innermost first, and the app is sealed without --deep.
@@ -126,18 +126,12 @@ entitlements_for() {
     case "$file" in
         "$EXECUTABLE") base="$ENTITLEMENTS/remy.entitlements" ;;
         */Resources/cua-driver) base="$ENTITLEMENTS/cua-driver.entitlements" ;;
-        */CodexRuntime/bin/codex-code-mode-host) base="$ENTITLEMENTS/jit.entitlements" ;;
-        */Resources/EyeTracker/*) base="$ENTITLEMENTS/electron.entitlements" ;;
     esac
     out="$work/$(printf '%s' "$file" | shasum | cut -c1-16).entitlements"
     if [ -n "$base" ]; then
         cp "$base" "$out"
     else
         printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict/></plist>' > "$out"
-    fi
-    # The host asks for the camera only when the eye tracker is bundled.
-    if [ "$file" = "$EXECUTABLE" ] && [ -d "$APP/Contents/Resources/EyeTracker" ]; then
-        entitle "$out" com.apple.security.device.camera
     fi
     if [ "$developer_id" != 1 ]; then
         entitle "$out" com.apple.security.cs.disable-library-validation
@@ -168,8 +162,8 @@ sign() {
 # CuaDriver.app Info.plist, which kills it on exec), and `codesign --deep`
 # does not reach loose binaries under Resources — sign each nested Mach-O
 # explicitly before sealing the app. codesign rewrites the file, which
-# splits hard links (the Codex entrypoint is one), so each inode is signed
-# once and its other names are re-linked to the signed copy.
+# splits hard links, so each inode is signed once and its other names are
+# re-linked to the signed copy.
 prev_inode=""
 prev_file=""
 find "$APP/Contents/Resources" -type f -exec stat -f '%i %N' {} + | sort -n | while read -r inode file; do

@@ -7,6 +7,11 @@ let package = Package(
     products: [
         .library(name: "RemyBuddy", targets: ["RemyBuddy"]),
     ],
+    dependencies: [
+        // Auto-update (Sources/Remy/Updates.swift, RELEASE.md). The release
+        // tools in scripts/release/fetch-sparkle-tools.sh pin the same version.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+    ],
     targets: [
         .target(name: "RemyBuddy", path: "Sources/RemyBuddy"),
         // The Mac app. Live's WebRTC transport links LiveKit's build of
@@ -14,7 +19,7 @@ let package = Package(
         // (make vendor).
         .executableTarget(
             name: "Remy",
-            dependencies: ["RemyBuddy", "LiveKitWebRTC"],
+            dependencies: ["RemyBuddy", "LiveKitWebRTC", .product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/Remy",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
