@@ -78,7 +78,7 @@ enum MessagesTool {
             return .chat(title: title, group: false, new: transcript(window).isEmpty)
         }
         if let title = currentTitle(window), same(title, chat), isGroup(title) == wantsGroup {
-            return .chat(title: title, group: wantsGroup, new: false)
+            return .chat(title: title, group: wantsGroup, new: transcript(window).isEmpty)
         }
         var rows = rows(in: window)
         if let found = await pick(chat, group: wantsGroup, loosely: false, from: rows, in: window) { return found }
