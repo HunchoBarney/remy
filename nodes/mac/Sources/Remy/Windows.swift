@@ -11,7 +11,8 @@ enum Windows {
         let action = (args["action"]?.string ?? "").lowercased()
         if action == "quit_app" { return quit(args["app"]?.string, confirm: confirm) }
         guard let app = application(named: args["app"]?.string) else {
-            return .failed(args["app"]?.string.map { "\($0) isn't open." } ?? "No app is in front.")
+            let open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
+            return .failed(args["app"]?.string.map { "\($0) isn't open. Open apps: \(open.joined(separator: ", "))." } ?? "No app is in front.")
         }
         let name = app.localizedName ?? "The app"
         switch action {
@@ -121,14 +122,34 @@ enum Windows {
         }
     }
 
-    /// The app by name, else the front app that isn't Remy.
+    /// The app by name, else the front app that isn't Remy. A name as speech
+    /// spells it ("Cappie", "Cappy AI") also finds the one app it sounds like,
+    /// but only the whole name: "Codex" never reaches Code, nor "Arcade" Arc.
     private static func application(named name: String?) -> NSRunningApplication? {
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         guard let wanted = name?.lowercased(), !wanted.isEmpty else {
             let front = NSWorkspace.shared.frontmostApplication
             return front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
         }
-        return apps.first { $0.localizedName?.lowercased() == wanted } ?? apps.first { $0.localizedName?.lowercased().contains(wanted) == true }
+        if let app = apps.first(where: { $0.localizedName?.lowercased() == wanted }) ?? apps.first(where: { $0.localizedName?.lowercased().contains(wanted) == true }) {
+            return app
+        }
+        let heard = spoken(wanted)
+        let alike = apps.filter { app in
+            let key = spoken(app.localizedName ?? "")
+            return key.count >= 3 && key == heard
+        }
+        return alike.count == 1 ? alike.first : nil
+    }
+
+    /// Letters and digits only, without a trailing "app" or "AI" word, each
+    /// doubled letter once, and a final "ie" or "ey" as "y", so the ways
+    /// speech spells a name agree.
+    private static func spoken(_ name: String) -> String {
+        var words = name.lowercased().split { !$0.isLetter && !$0.isNumber }
+        while words.count > 1, let last = words.last, ["app", "ai"].contains(last) { words.removeLast() }
+        let single = words.joined().reduce(into: "") { if $0.last != $1 { $0.append($1) } }
+        return ["ie", "ey"].contains(where: single.hasSuffix) ? single.dropLast(2) + "y" : single
     }
 
     private static func window(of app: NSRunningApplication) -> AXUIElement? {
