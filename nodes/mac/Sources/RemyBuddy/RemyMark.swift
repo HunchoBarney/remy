@@ -12,7 +12,7 @@ struct RemyMark: View {
         let ink = Color.remyInk(dark: dark)
         let eyes = model.blinking ? model.eyes.closed : model.eyes
         let unit = model.size / 100
-        TimelineView(.animation(paused: model.waving == 0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: model.waving == 0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             ZStack {
                 ForEach(Arm.allCases) { arm in
@@ -156,9 +156,7 @@ struct ArmShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        let region = MarkGeometry.outline(arm: arm, press: press)
-            .intersection(MarkGeometry.wedges[arm.rawValue])
-            .subtracting(MarkGeometry.gaps)
+        let region = press == 0 ? MarkGeometry.restingArms[arm.rawValue] : MarkGeometry.arm(arm, press: press)
         return Path(region).applying(MarkGeometry.transform(rect))
     }
 }
@@ -204,6 +202,18 @@ enum MarkGeometry {
             .union(band(CGPoint(x: 100, y: 0), CGPoint(x: 0, y: 100)))
             .union(ring)
     }()
+
+    /// Each arm's region, cut from the outline by its wedge, the diagonal
+    /// gaps and the ring around the face.
+    static func arm(_ arm: Arm, press: Double) -> CGPath {
+        outline(arm: arm, press: press)
+            .intersection(wedges[arm.rawValue])
+            .subtracting(gaps)
+    }
+
+    /// The arms at rest, cut once: most frames draw them unpressed, and
+    /// the cut is the costly part.
+    nonisolated(unsafe) static let restingArms: [CGPath] = Arm.allCases.map { arm($0, press: 0) }
 
     /// The Pillow outline with one arm pressed in.
     static func outline(arm: Arm, press: Double) -> CGPath {
