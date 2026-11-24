@@ -73,12 +73,14 @@ enum ContactsLookup {
     static func closeName(_ a: String, _ b: String) -> Bool {
         let x = words(a), y = words(b)
         guard !x.isEmpty, !y.isEmpty else { return false }
-        let (short, long) = x.count <= y.count ? (x, y) : (y, x)
-        var rest = long[...]
-        for word in short {
-            guard let index = rest.firstIndex(where: { $0.hasPrefix(word) }) else { return false }
-            rest = rest[rest.index(after: index)...]
+        let starts = { (short: [String], long: [String]) -> Bool in
+            var rest = long[...]
+            for word in short {
+                guard let index = rest.firstIndex(where: { $0.hasPrefix(word) }) else { return false }
+                rest = rest[rest.index(after: index)...]
+            }
+            return true
         }
-        return true
+        return x.count <= y.count && starts(x, y) || y.count <= x.count && starts(y, x)
     }
 }
