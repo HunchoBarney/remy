@@ -72,7 +72,10 @@ enum MessagesTool {
     private static func find(_ chat: String, group wantsGroup: Bool, in window: AXUIElement) async -> Found {
         let handle = chat.replacingOccurrences(of: " ", with: "")
         if handle.contains("@") || handle.range(of: #"^\+?[0-9()\-.]{7,}$"#, options: .regularExpression) != nil {
-            return await open(handle: handle, as: [chat], in: window)
+            let found = await open(handle: handle, as: [chat], in: window)
+            guard case .ask = found, let title = currentTitle(window), !isGroup(title),
+                  await ContactsLookup.names(reaching: handle).contains(where: { same(title, $0) }) else { return found }
+            return .chat(title: title, group: false, new: transcript(window).isEmpty)
         }
         if let title = currentTitle(window), same(title, chat), isGroup(title) == wantsGroup {
             return .chat(title: title, group: wantsGroup, new: false)

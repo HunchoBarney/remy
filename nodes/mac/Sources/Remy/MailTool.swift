@@ -25,6 +25,7 @@ enum MailTool {
         case "mail_draft":
             var to = args["to"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
             let subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
+            guard !to.isEmpty else { return .failed("Who's the email to?") }
             if !to.contains("@") {
                 let people = (await ContactsLookup.people(named: to) ?? []).filter { !$0.emails.isEmpty }
                 if people.count > 1 { return .failed("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }

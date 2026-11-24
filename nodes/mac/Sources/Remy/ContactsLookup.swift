@@ -10,18 +10,11 @@ enum ContactsLookup {
     /// that, the ones close to it. Nil when Remy may not read Contacts.
     static func people(named name: String) async -> [Person]? {
         await Task.detached { () -> [Person]? in
-            let store = CNContactStore()
-            switch CNContactStore.authorizationStatus(for: .contacts) {
-            case .authorized: break
-            case .notDetermined: guard (try? await store.requestAccess(for: .contacts)) == true else { return nil }
-            default: return nil
-            }
-            let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactNicknameKey, CNContactOrganizationNameKey,
-                        CNContactPhoneNumbersKey, CNContactEmailAddressesKey] as [CNKeyDescriptor]
+            guard let store = await Self.store() else { return nil }
+            let keys: [CNKeyDescriptor] = nameKeys + [CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
             var all: [Person] = []
             try? store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
-                let full = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-                let names = [full, contact.nickname, full.isEmpty ? contact.organizationName : ""].filter { !$0.isEmpty }
+                let names = Self.names(of: contact)
                 guard let display = names.first else { return }
                 all.append(Person(display: display, names: names, phones: contact.phoneNumbers.map { $0.value.stringValue },
                                   emails: contact.emailAddresses.map { String($0.value) }))
@@ -29,6 +22,33 @@ enum ContactsLookup {
             let exact = all.filter { $0.names.contains { sameName($0, name) } }
             return exact.isEmpty ? all.filter { $0.names.contains { closeName($0, name) } } : exact
         }.value
+    }
+
+    /// The names of the contact with this phone number or email, for a chat
+    /// Messages titles with the contact's name. Empty when Remy may not read Contacts.
+    static func names(reaching handle: String) async -> [String] {
+        await Task.detached { () -> [String] in
+            guard let store = await Self.store() else { return [] }
+            let predicate = handle.contains("@") ? CNContact.predicateForContacts(matchingEmailAddress: handle)
+                : CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: handle))
+            return ((try? store.unifiedContacts(matching: predicate, keysToFetch: nameKeys)) ?? []).flatMap(names(of:))
+        }.value
+    }
+
+    private static let nameKeys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactNicknameKey, CNContactOrganizationNameKey] as [CNKeyDescriptor]
+
+    private static func store() async -> CNContactStore? {
+        let store = CNContactStore()
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized: return store
+        case .notDetermined: return (try? await store.requestAccess(for: .contacts)) == true ? store : nil
+        default: return nil
+        }
+    }
+
+    private static func names(of contact: CNContact) -> [String] {
+        let full = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+        return [full, contact.nickname, full.isEmpty ? contact.organizationName : ""].filter { !$0.isEmpty }
     }
 
     /// "A", "A or B", "A, B or C".
