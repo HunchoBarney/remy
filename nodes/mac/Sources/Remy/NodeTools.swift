@@ -96,11 +96,8 @@ final class NodeTools {
             case "scroll_until":
                 return try await scrollUntil(args["text"]?.string ?? "", direction: args["direction"]?.string ?? "down", pane: args["pane"]?.string)
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
-<<<<<<< HEAD
             case "window": return Windows.run(args)
             case "system": return SystemControls.run(args)
-=======
->>>>>>> origin/main
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -456,7 +453,6 @@ final class NodeTools {
         let approved = args["approved"]?.string
         var args = args.filter { $0.key != "approved" }
         args["session"] = .string(session)
-<<<<<<< HEAD
         if tool == "run_steps" {
             if args["foreground_fallback"]?.bool == true { return .failed("Remy only acts in the background; run the steps without foreground_fallback.") }
             for step in args["steps"]?.array ?? [] {
@@ -477,8 +473,6 @@ final class NodeTools {
                 }
             }
         }
-=======
->>>>>>> origin/main
         if tool == "click" || tool == "scroll" {
             if args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" {
                 return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token.")
