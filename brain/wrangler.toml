@@ -24,6 +24,6 @@ service = "jarvis-keys"
 
 [vars]
 MODEL = "gpt-6.2-sol"
-# Ultrafast: about 35% faster on screenshot steps at 3x Standard (6x from 2027-03-01).
+# Ultrafast only for calls that carry computer-tool output (about 35% faster there, 3x Standard; 6x from 2027-03-01). Standard otherwise.
 SERVICE_TIER = "ultrafast"
 KEYS_URL = "https://jarvis-keys.gokayakusa.workers.dev"

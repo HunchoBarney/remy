@@ -29,6 +29,12 @@ export interface KeysEnv {
   KEYS?: Fetcher;
   KEYS_URL: string;
   KEYS_TOKEN: string;
+  /**
+   * The processing tier, such as "ultrafast", for calls that carry a fresh
+   * screenshot or computer-tool output: there it's measurably faster. Every
+   * other call runs on Standard, where it isn't.
+   */
+  SERVICE_TIER?: string;
 }
 
 /** An OpenAI client whose every call goes through jarvis-keys with this home's install token. */
@@ -41,6 +47,9 @@ export function keysClient(env: KeysEnv): OpenAI {
       for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
       parsed.store = false;
       if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
+      delete parsed.service_tier;
+      const last = Array.isArray(parsed.input) ? (parsed.input.at(-1) as { type?: string } | undefined) : undefined;
+      if (env.SERVICE_TIER && last?.type === "computer_call_output") parsed.service_tier = env.SERVICE_TIER;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       body = JSON.stringify(parsed);
     }

@@ -133,10 +133,7 @@ Safety: never send, post, buy, pay, share or delete anything unless the person a
 When the person says yes to a question you asked about a consequential step, call confirm_pending, then do the step. If instead they ask for something new, the question is dropped: do the new request.`;
 }
 
-export interface BrainEnv extends SpotifyEnv {
-  /** OpenAI processing tier for Sol, such as "ultrafast"; unset is Standard. */
-  SERVICE_TIER?: string;
-}
+export type BrainEnv = SpotifyEnv;
 
 /** Marks a direct tool call as the whole request, so its report is the answer. */
 const FINAL = { type: "boolean", description: "true when this call is the whole request: its report is then spoken as your answer and you don't reply. Leave it off if you'll do more afterwards." };
@@ -254,7 +251,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       maxTokens: MAX_OUTPUT_TOKENS,
       store: false,
       parallelToolCalls: false,
-      providerData: { include: ["reasoning.encrypted_content"], ...(env.SERVICE_TIER ? { service_tier: env.SERVICE_TIER } : {}) },
+      providerData: { include: ["reasoning.encrypted_content"] },
     },
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
