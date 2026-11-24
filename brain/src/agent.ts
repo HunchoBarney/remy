@@ -190,7 +190,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     tool({
       name: "open", description: "Open a Mac app by name, or a web address (in the default browser, or in app when given). In front by default; background: true opens it behind the person's windows, to work in it.",
       parameters: object({
-        app: { type: "string", description: "An app to open, or the browser for url, such as Safari." },
+        app: { type: "string", description: "An app to open, or the browser for url, such as Safari. \"browser\" opens his default browser (\"open my browser\")." },
         url: { type: "string", description: "A web address; searches use https://www.google.com/search?q=..." },
         background: { type: "boolean" }, final: FINAL,
       }), strict: false,

@@ -592,8 +592,12 @@ final class NodeTools {
 
     /// Opens an app. In the background it launches without activating, and
     /// Remy works in it there while the person keeps the front.
-    private func openApp(_ name: String, background: Bool) async throws -> NodeResult {
-        guard !name.isEmpty else { return .failed("Which app?") }
+    private func openApp(_ asked: String, background: Bool) async throws -> NodeResult {
+        guard !asked.isEmpty else { return .failed("Which app?") }
+        let browser = ["browser", "my browser", "the browser", "default browser", "web browser"].contains(asked.lowercased().trimmingCharacters(in: .whitespaces))
+        let name = browser
+            ? NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)?.deletingPathExtension().lastPathComponent ?? asked
+            : asked
         if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
         guard await open((background ? ["-g"] : []) + ["-a", name]) else { return .failed("There's no app called \(name) on this Mac.") }
         let matches = { (app: NSRunningApplication) in
