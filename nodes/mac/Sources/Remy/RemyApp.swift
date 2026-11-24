@@ -1,0 +1,199 @@
+import AppKit
+import ApplicationServices
+import AVFoundation
+import os
+import RemyBuddy
+
+@main
+@MainActor
+final class RemyApp: NSObject, NSApplicationDelegate {
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
+
+    static func main() {
+        if CommandLine.arguments.contains("--pair") { return pair() }
+        let app = NSApplication.shared
+        let delegate = RemyApp()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+
+    /// `Remy --pair` reads a one-time pairing code on stdin, trades it with
+    /// the brain for this Mac's node token, keeps that in the Keychain and
+    /// exits. Run once from a terminal; the code never lands on the command line.
+    private static func pair() {
+        guard let code = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else {
+            print("No pairing code on stdin.")
+            exit(1)
+        }
+        setenv("REMY_PAIR_CODE", code, 1)
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var failure: Error?
+        Task.detached {
+            do {
+                _ = try await Services.nodeToken()
+                _ = try await Services.installToken()
+            } catch { failure = error }
+            done.signal()
+        }
+        done.wait()
+        if let failure {
+            print("Pairing failed: \(failure.localizedDescription)")
+            exit(1)
+        }
+        print("Paired with Remy's brain.")
+        exit(0)
+    }
+
+    private let tools = NodeTools()
+    private let setup = Setup()
+    private lazy var brain = BrainLink(tools: tools)
+    private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
+    private let buddy = RemyBuddy()
+    private var statusItem: NSStatusItem?
+    private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
+    private let brainLine = NSMenuItem(title: "Brain: connecting…", action: nil, keyEquivalent: "")
+    private lazy var pauseItem = NSMenuItem(title: "Pause Remy", action: #selector(togglePause), keyEquivalent: "")
+    private var paused = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
+        buildMenu()
+        brain.onStatus = { [weak self] state in self?.show(state) }
+        brain.onConnected = { [weak self] up in self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…" }
+        brain.onReply = { [weak self] id, text, state, _ in
+            guard let self, !self.local.contains(id) else { return }
+            self.voice.reply(to: id, text: text)
+            self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
+        }
+        voice.onRequest = { [weak self] id, text in self?.route(id: id, text: text) }
+        voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
+        voice.onState = { [weak self] state in self?.show(state) }
+        voice.onLevel = { [weak self] level in
+            guard let self else { return }
+            self.buddy.level = self.buddy.state == .listening ? level : 0
+        }
+        buddy.onStop = { [weak self] in self?.brain.stopRun() }
+        buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
+        buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
+        buddy.show()
+        let start = { [weak self] in
+            guard let self else { return }
+            self.brain.start()
+            self.startVoice()
+        }
+        if Setup.missing.isEmpty { start() } else { setup.show(then: start) }
+    }
+
+    private func startVoice() {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            show(.error("Remy needs the microphone. Allow it in System Settings → Privacy & Security."))
+            return
+        }
+        do {
+            try voice.arm()
+            show(.idle)
+        } catch {
+            show(.error(error.localizedDescription))
+        }
+    }
+
+    private func show(_ state: RemyState) {
+        buddy.state = state
+        statusLine.title = paused ? "Paused" : state.line
+    }
+
+    private func buildMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Remy")
+        let menu = NSMenu()
+        statusLine.isEnabled = false
+        brainLine.isEnabled = false
+        menu.addItem(statusLine)
+        menu.addItem(brainLine)
+        menu.addItem(.separator())
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+        let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopRun), keyEquivalent: "")
+        stop.target = self
+        menu.addItem(stop)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quit Remy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        item.menu = menu
+        statusItem = item
+    }
+
+    /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.
+    @objc private func togglePause() {
+        paused.toggle()
+        pauseItem.title = paused ? "Resume Remy" : "Pause Remy"
+        if paused {
+            brain.stopRun()
+            brain.stop()
+            voice.disarm()
+            show(.idle)
+        } else {
+            brain.start()
+            startVoice()
+        }
+    }
+
+    @objc private func stopRun() { brain.stopRun() }
+
+    /// Requests the Mac runs itself, by delegation id: their brain replies, if any, are dropped.
+    private var local: Set<String> = []
+    private var sentToBrain: Set<String> = []
+
+    /// A short command (scroll, Back, sleep) runs here at once; anything else
+    /// goes to the brain. A request can arrive twice when its transcript
+    /// trailed the delegation; the second, fuller text wins.
+    private func route(id: String, text: String) {
+        guard let command = LaneCommand.match(text, scrolling: tools.scrolling) else {
+            local.remove(id)
+            tools.stopScrolling()
+            sentToBrain.insert(id)
+            brain.request(id: id, text: text)
+            return
+        }
+        if sentToBrain.remove(id) != nil { brain.stopRun() }
+        local.insert(id)
+        Task { await runLane(command, id: id, text: text) }
+    }
+
+    private func runLane(_ command: LaneCommand, id: String, text: String) async {
+        let started = ContinuousClock.now
+        var result: NodeResult
+        do {
+            switch command {
+            case .scroll(let direction, let amount): result = try await tools.scrollPage(direction, amount: amount)
+            case .keepScrolling(let direction): result = try await tools.startScrolling(direction)
+            case .faster, .slower:
+                tools.changeScrollRate(faster: command == .faster)
+                result = NodeResult(text: command == .faster ? "Scrolling faster." : "Scrolling slower.")
+            case .stopScrolling:
+                tools.stopScrolling()
+                result = NodeResult(text: "Stopped scrolling.")
+            case .back: result = try await tools.goBack()
+            case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
+            }
+        } catch {
+            result = .failed(error.localizedDescription)
+        }
+        let ms = (ContinuousClock.now - started).milliseconds
+        Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
+        RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
+                                         "result": result.text ?? result.error ?? ""])
+        voice.reply(to: id, text: result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")",
+                    quiet: result.ok && command != .sleep)
+        if command == .sleep {
+            try? await Task.sleep(for: .seconds(3))
+            voice.sleep()
+        }
+    }
+
+    /// The buddy's Approve and Decline answer the brain's question as if spoken.
+    private func answer(_ text: String) {
+        show(.thinking)
+        brain.request(id: "buddy-" + UUID().uuidString, text: text)
+    }
+}

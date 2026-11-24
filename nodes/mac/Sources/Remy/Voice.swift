@@ -1,0 +1,329 @@
+import AVFoundation
+import Foundation
+import os
+
+/// The voice front end: Vosk hears "Hey Remy" on the Mac, a GPT-Live
+/// session hears the rest of the breath (the relay plays it in from just
+/// after the wake phrase) and talks back. Live never acts. Each client
+/// delegation goes to the brain with what the person said, and the brain's
+/// reply goes back into the session for Live to say in its own voice.
+@MainActor
+final class Voice {
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "voice")
+    static let name = "Remy"
+    /// Quiet this long, the session stops hearing the room; the wake word takes over.
+    private static let listenFor: TimeInterval = 25
+    /// Quiet this long after the person last spoke, the session closes.
+    private static let standbyFor: TimeInterval = 600
+    /// How long a request's transcript may trail its delegation.
+    private static let trailing: TimeInterval = 0.6
+
+    var onRequest: ((_ id: String, _ text: String) -> Void)?
+    var onState: ((RemyState) -> Void)?
+    var onLevel: ((Double) -> Void)?
+    /// True while something on the Mac still needs the person's voice, like a
+    /// running scroll they'll say "stop" to: the session keeps hearing the room.
+    var holdOpen: (() -> Bool)?
+
+    private let microphone = LiveMicrophone()
+    private let wakeWord = VoskWakeWordDetector()
+    private let broker: HostedLiveSessions
+    private var session: LiveSession?
+    private var armed = false
+    /// What the person said since the last delegation.
+    private var heard = ""
+    private var working: Set<String> = []
+    private var lastActivity = ProcessInfo.processInfo.systemUptime
+    private var wokeAt: TimeInterval?
+    /// The session is ready to hear audio.
+    private var sessionReady = false
+    /// Minted on the listener's hit; the checker hasn't confirmed the wake yet.
+    private var awaitingConfirm = false
+    /// Connected in Standby but not hearing the room: only the wake word listens.
+    private var gated = false
+    /// The request just sent, which a trailing transcript completes.
+    private var inFlight: (id: String, text: String, at: TimeInterval)?
+    private var resend: Task<Void, Never>?
+    private var watchdog: Task<Void, Never>?
+    private var meter: Task<Void, Never>?
+
+    init(broker: HostedLiveSessions) {
+        self.broker = broker
+    }
+
+    func arm() throws {
+        guard !armed else { return }
+        let detector = wakeWord
+        let level = OSAllocatedUnfairLock(initialState: Double(0))
+        microphone.onInput = { buffer, time in
+            detector.hear(buffer, at: time)
+            let rms = Self.rms(buffer)
+            level.withLock { $0 = rms }
+        }
+        try microphone.start()
+        try listenForWake()
+        armed = true
+        watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard let self else { return }
+                self.closeIfIdle()
+            }
+        }
+        meter = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                guard let self else { return }
+                self.onLevel?(self.session == nil ? 0 : level.withLock { $0 })
+            }
+        }
+    }
+
+    func disarm() {
+        armed = false
+        watchdog?.cancel()
+        meter?.cancel()
+        wakeWord.stop()
+        microphone.stop()
+        let closing = session
+        session = nil
+        Task { _ = await closing?.close() }
+    }
+
+    /// Puts the brain's answer to one delegation into the conversation for
+    /// Live to say. A quiet answer (a scroll that worked) is context only.
+    func reply(to id: String, text: String, quiet: Bool = false) {
+        let delegated = working.remove(id) != nil
+        if inFlight?.id == id { inFlight = nil }
+        lastActivity = ProcessInfo.processInfo.systemUptime
+        session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
+    }
+
+    /// "Go to sleep": ends the conversation now; only the wake word listens.
+    func sleep() {
+        guard let session else { return }
+        Self.log.notice("live_sleep")
+        ended(closing: session)
+    }
+
+    // MARK: wake and session
+
+    private func listenForWake() throws {
+        try wakeWord.start(name: Self.name) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .hit: self.prewarm()
+            case .unconfirmed: self.dropPrewarm()
+            case .confirmed(let moment): self.wake(at: moment)
+            }
+        }
+    }
+
+    /// The listener heard "Hey Remy": start connecting now, a second before
+    /// the checker confirms it, so the session is ready sooner.
+    private func prewarm() {
+        guard armed, session == nil else { return }
+        Self.log.notice("wake_hit")
+        awaitingConfirm = true
+        openSession()
+    }
+
+    private func dropPrewarm() {
+        guard awaitingConfirm, let session else { return }
+        Self.log.notice("live_prewarm_dropped")
+        RequestLog.shared.write("wake_prewarm_dropped", [:])
+        awaitingConfirm = false
+        self.session = nil
+        sessionReady = false
+        Task { _ = await session.close() }
+    }
+
+    private func wake(at moment: TimeInterval) {
+        guard armed else { return }
+        Self.log.notice("wake warm=\(self.session != nil, privacy: .public)")
+        wakeWord.stop()
+        awaitingConfirm = false
+        gated = false
+        microphone.relay.capture(since: moment)
+        wokeAt = moment
+        heard = ""
+        lastActivity = ProcessInfo.processInfo.systemUptime
+        onState?(.listening)
+        if session == nil { openSession() } else if sessionReady { startListening() }
+    }
+
+    private func openSession() {
+        let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
+                                  config: LiveSessionConfig(instructions: Self.instructions, idleTimeoutS: 8))
+        self.session = session
+        sessionReady = false
+        lastActivity = ProcessInfo.processInfo.systemUptime
+        session.onEvent = { [weak self, weak session] event in
+            guard let self, let session, self.session === session else { return }
+            self.receive(event)
+        }
+        Task { [weak self] in
+            do {
+                try await session.start()
+                guard let self, self.session === session else { return }
+                self.sessionReady = true
+                if !self.awaitingConfirm, !self.gated { self.startListening() }
+            } catch {
+                Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
+                guard let self, self.session === session else { return }
+                if self.awaitingConfirm { self.awaitingConfirm = false; self.session = nil; return }
+                self.onState?(.error("Remy's voice couldn't connect."))
+                self.ended()
+            }
+        }
+    }
+
+    /// Plays the capture since the wake phrase into the session.
+    private func startListening() {
+        microphone.relay.startSending()
+        if let wokeAt { Self.log.notice("live_started after=\(self.since(wokeAt), privacy: .public)s") }
+    }
+
+    private func receive(_ event: LiveSessionEvent) {
+        let now = ProcessInfo.processInfo.systemUptime
+        switch event {
+        case .inputTranscript(let delta):
+            lastActivity = now
+            if var flight = inFlight, now - flight.at < Self.trailing {
+                flight.text += delta.text
+                inFlight = flight
+                resend?.cancel()
+                resend = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled, let self, let flight = self.inFlight else { return }
+                    self.onRequest?(flight.id, flight.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            } else {
+                heard += delta.text
+            }
+            onState?(.listening)
+        case .outputTranscript:
+            lastActivity = now
+            if let wokeAt {
+                Self.log.notice("live_first_word after=\(self.since(wokeAt), privacy: .public)s")
+                self.wokeAt = nil
+            }
+        case .delegation(let delegation):
+            lastActivity = now
+            working.insert(delegation.id)
+            onState?(.thinking)
+            if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
+            let text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+            heard = ""
+            if !text.isEmpty {
+                inFlight = (delegation.id, text, now)
+                onRequest?(delegation.id, text)
+                return
+            }
+            // Nothing transcribed yet: it trails the delegation by a moment.
+            inFlight = (delegation.id, "", now)
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(Int(Self.trailing * 1000)))
+                guard let self, let flight = self.inFlight, flight.id == delegation.id, flight.text.isEmpty else { return }
+                self.reply(to: delegation.id, text: "I didn't catch that. Say it again?")
+            }
+        case .resumed:
+            lastActivity = now
+            onState?(.listening)
+        case .error(let error):
+            Self.log.error("live_error \(error.type, privacy: .public) \(error.message, privacy: .public)")
+        case .usage(let usage), .closed(_, let usage?):
+            if case .closed(let reason, _) = event {
+                Self.log.notice("live_closed \(String(describing: reason), privacy: .public)")
+            }
+            Self.log.notice("live_usage seconds=\(usage.seconds, privacy: .public) active=\(usage.activeSeconds ?? -1, privacy: .public) paused=\(usage.pausedSeconds ?? -1, privacy: .public)")
+            RequestLog.shared.write("live_usage", ["seconds": usage.seconds, "active": usage.activeSeconds ?? -1, "paused": usage.pausedSeconds ?? -1,
+                                                   "closed": { if case .closed = event { true } else { false } }()])
+            if case .closed = event { ended() }
+        case .closed(let reason, nil):
+            Self.log.notice("live_closed \(String(describing: reason), privacy: .public)")
+            ended()
+        case .started, .paused:
+            break
+        }
+    }
+
+    /// After `listenFor` of quiet the session stops hearing the room and the
+    /// wake word takes over, but it stays connected in Standby until
+    /// `standbyFor` after the person last spoke, so the next "Hey Remy"
+    /// needs no new connection.
+    private func closeIfIdle() {
+        guard let session, working.isEmpty, !awaitingConfirm, holdOpen?() != true else { return }
+        let quiet = ProcessInfo.processInfo.systemUptime - lastActivity
+        if quiet > Self.standbyFor {
+            Self.log.notice("live_idle_close")
+            ended(closing: session)
+        } else if quiet > Self.listenFor, !gated {
+            Self.log.notice("live_standby_gated")
+            gated = true
+            microphone.relay.stop()
+            onState?(.idle)
+            do { try listenForWake() } catch {
+                Self.log.error("wake_restart_failed \(error.localizedDescription, privacy: .public)")
+                ended(closing: session)
+            }
+        }
+    }
+
+    private func ended(closing: LiveSession? = nil) {
+        session = nil
+        sessionReady = false
+        awaitingConfirm = false
+        gated = false
+        inFlight = nil
+        working.removeAll()
+        wokeAt = nil
+        microphone.relay.stop()
+        onState?(.idle)
+        Task { [weak self] in
+            _ = await closing?.close()
+            guard let self, self.armed, self.session == nil else { return }
+            do {
+                try self.microphone.start()
+                try self.listenForWake()
+            } catch {
+                Self.log.error("microphone_restart_failed \(error.localizedDescription, privacy: .public)")
+                self.onState?(.error("The microphone stopped."))
+            }
+        }
+    }
+
+    private func since(_ moment: TimeInterval) -> Double {
+        ((ProcessInfo.processInfo.systemUptime - moment) * 1000).rounded() / 1000
+    }
+
+    nonisolated private static func rms(_ buffer: AVAudioPCMBuffer) -> Double {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        var sum: Float = 0
+        for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }
+        let db = 20 * log10(max(sqrt(sum / Float(buffer.frameLength)), 1e-6))
+        return Double(min(max((db + 50) / 40, 0), 1))
+    }
+
+    static let instructions = """
+        You are \(name), a calm, friendly voice for a personal agent that runs the person's Mac. Talk like a person: short, warm, natural. One short sentence at a time.
+        The person wakes you by saying "Hey \(name)", usually with the request in the same breath.
+
+        Delegation policy:
+        Backend tools:
+        - Mac: open apps and web pages, search the web, play exact songs on Spotify, control playback, write notes, add calendar events, type into any app, read and describe what is on the screen, change settings like dark mode, and do multi-step work across apps.
+
+        Delegate to the backend when:
+        - The person asks the Mac to do anything, asks about what's on their screen, corrects what was just done ("no, not that one", "the other one"), or says stop or cancel.
+        - The person answers a question the backend asked (like "yes, send it"). Delegate their answer.
+
+        Do not delegate when:
+        - It's plain conversation or a fact you know. Answer it yourself.
+        - The person is complaining or chatting; respond kindly, and delegate only if they ask for something to be done.
+
+        When you delegate, say at most two or three words first, like "On it." Then wait. Never say something is done before the backend's result arrives, and never guess the result.
+        When the backend's result arrives, say it in your own words, briefly. If it asks a question, ask it.
+
+        Interruption policy: stop speaking as soon as the person talks.
+        """
+}

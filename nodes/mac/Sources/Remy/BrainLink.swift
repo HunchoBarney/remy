@@ -1,0 +1,157 @@
+import AppKit
+import os
+
+/// The Mac's one outbound WebSocket to its home's brain. It says hello with
+/// the tools this Mac offers, forwards each spoken request, runs the tool
+/// calls the brain makes and reports the brain's status and replies.
+@MainActor
+final class BrainLink {
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
+
+    var onStatus: ((RemyState) -> Void)?
+    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int) -> Void)?
+    var onConnected: ((Bool) -> Void)?
+
+    private let tools: NodeTools
+    private var socket: URLSessionWebSocketTask?
+    private var running = false
+    /// Bumped by each start, so a loop from before a pause/resume exits
+    /// instead of running a second socket beside the new one.
+    private var generation = 0
+    private var backoff = 1.0
+    private var sentAt: [String: ContinuousClock.Instant] = [:]
+
+    init(tools: NodeTools) {
+        self.tools = tools
+    }
+
+    func start() {
+        guard !running else { return }
+        running = true
+        generation += 1
+        let generation = generation
+        Task { await connect(generation) }
+    }
+
+    func stop() {
+        running = false
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+    }
+
+    func request(id: String, text: String) {
+        Self.log.notice("request id=\(id, privacy: .public)")
+        RequestLog.shared.write("request", ["id": id, "text": text])
+        sentAt[id] = .now
+        send(["type": "request", "id": id, "text": text]) { [weak self] in
+            self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0)
+        }
+    }
+
+    func stopRun() { send(["type": "stop"]) }
+
+    private func connect(_ generation: Int) async {
+        while running, generation == self.generation {
+            do {
+                let token = try await Services.nodeToken()
+                guard generation == self.generation else { return }
+                var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                let socket = URLSession.shared.webSocketTask(with: request)
+                self.socket = socket
+                socket.resume()
+                let tools = await self.tools.describeTools()
+                send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
+                      "screen": CGPreflightScreenCaptureAccess()])
+                let pinger = Task { [weak socket] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(20))
+                        socket?.sendPing { _ in }
+                    }
+                }
+                defer { pinger.cancel() }
+                try await receive(on: socket)
+            } catch {
+                Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
+            }
+            guard generation == self.generation else { return }
+            onConnected?(false)
+            socket = nil
+            guard running else { return }
+            try? await Task.sleep(for: .seconds(backoff))
+            backoff = min(backoff * 2, 30)
+        }
+    }
+
+    private func receive(on socket: URLSessionWebSocketTask) async throws {
+        while running {
+            let message = try await socket.receive()
+            let data: Data
+            switch message {
+            case .string(let text): data = Data(text.utf8)
+            case .data(let bytes): data = bytes
+            @unknown default: continue
+            }
+            guard let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { continue }
+            handle(value)
+        }
+    }
+
+    private func handle(_ message: JSONValue) {
+        switch message["type"]?.string {
+        case "ready":
+            backoff = 1
+            onConnected?(true)
+            Self.log.notice("brain_ready")
+        case "call":
+            guard let id = message["id"]?.string, let tool = message["tool"]?.string else { return }
+            let args = message["args"]?.object ?? [:]
+            Task {
+                let started = ContinuousClock.now
+                let result = await tools.run(tool, args)
+                let ms = (ContinuousClock.now - started).milliseconds
+                Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
+                let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                RequestLog.shared.write("tool", ["tool": tool, "args": String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
+                                                 "result": String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
+                send(["type": "result", "id": id].merging(result.json) { $1 })
+            }
+        case "status":
+            switch message["state"]?.string {
+            case "thinking": onStatus?(.thinking)
+            case "acting":
+                onStatus?(.acting(device: message["device"]?.string ?? "mac", app: NSWorkspace.shared.frontmostApplication?.localizedName ?? "",
+                                  step: message["step"]?.string ?? ""))
+            default: break
+            }
+        case "reply":
+            guard let id = message["id"]?.string else { return }
+            let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
+            Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
+            RequestLog.shared.write("reply", ["id": id, "text": message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
+                                              "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
+                                              "actions": (message["actions"]?.array ?? []).compactMap(\.string)])
+            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total)
+        default:
+            break
+        }
+    }
+
+    private func send(_ object: [String: Any], failed: (() -> Void)? = nil) {
+        guard let socket, let data = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: data, encoding: .utf8) else {
+            failed?()
+            return
+        }
+        socket.send(.string(text)) { error in
+            guard let error else { return }
+            Self.log.error("send_failed \(error.localizedDescription, privacy: .public)")
+            if let failed { Task { @MainActor in failed() } }
+        }
+    }
+}
+
+extension Duration {
+    var milliseconds: Int { Int(components.seconds * 1000 + components.attoseconds / 1_000_000_000_000_000) }
+}

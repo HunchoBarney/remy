@@ -9,5 +9,15 @@ let package = Package(
     ],
     targets: [
         .target(name: "RemyBuddy", path: "Sources/RemyBuddy"),
+        // The Mac app. Live's WebRTC transport links LiveKit's build of
+        // libwebrtc, which ThirdParty/WebRTC/fetch.py puts in build/vendor
+        // (make vendor).
+        .executableTarget(
+            name: "Remy",
+            dependencies: ["RemyBuddy", "LiveKitWebRTC"],
+            path: "Sources/Remy",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .binaryTarget(name: "LiveKitWebRTC", path: "build/vendor/WebRTC/LiveKitWebRTC.xcframework"),
     ]
 )
