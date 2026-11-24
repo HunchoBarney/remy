@@ -1,4 +1,6 @@
 import AppKit
+import AudioToolbox
+import CoreAudio
 import CoreWLAN
 import IOKit.ps
 
@@ -31,7 +33,7 @@ enum SystemControls {
         case "volume_down": return setVolume((volume() ?? 50) - 10)
         case "mute", "unmute":
             let on = args["action"]?.string?.lowercased() == "mute"
-            _ = script("set volume output muted \(on)")
+            guard setMuted(on) else { return .failed(on ? "This output can't mute." : "This output can't unmute.") }
             return NodeResult(text: on ? "Muted." : "Unmuted, volume \(volume() ?? 0).")
         case "brightness":
             guard let level else { return .failed("Say a brightness from 0 to 100.") }
@@ -66,20 +68,51 @@ enum SystemControls {
         }
     }
 
-    // MARK: volume, through Standard Additions (no app, so no Automation prompt)
+    // MARK: volume and mute of the default output, through Core Audio
 
-    static func volume() -> Int? { script("output volume of (get volume settings)").map { Int($0.int32Value) } }
+    static func volume() -> Int? {
+        guard let device = outputDevice() else { return nil }
+        var value: Float32 = 0
+        return read(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, &value) ? Int((value * 100).rounded()) : nil
+    }
 
     static func setVolume(_ level: Int) -> NodeResult {
         let level = min(max(level, 0), 100)
-        _ = script("set volume output volume \(level) without output muted")
+        guard let device = outputDevice() else { return .failed("This Mac has no sound output.") }
+        var value = Float32(level) / 100
+        guard write(device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, &value) else { return .failed("This output's volume can't be set.") }
+        _ = setMuted(false)
         guard let now = volume() else { return .failed("The volume didn't change.") }
         return NodeResult(text: "Volume \(now).")
     }
 
-    private static func script(_ source: String) -> NSAppleEventDescriptor? {
-        var error: NSDictionary?
-        return NSAppleScript(source: source)?.executeAndReturnError(&error)
+    private static func setMuted(_ on: Bool) -> Bool {
+        guard let device = outputDevice() else { return false }
+        var value: UInt32 = on ? 1 : 0
+        return write(device, kAudioDevicePropertyMute, &value)
+    }
+
+    private static func outputDevice() -> AudioObjectID? {
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown else { return nil }
+        return device
+    }
+
+    private static func read<T: BitwiseCopyable>(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectHasProperty(device, &address) && AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr
+    }
+
+    private static func write<T: BitwiseCopyable>(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var settable: DarwinBoolean = false
+        guard AudioObjectHasProperty(device, &address), AudioObjectIsPropertySettable(device, &address, &settable) == noErr, settable.boolValue else { return false }
+        return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<T>.size), &value) == noErr
     }
 
     // MARK: brightness, the built-in display through DisplayServices
