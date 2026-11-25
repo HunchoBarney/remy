@@ -384,7 +384,7 @@ export class Home extends DurableObject<Env> {
     const memory = this.memoryFor(attachment.home);
     const cloud = await this.apps(attachment.home);
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
-    const agent = buildAgent(keysClient(this.env, attachment.install, model), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
+    const agent = buildAgent(keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
     const recalled = Date.now();
     const facts = await memory.context(text);
     const memoryMs = Date.now() - recalled;
