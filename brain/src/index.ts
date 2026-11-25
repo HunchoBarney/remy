@@ -8,6 +8,7 @@ import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
+import { untrusted } from "./untrusted.ts";
 import { Accounts } from "./accounts.ts";
 import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
@@ -701,7 +702,7 @@ export class Home extends DurableObject<Env> {
         const actions = [`${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed" : "failed"}`];
         const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : "That didn't work.", actions });
         const history = await this.history();
-        history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : `failed (${result.text.slice(0, 160)})`}`), assistant(turn.text));
+        history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : `failed (${untrusted(app?.name ?? "app", result.text.slice(0, 160))})`}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
         await this.schedule();
         send({ type: "turn", turn });
@@ -1183,15 +1184,16 @@ export class Home extends DurableObject<Env> {
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
     if (this.turn === turn) this.turn = undefined;
     const items: AgentInputItem[] = [user(text)];
-    if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
-    items.push(assistant(reply));
+    if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
+    const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, reply)}` : reply;
+    items.push(assistant(told));
     const deleted = this.deletions !== deletions;
     const kept = turn.forgotAll || deleted ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
       ws.send(JSON.stringify({ type: "turn", turn: answered }));
       if (state === "done" && learning && !deleted && !turn.forgotAll && !turn.forgotten.length) {
-        const exchange = memory.learn(`user: ${text}\nassistant: ${reply}`, timeZone, turn.remembered);
+        const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
       }
     }
