@@ -212,8 +212,12 @@ enum MessagesTool {
         return elements(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute)
     }
 
+    /// The open chat's name: the window's title. On macOS 26 the title bar's
+    /// ConversationTitle description adds more than the name, so it is only
+    /// the fallback when the window has no chat title.
     private static func currentTitle(_ window: AXUIElement) -> String? {
-        first(in: window, where: { identifier($0) == "ConversationTitle" }).flatMap { string($0, kAXDescriptionAttribute) }
+        string(window, kAXTitleAttribute).flatMap { $0.isEmpty || $0 == "Messages" ? nil : $0 }
+            ?? first(in: window, where: { identifier($0) == "ConversationTitle" }).flatMap { string($0, kAXDescriptionAttribute) }
     }
 
     /// Each bubble's description (sender, words, time) in order, with the transcript's time stamps.
