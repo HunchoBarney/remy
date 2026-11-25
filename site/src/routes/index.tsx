@@ -59,6 +59,23 @@ export const Route = createFileRoute("/")({
 const Dither = lazy(() => import("@/components/Dither"));
 const PresenceCards = lazy(() => import("@/components/pinui/PresenceCards"));
 const RemyFooter = lazy(() => import("@/components/blocx/RemyFooter"));
+const AgentCursors = lazy(() => import("@/components/remy/agent-cursors"));
+
+/** True once the page has loaded and the browser is idle, so decoration never
+ * competes with the first paint. */
+function useIdleAfterLoad(enabled = true) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    const idle =
+      window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 200));
+    const start = () => idle(() => setReady(true), { timeout: 1500 });
+    if (document.readyState === "complete") start();
+    else window.addEventListener("load", start, { once: true });
+    return () => window.removeEventListener("load", start);
+  }, [enabled]);
+  return ready;
+}
 
 /** Mounts its children once they come near the screen, so the given blocks
  * play their entrances in view. The fallback carries the same words for the
@@ -100,17 +117,8 @@ function WhenNear({
  * the still fades away. Under Reduce Motion the still stays. */
 function HeroDither() {
   const { reduce, paused } = useMotionPause();
-  const [on, setOn] = useState(false);
+  const on = useIdleAfterLoad(!reduce);
   const [live, setLive] = useState(false);
-  useEffect(() => {
-    if (reduce) return;
-    const idle =
-      window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 200));
-    const start = () => idle(() => setOn(true), { timeout: 1500 });
-    if (document.readyState === "complete") start();
-    else window.addEventListener("load", start, { once: true });
-    return () => window.removeEventListener("load", start);
-  }, [reduce]);
   useEffect(() => {
     if (!on) return;
     let id = requestAnimationFrame(() => {
@@ -302,6 +310,7 @@ const FAQ = [
 
 function Home() {
   const { paused } = useMotionPause();
+  const crew = useIdleAfterLoad();
   return (
     <div className={`home${paused ? " is-paused" : ""}`}>
       <a href="#main" className="h-skip">
@@ -464,6 +473,12 @@ function Home() {
           </Accordion>
         </section>
       </main>
+
+      {crew && (
+        <Suspense fallback={null}>
+          <AgentCursors />
+        </Suspense>
+      )}
 
       <WhenNear
         fallback={

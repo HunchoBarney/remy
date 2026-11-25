@@ -694,6 +694,92 @@
   font-size: 14px;
 }
 
+/* ---------- The agents' cursors: a fixed layer above the page ---------- */
+.ac-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+.ac {
+  --s: 40px;
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+  transition: opacity 200ms ease;
+}
+.ac[data-away] {
+  opacity: 0;
+}
+.ac-wander {
+  will-change: transform;
+}
+.ac-face {
+  position: relative;
+  animation: ac-in 420ms cubic-bezier(0.23, 1, 0.32, 1) var(--d) both;
+}
+@keyframes ac-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+.ac-arrow {
+  position: absolute;
+  left: calc(var(--s) * -0.336);
+  top: calc(var(--s) * -0.234);
+  width: var(--s);
+  height: var(--s);
+}
+.ac-tag {
+  position: absolute;
+  left: calc(var(--s) * 0.25);
+  top: calc(var(--s) * 0.66);
+  translate: -50% 0;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: linear-gradient(
+    100deg,
+    color-mix(in oklab, var(--c) 88%, white),
+    color-mix(in oklab, var(--c) 52%, #0e1118)
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--c) 55%, white),
+    0 0 12px color-mix(in oklab, var(--c) 45%, transparent),
+    0 2px 6px rgba(15, 20, 30, 0.18);
+  color: #fff;
+  font: 500 13px/18px var(--font-sans);
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .ac {
+    --s: 30px;
+  }
+  .ac:not([data-phone]) {
+    display: none;
+  }
+  .ac-tag {
+    padding: 2px 9px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ac-face {
+    animation: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) and (max-width: 760px) {
+  .ac-layer {
+    display: none;
+  }
+}
+
 /* ---------- Narrow screens: demos lay out still, one under another ---------- */
 @media (max-width: 860px) {
   .sd {
