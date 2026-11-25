@@ -2,8 +2,9 @@ import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, object } from "../agent.ts";
 
 const PRONOUN = /\b(him|her|them|this (?:person|guy|girl|dude|chat)|that (?:person|guy|girl|dude))\b/i;
+const ELSEWHERE = /\b(?:slack|whatsapp|discord|teams|telegram|signal|instagram|linkedin|messenger|e-?mail|gmail|outlook)\b/i;
 const SEND = [
-  /\b(?:[Tt]ext|[Tt]xt|[Mm]essage|i[Mm]essage|[Mm]sg)\s+(?:him|her|them|th(?:is|at) (?:person|guy|girl|dude|chat)|my [a-z]+|[A-Z][\w'’-]*)/,
+  /\b(?:[Tt]ext|[Tt]xt|[Mm]essage|i[Mm]essage|[Mm]sg)\s+(?!(?:Edit|Size)\b)(?:him|her|them|th(?:is|at) (?:person|guy|girl|dude|chat)|my [a-z]+|[A-Z][\w'’-]*)/,
   /\b[Ss]end\s+(?:him|her|them|my [a-z]+|[A-Z][\w'’-]*(?:\s[A-Z][\w'’-]*)?)\s+(?:a\s+)?(?:text|message|iMessage)\b/,
   /\b[Ss]end\s+(?:a\s+)?(?:text|message|iMessage)\s+to\b/,
   /\b[Tt]ell\s+(?:him|her|them|[A-Z][\w'’-]*)\b/,
@@ -15,7 +16,7 @@ const SEND = [
  * just discussed, or the chat open in Messages.
  */
 export function messagingNote(request: string): string | undefined {
-  if (!SEND.some((pattern) => pattern.test(request))) return undefined;
+  if (ELSEWHERE.test(request) || !SEND.some((pattern) => pattern.test(request))) return undefined;
   const note = "This is a request to text someone: use the messages tool with action send. Don't use web_search, the browser or the screen for it.";
   if (!PRONOUN.test(request)) return note;
   return `${note} "Him", "her", "them" or "this person" is the person just discussed in this conversation: pass their name as chat. If they point at the screen ("right there", "this chat", "I'm on him") or nobody was named, leave chat out: the Mac uses the chat open in Messages and its question names who it goes to.`;

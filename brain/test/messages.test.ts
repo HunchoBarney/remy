@@ -27,6 +27,11 @@ test("other requests about text or messages get no note", () => {
     "copy this text into a note",
     "open Messages",
     "What's in my email",
+    "open Text Edit",
+    "make the Text Size bigger",
+    "Message Sam on Slack",
+    "send a message to the team on WhatsApp",
+    "email Sam that I'm late",
   ]) assert.equal(messagingNote(request), undefined, request);
 });
 
