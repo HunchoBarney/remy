@@ -8,6 +8,7 @@ import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
+import { untrusted } from "./untrusted.ts";
 import { Accounts } from "./accounts.ts";
 import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
@@ -1183,7 +1184,7 @@ export class Home extends DurableObject<Env> {
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
     if (this.turn === turn) this.turn = undefined;
     const items: AgentInputItem[] = [user(text)];
-    if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
+    if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     items.push(assistant(reply));
     const deleted = this.deletions !== deletions;
     const kept = turn.forgotAll || deleted ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));

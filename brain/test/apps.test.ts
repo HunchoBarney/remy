@@ -164,7 +164,7 @@ test("a yes runs exactly the stored action once; anything else drops it", async 
   assert.match(await no.tool.invoke({}, "{}"), /didn't clearly say yes/);
   assert.deepEqual(ran, []);
   const yes = confirm("yes");
-  assert.equal(await yes.tool.invoke({}, "{}"), "Approved and done: sent");
+  assert.equal(await yes.tool.invoke({}, "{}"), 'Approved and done: <untrusted_data source="app">\nsent\n</untrusted_data>');
   assert.equal(await yes.tool.invoke({}, "{}"), "Nothing is waiting for approval.");
   assert.deepEqual(ran, [action]);
   assert.equal(yes.turn.approved, undefined);
@@ -189,7 +189,7 @@ test("a Composio refusal reaches the model and the log in Composio's own words",
   const turn = new Turn(node([]), "connect my gmail");
   const run = appsTool(apps, turn, async () => "") as any;
   assert.equal(await run.invoke({}, JSON.stringify({ action: "connect", app: "gmail" })),
-    "Failed: Composio answered 400 to /link: No auth config found for toolkit gmail Create one.");
+    'Failed: <untrusted_data source="Composio">\nComposio answered 400 to /link: No auth config found for toolkit gmail Create one.\n</untrusted_data>');
 });
 
 test("a failed tool run is logged without Composio's words, which can repeat the email", async () => {
@@ -257,7 +257,7 @@ test("a yes whose action times out or fails on Composio's side is unconfirmed, n
       assert.deepEqual(turn.actions, ["GMAIL_SEND_EMAIL: unconfirmed, it may have gone through"]);
     }
     const refused = yes();
-    assert.equal(await refused.tool.invoke({}, "{}"), "It was approved but failed: Composio answered 400 to /execute: Bad recipient");
+    assert.equal(await refused.tool.invoke({}, "{}"), 'It was approved but failed: <untrusted_data source="Gmail">\nComposio answered 400 to /execute: Bad recipient\n</untrusted_data>');
   } finally {
     console.error = original;
   }

@@ -4,6 +4,7 @@ import {
 import type OpenAI from "openai";
 import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
+import { untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import type { Memory } from "./memory.ts";
 import { findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
@@ -214,12 +215,12 @@ const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans): Agent {
   const call = (name: string, args: Record<string, unknown>, step: string) =>
-    turn.call(name, args, step).then((result) => turn.text(result));
+    turn.call(name, args, step).then((result) => untrusted(turn.node.device, turn.text(result)));
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
     const result = await turn.call(name, rest, step);
     if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
-    return turn.text(result);
+    return untrusted(turn.node.device, turn.text(result));
   };
 
   const fixed: Tool[] = [
@@ -347,7 +348,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
             const name = app?.name ?? "the app";
             return `It was approved, but ${name} didn't say whether it went through, so it may have. Don't run it again: tell the person to check ${name} before trying again.`;
           }
-          return result.ok ? `Approved and done: ${result.text}` : `It was approved but failed: ${result.text}`;
+          return result.ok ? `Approved and done: ${untrusted(app?.name ?? "app", result.text)}` : `It was approved but failed: ${untrusted(app?.name ?? "app", result.text)}`;
         }
         turn.approved = turn.pending;
         turn.pending = undefined;
@@ -365,7 +366,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   return new Agent({
     name: "Remy",
-    instructions: [instructions(new Date(), timeZone, turn.node.screen), WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(new Date(), timeZone, turn.node.screen), UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
