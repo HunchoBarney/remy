@@ -33,7 +33,7 @@ export const siteConfig = {
   /** The beta build. The URL always redirects to the newest DMG in the
    * Sparkle appcast (JARA-102). Set `ready` once it serves a real DMG. */
   download: {
-    url: "https://remy-updates.pages.dev/Remy.dmg",
+    url: "https://updates.heyremy.net/Remy.dmg",
     ready: false,
   },
   nav: [
