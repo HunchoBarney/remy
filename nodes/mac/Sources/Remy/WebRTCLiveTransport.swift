@@ -9,7 +9,7 @@ import os
 /// voice with Apple's voice processing (echo cancellation), and the JSON
 /// events ride the "oai-events" data channel.
 final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
-    private static let log = Logger(subsystem: "com.karanvirkang.jarvis", category: "live")
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "live")
     /// One per process. The paid tests reach its audio device module to
     /// feed rendered speech or watch the shared engine.
     static let factory: LKRTCPeerConnectionFactory = {

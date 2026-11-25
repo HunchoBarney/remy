@@ -68,6 +68,22 @@ EOF
     [ -n "$(find_identity)" ]
 )
 
+# With REMY_TEAM_ID set in scripts/release/config.sh, Remy is signed with that
+# team's Developer ID Application certificate, and a Mac without it stops
+# here rather than shipping a self-signed build by mistake.
+source "$(cd "$(dirname "$0")" && pwd)/release/config.sh"
+developer_id_identity() {
+    security find-identity -v -p codesigning \
+        | sed -n "s/.*\"\(Developer ID Application: .* ($REMY_TEAM_ID)\)\"$/\1/p" | head -1
+}
+if [ -z "${SIGN_IDENTITY:-}" ] && [ -n "$REMY_TEAM_ID" ]; then
+    SIGN_IDENTITY="$(developer_id_identity)"
+    [ -n "$SIGN_IDENTITY" ] || {
+        echo "sign-app: no \"Developer ID Application: … ($REMY_TEAM_ID)\" identity in the login Keychain (RELEASE.md, owner steps)" >&2
+        exit 1
+    }
+fi
+
 # SIGN_IDENTITY=- signs ad-hoc for CI packaging checks, which never run the
 # app and so never touch TCC.
 IDENTITY="${SIGN_IDENTITY:-$(find_identity)}"
@@ -202,8 +218,8 @@ if [ "$HARDENED_RUNTIME" = 1 ] && [ ${#nested[@]} -gt 0 ]; then
     done
 fi
 
-/usr/libexec/PlistBuddy -c "Delete :JevCuaDriverSHA256" "$APP/Contents/Info.plist" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :JevCuaDriverSHA256 string $(shasum -a 256 "$APP/Contents/Resources/cua-driver" | cut -d' ' -f1)" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Delete :RemyCuaDriverSHA256" "$APP/Contents/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :RemyCuaDriverSHA256 string $(shasum -a 256 "$APP/Contents/Resources/cua-driver" | cut -d' ' -f1)" "$APP/Contents/Info.plist"
 if [ "$HARDENED_RUNTIME" = 1 ]; then
     sign "$APP"
 else

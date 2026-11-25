@@ -32,6 +32,9 @@ if [ "$(printf '%s' "$public" | base64 -d 2>/dev/null | wc -c | tr -d ' ')" != 3
     echo "sparkle-keys: generate_keys printed something that isn't a public key: $public" >&2
     exit 1
 fi
-/usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $public" "$root/Info.plist"
+# PlistBuddy would rewrite the whole file and drop its comments.
+PUBLIC_KEY="$public" perl -0pi -e 's#(<key>SUPublicEDKey</key>\s*<string>)[^<]*(</string>)#$1$ENV{PUBLIC_KEY}$2#' "$root/Info.plist"
+[ "$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "$root/Info.plist")" = "$public" ] || {
+    echo "sparkle-keys: couldn't write SUPublicEDKey into Info.plist" >&2; exit 1; }
 echo "SUPublicEDKey is now $public in Info.plist. Commit it, then back up the private key:"
 echo "  $bin/generate_keys --account $REMY_SPARKLE_ACCOUNT -x ~/Desktop/remy-sparkle-key"

@@ -261,7 +261,7 @@ final class WakePhraseSpotter {
 /// microphone tap (the chosen microphone), converts it to 16 kHz and
 /// spots on a background queue. Nothing leaves the Mac.
 final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.karanvirkang.jarvis.wake-word", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.karanvirkang.remy.wake-word", qos: .userInitiated)
     private let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: WakePhraseSpotter.sampleRate,
                                        channels: 1, interleaved: true)!
     private let listening = OSAllocatedUnfairLock(initialState: false)

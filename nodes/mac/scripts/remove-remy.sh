@@ -19,7 +19,7 @@
 # brain, not on this Mac, and "forget everything" there is separate.
 set -euo pipefail
 
-BUNDLE_ID="com.karanvirkang.jarvis"
+BUNDLE_ID="com.karanvirkang.remy"
 # The security-tool items (Keychain.swift); the app deletes its SecItem ones.
 KEYCHAIN_SERVICE="com.karanvirkang.remy.node"
 

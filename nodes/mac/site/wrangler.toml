@@ -1,0 +1,11 @@
+# The Pages project remy-updates (https://remy-updates.pages.dev): a bare
+# download page, and the Sparkle appcast and DMGs from the R2 bucket
+# remy-updates through functions/[[path]].js. Deploy with
+# scripts/release/deploy-site.sh.
+name = "remy-updates"
+pages_build_output_dir = "public"
+compatibility_date = "2025-11-01"
+
+[[r2_buckets]]
+binding = "UPDATES"
+bucket_name = "remy-updates"

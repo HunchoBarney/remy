@@ -1,8 +1,11 @@
 #!/bin/bash
-# OWNER STEP for each release: publishes one DMG as a Sparkle update.
-# sign_update reads Remy's EdDSA private key from the login Keychain (macOS
-# may ask to allow it) and r2.sh reads the R2 API token from the Keychain,
-# so this never runs in CI or from an agent.
+# Publishes one DMG as a Sparkle update, on the Mac that holds Remy's EdDSA
+# key in its login Keychain (sparkle-keys.sh). Never from CI.
+#
+# Only generate_keys, which created the Keychain item and so is on its access
+# list, reads the private key: it exports it to a file in a private temporary
+# folder for sign_update and the folder is deleted on exit, so nothing asks
+# to use the Keychain. r2.sh uploads with the R2 token or wrangler's login.
 #
 #   make dmg && make publish-update
 #
@@ -47,10 +50,14 @@ minimum="$(inside LSMinimumSystemVersion)"
 detach_volume "$mount"
 
 "$here/fetch-sparkle-tools.sh" "$root/build/vendor/Sparkle"
-sign_update="$root/build/vendor/Sparkle/bin/sign_update"
-[ "$("$root/build/vendor/Sparkle/bin/generate_keys" --account "$REMY_SPARKLE_ACCOUNT" -p | tr -d '[:space:]')" = "$public_key" ] || {
+generate_keys="$root/build/vendor/Sparkle/bin/generate_keys"
+[ "$("$generate_keys" --account "$REMY_SPARKLE_ACCOUNT" -p | tr -d '[:space:]')" = "$public_key" ] || {
     echo "publish-update: the Keychain key doesn't match Info.plist's SUPublicEDKey" >&2; exit 1; }
-signature="$("$sign_update" --account "$REMY_SPARKLE_ACCOUNT" -p "$DMG")"
+key="$work/key/ed25519"
+(umask 077 && mkdir "$work/key")
+"$generate_keys" --account "$REMY_SPARKLE_ACCOUNT" -x "$key" >/dev/null
+sign_update() { "$root/build/vendor/Sparkle/bin/sign_update" --ed-key-file "$key" "$@"; }
+signature="$(sign_update -p "$DMG")"
 
 archive="Remy-$version-$build.dmg"
 if curl -fsSL "$REMY_UPDATES_FEED_URL" -o "$work/live.xml"; then :; else rm -f "$work/live.xml"; fi
@@ -58,8 +65,10 @@ python3 -I "$here/appcast.py" add --appcast "$work/live.xml" --out "$work/appcas
     --build "$build" --version "$version" --minimum-system "$minimum" \
     --url "$REMY_UPDATES_BASE/$archive" --length "$(stat -f %z "$DMG")" \
     --ed-signature "$signature" --notes "$notes" --keep "$REMY_UPDATES_KEEP" > "$work/pruned.txt"
-"$sign_update" --account "$REMY_SPARKLE_ACCOUNT" "$work/appcast.xml"
-"$sign_update" --account "$REMY_SPARKLE_ACCOUNT" --verify "$work/appcast.xml"
+sign_update "$work/appcast.xml"
+sign_update --verify "$work/appcast.xml"
+sign_update --verify "$DMG" "$signature"
+rm -P "$key"
 
 "$here/r2.sh" put "$DMG" "$archive" application/x-apple-diskimage
 served="$(curl -fsSI "$REMY_UPDATES_BASE/$archive" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')"
