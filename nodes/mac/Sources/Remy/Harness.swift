@@ -19,7 +19,9 @@ import UserNotifications
 /// does the same inside a longer string, once per placeholder. A found
 /// whole number goes in as a number. "approve": true
 /// repeats a step that asked for consent with its own question approved:
-/// only for things the run itself made. With --keep, every "; "-separated
+/// only for things the run itself made, and with "approve_if" only when the
+/// question contains that text (the run's own recipient). Messages never asks
+/// for Automation here, so a run raises no prompt. With --keep, every "; "-separated
 /// part of a result that doesn't contain that text is redacted, so the
 /// person's own events, mail or chats never reach the output. The step
 /// "permissions" reports Remy's access without asking for any; "mail_me" and
@@ -29,7 +31,12 @@ import UserNotifications
 /// Center ("open_control_center", "details_of": a module id, "leave_open").
 @MainActor
 enum Harness {
-    struct Step: Decodable { let tool: String; var args: [String: JSONValue]?; var approve: Bool? }
+    struct Step: Decodable {
+        let tool: String; var args: [String: JSONValue]?; var approve: Bool?
+        /// Approve only a question that contains this text, such as the run's own recipient.
+        var approveIf: String?
+        enum CodingKeys: String, CodingKey { case tool, args, approve, approveIf = "approve_if" }
+    }
 
     static func run(_ arguments: [String]) -> Never {
         func value(_ flag: String) -> String? {
@@ -42,6 +49,7 @@ enum Harness {
             exit(2)
         }
         let keep = value("--keep")
+        MessagesTool.asksForAutomation = false
         FileManager.default.createFile(atPath: outPath, contents: nil)
         let out = FileHandle(forWritingAtPath: outPath)!
         Task { @MainActor in
@@ -123,7 +131,7 @@ enum Harness {
                     if let item, args["leave_open"]?.bool != true { AXUIElementPerformAction(item, kAXPressAction as CFString) }
                 default: result = await tools.run(step.tool, args)
                 }
-                if step.approve == true, let question = result.consent {
+                if step.approve == true, let question = result.consent, step.approveIf.map(question.contains) ?? true {
                     result = await tools.run(step.tool, args.merging(["approved": .string(question)]) { $1 })
                 }
                 let ms = (ContinuousClock.now - started).components

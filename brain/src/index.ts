@@ -7,6 +7,7 @@ import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
 import { itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
+import { messagingNote } from "./tools/messages.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 
@@ -396,7 +397,7 @@ export class Home extends DurableObject<Env> {
     let reply: string;
     let state: "done" | "confirm" | "error" = "done";
     try {
-      const notes = [facts, apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : ""].filter(Boolean).join("\n\n");
+      const notes = [facts, apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text)].filter(Boolean).join("\n\n");
       const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
       reply = spoken(String(result.finalOutput ?? "")) || "Done.";
     } catch (error) {
