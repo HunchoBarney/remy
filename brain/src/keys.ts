@@ -33,7 +33,8 @@ export interface KeysEnv {
   /**
    * The processing tier, such as "ultrafast", for the calls in the middle of
    * a task: those that carry a tool's output (a screenshot, a window's
-   * outline, an action's result). A request's first call runs on Standard.
+   * outline, an action's result), in the owner's home. A request's first call,
+   * and every call in other homes, runs on Standard.
    */
   SERVICE_TIER?: string;
 }
@@ -57,7 +58,7 @@ export interface ModelStats { calls: number; ms: number; tiered: number }
 const TOOL_OUTPUTS = new Set(["computer_call_output", "function_call_output"]);
 
 /** An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the brain's own. */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string): OpenAI {
   const send = keysFetch(env);
   const shaped: typeof fetch = async (input, init) => {
     let body = init?.body;
@@ -68,7 +69,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
       delete parsed.service_tier;
       const last = Array.isArray(parsed.input) ? (parsed.input.at(-1) as { type?: string } | undefined) : undefined;
-      if (env.SERVICE_TIER && TOOL_OUTPUTS.has(last?.type ?? "")) parsed.service_tier = env.SERVICE_TIER;
+      if (tier && TOOL_OUTPUTS.has(last?.type ?? "")) parsed.service_tier = tier;
       if (stats && parsed.service_tier) stats.tiered++;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       body = JSON.stringify(parsed);
