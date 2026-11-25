@@ -1,0 +1,745 @@
+/* The home page (JARA-62, after the owner's review): product first, real
+   recordings in Mac windows, one demo per screen as you scroll, and the
+   owner's own components (knot-ui navbar, React Bits Dither, Pin UI blocks,
+   Logoforge logos). Open Runde via --font-sans; light only for now.
+
+   Type: display 72 (44 on phones), h2 48 (32), h3 22 (20), lede 19 (17),
+   body 17/27, small 14/20. Space on a 4 px grid. */
+
+:root:has(.home) {
+  --color-bg: #fbfbfd;
+  --color-bg-raised: #ffffff;
+  --color-fg: #1d1d1f;
+  --color-fg-muted: #5f5f66;
+  --color-border: #e3e3e8;
+  --color-accent: #1d1d1f;
+  --color-accent-fg: #ffffff;
+  --remy-face: #ffffff;
+  --remy-eyes: #1b1e26;
+  color-scheme: light;
+  background: #fff;
+}
+.home {
+  --ink: #141414;
+  --muted: #4a5560;
+  --hair: rgba(20, 20, 20, 0.09);
+  --wash:
+    radial-gradient(40% 50% at 8% 18%, #e8526266, transparent 70%),
+    radial-gradient(40% 55% at 94% 30%, #507eec66, transparent 70%),
+    radial-gradient(45% 45% at 82% 100%, #b8dc3666, transparent 70%),
+    radial-gradient(40% 45% at 14% 100%, #f784aa66, transparent 70%);
+  color-scheme: light;
+  overflow-x: clip;
+  background: #fff;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss03";
+  font-size: 17px;
+  line-height: 27px;
+}
+.home a {
+  color: inherit;
+}
+.home :focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+.home [id] {
+  scroll-margin-top: 96px;
+}
+.h-skip {
+  position: absolute;
+  left: 16px;
+  top: -64px;
+  z-index: 60;
+  padding: 8px 16px;
+  border-radius: 12px;
+  background: var(--ink);
+  color: #fff !important;
+}
+.h-skip:focus {
+  top: 16px;
+}
+.home main h2 {
+  max-width: 20ch;
+  margin: 0 auto;
+  font-size: clamp(32px, 3.4vw, 48px);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+  text-align: center;
+  text-wrap: balance;
+}
+.home h3 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.h-lede {
+  max-width: 600px;
+  margin: 16px auto 0;
+  font-size: 19px;
+  line-height: 28px;
+  color: var(--muted);
+  text-align: center;
+  text-wrap: pretty;
+}
+.h-lede a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.h-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  padding: 0 24px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff !important;
+  font-size: 17px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform 160ms var(--ease-out);
+}
+.h-btn:active {
+  transform: scale(0.97);
+}
+.h-link {
+  font-size: 17px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* ---------- Hero: React Bits Dither behind, the real recording in front ---------- */
+.h-hero {
+  position: relative;
+  isolation: isolate;
+  padding: 152px 24px 64px;
+  overflow: hidden;
+}
+.h-dither {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--wash), #fff;
+  -webkit-mask-image: linear-gradient(#000 55%, transparent);
+  mask-image: linear-gradient(#000 55%, transparent);
+}
+.h-dither > * {
+  width: 100%;
+  height: 100%;
+  opacity: 0.55;
+}
+.h-hero-copy {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px 32px 32px;
+  border-radius: 40px;
+  background: radial-gradient(
+    closest-side,
+    #fff 55%,
+    rgba(255, 255, 255, 0.8) 80%,
+    rgba(255, 255, 255, 0)
+  );
+  text-align: center;
+}
+.home h1 {
+  margin: 0 auto;
+  max-width: 13ch;
+  font-size: clamp(44px, 5.6vw, 80px);
+  line-height: 1;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+.h-sub {
+  max-width: 520px;
+  margin: 20px auto 0;
+  font-size: 19px;
+  line-height: 28px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.h-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 24px;
+  margin-top: 28px;
+}
+.h-film {
+  max-width: 1080px;
+  margin: 32px auto 0;
+}
+.h-home {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 1px rgba(20, 20, 20, 0.12),
+    0 40px 80px -32px rgba(20, 30, 60, 0.45),
+    0 12px 24px -12px rgba(20, 30, 60, 0.2);
+}
+.h-film figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px 16px;
+  margin-top: 16px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--muted);
+  text-align: center;
+}
+.h-pause {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(20, 20, 20, 0.06);
+  color: var(--ink);
+  font: 500 14px/1 var(--font-sans);
+}
+
+/* ---------- A Mac window around a real recording ---------- */
+.sd-win {
+  overflow: hidden;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(20, 20, 20, 0.12),
+    0 40px 80px -32px rgba(20, 30, 60, 0.45),
+    0 12px 24px -12px rgba(20, 30, 60, 0.2);
+}
+.sd-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-bottom: 1px solid rgba(20, 20, 20, 0.08);
+  background: linear-gradient(#f7f7f8, #ececef);
+}
+.sd-bar i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ff5f57;
+}
+.sd-bar i:nth-child(2) {
+  background: #febc2e;
+}
+.sd-bar i:nth-child(3) {
+  background: #28c840;
+}
+.sd-bar span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: #4b4b52;
+  pointer-events: none;
+}
+.sd-screen {
+  aspect-ratio: 1920 / 906;
+  background: #f4f6f9;
+}
+.sd-screen video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.sd-slot {
+  display: grid;
+  place-content: center;
+  gap: 6px;
+  height: 100%;
+  padding: 24px;
+  background:
+    radial-gradient(circle, rgba(20, 20, 20, 0.08) 1px, transparent 1.5px) 0 0 /
+      8px 8px,
+    #f4f6f9;
+  text-align: center;
+  color: var(--muted);
+}
+.sd-slot b {
+  color: var(--ink);
+  font-size: 17px;
+}
+.sd-slot span {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+/* ---------- Just say it: two rows, real app logos ---------- */
+.h-said {
+  padding: 48px 0 32px;
+}
+.home .h-said h2 {
+  max-width: none;
+  margin-bottom: 24px;
+  font-size: 22px;
+  line-height: 28px;
+  letter-spacing: -0.015em;
+}
+.mq {
+  padding-block: 4px;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent,
+    #000 8%,
+    #000 92%,
+    transparent
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    #000 8%,
+    #000 92%,
+    transparent
+  );
+}
+.mq + .mq {
+  margin-top: 4px;
+}
+.mq:focus-within .marquee-copy,
+.is-paused .marquee-copy {
+  animation-play-state: paused;
+}
+.h-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  height: 52px;
+  padding: 0 20px 0 14px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow:
+    inset 0 0 0 1px #eceef2,
+    0 6px 16px -10px rgba(30, 50, 80, 0.25);
+  font-size: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.h-chip img {
+  width: 24px;
+  height: 24px;
+}
+
+/* ---------- Scroll demos: one per screen, pinned while its steps play ---------- */
+.h-demos {
+  padding: 96px 24px 0;
+}
+.sd-list {
+  margin-top: 32px;
+}
+.sd {
+  height: calc((var(--n) + 1) * 50svh);
+}
+.sd-pin {
+  position: sticky;
+  top: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  align-items: center;
+  gap: 64px;
+  max-width: 1240px;
+  height: 100svh;
+  margin: 0 auto;
+  padding: 96px 0 48px;
+}
+.sd-said {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 24px;
+  padding: 14px 20px 14px 16px;
+  border-radius: 22px 22px 22px 6px;
+  background: #eef3fd;
+  box-shadow: inset 0 0 0 1px rgba(80, 126, 236, 0.18);
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 500;
+}
+.sd-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  flex: none;
+}
+.sd-wave i {
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: #507eec;
+  animation: sd-wave 0.9s ease-in-out infinite;
+}
+@keyframes sd-wave {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.is-paused .sd-wave i {
+  animation-play-state: paused;
+}
+.home .sd-copy h3 {
+  font-size: clamp(28px, 2.6vw, 36px);
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+.sd-num {
+  display: block;
+  margin-bottom: 8px;
+  font: 500 13px/16px var(--font-mono);
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.sd-steps {
+  display: grid;
+  gap: 12px;
+  margin: 24px 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.sd-steps li {
+  position: relative;
+  padding-left: 20px;
+  color: rgba(20, 20, 20, 0.36);
+  transition: color 300ms var(--ease-out);
+}
+.sd-steps li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.4;
+}
+.sd-steps li.is-on {
+  color: var(--ink);
+}
+.sd-steps li.is-on::before {
+  background: #507eec;
+  opacity: 1;
+}
+.sd-note {
+  margin: 20px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--muted);
+}
+.sd-stage {
+  will-change: transform;
+}
+
+/* ---------- Several at once: Pin UI Presence Cards ---------- */
+.h-agents {
+  padding: 96px 24px;
+}
+.h-presence,
+.h-presence-wait {
+  max-width: 1040px;
+  height: 520px;
+  margin: 48px auto 0;
+  border-radius: 28px;
+  overflow: hidden;
+}
+.h-presence-wait {
+  margin: 0;
+  background: #f4f4f5;
+}
+
+/* ---------- Who it's for ---------- */
+.h-who {
+  max-width: 1168px;
+  margin: 0 auto;
+  padding: 96px 24px;
+}
+.h-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 48px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.h-cards li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 24px;
+  border-radius: 24px;
+}
+.h-cards h3 {
+  margin-top: 0 !important;
+}
+.h-cards p {
+  margin: 8px 0 0;
+}
+
+/* ---------- Works with: Logoforge logos ---------- */
+.h-works {
+  max-width: 1168px;
+  margin: 0 auto;
+  padding: 96px 24px;
+}
+.h-logos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 48px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.h-logos li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 64px;
+  padding: 0 16px;
+  border-radius: 16px;
+  background: #f6f7f9;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.h-logos img {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+/* ---------- Pricing fallback (before Odometer Pricing mounts) ---------- */
+/* ---------- FAQ ---------- */
+.h-faq {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: 48px;
+  max-width: 1168px;
+  margin: 0 auto;
+  padding: 96px 24px;
+}
+.home .h-faq h2,
+.h-faq .h-lede {
+  margin-inline: 0;
+  text-align: left;
+}
+.h-faq-list > div {
+  border-bottom: 1px solid var(--hair);
+}
+.home .h-faq-list h3 {
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.h-faq-q {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 64px;
+  padding: 16px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+.h-faq-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 8px;
+  border-radius: 50%;
+  background: #f1f3f6;
+  transition: rotate 250ms var(--ease-out);
+}
+.h-faq-q[data-state="open"] .h-faq-icon {
+  rotate: 45deg;
+}
+.h-faq-a p {
+  max-width: 600px;
+  margin: 0;
+  padding: 0 48px 24px 0;
+  color: var(--muted);
+}
+
+/* ---------- Get an invite ---------- */
+.h-final {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 96px 24px 128px;
+  text-align: center;
+}
+.h-final-form {
+  width: 100%;
+  max-width: 520px;
+  margin-top: 32px;
+  text-align: left;
+}
+.h-final-form input {
+  height: 48px;
+  border-color: rgba(20, 20, 20, 0.14);
+  background: #fff;
+}
+.h-final-form button {
+  height: 48px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 17px;
+  font-weight: 600;
+}
+.h-footer-wait {
+  min-height: 100svh;
+}
+.h-footer-wait nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 48px 24px;
+  font-size: 14px;
+}
+
+/* ---------- Narrow screens: demos lay out still, one under another ---------- */
+@media (max-width: 860px) {
+  .sd {
+    height: auto;
+  }
+  .sd-pin {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    height: auto;
+    padding: 48px 0;
+  }
+  .sd-steps li {
+    color: var(--ink);
+  }
+  .h-cards,
+  .h-faq {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .h-presence,
+  .h-presence-wait {
+    height: 640px;
+  }
+}
+@media (max-width: 760px) {
+  .home main h2 {
+    font-size: 32px;
+    line-height: 36px;
+  }
+  .home h3 {
+    font-size: 20px;
+    line-height: 26px;
+  }
+  .h-lede,
+  .h-sub {
+    font-size: 17px;
+    line-height: 27px;
+  }
+  .h-hero {
+    padding: 112px 16px 48px;
+  }
+  .h-hero-copy {
+    padding: 16px 8px 24px;
+  }
+  .h-demos,
+  .h-agents,
+  .h-who,
+  .h-works,
+  .h-faq,
+  .h-final {
+    padding-inline: 16px;
+  }
+  .h-demos,
+  .h-agents,
+  .h-who,
+  .h-works,
+  .h-faq {
+    padding-block: 64px;
+  }
+  .h-chip {
+    height: 48px;
+  }
+  .h-said {
+    padding-top: 32px;
+  }
+  .home .h-said h2 {
+    font-size: 20px;
+  }
+}
+@media (max-width: 420px) {
+  .h-btn {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mq {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .mq .marquee-copy {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 12px;
+    animation: none;
+  }
+  .mq .marquee-copy[aria-hidden="true"] {
+    display: none;
+  }
+  .sd {
+    height: auto;
+  }
+  .sd-pin {
+    position: relative;
+    height: auto;
+    padding: 48px 0;
+  }
+  .sd-stage {
+    transform: none !important;
+    opacity: 1 !important;
+  }
+  .sd-steps li {
+    color: var(--ink);
+    transition: none;
+  }
+  .sd-wave i {
+    animation: none;
+  }
+  .h-faq-icon,
+  .h-btn {
+    transition: none;
+  }
+}
