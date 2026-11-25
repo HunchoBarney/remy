@@ -4,7 +4,7 @@ import { type Direct, FINAL, object } from "../agent.ts";
 const PRONOUN = /\b(him|her|them|this (?:person|guy|girl|dude|chat)|that (?:person|guy|girl|dude))\b/i;
 const ELSEWHERE = /\b(?:slack|whatsapp|discord|teams|telegram|signal|instagram|linkedin|messenger|e-?mail|gmail|outlook)\b/i;
 const SEND = [
-  /\b(?:[Tt]ext|[Tt]xt|[Mm]essage|i[Mm]essage|[Mm]sg)\s+(?!(?:Edit|Size)\b)(?:him|her|them|th(?:is|at) (?:person|guy|girl|dude|chat)|my [a-z]+|[A-Z][\w'’-]*)/,
+  /(?<!\b(?:the|a|an|that|this|his|her|their|my|your|last|new|latest)\s+)\b(?:[Tt]ext|[Tt]xt|[Mm]essage|i[Mm]essage|[Mm]sg)\s+(?!(?:Edit|Size)\b)(?:him|her|them|th(?:is|at) (?:person|guy|girl|dude|chat)|my [a-z]+|[A-Z][\w'’-]*)/,
   /\b[Ss]end\s+(?:him|her|them|my [a-z]+|[A-Z][\w'’-]*(?:\s[A-Z][\w'’-]*)?)\s+(?:a\s+)?(?:text|message|iMessage)\b/,
   /\b[Ss]end\s+(?:a\s+)?(?:text|message|iMessage)\s+to\b/,
   /\b[Tt]ell\s+(?:him|her|them|[A-Z][\w'’-]*)\b/,
