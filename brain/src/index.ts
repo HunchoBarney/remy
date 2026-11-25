@@ -17,7 +17,7 @@ import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
-import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, Suggestions } from "./suggest.ts";
+import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 
 setTracingDisabled(true);
 
@@ -305,20 +305,23 @@ export class Home extends DurableObject<Env> {
     const now = Date.now();
     const home = await this.ctx.storage.get<string>("homeName");
     const timeZone = (await this.ctx.storage.get<string>("timeZone")) ?? "America/Los_Angeles";
+    const reads = readsFeed(settings);
+    const due = briefDue(now, timeZone, settings);
+    const day = due && settings.kinds.brief && !settings.muted.some((muted) => muted.id === "brief.morning") && !this.suggestions.briefed(due) ? due : undefined;
+    if (!reads && !day) return;
     const apps = await this.apps(home);
     const connected = apps ? (await apps.connected()).map((app) => app.slug) : [];
     const run: Execute | undefined = apps ? (tool, args) => apps.execute(tool, args) : undefined;
-    const found = candidates(run ? (await this.feed.get(connected, run, undefined, timeZone, true)).items : [], now, timeZone);
-    const day = briefDue(now, timeZone, settings);
+    const found = candidates(run && reads ? (await this.feed.get(connected, run, undefined, timeZone, true)).items : [], now, timeZone);
     let briefed: Candidate | undefined;
-    if (day && settings.kinds.brief && !settings.muted.some((muted) => muted.id === "brief.morning") && !this.suggestions.briefed(day)) {
+    if (day) {
       const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
       const { forecast } = await this.weather.get(await homePlace(this.ctx.storage), timeZone);
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
       const shown = found.filter(({ suggestion }) => allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now));
       briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
-    const read = connected.filter((slug) => !this.feed.readFailed(slug));
+    const read = reads ? connected.filter((slug) => !this.feed.readFailed(slug)) : [];
     for (const suggestion of this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item))) {
       console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
       for (const ws of this.ctx.getWebSockets()) ws.send(JSON.stringify({ type: "suggestion", suggestion }));

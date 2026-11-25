@@ -226,3 +226,11 @@ test("a failed connect logs neither the app's name as the person said it nor Com
   assert.equal(logged.length, 1);
   assert.doesNotMatch(logged[0], /secret/);
 });
+
+test("a Composio call that hangs is abandoned with a TimeoutError", async () => {
+  const send = ((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+    init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+  })) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send, undefined, 20);
+  await assert.rejects(apps.execute("GMAIL_FETCH_EMAILS", {}), { name: "TimeoutError" });
+});

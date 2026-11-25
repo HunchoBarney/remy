@@ -96,6 +96,8 @@ export class ComposioError extends Error {
   }
 }
 const MAX_RESULT = 8000;
+/** Longer than feed.send's own 20 s limit, so a slow send is still judged by the send guard first. */
+export const COMPOSIO_TIMEOUT_MS = 60_000;
 
 /** Composio's own tools for agents that manage the session themselves; Remy does that, so they're never offered or run. */
 const META = /^COMPOSIO_/;
@@ -132,11 +134,13 @@ export class ComposioApps implements Apps {
     private readonly send: typeof fetch = (input, init) => fetch(input, init),
     /** Where the browser lands after a sign-in, so the home can tell the Home window. */
     private readonly callback?: string,
+    private readonly timeout = COMPOSIO_TIMEOUT_MS,
   ) {}
 
+  /** Every call to Composio, abandoned with a TimeoutError once `timeout` passes, so a hung read can't hold up the home. */
   private request(method: string, path: string, body?: unknown): Promise<Response> {
     return this.send(`${API}${path}`, {
-      method,
+      method, signal: AbortSignal.timeout(this.timeout),
       headers: { "x-api-key": this.apiKey, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });

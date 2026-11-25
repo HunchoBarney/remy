@@ -209,6 +209,9 @@ function home(env: Record<string, unknown> = {}) {
   return { instance, sql, stored, sent, say, ws, work };
 }
 
+/** The current minute in Los Angeles as HH:MM, a brief time that is due now. */
+const thisMinute = () => new Intl.DateTimeFormat("en-GB", { timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(Date.now());
+
 /** MET Norway answering with a dry, 12 °C day from now on, counting its calls. */
 function fakeMet() {
   const asked: string[] = [];
@@ -1135,7 +1138,7 @@ test("the morning brief leaves out a stopped rule and a dismissed suggestion", a
     await instance.alarm();
     await say({ type: "suggestion.act", id: "a1", suggestion: "calendar.rsvp:googlecalendar:e1", action: "dismiss" });
     await say({ type: "suggestion.act", id: "a2", rule: "github.review", action: "never" });
-    await say({ type: "suggestions.settings", id: "s1", kinds: { brief: true }, brief_at: "00:00" });
+    await say({ type: "suggestions.settings", id: "s1", kinds: { brief: true }, brief_at: thisMinute() });
 
     sent.length = 0;
     stored.set("checkAt", now - 1);
@@ -1146,5 +1149,27 @@ test("the morning brief leaves out a stopped rule and a dismissed suggestion", a
   } finally {
     globalThis.fetch = original;
     console.log = log;
+  }
+});
+
+test("a check with every feed rule off and no brief due reads nothing from Composio", async () => {
+  const asked: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    asked.push(String(url));
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { instance, stored, say } = home({ COMPOSIO_API_KEY: "key" });
+    stored.set("homeName", "owner");
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+    await say({ type: "suggestions.settings", id: "s0", kinds: { nudge: false, follow_up: false, brief: false } });
+    await say({ type: "suggestion.act", id: "a0", rule: "gmail.reply", action: "never" });
+    asked.length = 0;
+    stored.set("checkAt", Date.now() - 1);
+    await instance.alarm();
+    assert.deepEqual(asked, []);
+  } finally {
+    globalThis.fetch = original;
   }
 });

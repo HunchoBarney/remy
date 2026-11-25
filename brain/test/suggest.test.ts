@@ -72,6 +72,11 @@ test("checks run every 2 hours from 8 am to 10 pm and at the brief's time, in th
   assert.equal(nextCheck(NOW, TZ, { ...settings, on: false }), undefined);
   assert.equal(briefDue(at("2026-11-25T07:59:00"), TZ, settings), undefined);
   assert.equal(briefDue(at("2026-11-25T08:00:00"), TZ, settings), "2026-11-25");
+  assert.equal(briefDue(at("2026-11-25T11:59:00"), TZ, settings), "2026-11-25");
+  assert.equal(briefDue(at("2026-11-25T12:00:00"), TZ, settings), undefined);
+  assert.equal(briefDue(at("2026-11-25T20:00:00"), TZ, settings), undefined);
+  assert.equal(briefDue(at("2026-11-25T13:59:00"), TZ, { ...settings, brief_at: "10:00" }), "2026-11-25");
+  assert.equal(briefDue(at("2026-11-25T14:00:00"), TZ, { ...settings, brief_at: "10:00" }), undefined);
 });
 
 test("a suggestion is made once, ranked by deadline, gone when its app no longer shows it, and kept when the app couldn't be read", () => {
