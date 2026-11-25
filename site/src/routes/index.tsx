@@ -56,12 +56,10 @@ export const Route = createFileRoute("/")({
 });
 
 /* The owner's components, as given: React Bits Dither, Pin UI's Presence
-   Cards and CareMetric Footer. Each loads on its own. */
+   Cards and the footer (adapted from Pin UI's CareMetric Footer). Each loads on its own. */
 const Dither = lazy(() => import("@/components/Dither"));
 const PresenceCards = lazy(() => import("@/components/pinui/PresenceCards"));
-const CaremetricFooter = lazy(
-  () => import("@/components/blocx/CaremetricFooter"),
-);
+const RemyFooter = lazy(() => import("@/components/blocx/RemyFooter"));
 
 /** Mounts its children once they come near the screen, so the given blocks
  * play their entrances in view. The fallback carries the same words for the
@@ -468,7 +466,7 @@ function Home() {
           </footer>
         }
       >
-        <CaremetricFooter />
+        <RemyFooter />
       </WhenNear>
     </div>
   );

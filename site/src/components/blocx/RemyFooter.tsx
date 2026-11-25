@@ -1,19 +1,19 @@
-// Pin UI · Blocx · CareMetric Footer · https://www.pinui.xyz/blocx/caremetric-footer
+// Remy's footer, adapted from Pin UI · Blocx · CareMetric Footer · https://www.pinui.xyz/blocx/caremetric-footer
 // Installed with the shadcn CLI from https://www.pinui.xyz/r/blocx/caremetric-footer.json.
 // Changed for Remy: Remy's links, lockup and mark (the logo pops in, the
-// wordmark rises, as the CareMetric blobs and wordmark did), the Gradient Lab
+// wordmark rises, as the original blobs and wordmark did), the Gradient Lab
 // export as the panel texture, Open Runde in place of Geist, and no <main>.
 "use client";
 
 import { motion, type Variants } from "motion/react";
-import "./caremetric-footer.css";
+import "./remy-footer.css";
 
 /**
- * CareMetric Footer — a soft green panel with a giant mark.
+ * Remy's footer: a soft tinted panel with a giant Remy mark.
  *
  * A rounded panel rises into place, tinted by a gradient texture under a hue
  * wash; the logo and four columns of links fade in on a stagger, and the
- * CareMetric mark — three blobs and the wordmark, set huge — pops in and bleeds
+ * Remy mark (the logo and the wordmark, set huge) pops in and bleeds
  * off the bottom edge. Figma's coordinates hold on desktop; below 1200px it
  * becomes a flowing layout, and on a phone the links fold to two columns.
  */
@@ -61,31 +61,26 @@ const fade: Variants = {
   }),
 };
 
-export default function Footer2() {
+export default function RemyFooter() {
   return (
-    <div className="cmf-page">
-      <footer className="cmf" aria-label="Remy">
+    <div className="rf-page">
+      <footer className="rf" aria-label="Remy">
         {/* the rounded panel rises into place */}
         <motion.div
-          className="cmf__panel"
+          className="rf__panel"
           initial={{ y: 80, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           transition={{ duration: 1.2, ease: EASE_OUT }}
         >
           {/* Figma's background: #f1f2ef, the gradient texture at 59%, then a hue wash that turns it green */}
-          <img
-            className="cmf__texture"
-            src={TEXTURE}
-            alt=""
-            draggable={false}
-          />
-          <span className="cmf__hue" aria-hidden />
+          <img className="rf__texture" src={TEXTURE} alt="" draggable={false} />
+          <span className="rf__hue" aria-hidden />
         </motion.div>
 
-        <div className="cmf__stage">
+        <div className="rf__stage">
           <motion.a
             href="/"
-            className="cmf__brand"
+            className="rf__brand"
             aria-label="Remy home"
             variants={fade}
             initial="hidden"
@@ -101,11 +96,11 @@ export default function Footer2() {
             />
           </motion.a>
 
-          <nav className="cmf__cols" aria-label="Footer">
+          <nav className="rf__cols" aria-label="Footer">
             {COLUMNS.map((col, ci) => (
-              <div key={col.title} className="cm__col">
+              <div key={col.title} className="rf__col">
                 <motion.h2
-                  className="cmf__heading"
+                  className="rf__heading"
                   variants={fade}
                   initial="hidden"
                   animate="show"
@@ -113,7 +108,7 @@ export default function Footer2() {
                 >
                   {col.title}
                 </motion.h2>
-                <ul className="cmf__list">
+                <ul className="rf__list">
                   {col.links.map(([l, href], li) => (
                     <motion.li
                       key={l}
@@ -122,7 +117,7 @@ export default function Footer2() {
                       animate="show"
                       custom={0.52 + ci * 0.08 + li * 0.045}
                     >
-                      <a className="cmf__link" href={href}>
+                      <a className="rf__link" href={href}>
                         {l}
                       </a>
                     </motion.li>
@@ -133,7 +128,7 @@ export default function Footer2() {
           </nav>
 
           <motion.p
-            className="cmf__copy"
+            className="rf__copy"
             variants={fade}
             initial="hidden"
             animate="show"
@@ -144,7 +139,7 @@ export default function Footer2() {
           </motion.p>
 
           {/* giant mark bleeding off the bottom edge: blobs pop in, the wordmark rises */}
-          <svg className="cmf__mark" viewBox="0 0 1440 354" aria-hidden>
+          <svg className="rf__mark" viewBox="0 0 1440 354" aria-hidden>
             <motion.image
               href="/logo.svg"
               x={60}
@@ -164,7 +159,7 @@ export default function Footer2() {
             <motion.text
               x={420}
               y={330}
-              className="cmf__mark-shape cmf__mark-word"
+              className="rf__mark-shape rf__mark-word"
               initial={{ y: 120, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               transition={{ duration: 1.6, ease: EASE_OUT, delay: 0.9 }}

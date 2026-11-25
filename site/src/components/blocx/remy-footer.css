@@ -1,9 +1,9 @@
 /* Layout: one viewport-locked footer. A rounded light panel (Figma: 52 from the top, 130 corners) holds the logo
-   + copyright on the left and four link columns; a giant CareMetric mark bleeds off the bottom edge.
+   + copyright on the left and four link columns; a giant Remy mark bleeds off the bottom edge.
    Desktop uses Figma's coordinates inside a 1440-wide stage, as N × --u (fits both width and height).
    Below 1200px it becomes a flowing layout: logo, link grid (4 → 2 columns), copyright, mark. */
 
-.cmf-page {
+.rf-page {
   --paper: #ffffff;
   --panel: #f5f6fa;
   --ink: #141414;
@@ -19,12 +19,12 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-.cmf-page *,
-.cmf-page *::before,
-.cmf-page *::after {
+.rf-page *,
+.rf-page *::before,
+.rf-page *::after {
   box-sizing: border-box;
 }
-.cmf-page {
+.rf-page {
   margin: 0;
   height: 100%;
   overflow-x: hidden;
@@ -33,11 +33,11 @@
   color: var(--ink);
   font-family: var(--font);
 }
-.cmf-page {
+.rf-page {
   min-height: 100%;
 }
 
-.cmf {
+.rf {
   position: relative;
   isolation: isolate;
   height: 100vh;
@@ -49,7 +49,7 @@
 
 /* ---------- panel ---------- */
 
-.cmf__panel {
+.rf__panel {
   position: absolute;
   inset: calc(52 * var(--u)) 0 0;
   isolation: isolate;
@@ -59,7 +59,7 @@
 }
 /* The texture's deep blob (≈15% across, 60% down the image) is placed at the panel's bottom-left corner,
    where Figma pools the darkest green; the soft top edge means no seam on tall screens. */
-.cmf__texture {
+.rf__texture {
   position: absolute;
   left: -22%;
   bottom: 0;
@@ -73,7 +73,7 @@
   user-select: none;
   pointer-events: none;
 }
-.cmf__hue {
+.rf__hue {
   position: absolute;
   inset: 0;
   background: rgba(245, 246, 250, 0.35);
@@ -81,7 +81,7 @@
 
 /* ---------- stage: Figma's 1440-wide frame, centred ---------- */
 
-.cmf__stage {
+.rf__stage {
   position: absolute;
   top: 0;
   bottom: 0;
@@ -90,7 +90,7 @@
   margin-left: calc(-720 * var(--u));
 }
 
-.cmf__brand {
+.rf__brand {
   position: absolute;
   left: calc(98 * var(--u));
   top: calc(137 * var(--u));
@@ -98,27 +98,27 @@
   width: calc(204 * var(--u));
   border-radius: 6px;
 }
-.cmf__brand img {
+.rf__brand img {
   display: block;
   width: 100%;
   height: auto;
 }
 
 /* columns: x 474, gap 80; rows at 0 / 39 / 72 / 105 / 138 (heading, then a 33px rhythm) */
-.cmf__cols {
+.rf__cols {
   position: absolute;
   left: calc(474 * var(--u));
   top: calc(137 * var(--u));
   display: flex;
   gap: calc(80 * var(--u));
 }
-.cmf__heading {
+.rf__heading {
   margin: 0;
   color: var(--ink-60);
   font: 500 calc(16 * var(--u)) / 1.2 var(--font);
   letter-spacing: -0.02em;
 }
-.cmf__list {
+.rf__list {
   list-style: none;
   margin: calc(20 * var(--u)) 0 0; /* 39 − 19 (heading line box) */
   padding: 0;
@@ -126,7 +126,7 @@
   flex-direction: column;
   gap: calc(13.8 * var(--u)); /* 33 − 19.2 */
 }
-.cmf__link {
+.rf__link {
   position: relative;
   display: inline-block;
   color: var(--ink);
@@ -137,7 +137,7 @@
   transition: color 0.25s ease;
 }
 /* quiet underline that draws from the left */
-.cmf__link::after {
+.rf__link::after {
   content: "";
   position: absolute;
   left: 0;
@@ -149,21 +149,21 @@
   transform-origin: left;
   transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.cmf__link:hover {
+.rf__link:hover {
   color: #2f5fd0;
 }
-.cmf__link:hover::after {
+.rf__link:hover::after {
   transform: scaleX(1);
 }
-.cmf__link:focus-visible,
-.cmf__brand:focus-visible {
+.rf__link:focus-visible,
+.rf__brand:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 3px;
   border-radius: 3px;
 }
 
 /* copyright: 240 below the logo (137 + 50 + 240) */
-.cmf__copy {
+.rf__copy {
   position: absolute;
   left: calc(98 * var(--u));
   top: calc(427 * var(--u));
@@ -175,7 +175,7 @@
 }
 
 /* giant mark: 1440 × 354, top at 518 → 254 of it shows above the frame's bottom edge */
-.cmf__mark {
+.rf__mark {
   position: absolute;
   left: 0;
   bottom: calc(-100 * var(--u));
@@ -185,11 +185,11 @@
   mix-blend-mode: overlay;
   pointer-events: none;
 }
-.cmf__mark-shape {
+.rf__mark-shape {
   fill: var(--ink);
   fill-opacity: 0.6;
 }
-.cmf__mark-word {
+.rf__mark-word {
   font: 600 340px/1 var(--font);
   letter-spacing: -0.05em;
 }
@@ -197,17 +197,17 @@
 /* ---------- below 1200px: flowing layout (Figma scaling would push link text under 13px) ---------- */
 
 @media (max-width: 1199px) {
-  .cmf__panel {
+  .rf__panel {
     inset: clamp(16px, 3svh, 40px) 0 0;
     border-radius: clamp(36px, 8vw, 80px) clamp(36px, 8vw, 80px) 0 0;
   }
   /* portrait panels are tall: a bigger texture so the green still pools bottom-left */
-  .cmf__texture {
+  .rf__texture {
     left: -70%;
     width: 280%;
     translate: 0 14%;
   }
-  .cmf__stage {
+  .rf__stage {
     left: 0;
     right: 0;
     width: auto;
@@ -217,45 +217,45 @@
     padding: calc(clamp(16px, 3svh, 40px) + clamp(32px, 6svh, 64px))
       clamp(24px, 6vw, 56px) 0;
   }
-  .cmf__brand,
-  .cmf__cols,
-  .cmf__copy,
-  .cmf__mark {
+  .rf__brand,
+  .rf__cols,
+  .rf__copy,
+  .rf__mark {
     position: relative;
     left: auto;
     top: auto;
     bottom: auto;
   }
-  .cmf__brand {
+  .rf__brand {
     width: clamp(150px, 26vw, 204px);
   }
   /* columns sized to their content and spread across the width, so no link ever wraps */
-  .cmf__cols {
+  .rf__cols {
     display: grid;
     grid-template-columns: repeat(4, max-content);
     justify-content: space-between;
     gap: clamp(20px, 3.4svh, 40px) clamp(16px, 3vw, 32px);
     margin-top: clamp(28px, 5svh, 56px);
   }
-  .cmf__heading {
+  .rf__heading {
     font-size: clamp(13px, 1.8vw, 16px);
   }
-  .cmf__list {
+  .rf__list {
     margin-top: clamp(10px, 1.8svh, 18px);
     gap: clamp(8px, 1.5svh, 14px);
   }
-  .cmf__link {
+  .rf__link {
     font-size: clamp(14px, 1.9vw, 16px);
   }
   /* like desktop: the copyright sits apart from the links, just above the giant mark */
-  .cmf__copy {
+  .rf__copy {
     margin-top: auto;
     margin-bottom: calc(24vw + clamp(20px, 3svh, 36px));
     padding-top: 24px;
     font-size: clamp(13px, 1.8vw, 16px);
   }
   /* the mark sits on the bottom edge and bleeds off it, sized by width */
-  .cmf__mark {
+  .rf__mark {
     position: absolute;
     left: -3vw;
     bottom: -8vw;
@@ -266,13 +266,13 @@
 }
 
 @media (max-width: 699px) {
-  .cmf__cols {
+  .rf__cols {
     grid-template-columns: repeat(2, max-content);
   }
-  .cmf__copy {
+  .rf__copy {
     margin-bottom: calc(28vw + 16px);
   }
-  .cmf__mark {
+  .rf__mark {
     left: -4vw;
     width: 150vw; /* bigger on phones; the wordmark runs off the right edge like the design */
     bottom: -9vw;
@@ -280,8 +280,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cmf__link,
-  .cmf__link::after {
+  .rf__link,
+  .rf__link::after {
     transition: none;
   }
 }
