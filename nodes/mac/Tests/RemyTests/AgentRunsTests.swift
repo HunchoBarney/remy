@@ -106,4 +106,15 @@ struct AgentRunsTests {
         #expect(run.foreignToken(["window_id": .number(45)]) == nil)
         #expect(NodeTools().foreignToken(["element_token": .string("s00000002:1")]) == nil)
     }
+
+    @Test func tokensFromARunStepsObserveReadAndTheNewestReadAreTheRunsOwn() throws {
+        let run = NodeTools(run: AgentRun(id: "observe", label: "Notes", slot: 0))
+        let batch: JSONValue = .object(["observation": .object(["state": .object(["snapshot_id": .string("s00000009")])])])
+        #expect(run.foreignToken(["element_token": .string("s00000009:3")])?.ok == false)
+        run.remember(try #require(NodeTools.windowRead("run_steps", batch)), pid: nil, window: nil)
+        #expect(run.foreignToken(["element_token": .string("s00000009:3")]) == nil)
+        for read in 0...5000 { run.remember(.object(["snapshot_id": .string("r\(read)")]), pid: nil, window: nil) }
+        #expect(run.foreignToken(["element_token": .string("r5000:1")]) == nil)
+    }
+
 }

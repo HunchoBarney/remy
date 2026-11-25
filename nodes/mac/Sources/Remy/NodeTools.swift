@@ -644,9 +644,10 @@ final class NodeTools {
                   let typed = try await typeAtField(args) else { throw error }
             return typed
         }
-        if tool == "get_window_state" { remember(result.structured, pid: args["pid"]?.integer, window: args["window_id"]?.integer) }
+        let read = Self.windowRead(tool, result.structured)
+        if let read { remember(read, pid: read["pid"]?.integer ?? args["pid"]?.integer, window: read["window_id"]?.integer ?? args["window_id"]?.integer) }
         var text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
-        if tool == "get_window_state", let snapshot = result.structured["snapshot_id"]?.string, !text.contains(snapshot) {
+        if let snapshot = read?["snapshot_id"]?.string, !text.contains(snapshot) {
             text = "Element tokens from this read are \(snapshot):<index>, like \(snapshot):1.\n" + text
         }
         return NodeResult(text: String(text.prefix(20_000)))
@@ -744,7 +745,17 @@ final class NodeTools {
         return .failed("That element_token isn't from one of your own window reads. Call get_window_state on your window and use a token from it.")
     }
 
-    private func remember(_ state: JSONValue, pid: Int?, window: Int?) {
+    /// The window read a call's result carries: get_window_state's own, or the end `observe` of run_steps.
+    static func windowRead(_ tool: String, _ structured: JSONValue) -> JSONValue? {
+        switch tool {
+        case "get_window_state": structured
+        case "run_steps": structured["observation"]?["state"]
+        default: nil
+        }
+    }
+
+    func remember(_ state: JSONValue, pid: Int?, window: Int?) {
+        if snapshots.count >= 5000 { snapshots.removeAll() }
         if let snapshot = state["snapshot_id"]?.string { snapshots.insert(snapshot) }
         let origin = state["window_bounds"].flatMap { bounds in
             bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
@@ -762,7 +773,6 @@ final class NodeTools {
         }
         if labels.count > 5000 { labels.removeAll() }
         if fields.count > 5000 { fields.removeAll() }
-        if snapshots.count > 5000 { snapshots.removeAll() }
     }
 
     /// Types where a field sits when cua-driver won't type into it by element
