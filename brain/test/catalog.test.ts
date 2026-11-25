@@ -50,6 +50,9 @@ test("a search puts name matches before description matches, and a category narr
   assert.deepEqual(crm.apps.map((app) => app.slug), ["gmail", "salesforce"]);
   const email = await catalog.page({ category: "email" }, {});
   assert.deepEqual([email.apps.map((app) => app.slug), email.total], [["gmail", "mailchimp"], 2]);
+  const ready = await catalog.page({ query: "mail", ready: true }, {});
+  assert.deepEqual([ready.apps.map((app) => app.slug), ready.total], [["mailchimp", "gmail"], 2]);
+  assert.equal(ready.categories?.some((entry) => entry.id === "crm"), false);
 });
 
 test("the catalog is fetched once a day; a failed refresh keeps the old one, and with none it fails", async () => {

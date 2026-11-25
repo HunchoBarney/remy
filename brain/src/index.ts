@@ -34,7 +34,7 @@ type Inbound =
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
-  | { type: "apps.catalog"; id: string; query?: string; category?: string; cursor?: string; limit?: number }
+  | { type: "apps.catalog"; id: string; query?: string; category?: string; cursor?: string; limit?: number; ready?: boolean }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: string[] }
@@ -270,7 +270,7 @@ export class Home extends DurableObject<Env> {
         const apps = await this.apps(home);
         if (!apps) return send({ type: "apps.catalog", id: message.id, apps: [], total: 0 });
         const statuses = Object.fromEntries((await apps.list()).map((app) => [app.slug, app.status]));
-        const request = { query: message.query, category: message.category, cursor: message.cursor, limit: message.limit };
+        const request = { query: message.query, category: message.category, cursor: message.cursor, limit: message.limit, ready: message.ready };
         const page = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).catalog(request, statuses);
         return send({ type: "apps.catalog", id: message.id, ...page });
       }

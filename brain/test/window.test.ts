@@ -451,9 +451,9 @@ test("the window's app browser asks the shared catalog for a page, with the home
   }) as typeof fetch;
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", DIRECTORY });
-    await say({ type: "apps.catalog", id: "a1", query: "mail", category: "email", cursor: "60", limit: 30 });
+    await say({ type: "apps.catalog", id: "a1", query: "mail", category: "email", cursor: "60", limit: 30, ready: true });
     assert.deepEqual(sent.pop(), { type: "apps.catalog", id: "a1", apps: [{ slug: "gmail" }], total: 1 });
-    assert.deepEqual(asked, [[{ query: "mail", category: "email", cursor: "60", limit: 30 }, { gmail: "connected" }]]);
+    assert.deepEqual(asked, [[{ query: "mail", category: "email", cursor: "60", limit: 30, ready: true }, { gmail: "connected" }]]);
     const bare = home();
     await bare.say({ type: "apps.catalog", id: "a2" });
     assert.deepEqual(bare.sent.pop(), { type: "apps.catalog", id: "a2", apps: [], total: 0 });
