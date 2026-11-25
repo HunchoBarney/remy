@@ -43,6 +43,8 @@ const MAX_CALENDARS = 10;
 const MAX_ATTENDEES = 50;
 /** Today's next meetings with guests that get a prep thread: one Gmail search each, kept for the day. */
 const PREP_EVENTS = 3;
+/** A failed prep search is tried again after this long, not on every read. */
+const PREP_RETRY_MS = 60 * 60 * 1000;
 const GOOGLE_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
 const OUTLOOK_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", organizer: "yes", declined: "no", tentativelyAccepted: "maybe", notResponded: "pending", none: "pending" };
 
@@ -289,6 +291,8 @@ function checked(event: unknown): CalEvent {
 /** Remy's own calendar plus the connected calendar apps. Each app's reads are cached, and dropped on any write to that app. */
 export class Calendar {
   readonly cache: PlanCache;
+  /** Events whose RSVP is being written, so a second tap can't answer twice. */
+  private readonly answering = new Set<string>();
 
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     this.cache = new PlanCache(sql, now);
@@ -342,7 +346,9 @@ export class Calendar {
     this.sql.exec("DELETE FROM calendar_prep WHERE day != ?", today);
     return new Map(await Promise.all(chosen.map(async (event): Promise<[string, Related[]]> => {
       const kept = this.sql.exec("SELECT value FROM calendar_prep WHERE event = ? AND day = ?", event.id, today).toArray()[0];
-      if (kept) return [event.id, JSON.parse(String(kept.value))];
+      const value = kept ? JSON.parse(String(kept.value)) : undefined;
+      if (Array.isArray(value)) return [event.id, value];
+      if (value && now - Number(value.failed) < PREP_RETRY_MS) return [event.id, []];
       try {
         const query = guests(event).slice(0, 10).map((email) => `from:${email} OR to:${email}`).join(" OR ");
         const message = list((await run("GMAIL_FETCH_EMAILS", { query, max_results: 1, include_payload: false, verbose: false }) as any)?.messages)[0];
@@ -352,6 +358,7 @@ export class Calendar {
         this.sql.exec("INSERT OR REPLACE INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", event.id, today, JSON.stringify(found));
         return [event.id, found];
       } catch (error) {
+        this.sql.exec("INSERT OR REPLACE INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", event.id, today, JSON.stringify({ failed: now }));
         console.error(JSON.stringify({ event: "calendar_prep_failed", error: error instanceof Error ? error.name : "error" }));
         return [event.id, []];
       }
@@ -373,16 +380,23 @@ export class Calendar {
       .map((cached) => ({ cached, calendar: key.slice(prefix.length).split(":").slice(0, -2).join(":") })))[0];
     if (!found) throw new Refusal("Refresh the calendar first.");
     if (found.cached.attendees?.some((attendee) => attendee.you && attendee.organizer)) throw new Refusal("That's your own event.");
+    if (!found.cached.attendees?.some((attendee) => attendee.organizer && !attendee.you)) throw new Refusal("That event isn't an invite.");
+    if (this.answering.has(event)) throw new Refusal("That invite is already being answered.");
+    this.answering.add(event);
     let shown: Pick<ActivityItem, "verified" | "proof"> = { verified: false };
-    if (app === "googlecalendar") {
-      const wanted = { yes: "accepted", no: "declined", maybe: "tentative" }[answer];
-      const data = await run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: found.calendar, event_id: native(event), rsvp_response: wanted }) as any;
-      const written = data?.response_data ?? data;
-      if (list(written?.attendees).some((attendee) => attendee.self && attendee.responseStatus === wanted)) shown = proof(written?.htmlLink);
-    } else if (answer === "no") {
-      await run("OUTLOOK_DECLINE_EVENT", { user_id: "me", event_id: native(event), send_response: true });
-    } else {
-      await run("OUTLOOK_ACCEPT_EVENT", { user_id: "me", event_id: native(event), response_type: answer === "yes" ? "accept" : "tentative", send_response: true });
+    try {
+      if (app === "googlecalendar") {
+        const wanted = { yes: "accepted", no: "declined", maybe: "tentative" }[answer];
+        const data = await run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: found.calendar, event_id: native(event), rsvp_response: wanted }) as any;
+        const written = data?.response_data ?? data;
+        if (list(written?.attendees).some((attendee) => attendee.self && attendee.responseStatus === wanted)) shown = proof(written?.htmlLink);
+      } else if (answer === "no") {
+        await run("OUTLOOK_DECLINE_EVENT", { user_id: "me", event_id: native(event), send_response: true });
+      } else {
+        await run("OUTLOOK_ACCEPT_EVENT", { user_id: "me", event_id: native(event), response_type: answer === "yes" ? "accept" : "tentative", send_response: true });
+      }
+    } finally {
+      this.answering.delete(event);
     }
     this.cache.drop(prefix);
     console.log(JSON.stringify({ event: "calendar_write", app, op: "rsvp" }));
