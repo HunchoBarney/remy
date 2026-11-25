@@ -17,10 +17,10 @@ const HOURS = 12;
 const DAYS = 7;
 const DAY = 24 * 60 * 60 * 1000;
 
-export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source: "set" | "ip" }
+export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source: "set" | "mac" | "ip" }
 
 export interface Forecast {
-  place: { city: string; source: "set" | "ip" };
+  place: { city: string; source: "set" | "mac" | "ip" };
   at: number;
   units: "c" | "f";
   now: { temp: number; feels: number; code: number; text: string; wind: number; humidity: number };
@@ -41,10 +41,12 @@ interface Kept { key: string; fetched: number; expires: number; modified?: strin
 
 interface Storage { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void> }
 
-/** The home's place: the one the person set, else the IP guess, which is never promoted to a set place. */
+/** The home's place: the one the person set, else the Mac's own location, else the IP guess, which is never promoted to a set place. */
 export async function homePlace(storage: Storage): Promise<Place | undefined> {
   const set = await storage.get<Place>("placeSet");
   if (set) return { ...set, source: "set" };
+  const mac = await storage.get<Place>("placeMac");
+  if (mac) return { ...mac, source: "mac" };
   const guess = (await storage.get<Place>("placeIp")) ?? (await storage.get<Place>("place"));
   return guess && Number.isFinite(guess.lat) && Number.isFinite(guess.lon) ? { ...guess, source: "ip" } : undefined;
 }
@@ -160,18 +162,20 @@ export class Weather {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** The forecast for `place`, reused for WEATHER_TTL_MS; fresh says whether this call computed it. */
+  /** The forecast for `place`, reused for WEATHER_TTL_MS; fresh says whether this call computed it, so only one caller pushes a new one. */
   async get(place: Place | undefined, timeZone: string): Promise<{ forecast?: Forecast; fresh: boolean }> {
     if (!place) return { fresh: false };
     const key = [place.lat.toFixed(2), place.lon.toFixed(2), place.source, place.city, place.country, place.tz ?? timeZone].join(",");
     const latest = this.latest;
     if (latest?.key === key && this.now() - latest.forecast.at < WEATHER_TTL_MS) return { forecast: latest.forecast, fresh: false };
-    if (this.running?.key !== key) {
-      const running = { key, forecast: this.compute(place, timeZone, key).finally(() => { if (this.running === running) this.running = undefined; }) };
-      this.running = running;
+    const starts = this.running?.key !== key;
+    let running = this.running;
+    if (!running || starts) {
+      const started = { key, forecast: this.compute(place, timeZone, key).finally(() => { if (this.running === started) this.running = undefined; }) };
+      this.running = running = started;
     }
-    const forecast = await this.running.forecast;
-    return { forecast, fresh: Boolean(forecast) };
+    const forecast = await running.forecast;
+    return { forecast, fresh: starts && Boolean(forecast) };
   }
 
   private async compute(place: Place, timeZone: string, latestKey: string): Promise<Forecast | undefined> {
@@ -210,7 +214,7 @@ export class Weather {
 }
 
 /** The forecast as a note the model answers a spoken weather question from, in one call. */
-export function weatherNote(forecast: Forecast, timeZone: string): string {
+export function weatherNote(forecast: Forecast, timeZone: string, guide = true): string {
   const unit = forecast.units === "f" ? "°F" : "°C";
   const wind = forecast.units === "f" ? "mph" : "km/h";
   const wet = (when: { rain: number; rain_chance?: number }) => (when.rain > 0 ? when.rain + (forecast.units === "f" ? " in" : " mm") + " of rain" : "no rain expected")
@@ -232,7 +236,7 @@ export function weatherNote(forecast: Forecast, timeZone: string): string {
     "Now: " + forecast.now.text.toLowerCase() + ", " + forecast.now.temp + unit + ", feels like " + forecast.now.feels + unit + ", wind " + forecast.now.wind + " " + wind + ", humidity " + forecast.now.humidity + "%" + (sun ? "; " + sun : "") + ".",
     ...(hours.length ? ["Next hours: " + hours.join(", ") + "."] : []),
     ...days,
-    "Answer weather questions about here from this forecast, in one short sentence, without web_search. Use web_search only for somewhere else.",
+    ...(guide ? ["Answer weather questions about here from this forecast, in one short sentence, without web_search. Use web_search only for somewhere else."] : []),
   ].join("\n");
 }
 

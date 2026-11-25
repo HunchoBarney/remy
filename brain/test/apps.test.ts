@@ -170,6 +170,17 @@ test("a yes runs exactly the stored action once; anything else drops it", async 
   assert.equal(yes.turn.approved, undefined);
 });
 
+test("a yes in a home without cloud apps runs nothing and says so", async () => {
+  const turn = new Turn(node([]), "yes");
+  turn.pending = "Gmail: send email (recipient email priya@example.com). Should I go ahead?";
+  turn.pendingAction = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com" } };
+  const agent = buildAgent({} as any, "gpt-6.2-sol", turn, {} as any, "UTC", new SqlMemory(memorySql()), undefined);
+  const tool = agent.tools.find((t: any) => t.name === "confirm_pending") as any;
+  assert.equal(await tool.invoke({}, "{}"), "Cloud apps aren't available, so nothing was done.");
+  assert.equal(turn.pending, undefined);
+  assert.deepEqual(turn.actions, []);
+});
+
 test("a Composio refusal reaches the model and the log in Composio's own words", async () => {
   const send = (async (url: string) => url.includes("/toolkits?") ? Response.json({ items: [CATALOG[0]] })
     : url.includes("/auth_configs?") ? Response.json({ items: [{ id: "ac_gmail", toolkit: { slug: "gmail" } }] })

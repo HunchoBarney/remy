@@ -16,6 +16,7 @@ import { messagingNote } from "./tools/messages.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
+import { simpleAnswer, simpleLane } from "./simple.ts";
 
 setTracingDisabled(true);
 
@@ -29,6 +30,9 @@ interface Env extends KeysEnv, BrainEnv {
   SUPERMEMORY_API_KEY?: string;
   /** The brain's own address, where a browser lands after connecting an app. */
   BRAIN_URL?: string;
+  /** The model and reasoning effort for the simple-ask lane (src/simple.ts). */
+  SIMPLE_MODEL?: string;
+  SIMPLE_EFFORT?: string;
 }
 
 /** Node → brain. */
@@ -53,6 +57,7 @@ type Inbound =
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
   | { type: "place.set"; id: string; place: Place }
+  | { type: "place.mac"; place: Place }
   | { type: "confirm.answer"; id: string; yes: boolean }
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.update"; id: string; fact: string; text: string }
@@ -281,6 +286,18 @@ export class Home extends DurableObject<Env> {
       case "stop":
         this.turn?.abort.abort();
         break;
+      case "place.mac": {
+        const mac = checkedPlace(message.place, "mac");
+        if (!mac) break;
+        const before = JSON.stringify(await homePlace(this.ctx.storage));
+        await this.ctx.storage.put("placeMac", mac);
+        const now = await homePlace(this.ctx.storage);
+        if (now && JSON.stringify(now) !== before) {
+          ws.send(JSON.stringify({ type: "place", ...now }));
+          this.ctx.waitUntil(this.forecast(ws, false));
+        }
+        break;
+      }
       case "request": {
         const answering = !this.pending;
         this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via).then((outcome) => {
@@ -495,14 +512,8 @@ export class Home extends DurableObject<Env> {
         this.quick.remove(String(message.text ?? ""));
         return send({ type: "quick", id: message.id, items: this.quick.items() });
       case "place.set": {
-        const place = message.place as Partial<Place> | undefined;
-        const lat = Number(place?.lat);
-        const lon = Number(place?.lon);
-        if (!place?.city || !place.country || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
-          return send({ type: "error", id: message.id, error: "That place is missing its city or coordinates." });
-        }
-        const set: Place = { city: String(place.city).slice(0, 100), ...(place.region ? { region: String(place.region).slice(0, 100) } : {}),
-          country: String(place.country).slice(0, 100), lat, lon, ...(place.tz ? { tz: String(place.tz) } : {}), source: "set" };
+        const set = checkedPlace(message.place, "set");
+        if (!set) return send({ type: "error", id: message.id, error: "That place is missing its city or coordinates." });
         await this.ctx.storage.put("placeSet", set);
         send({ type: "place", id: message.id, ...set });
         return this.ctx.waitUntil(this.forecast(ws, false));
@@ -840,12 +851,24 @@ export class Home extends DurableObject<Env> {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
       changed: (item: ActivityItem, what: "calendar" | "tasks") => this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what])),
     };
-    const agent = buildAgent(keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined), this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans);
-    const recalled = Date.now();
+    const client = keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined);
+    const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans);
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
-    const facts = await memory.context(text);
+    const lane = !turn.pending && !turn.agent && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
+    let simple: string | undefined;
+    if (lane === "weather") {
+      const weather = await forecast;
+      link.status({ state: "thinking" });
+      simple = weather && await simpleAnswer(client, this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, timeZone, false), text, turn.abort.signal)
+        .catch((error) => {
+          console.error(JSON.stringify({ event: "simple_failed", lane, error: error instanceof Error ? error.name : "error" }));
+          return undefined;
+        });
+    }
+    const recalled = Date.now();
+    const facts = simple ? "" : await memory.context(text);
     const memoryMs = Date.now() - recalled;
-    const weather = await forecast;
+    const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
     const runner = new Runner({
@@ -860,8 +883,11 @@ export class Home extends DurableObject<Env> {
         facts, weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text),
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
       ].filter(Boolean).join("\n\n");
-      const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
-      reply = spoken(String(result.finalOutput ?? "")) || "Done.";
+      if (simple) reply = spoken(simple);
+      else {
+        const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
+        reply = spoken(String(result.finalOutput ?? "")) || "Done.";
+      }
     } catch (error) {
       if (turn.consent) {
         reply = turn.consent;
@@ -919,7 +945,7 @@ export class Home extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
     const ms = Date.now() - started;
     console.log(JSON.stringify({
-      event: "answered", ms, state, steps: turn.actions.length, agent: turn.agent,
+      event: "answered", ms, state, steps: turn.actions.length, agent: turn.agent, ...(lane ? { lane, handed_off: !simple } : {}),
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
     }));
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
@@ -946,7 +972,6 @@ async function drafts(client: OpenAI, model: string, items: Kept[]): Promise<str
   return items.map((_, n) => (typeof parsed.drafts?.[n] === "string" ? String(parsed.drafts[n]).trim().slice(0, 1000) : ""));
 }
 
-/** What Remy is asked to do when the person presses Reply on a feed item. */
 /** `work`, or a TimeoutError once `ms` pass; the work itself keeps running. */
 function within<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -960,6 +985,17 @@ function unknownOutcome(error: unknown): boolean {
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError);
 }
 
+/** A place the window or the node sent, checked and trimmed; undefined without a city, a country and coordinates. */
+function checkedPlace(given: unknown, source: "set" | "mac"): Place | undefined {
+  const place = (given && typeof given === "object" ? given : {}) as Partial<Place>;
+  const lat = Number(place.lat);
+  const lon = Number(place.lon);
+  if (!place.city || !place.country || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return undefined;
+  return { city: String(place.city).slice(0, 100), ...(place.region ? { region: String(place.region).slice(0, 100) } : {}),
+    country: String(place.country).slice(0, 100), lat, lon, ...(place.tz ? { tz: String(place.tz) } : {}), source };
+}
+
+/** What Remy is asked to do when the person presses Reply on a feed item. */
 function replyRequest(item: Kept): string {
   const from = item.from?.name ?? "them";
   const where = item.app === "gmail" ? ` (Gmail message ${item.ref?.message}, thread ${item.ref?.thread})`
