@@ -18,6 +18,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--home-shots") { HomeHarness.run(CommandLine.arguments) }
         if CommandLine.arguments.contains("--gaze-shots") { GazeHarness.shots(CommandLine.arguments) }
         if CommandLine.arguments.contains("--gaze-check") { GazeHarness.check(CommandLine.arguments) }
+        if CommandLine.arguments.contains("--onboarding-shots") { OnboardingHarness.run(CommandLine.arguments) }
         #endif
         let app = NSApplication.shared
         let delegate = RemyApp()
@@ -27,7 +28,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
-    private let setup = Setup()
+    private let onboarding = Onboarding()
+    private let feedback = FeedbackWindow()
+    private var started = false
     private lazy var brain = BrainLink(tools: tools)
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     private let buddy = RemyBuddy()
@@ -81,6 +84,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.onLevel = { [weak self] level in
             guard let self else { return }
             self.buddy.level = self.buddy.state == .listening ? level : 0
+            self.onboarding.level = self.buddy.level
         }
         buddy.onStop = { [weak self] in self?.stopRun() }
         buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
@@ -112,11 +116,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
         let start = { [weak self] in
-            guard let self else { return }
+            guard let self, !self.started else { return }
+            self.started = true
             self.brain.start()
             self.startVoice()
         }
-        if Setup.missing.isEmpty { start() } else { setup.show(then: start) }
+        Task { [weak self] in
+            let steps = await Onboarding.steps()
+            guard let self else { return }
+            if steps.isEmpty { start() } else { self.onboarding.show(steps, start: start) }
+        }
     }
 
     private func startVoice() {
@@ -136,6 +145,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buddy.state = state
         home.show(state)
         if !paused { eyes.follow(state) }
+        onboarding.voiceChanged(state)
         statusLine.title = paused ? "Paused" : state.line
     }
 
@@ -159,6 +169,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(menuItem("Open at Login", #selector(toggleOpenAtLogin)))
         if diagnostics.uploader != nil { menu.addItem(menuItem("Send Crash Reports", #selector(toggleCrashReports))) }
         if updates.available { menu.addItem(menuItem("Check for Updates…", #selector(checkForUpdates))) }
+        menu.addItem(menuItem("Send Feedback…", #selector(sendFeedback)))
         menu.addItem(menuItem("Export Logs…", #selector(exportLogs)))
         menu.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
         menu.addItem(.separator())
@@ -184,6 +195,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func checkForUpdates() { updates.checkForUpdates() }
+    @objc private func sendFeedback() { feedback.show() }
     @objc private func exportLogs() { diagnostics.exportLogs() }
 
     @objc private func recalibrateEyes() { eyes.calibrate() }

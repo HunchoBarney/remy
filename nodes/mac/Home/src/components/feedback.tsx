@@ -1,0 +1,58 @@
+import { useEffect, useRef, useState } from "react"
+import { toast } from "sonner"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Textarea } from "@/components/ui/textarea"
+import { InlineError } from "@/components/inline-error"
+import { useClient, useRemyState } from "@/state"
+
+/** Send feedback: the text goes to the Mac, which adds the last request ids and posts it to the brain. */
+export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const client = useClient()
+  const { errors, sent } = useRemyState()
+  const [text, setText] = useState("")
+  const [sending, setSending] = useState(false)
+  const since = useRef(0)
+
+  useEffect(() => {
+    if (!sending) return
+    if ((sent.feedback ?? 0) > since.current) {
+      setSending(false)
+      setText("")
+      onOpenChange(false)
+      toast("Feedback sent")
+    } else if (errors.feedback) {
+      setSending(false)
+    }
+  }, [sending, sent.feedback, errors.feedback, onOpenChange])
+
+  const send = () => {
+    if (!text.trim() || sending) return
+    since.current = Date.now() - 1
+    setSending(true)
+    client.send({ type: "feedback.send", text: text.trim() }, "feedback")
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!o) client.clearError("feedback"); onOpenChange(o) }}>
+      <DialogContent aria-describedby={undefined} className="sm:max-w-[440px]">
+        <DialogHeader>
+          <DialogTitle>Send feedback</DialogTitle>
+        </DialogHeader>
+        <Textarea
+          autoFocus
+          value={text}
+          maxLength={4000}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) { e.preventDefault(); send() } }}
+          placeholder="What happened?"
+          className="min-h-28 max-h-64 resize-none"
+        />
+        <InlineError message={errors.feedback} onDismiss={() => client.clearError("feedback")} />
+        <DialogFooter>
+          <Button onClick={send} disabled={!text.trim() || sending} className="rounded-full px-4">Send</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
