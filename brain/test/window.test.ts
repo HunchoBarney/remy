@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
+import { keysClient } from "../src/keys.ts";
 import { endOfDay, Feed, person } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
@@ -798,6 +799,22 @@ test("only the owner's home puts a task's tool-output calls on SERVICE_TIER; oth
   };
   assert.deepEqual(await tiers("owner"), ["standard", "ultrafast"]);
   assert.deepEqual(await tiers(`install:${"a".repeat(64)}`), ["standard", "standard"]);
+});
+
+test("a client keeps a requested service_tier only when it is the client's own tier", async () => {
+  const sent = async (tier: string | undefined, asked: string) => {
+    let body: Record<string, unknown> = {};
+    const KEYS = { fetch: async (request: Request) => {
+      body = await request.json();
+      return Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+    } };
+    await keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, tier)
+      .responses.create({ model: "m", input: "hi", service_tier: asked as "priority" });
+    return body.service_tier;
+  };
+  assert.equal(await sent("ultrafast", "ultrafast"), "ultrafast");
+  assert.equal(await sent("ultrafast", "priority"), undefined);
+  assert.equal(await sent(undefined, "ultrafast"), undefined);
 });
 
 test("the window's app browser asks the shared catalog for a page, with the home's account states", async () => {
