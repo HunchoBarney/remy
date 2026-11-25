@@ -175,11 +175,13 @@ export const SOURCES: Record<string, {
       const channel = item.ref?.channel;
       if (!channel) throw new Error("That message has no channel.");
       const thread = item.ref?.thread ?? (item.ref?.im ? undefined : item.ref?.ts);
+      const me = String((await run("SLACK_WHO_AM_I", {}) as any)?.data?.user_id ?? "");
+      if (!me) throw new Error("Slack didn't say who you are.");
       const oldest = ((since - SENT_SLACK_MS) / 1000).toFixed(6);
       const data = await run(thread ? "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION" : "SLACK_FETCH_CONVERSATION_HISTORY",
         { channel, ...(thread ? { ts: thread } : {}), oldest, limit: 100 }) as any;
       if (!Array.isArray(data?.messages)) throw new Error("Slack didn't list the conversation.");
-      const match = list(data.messages).find((message) => time(message.ts, 0) >= since - SENT_SLACK_MS && same(message.text, text));
+      const match = list(data.messages).find((message) => message.user === me && time(message.ts, 0) >= since - SENT_SLACK_MS && same(message.text, text));
       if (!match) return undefined;
       const origin = /^https:\/\/[^/]+\.slack\.com/.exec(String(item.url ?? ""))?.[0];
       const ts = String(match.ts);

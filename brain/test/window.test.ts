@@ -787,12 +787,13 @@ test("the window's app browser asks the shared catalog for a page, with the home
 test("a send whose outcome is unknown never posts twice: Remy checks the thread for the earlier text, and says it may have sent when it can't tell", async () => {
   const executed: any[] = [];
   const ts = String((NOW - 2 * HOUR) / 1000);
+  const other = `${Math.floor(Date.now() / 1000) + 60}.000100`;
   const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" },
     permalink: "https://acme.slack.com/archives/C1/p1?thread_ts=111.000&cid=C1" }] } };
   const answers: Record<string, (args: any) => unknown> = {
     SLACK_SEARCH_MESSAGES: () => slack,
     SLACK_SEND_MESSAGE: () => 503,
-    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [{ ts: String(Date.now() / 1000), user: "UME", text: "Looking *now*" }] }),
+    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [{ ts: other, user: "U2", text: "Looking now" }, { ts: String(Date.now() / 1000), user: "UME", text: "Looking *now*" }] }),
     GMAIL_REPLY_TO_THREAD: () => 504,
     GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => 503,
   };
@@ -816,12 +817,13 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
     await say({ type: "feed.send", id: "s1", replies: [{ item: "gmail:m1", text: "Yes, still on!" }, { item: "slack:C1:" + ts, text: "Looking now" }] });
-    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
-    assert.deepEqual(executed[3].arguments.channel, "C1");
-    assert.deepEqual(executed[3].arguments.ts, "111.000");
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
+    assert.deepEqual(executed[4].arguments.channel, "C1");
+    assert.deepEqual(executed[4].arguments.ts, "111.000");
     const receipts = sent.filter((message) => message.type === "activity").map((message) => message.item);
     assert.deepEqual(receipts.map((item) => [item.app, item.verified, item.proof?.url]), [["slack", true, receipts[0].proof.url]]);
     assert.match(receipts[0].proof.url, /^https:\/\/acme\.slack\.com\/archives\/C1\/p\d+\?thread_ts=111\.000&cid=C1$/);
+    assert.ok(!receipts[0].proof.url.includes(`p${other.replace(".", "")}`));
     let answer = sent.pop();
     assert.deepEqual(answer.failed, [{ item: "gmail:m1", error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
     assert.deepEqual(answer.items.map((item: any) => [item.id, item.maybe_sent]), [["gmail:m1", true]]);
