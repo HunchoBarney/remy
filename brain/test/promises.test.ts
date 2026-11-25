@@ -122,10 +122,13 @@ test("in the feed a promise due today comes right after what's due and says so; 
   assert.equal(why({ id: "b", app: "gmail", kind: "promised", title: "y", at: WED - 3 * DAY, due_at: WED - DAY }, WED, TZ), "You said you'd do it by Tue");
   const broken = new Feed(memorySql(), () => {}, () => WED);
   const failing: Extract = async () => { throw new Error("model down"); };
+  const inbox = async (tool: string, args: any) => (tool === "GMAIL_FETCH_EMAILS" && String(args.query).startsWith("in:inbox")
+    ? { messages: [{ messageId: "i1", threadId: "t2", messageTimestamp: new Date(WED - HOUR).toISOString(), sender: "Kim <kim@example.com>", subject: "Lunch?", messageText: "Lunch Friday?" }] }
+    : run(tool, args));
   const original = console.error;
   console.error = () => {};
   try {
-    assert.deepEqual((await broken.get(["gmail"], run, undefined, TZ, true, failing)).items, []);
+    assert.deepEqual((await broken.get(["gmail"], inbox, undefined, TZ, true, failing)).items.map((item) => [item.id, item.kind]), [["gmail:i1", "reply"]]);
   } finally {
     console.error = original;
   }
