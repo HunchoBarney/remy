@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
-import { Feed, person } from "../src/feed.ts";
+import { endOfDay, Feed, person } from "../src/feed.ts";
 import { Transcript } from "../src/transcript.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -52,6 +52,7 @@ const NOW = Date.UTC(2026, 10, 25, 18);
 const DATA: Record<string, unknown> = {
   GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString() }] },
   SLACK_WHO_AM_I: { data: { user_id: "UME" } },
+  LINEAR_GET_CURRENT_USER: { user: { id: "LME" } },
   SLACK_SEARCH_MESSAGES: { messages: { matches: [
     { ts: String((NOW - 2 * HOUR) / 1000), user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" }, permalink: "https://slack.com/p1" },
     { ts: String((NOW - 5 * DAY) / 1000), user: "U2", text: "<@UME> old", channel: { id: "C1", name: "eng" } },
@@ -86,7 +87,7 @@ test("the feed finds what's waiting on the person in each app, by rules, newest 
   assert.equal(items[1].snippet, "@you can you look?");
   assert.equal(items.find((item) => item.id === "googlecalendar:e1")?.due_at, NOW + DAY);
   assert.ok(items.every((item) => !("ref" in item)));
-  assert.deepEqual(ran.sort(), ["GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", "GMAIL_FETCH_EMAILS", "GOOGLECALENDAR_EVENTS_LIST", "LINEAR_LIST_LINEAR_ISSUES", "SLACK_SEARCH_MESSAGES", "SLACK_WHO_AM_I"]);
+  assert.deepEqual(ran.sort(), ["GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", "GMAIL_FETCH_EMAILS", "GOOGLECALENDAR_EVENTS_LIST", "LINEAR_GET_CURRENT_USER", "LINEAR_LIST_LINEAR_ISSUES", "SLACK_SEARCH_MESSAGES", "SLACK_WHO_AM_I"]);
 });
 
 test("an app's read is reused for an hour, a slow app comes back as partial, and hidden items stay hidden until they're due", async () => {
@@ -304,4 +305,22 @@ test("a yes from the window runs the stored app action once; done hides an item 
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("a Linear due date ends at midnight in the home's time zone, not UTC's", async () => {
+  assert.equal(endOfDay("2026-11-26", "America/Los_Angeles"), Date.UTC(2026, 10, 27, 7, 59, 59));
+  assert.equal(endOfDay("2026-03-08", "America/Los_Angeles"), Date.UTC(2026, 2, 9, 6, 59, 59));
+  assert.equal(endOfDay("2026-11-26", "UTC"), Date.UTC(2026, 10, 26, 23, 59, 59));
+  assert.equal(endOfDay("2026-04-04", "America/Santiago"), Date.UTC(2026, 3, 5, 3, 59, 59));
+  assert.equal(endOfDay("2026-11-26", "Pacific/Chatham"), Date.UTC(2026, 10, 26, 10, 14, 59));
+  assert.ok(Number.isNaN(endOfDay("soon", "UTC")));
+  const issue = { id: "i9", identifier: "ENG-9", title: "Late", dueDate: "2026-11-26", createdAt: new Date(NOW - 10 * DAY).toISOString() };
+  const asked: unknown[] = [];
+  const run = async (tool: string, args: Record<string, unknown>) => (tool === "LINEAR_GET_CURRENT_USER" ? { user: { id: "LME" } } : (asked.push(args), { issues: [issue] }));
+  const at = Date.UTC(2026, 10, 25, 7, 30);
+  const pacific = await new Feed(memorySql(), () => {}, () => at).get(["linear"], run, undefined, "America/Los_Angeles");
+  assert.deepEqual(pacific.items, []);
+  const tokyo = await new Feed(memorySql(), () => {}, () => at).get(["linear"], run, undefined, "Asia/Tokyo");
+  assert.deepEqual(tokyo.items.map((item) => [item.kind, item.due_at]), [["due", Date.UTC(2026, 10, 26, 14, 59, 59)]]);
+  assert.deepEqual(asked, [{ assignee_id: "LME", first: 50 }, { assignee_id: "LME", first: 50 }]);
 });
