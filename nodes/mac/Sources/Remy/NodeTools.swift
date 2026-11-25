@@ -70,6 +70,8 @@ final class NodeTools {
     /// token, whichever session read it, so a run that guesses or borrows another run's token could act
     /// in that run's window; a run may use only tokens from its own snapshots.
     private var snapshots: Set<String> = []
+    /// The app each of those snapshots read, so a token names its app even when its element came without a frame.
+    private var snapshotApps: [String: Int32] = [:]
     /// Whether the agent cursor shows in the current cua-driver session.
     private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     /// The consent questions this node asked that haven't been approved yet.
@@ -260,7 +262,8 @@ final class NodeTools {
     /// the way cua-driver matches it (a case-insensitive name or substring of one, or a bundle id).
     private func apps(of args: [String: JSONValue]) -> [Int32] {
         if let pid = args["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
-        if let token = args["element_token"]?.string, let field = fields[token] { return [Int32(field.pid)] }
+        if let token = args["element_token"]?.string,
+           let pid = fields[token].map({ Int32($0.pid) }) ?? token.split(separator: ":").first.flatMap({ snapshotApps[String($0)] }) { return [pid] }
         if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
         guard let app = args["app"]?.string?.trimmingCharacters(in: .whitespaces), !app.isEmpty else { return [] }
         return NSWorkspace.shared.runningApplications.filter {
@@ -777,8 +780,14 @@ final class NodeTools {
     }
 
     func remember(_ state: JSONValue, pid: Int?, window: Int?) {
-        if snapshots.count >= 5000 { snapshots.removeAll() }
-        if let snapshot = state["snapshot_id"]?.string { snapshots.insert(snapshot) }
+        if snapshots.count >= 5000 {
+            snapshots.removeAll()
+            snapshotApps.removeAll()
+        }
+        if let snapshot = state["snapshot_id"]?.string {
+            snapshots.insert(snapshot)
+            if let pid = pid.flatMap({ Int32(exactly: $0) }) { snapshotApps[snapshot] = pid }
+        }
         let origin = state["window_bounds"].flatMap { bounds in
             bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
         }

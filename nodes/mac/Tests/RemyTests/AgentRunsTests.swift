@@ -120,6 +120,18 @@ struct AgentRunsTests {
         #expect(run.foreignToken(["element_token": .string("r5000:1")]) == nil)
     }
 
+    @Test func aTokenWhoseElementHadNoFrameStillNamesItsReadsApp() throws {
+        let desk = NodeTools(run: AgentRun(id: "desk-token", label: "Desk", slot: 0))
+        let table = NodeTools(run: AgentRun(id: "table-token", label: "Table", slot: 1))
+        let pid = ProcessInfo.processInfo.processIdentifier
+        defer { AppLocks.release("desk-token") }
+        try desk.claim(pid)
+        let read: JSONValue = .object(["snapshot_id": .string("s00000031"), "elements": .array([.object(["element_token": .string("s00000031:2"), "title": .string("Send")])])])
+        table.remember(read, pid: Int(pid), window: 7)
+        #expect(table.foreignToken(["element_token": .string("s00000031:2")]) == nil)
+        #expect(throws: AppTaken.self) { try table.claimTargets(["element_token": .string("s00000031:2")]) }
+    }
+
     @Test func aBatchReachesNoOtherRunsAppThroughItsChecksObserveOrAWindowTitle() throws {
         let desk = NodeTools(run: AgentRun(id: "desk-batch", label: "Desk", slot: 0))
         let table = NodeTools(run: AgentRun(id: "table-batch", label: "Table", slot: 1))
