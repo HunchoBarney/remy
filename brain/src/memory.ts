@@ -44,7 +44,7 @@ export const saved = (fact: Fact): MemoryItem => ({ ...fact, id: `fact-${fact.id
 
 /** The part of a Durable Object's `ctx.storage.sql` the store uses. */
 export interface Sql {
-  exec(query: string, ...bindings: (string | number)[]): { toArray(): Record<string, unknown>[] };
+  exec(query: string, ...bindings: (string | number | null)[]): { toArray(): Record<string, unknown>[] };
 }
 
 const STOP = new Set([

@@ -1,0 +1,383 @@
+import type { AppAction } from "./apps.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS } from "./feed.ts";
+import type { Sql } from "./memory.ts";
+
+/**
+ * The Home window's calendar, brain side: Remy's own calendar in the home's
+ * SQLite and the person's Google and Outlook calendars through Composio. The
+ * Mac's own calendars (EventKit) stay on the node, which merges both halves.
+ */
+
+/** One calendar the window can show. `id` is "remy" or "<app>:<native id>". */
+export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
+
+/** One event; times are epoch ms, and an all-day event ends at the following midnight. */
+export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string }
+
+/** One thing Remy did, as the window's Activity lists it. */
+export interface ActivityItem {
+  id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; verified?: boolean;
+  proof?: { label: string; url: string };
+}
+
+/** Words for the person when a calendar or task change can't be made; the window shows them as they are. */
+export class Refusal extends Error {
+  override name = "Refusal";
+}
+
+/** A change that needs the person's yes first: the question, the app's name, the action a yes runs, and its receipt. */
+export interface Ask { prompt: string; app: string; action: AppAction; receipt: Omit<ActivityItem, "id" | "at"> }
+
+/** The action a yes runs to delete an event from Remy's own calendar; the home runs it itself. */
+export const REMY_DELETE_EVENT = "REMY_DELETE_EVENT";
+
+export const REMY = "remy";
+const REMY_COLOR = "#8E6CEF";
+const DAY = 24 * 60 * 60 * 1000;
+/** The window can ask for at most this much calendar at once. */
+const MAX_RANGE = 93 * DAY;
+/** At most this many of an app's calendars are read. */
+const MAX_CALENDARS = 10;
+
+export const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
+export const text = (value: unknown, max = 500) => (typeof value === "string" ? value.trim().slice(0, max) : "") || undefined;
+
+/** The YYYY-MM-DD that `at` falls on in `timeZone`. */
+export function localDay(at: number, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+}
+
+export const nextDay = (day: string, by = 1) => new Date(Date.parse(`${day}T00:00:00Z`) + by * DAY).toISOString().slice(0, 10);
+
+/** Midnight at the start of `day` (YYYY-MM-DD) in `timeZone`, as epoch ms. */
+export function startOfDay(day: string, timeZone: string): number {
+  return endOfDay(nextDay(day, -1), timeZone) + 1000;
+}
+
+const wallClock = (at: number, timeZone: string) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(at).map((part) => [part.type, part.value]));
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
+};
+
+/** A date or date-time from an app: with an offset it's exact, without one it's wall-clock time in `timeZone`, and a bare date is its midnight. */
+export function instant(value: unknown, timeZone: string): number {
+  const raw = String(value ?? "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return startOfDay(raw, timeZone);
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) return Date.parse(raw);
+  const wall = Date.parse(`${raw.slice(0, 19)}Z`);
+  if (!Number.isFinite(wall)) return NaN;
+  let at = wall;
+  for (let i = 0; i < 2; i++) at -= wallClock(at, timeZone) - wall;
+  return at;
+}
+
+/** "Fri 3 pm", "Fri 3:30 pm", or just "Fri" for a day; a date more than six days away also gets its month and day. */
+export function when(at: number, timeZone: string, allDay = false, now = Date.now()): string {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    .formatToParts(at).map((part) => [part.type, part.value]));
+  const day = Math.abs(at - now) > 6 * DAY ? `${parts.weekday} ${parts.month} ${parts.day}` : parts.weekday;
+  return allDay ? day : `${day} ${parts.hour}${parts.minute === "00" ? "" : `:${parts.minute}`} ${String(parts.dayPeriod).toLowerCase()}`;
+}
+
+/** A receipt for the window's Activity. */
+export const activity = (item: Omit<ActivityItem, "id" | "at">): ActivityItem => ({ id: crypto.randomUUID(), at: Date.now(), ...item });
+
+/** A Composio write is verified only when the app answers with a link to the thing itself. */
+export const proof = (url: unknown, label = "Open event"): Pick<ActivityItem, "verified" | "proof"> =>
+  typeof url === "string" && /^https:\/\//.test(url) ? { verified: true, proof: { label, url } } : { verified: false };
+
+export function optional<T extends Record<string, unknown>>(fields: T): Partial<T> {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== null && value !== "")) as Partial<T>;
+}
+
+/** The native id after "<app>:". */
+export const native = (id: string) => id.slice(id.indexOf(":") + 1);
+
+/** Each read is reused for FEED_CACHE_MS, like the feed's. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
+export class PlanCache {
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+    sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
+  }
+
+  async read<T>(key: string, find: () => Promise<T>, ttl = FEED_CACHE_MS): Promise<T> {
+    const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
+    if (row && this.now() - Number(row.at) < ttl) return JSON.parse(String(row.value)) as T;
+    const value = await find();
+    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
+    return value;
+  }
+
+  /** The cached values whose keys start with `prefix`. */
+  values<T>(prefix: string): T[] {
+    return this.sql.exec("SELECT value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => JSON.parse(String(row.value)) as T);
+  }
+
+  drop(prefix: string): void {
+    this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix);
+  }
+}
+
+/** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
+type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
+
+/** How each calendar app is read and written through Composio; ids in and out are the app's native ones. */
+export const CALENDAR_APPS: Record<string, {
+  name: string;
+  calendars(run: Execute): Promise<Listed[]>;
+  events(run: Execute, calendar: string, from: number, to: number, timeZone: string): Promise<Omit<CalEvent, "calendar">[]>;
+  create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string }>;
+  update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string): Promise<{ url?: string }>;
+  remove(calendar: string, id: string): AppAction;
+}> = {
+  googlecalendar: {
+    name: "Google Calendar",
+    async calendars(run) {
+      const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: 50 }) as any;
+      const calendars = list(data?.items ?? data?.calendars);
+      const account = calendars.find((calendar) => calendar.primary)?.id;
+      return calendars.map((calendar) => ({
+        id: `googlecalendar:${calendar.id}`, name: String(calendar.summaryOverride || calendar.summary || calendar.id), source: "googlecalendar",
+        ...(account ? { account: String(account) } : {}), color: String(calendar.backgroundColor || "#4285F4"),
+        writable: calendar.accessRole === "owner" || calendar.accessRole === "writer", ...(calendar.primary ? { default: true } : {}),
+      }));
+    },
+    async events(run, calendar, from, to, timeZone) {
+      const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
+        calendarId: calendar, timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: true, orderBy: "startTime", maxResults: 250,
+      });
+      return list((data as any)?.items).filter((event) => event.status !== "cancelled").map((event) => ({
+        id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
+        start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
+        ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
+        ...optional({
+          place: text(event.location), notes: text(event.description, 2000),
+          link: text(event.hangoutLink) ?? text(list(event.conferenceData?.entryPoints).find((point) => point.entryPointType === "video")?.uri),
+        }),
+      }));
+    },
+    async create(run, calendar, event, timeZone) {
+      const data = await run("GOOGLECALENDAR_CREATE_EVENT", {
+        calendar_id: calendar, summary: event.title, ...times(event, timeZone, ["start_date", "end_date"], ["start_datetime", "end_datetime"]),
+        timezone: timeZone, create_meeting_room: false, send_updates: "none", ...optional({ location: event.place, description: event.notes }),
+      }) as any;
+      return { url: (data?.response_data ?? data)?.htmlLink };
+    },
+    async update(run, calendar, id, event, timeZone) {
+      const data = await run("GOOGLECALENDAR_PATCH_EVENT", {
+        calendar_id: calendar, event_id: id, summary: event.title, ...times(event, timeZone, ["start_time", "end_time"], ["start_time", "end_time"]),
+        timezone: timeZone, send_updates: "none", location: event.place ?? "", description: event.notes ?? "",
+      }) as any;
+      return { url: (data?.response_data ?? data)?.htmlLink };
+    },
+    remove: (calendar, id) => ({ tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: calendar, event_id: id, send_updates: "none" } }),
+  },
+  outlook: {
+    name: "Outlook",
+    async calendars(run) {
+      const data = await run("OUTLOOK_LIST_CALENDARS", { user_id: "me", top: 50 }) as any;
+      return list(data?.value ?? data?.calendars ?? data?.items).map((calendar) => ({
+        id: `outlook:${calendar.id}`, name: String(calendar.name ?? "Calendar"), source: "outlook",
+        ...(calendar.owner?.address ? { account: String(calendar.owner.address) } : {}),
+        color: /^#[0-9a-f]{6}$/i.test(String(calendar.hexColor)) ? String(calendar.hexColor) : "#0078D4",
+        writable: calendar.canEdit !== false, ...(calendar.isDefaultCalendar ? { default: true } : {}),
+      }));
+    },
+    async events(run, calendar, from, to, timeZone) {
+      const data = await run("OUTLOOK_GET_CALENDAR_VIEW", {
+        user_id: "me", calendar_id: calendar, start_datetime: new Date(from).toISOString(), end_datetime: new Date(to).toISOString(), timezone: timeZone, top: 250,
+      }) as any;
+      return list(data?.value ?? data?.events ?? data?.items).filter((event) => !event.isCancelled).map((event) => ({
+        id: `outlook:${event.id}`, title: text(event.subject, 200) ?? "(no title)",
+        start: instant(event.start?.dateTime, timeZone), end: instant(event.end?.dateTime, timeZone), ...(event.isAllDay ? { all_day: true } : {}),
+        ...optional({ place: text(event.location?.displayName), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
+      }));
+    },
+    async create(run, calendar, event, timeZone) {
+      await run("OUTLOOK_CALENDAR_CREATE_EVENT", {
+        user_id: "me", calendar_id: calendar, subject: event.title, ...times(event, timeZone, ["start_datetime", "end_datetime"], ["start_datetime", "end_datetime"], "T00:00:00"),
+        time_zone: timeZone, ...(event.all_day ? { is_all_day: true } : {}), ...optional({ location: event.place, body: event.notes }),
+      });
+      return {};
+    },
+    async update(run, _calendar, id, event, timeZone) {
+      await run("OUTLOOK_UPDATE_CALENDAR_EVENT", {
+        user_id: "me", event_id: id, subject: event.title, ...times(event, timeZone, ["start_datetime", "end_datetime"], ["start_datetime", "end_datetime"], "T00:00:00"),
+        time_zone: timeZone, location: event.place ?? "", body: { contentType: "Text", content: event.notes ?? "" },
+      });
+      return {};
+    },
+    remove: (_calendar, id) => ({ tool: "OUTLOOK_DELETE_CALENDAR_EVENT", arguments: { user_id: "me", event_id: id } }),
+  },
+};
+
+/** An event's times as an app's fields: exact instants, or for an all-day event its first day and the day after its last (both apps take the end as exclusive). */
+function times(event: CalEvent, timeZone: string, dayFields: [string, string], timeFields: [string, string], midnight = ""): Record<string, string> {
+  if (!event.all_day) return { [timeFields[0]]: new Date(event.start).toISOString(), [timeFields[1]]: new Date(event.end).toISOString() };
+  const first = localDay(event.start, timeZone);
+  const after = nextDay(localDay(Math.max(event.end - 1, event.start), timeZone));
+  return { [dayFields[0]]: first + midnight, [dayFields[1]]: after + midnight };
+}
+
+/** The event the window or the voice tool sent, checked; a refusal says what's missing. */
+function checked(event: unknown): CalEvent {
+  const given = (event && typeof event === "object" ? event : {}) as Record<string, unknown>;
+  const title = text(given.title, 200);
+  const start = Number(given.start);
+  const end = given.end === undefined || given.end === null ? start + 60 * 60 * 1000 : Number(given.end);
+  if (!title) throw new Refusal("An event needs a title.");
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) throw new Refusal("An event needs a start, and an end after it.");
+  return {
+    id: String(given.id ?? ""), calendar: String(given.calendar || REMY), title, start, end, ...(given.all_day === true ? { all_day: true } : {}),
+    ...optional({ place: text(given.place), link: text(given.link), notes: text(given.notes, 2000) }),
+  };
+}
+
+/** Remy's own calendar plus the connected calendar apps. Each app's reads are cached, and dropped on any write to that app. */
+export class Calendar {
+  readonly cache: PlanCache;
+
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+    this.cache = new PlanCache(sql, now);
+    sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
+      all_day INTEGER NOT NULL, place TEXT, link TEXT, notes TEXT, by_remy INTEGER NOT NULL)`);
+    sql.exec("CREATE TABLE IF NOT EXISTS calendar_shown (id TEXT PRIMARY KEY, shown INTEGER NOT NULL)");
+  }
+
+  /** Remy's own calendar and every calendar of `apps` (the connected ones), each with whether the window shows it. */
+  async calendars(apps: string[], run?: Execute): Promise<(CalendarSource & { default?: boolean })[]> {
+    const read = run ? apps.filter((app) => CALENDAR_APPS[app]) : [];
+    const found = await Promise.all(read.map((app) => this.cache.read(`cal:${app}:calendars`, () => CALENDAR_APPS[app].calendars(run!)).catch((error) => {
+      console.error(JSON.stringify({ event: "calendars_failed", app, error: error instanceof Error ? error.name : "error" }));
+      return [] as Listed[];
+    })));
+    const shown = new Map(this.sql.exec("SELECT id, shown FROM calendar_shown").toArray().map((row) => [String(row.id), Number(row.shown) === 1]));
+    const own: Listed = { id: REMY, name: "Remy", source: REMY, color: REMY_COLOR, writable: true };
+    return [own, ...found.flat()].map((calendar) => ({ ...calendar, shown: shown.get(calendar.id) ?? true }));
+  }
+
+  /** The calendars, and the events between `from` and `to` on the shown ones. */
+  async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string): Promise<{ calendars: CalendarSource[]; events: CalEvent[] }> {
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
+    const end = Math.min(to, from + MAX_RANGE);
+    const calendars = await this.calendars(apps, run);
+    const read = calendars.filter((calendar) => calendar.shown && calendar.source !== REMY)
+      .filter((calendar, i, shown) => shown.slice(0, i).filter((other) => other.source === calendar.source).length < MAX_CALENDARS);
+    const events = await Promise.all(read.map((calendar) => this.cache.read(`cal:${calendar.source}:events:${native(calendar.id)}:${from}:${end}`,
+      () => CALENDAR_APPS[calendar.source].events(run!, native(calendar.id), from, end, timeZone))
+      .then((found) => found.map((event) => ({ ...event, calendar: calendar.id })), (error) => {
+        console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));
+        return [] as CalEvent[];
+      })));
+    const own = calendars.find((calendar) => calendar.id === REMY)?.shown ? this.own(from, end) : [];
+    const all = [...own, ...events.flat()].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
+    console.log(JSON.stringify({ event: "calendar_read", calendars: calendars.length, events: all.length, apps: [...new Set(read.map((calendar) => calendar.source))] }));
+    return { calendars: calendars.map(({ default: _, ...calendar }) => calendar), events: all };
+  }
+
+  private own(from: number, to: number): CalEvent[] {
+    return this.sql.exec("SELECT * FROM remy_events WHERE end_at > ? AND start_at < ? ORDER BY start_at", from, to).toArray().map((row) => ({
+      id: String(row.id), calendar: REMY, title: String(row.title), start: Number(row.start_at), end: Number(row.end_at),
+      ...(Number(row.all_day) ? { all_day: true } : {}),
+      ...optional({ place: row.place as string | undefined, link: row.link as string | undefined, notes: row.notes as string | undefined }),
+    }));
+  }
+
+  /** Where a spoken "put it on my calendar" goes: the calendar called `name`, else the first connected app's default writable one, else Remy's. */
+  async target(apps: string[], run?: Execute, name = ""): Promise<string> {
+    const wanted = name.trim().toLowerCase();
+    const calendars = (await this.calendars(apps, run)).filter((calendar) => calendar.writable);
+    const named = wanted ? calendars.find((calendar) => calendar.name.toLowerCase() === wanted) ?? calendars.find((calendar) => calendar.name.toLowerCase().includes(wanted)) : undefined;
+    if (wanted && !named) throw new Refusal(`There's no calendar called ${name.trim()}.`);
+    const cloud = calendars.filter((calendar) => calendar.source !== REMY);
+    return (named ?? cloud.find((calendar) => calendar.default) ?? cloud[0])?.id ?? REMY;
+  }
+
+  /** Adds `event` to its calendar. `byRemy` is true for the voice tool: an event Remy made itself is deleted without asking. */
+  async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false): Promise<ActivityItem> {
+    const made = checked(event);
+    const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
+    if (made.calendar === REMY) {
+      this.sql.exec("INSERT INTO remy_events (id, title, start_at, end_at, all_day, place, link, notes, by_remy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        `remy:${crypto.randomUUID()}`, made.title, made.start, made.end, made.all_day ? 1 : 0, made.place ?? null, made.link ?? null, made.notes ?? null, byRemy ? 1 : 0);
+      console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "create" }));
+      return activity({ app: REMY, text: said, undoable: false, verified: true });
+    }
+    const app = await this.writable(made.calendar, apps, run);
+    const written = await CALENDAR_APPS[app].create(run!, native(made.calendar), made, timeZone);
+    this.cache.drop(`cal:${app}:events:`);
+    console.log(JSON.stringify({ event: "calendar_write", app, op: "create" }));
+    return activity({ app, text: said, undoable: false, ...proof(written.url) });
+  }
+
+  async update(apps: string[], run: Execute | undefined, event: unknown, timeZone: string): Promise<ActivityItem> {
+    const changed = checked(event);
+    const said = (before?: number) => before !== undefined && before !== changed.start
+      ? `Moved "${changed.title}" to ${when(changed.start, timeZone, changed.all_day, this.now())}` : `Updated "${changed.title}"`;
+    if (changed.calendar === REMY) {
+      const before = this.sql.exec("SELECT start_at FROM remy_events WHERE id = ?", changed.id).toArray()[0];
+      if (!before) throw new Refusal("That event has gone; refresh the calendar.");
+      this.sql.exec("UPDATE remy_events SET title = ?, start_at = ?, end_at = ?, all_day = ?, place = ?, link = ?, notes = ? WHERE id = ?",
+        changed.title, changed.start, changed.end, changed.all_day ? 1 : 0, changed.place ?? null, changed.link ?? null, changed.notes ?? null, changed.id);
+      console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "update" }));
+      return activity({ app: REMY, text: said(Number(before.start_at)), undoable: false, verified: true });
+    }
+    const app = await this.writable(changed.calendar, apps, run);
+    if (!changed.id.startsWith(`${app}:`)) throw new Refusal("That event isn't on that calendar.");
+    const before = this.cache.values<CalEvent[]>(`cal:${app}:events:`).flat().find((cached) => cached.id === changed.id);
+    const written = await CALENDAR_APPS[app].update(run!, native(changed.calendar), native(changed.id), changed, timeZone);
+    this.cache.drop(`cal:${app}:events:`);
+    console.log(JSON.stringify({ event: "calendar_write", app, op: "update" }));
+    return activity({ app, text: said(before?.start), undoable: false, ...proof(written.url) });
+  }
+
+  /** Deletes an event Remy made itself at once; any other event comes back as the question to ask, since a delete needs the person's yes. */
+  remove(event: unknown, timeZone: string): ActivityItem | Ask {
+    const gone = checked(event);
+    const said = `Deleted "${gone.title}" from your calendar`;
+    const prompt = (name: string) => `${name}: delete "${gone.title}" on ${when(gone.start, timeZone, gone.all_day, this.now())}. Should I go ahead?`;
+    if (gone.calendar === REMY) {
+      const row = this.sql.exec("SELECT by_remy FROM remy_events WHERE id = ?", gone.id).toArray()[0];
+      if (!row) throw new Refusal("That event has gone; refresh the calendar.");
+      if (Number(row.by_remy) === 1) {
+        this.deleteOwn(gone.id);
+        return activity({ app: REMY, text: said, undoable: false, verified: true });
+      }
+      return { prompt: prompt("Remy"), app: "Remy", action: { tool: REMY_DELETE_EVENT, arguments: { id: gone.id } }, receipt: { app: REMY, text: said, undoable: false, afterYes: true, verified: true } };
+    }
+    const app = gone.calendar.split(":")[0];
+    if (!CALENDAR_APPS[app] || !gone.id.startsWith(`${app}:`)) throw new Refusal("That event isn't on that calendar.");
+    return {
+      prompt: prompt(CALENDAR_APPS[app].name), app: CALENDAR_APPS[app].name, action: CALENDAR_APPS[app].remove(native(gone.calendar), native(gone.id)),
+      receipt: { app, text: said, undoable: false, afterYes: true, verified: false },
+    };
+  }
+
+  /** Deletes one of Remy's own events; false if it had gone. */
+  deleteOwn(id: string): boolean {
+    const there = this.sql.exec("SELECT id FROM remy_events WHERE id = ?", id).toArray().length > 0;
+    this.sql.exec("DELETE FROM remy_events WHERE id = ?", id);
+    console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "delete" }));
+    return there;
+  }
+
+  show(id: string, shown: boolean): void {
+    this.sql.exec("INSERT OR REPLACE INTO calendar_shown (id, shown) VALUES (?, ?)", id, shown ? 1 : 0);
+  }
+
+  /** Forgets one app's cached reads, or every app's. */
+  invalidate(app?: string): void {
+    this.cache.drop(app ? `cal:${app}:` : "cal:");
+  }
+
+  private async writable(calendar: string, apps: string[], run?: Execute): Promise<string> {
+    const app = calendar.split(":")[0];
+    if (!CALENDAR_APPS[app]) throw new Refusal("Remy can't reach that calendar.");
+    if (!run || !apps.includes(app)) throw new Refusal(`Connect ${CALENDAR_APPS[app].name} first.`);
+    const found = (await this.calendars(apps, run)).find((source) => source.id === calendar);
+    if (!found) throw new Refusal("That calendar has gone; refresh the calendar.");
+    if (!found.writable) throw new Refusal(`You can't change the "${found.name}" calendar.`);
+    return app;
+  }
+}

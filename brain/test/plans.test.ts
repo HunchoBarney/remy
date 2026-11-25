@@ -1,0 +1,312 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { type NodeLink, Turn } from "../src/agent.ts";
+import { type Ask, Calendar, REMY_DELETE_EVENT } from "../src/calendar.ts";
+import { Tasks } from "../src/tasks.ts";
+import { planTools } from "../src/tools/plans.ts";
+import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const NOW = Date.UTC(2026, 10, 25, 18);
+const PACIFIC = "America/Los_Angeles";
+/** Friday 27 November 2026, 3 pm in Los Angeles. */
+const FRIDAY = Date.UTC(2026, 10, 27, 23);
+
+const CALENDARS = { items: [
+  { id: "me@example.com", summary: "me@example.com", summaryOverride: "Personal", primary: true, accessRole: "owner", backgroundColor: "#16a765" },
+  { id: "holidays", summary: "Holidays", accessRole: "reader" },
+] };
+const EVENTS = (args: { calendarId: string }) => ({ items: args.calendarId === "holidays"
+  ? [{ id: "h1", summary: "Thanksgiving", start: { date: "2026-11-26" }, end: { date: "2026-11-27" } }]
+  : [
+    { id: "g1", summary: "Standup", start: { dateTime: "2026-11-26T09:00:00-08:00" }, end: { dateTime: "2026-11-26T09:15:00-08:00" }, hangoutLink: "https://meet.google.com/abc", location: "Office" },
+    { id: "g2", summary: "Gone", status: "cancelled", start: { dateTime: "2026-11-26T10:00:00-08:00" }, end: { dateTime: "2026-11-26T11:00:00-08:00" } },
+  ] });
+
+/** Composio's execute endpoint and tool router session, answering each tool from `data`; what ran is in `executed`. */
+function composio(data: Record<string, unknown>, connected: string[]) {
+  const executed: { tool_slug: string; arguments: any }[] = [];
+  const send = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: connected.map((slug) => ({ slug, name: slug, connected_account: { id: "ca" } })) });
+    if (path.endsWith("/execute")) {
+      executed.push(body);
+      const answer = data[body.tool_slug];
+      return Response.json({ result_type: "completed", data: typeof answer === "function" ? answer(body.arguments) : answer ?? {} });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as unknown as typeof fetch;
+  const run = async (tool: string, args: Record<string, unknown>) => {
+    executed.push({ tool_slug: tool, arguments: args });
+    const answer = data[tool];
+    return typeof answer === "function" ? answer(args) : answer ?? {};
+  };
+  return { send, run, executed };
+}
+
+function home(env: Record<string, unknown> = {}, sql = memorySql()) {
+  const stored = new Map<string, unknown>();
+  const work: Promise<unknown>[] = [];
+  const sockets: unknown[] = [];
+  const ctx = {
+    storage: {
+      sql,
+      get: async (key: string) => structuredClone(stored.get(key)),
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        if (typeof key === "string") stored.set(key, structuredClone(value));
+        else for (const [k, v] of Object.entries(key)) stored.set(k, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      setAlarm: async () => {},
+    },
+    getWebSockets: () => sockets,
+    waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
+  };
+  let attachment: unknown = { home: "owner" };
+  const sent: any[] = [];
+  const ws = {
+    serializeAttachment: (value: unknown) => { attachment = structuredClone(value); },
+    deserializeAttachment: () => structuredClone(attachment),
+    send: (message: string) => { sent.push(JSON.parse(message)); },
+  };
+  sockets.push(ws);
+  const instance = new Home(ctx as never, env as never);
+  const say = async (message: Record<string, unknown>) => {
+    await instance.webSocketMessage(ws as never, JSON.stringify(message));
+    while (work.length) await work.shift();
+  };
+  return { instance, sent, say, sql };
+}
+
+async function withFetch(send: typeof fetch, body: () => Promise<void>) {
+  const original = globalThis.fetch;
+  globalThis.fetch = send;
+  try {
+    await body();
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test("Remy's own calendar adds, lists, moves and deletes an event Remy made; one the person added asks first", async () => {
+  const calendar = new Calendar(memorySql(), () => NOW);
+  const added = await calendar.create([], undefined, { calendar: "remy", title: "Dentist", start: FRIDAY, end: FRIDAY + HOUR }, PACIFIC, true);
+  assert.deepEqual({ ...added, id: undefined, at: undefined }, { id: undefined, at: undefined, app: "remy", text: 'Added "Dentist" to your calendar for Fri 3 pm', undoable: false, verified: true });
+  const { calendars, events } = await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC);
+  assert.deepEqual(calendars, [{ id: "remy", name: "Remy", source: "remy", color: "#8E6CEF", writable: true, shown: true }]);
+  assert.equal(events.length, 1);
+  assert.match(events[0].id, /^remy:/);
+  assert.deepEqual({ ...events[0], id: "" }, { id: "", calendar: "remy", title: "Dentist", start: FRIDAY, end: FRIDAY + HOUR });
+  const moved = await calendar.update([], undefined, { ...events[0], start: FRIDAY + HOUR, end: FRIDAY + 2 * HOUR, place: "Main St" }, PACIFIC);
+  assert.equal(moved.text, 'Moved "Dentist" to Fri 4 pm');
+  assert.equal((await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC)).events[0].place, "Main St");
+  const gone = calendar.remove(events[0], PACIFIC);
+  assert.equal("prompt" in gone, false);
+  assert.equal((gone as { text: string }).text, 'Deleted "Dentist" from your calendar');
+  assert.deepEqual((await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC)).events, []);
+
+  await calendar.create([], undefined, { title: "Lunch", start: FRIDAY, all_day: true, end: FRIDAY + DAY }, PACIFIC);
+  const [lunch] = (await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC)).events;
+  const ask = calendar.remove(lunch, PACIFIC) as Ask;
+  assert.equal(ask.prompt, 'Remy: delete "Lunch" on Fri. Should I go ahead?');
+  assert.deepEqual(ask.action, { tool: REMY_DELETE_EVENT, arguments: { id: lunch.id } });
+  assert.equal((await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC)).events.length, 1);
+  await assert.rejects(calendar.create([], undefined, { title: " ", start: FRIDAY }, PACIFIC), /needs a title/);
+  await assert.rejects(calendar.create([], undefined, { title: "Trip", start: FRIDAY, end: FRIDAY - 1 }, PACIFIC), /end after it/);
+});
+
+test("a Google calendar is listed and cached, an event is added with its link as proof, and a delete waits for the person's yes", async () => {
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS,
+    GOOGLECALENDAR_CREATE_EVENT: { response_data: { id: "new1", htmlLink: "https://calendar.google.com/event?eid=new1" } },
+  }, ["googlecalendar", "gmail"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + 7 * DAY });
+    const first = sent.pop();
+    assert.deepEqual(first.calendars, [
+      { id: "remy", name: "Remy", source: "remy", color: "#8E6CEF", writable: true, shown: true },
+      { id: "googlecalendar:me@example.com", name: "Personal", source: "googlecalendar", account: "me@example.com", color: "#16a765", writable: true, shown: true },
+      { id: "googlecalendar:holidays", name: "Holidays", source: "googlecalendar", account: "me@example.com", color: "#4285F4", writable: false, shown: true },
+    ]);
+    assert.deepEqual(first.events, [
+      { id: "googlecalendar:h1", calendar: "googlecalendar:holidays", title: "Thanksgiving", start: Date.UTC(2026, 10, 26, 8), end: Date.UTC(2026, 10, 27, 8), all_day: true },
+      { id: "googlecalendar:g1", calendar: "googlecalendar:me@example.com", title: "Standup", start: Date.UTC(2026, 10, 26, 17), end: Date.UTC(2026, 10, 26, 17, 15), place: "Office", link: "https://meet.google.com/abc" },
+    ]);
+    assert.deepEqual([first.type, first.id, first.from, first.to], ["calendar", "c1", NOW, NOW + 7 * DAY]);
+    await say({ type: "calendar.get", id: "c2", from: NOW, to: NOW + 7 * DAY });
+    assert.equal(fake.executed.length, 3);
+
+    await say({ type: "calendar.create", id: "c3", event: { calendar: "googlecalendar:me@example.com", title: "Dentist", start: FRIDAY, end: FRIDAY + HOUR } });
+    const created = fake.executed.find((call) => call.tool_slug === "GOOGLECALENDAR_CREATE_EVENT");
+    assert.deepEqual(created?.arguments, {
+      calendar_id: "me@example.com", summary: "Dentist", start_datetime: "2026-11-27T23:00:00.000Z", end_datetime: "2026-11-28T00:00:00.000Z",
+      timezone: PACIFIC, create_meeting_room: false, send_updates: "none",
+    });
+    const [answer, receipt] = sent.splice(-2);
+    assert.deepEqual([answer.type, answer.id], ["calendar", "c3"]);
+    assert.equal(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_EVENTS_LIST").length, 4);
+    assert.match(receipt.item.text, /^Added "Dentist" to your calendar for /);
+    assert.deepEqual({ ...receipt.item, id: 0, at: 0, text: "" }, {
+      id: 0, at: 0, text: "", app: "googlecalendar", undoable: false, verified: true, proof: { label: "Open event", url: "https://calendar.google.com/event?eid=new1" },
+    });
+
+    await say({ type: "calendar.create", id: "c4", event: { calendar: "googlecalendar:holidays", title: "Party", start: FRIDAY } });
+    assert.deepEqual(sent.pop(), { type: "error", id: "c4", error: 'You can\'t change the "Holidays" calendar.' });
+
+    const standup = first.events[1];
+    await say({ type: "calendar.delete", id: "c5", event: standup });
+    const [confirm, unchanged] = sent.splice(-2);
+    assert.equal(confirm.type, "confirm");
+    assert.deepEqual({ ...confirm, id: "", expires_at: 0, prompt: "" }, { type: "confirm", id: "", prompt: "", app: "Google Calendar", kind: "delete", expires_at: 0 });
+    assert.match(confirm.prompt, /^Google Calendar: delete "Standup" on .+\. Should I go ahead\?$/);
+    assert.deepEqual([unchanged.type, unchanged.id], ["calendar", "c5"]);
+    assert.equal(fake.executed.some((call) => call.tool_slug === "GOOGLECALENDAR_DELETE_EVENT"), false);
+
+    await say({ type: "confirm.answer", id: confirm.id, yes: true });
+    assert.deepEqual(fake.executed.find((call) => call.tool_slug === "GOOGLECALENDAR_DELETE_EVENT")?.arguments, { calendar_id: "me@example.com", event_id: "g1", send_updates: "none" });
+    const after = sent.splice(sent.findIndex((reply) => reply.type === "confirm.cleared"));
+    assert.deepEqual(after.map((reply) => reply.type), ["confirm.cleared", "turn", "activity", "calendar"]);
+    assert.deepEqual({ ...after[2].item, id: 0, at: 0 }, { id: 0, at: 0, app: "googlecalendar", text: 'Deleted "Standup" from your calendar', undoable: false, afterYes: true, verified: false });
+    assert.equal(after[3].id, undefined);
+  });
+});
+
+test("hiding a calendar is kept for the home, and a yes deletes an event the person added to Remy's calendar", async () => {
+  const sql = memorySql();
+  const { sent, say } = home({}, sql);
+  await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + 7 * DAY });
+  await say({ type: "calendar.create", id: "c2", event: { calendar: "remy", title: "Lunch", start: FRIDAY } });
+  const lunch = sent.find((reply) => reply.id === "c2").events[0];
+  assert.equal(lunch.title, "Lunch");
+  await say({ type: "calendar.show", id: "c3", calendar: "remy", shown: false });
+  const hidden = sent.pop();
+  assert.deepEqual([hidden.calendars[0].shown, hidden.events], [false, []]);
+  assert.equal((await new Calendar(sql).calendars([])).find((calendar) => calendar.id === "remy")?.shown, false);
+  await say({ type: "calendar.show", id: "c4", calendar: "remy", shown: true });
+  sent.length = 0;
+  await say({ type: "calendar.delete", id: "c5", event: lunch });
+  const confirm = sent.find((reply) => reply.type === "confirm");
+  assert.equal(confirm.app, "Remy");
+  assert.equal(sent.find((reply) => reply.id === "c5").events.length, 1);
+  await say({ type: "confirm.answer", id: confirm.id, yes: true });
+  assert.deepEqual(sent.filter((reply) => reply.type === "activity").map((reply) => reply.item.text), ['Deleted "Lunch" from your calendar']);
+  assert.deepEqual(sent.at(-1).events, []);
+});
+
+test("tasks come from Remy's list, Todoist and Linear's Assigned to me; Linear completes but can't be added to", async () => {
+  const fake = composio({
+    TODOIST_GET_ALL_PROJECTS: { results: [{ id: "p1", name: "Inbox", inbox_project: true }, { id: "p2", name: "Work" }] },
+    TODOIST_GET_ALL_TASKS: { results: [{ id: "t1", content: "Buy milk", project_id: "p1", priority: 4, due: { date: "2026-11-26" } }] },
+    TODOIST_GET_COMPLETED_TASKS_BY_COMPLETION_DATE: { items: [{ id: "t2", content: "Call mom", project_id: "p2", completed_at: new Date().toISOString() }] },
+    LINEAR_GET_CURRENT_USER: { user: { id: "LME" } },
+    LINEAR_LIST_LINEAR_ISSUES: { issues: [
+      { id: "i1", identifier: "ENG-1", title: "Ship it", dueDate: "2026-11-27", priority: 2, url: "https://linear.app/i1" },
+      { id: "i2", identifier: "ENG-2", title: "Dropped", canceledAt: new Date().toISOString() },
+    ] },
+    LINEAR_GET_LINEAR_ISSUE: { issue: { id: "i1", team: { id: "team1" } } },
+    LINEAR_LIST_LINEAR_STATES: { states: [{ id: "s-todo", type: "unstarted", position: 1 }, { id: "s-done", type: "completed", position: 3 }] },
+  }, ["todoist", "linear"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "tasks.create", id: "t1", task: { list: "remy", title: "Water plants" } });
+    const [created, receipt] = sent.splice(-2);
+    assert.deepEqual(created.lists, [
+      { id: "remy", name: "Remy", source: "remy", writable: true },
+      { id: "todoist:p1", name: "Inbox", source: "todoist", writable: true, default: true },
+      { id: "todoist:p2", name: "Work", source: "todoist", writable: true },
+      { id: "linear:me", name: "Assigned to me", source: "linear", writable: false },
+    ]);
+    assert.equal(receipt.item.text, 'Added "Water plants" to your tasks');
+    assert.deepEqual(created.tasks.map((task: { id: string; title: string; done?: boolean }) => [task.id.split(":")[0], task.title, !!task.done]), [
+      ["todoist", "Buy milk", false], ["linear", "Ship it", false], ["remy", "Water plants", false], ["todoist", "Call mom", true],
+    ]);
+    const milk = created.tasks[0];
+    assert.deepEqual(milk, { id: "todoist:t1", list: "todoist:p1", title: "Buy milk", due: Date.UTC(2026, 10, 26, 8), due_all_day: true, priority: "high" });
+    assert.deepEqual(fake.executed.find((call) => call.tool_slug === "LINEAR_LIST_LINEAR_ISSUES")?.arguments, { assignee_id: "LME", first: 100 });
+
+    const ship = created.tasks[1];
+    await say({ type: "tasks.complete", id: "t2", task: ship, done: true });
+    const linear = fake.executed.filter((call) => /^LINEAR_(GET_LINEAR_ISSUE|LIST_LINEAR_STATES|UPDATE_ISSUE)$/.test(call.tool_slug));
+    assert.deepEqual(linear.map((call) => [call.tool_slug, call.arguments]), [
+      ["LINEAR_GET_LINEAR_ISSUE", { issue_id: "i1" }], ["LINEAR_LIST_LINEAR_STATES", { team_id: "team1", first: 100 }], ["LINEAR_UPDATE_ISSUE", { issueId: "i1", stateId: "s-done" }],
+    ]);
+    const done = sent.pop();
+    assert.deepEqual({ ...done.item, id: 0, at: 0 }, { id: 0, at: 0, app: "linear", text: 'Checked off "Ship it"', undoable: false, verified: true, proof: { label: "Open issue", url: "https://linear.app/i1" } });
+    assert.equal(sent.pop().id, "t2");
+
+    await say({ type: "tasks.create", id: "t3", task: { list: "linear:me", title: "New issue" } });
+    assert.deepEqual(sent.pop(), { type: "error", id: "t3", error: 'You can\'t change "Assigned to me" from Remy.' });
+    await say({ type: "tasks.create", id: "t4", task: { list: "todoist:p2", title: "Expenses", due: FRIDAY, due_all_day: true } });
+    assert.deepEqual(fake.executed.find((call) => call.tool_slug === "TODOIST_CREATE_TASK")?.arguments, { content: "Expenses", project_id: "p2", due_date: "2026-11-27" });
+    assert.deepEqual({ ...sent.pop().item, id: 0, at: 0, text: "" }, { id: 0, at: 0, text: "", app: "todoist", undoable: false, verified: false });
+  });
+});
+
+test("completed today means today in the home's time zone, not UTC's", async () => {
+  const sql = memorySql();
+  const tokyo = "Asia/Tokyo";
+  let now = Date.UTC(2026, 10, 25, 14, 30);
+  const tasks = new Tasks(sql, () => now);
+  await tasks.create([], undefined, { list: "remy", title: "Late last night" }, tokyo);
+  const [late] = (await tasks.get([], undefined, tokyo)).tasks;
+  await tasks.complete([], undefined, late, true, tokyo);
+  now = Date.UTC(2026, 10, 25, 15, 30);
+  await tasks.create([], undefined, { list: "remy", title: "Open" }, tokyo);
+  const fake = composio({
+    LINEAR_GET_CURRENT_USER: { user: { id: "LME" } },
+    LINEAR_LIST_LINEAR_ISSUES: { issues: [
+      { id: "i1", title: "Done yesterday", completedAt: "2026-11-25T14:00:00Z" },
+      { id: "i2", title: "Done today", completedAt: "2026-11-25T15:10:00Z" },
+    ] },
+  }, []);
+  const titles = async (timeZone: string) => (await tasks.get(["linear"], fake.run, timeZone)).tasks.map((task) => task.title);
+  assert.deepEqual(await titles(tokyo), ["Open", "Done today"]);
+  assert.deepEqual(await titles("UTC"), ["Open", "Late last night", "Done yesterday", "Done today"]);
+});
+
+test("the voice tools go to Remy's own calendar and list until an app is connected, then to its default; neither invites anyone", async () => {
+  const sql = memorySql();
+  const calendar = new Calendar(sql, () => NOW);
+  const tasks = new Tasks(sql, () => NOW);
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_CREATE_EVENT: { response_data: { id: "e9" } },
+    TODOIST_GET_ALL_PROJECTS: { results: [{ id: "p2", name: "Work" }, { id: "p1", name: "Inbox", inbox_project: true }] },
+  }, []);
+  let cloud: { apps: string[]; run?: typeof fake.run } = { apps: [] };
+  const changed: [string, string][] = [];
+  const node = { device: "mac", tools: [], screen: false, status() {}, async call() { return { ok: true }; } } as unknown as NodeLink;
+  const turn = new Turn(node, "put the dentist on my calendar");
+  const [addEvent, addTask] = planTools({ calendar, tasks, timeZone: PACIFIC, cloud: async () => cloud, changed: (item, what) => changed.push([what, item.text]) }, turn);
+  const say = (tool: typeof addEvent, args: unknown) => (tool as any).invoke({}, JSON.stringify(args));
+
+  assert.equal(await say(addEvent, { title: "Dentist", start: "2026-11-27T15:00:00-08:00" }), 'Added "Dentist" to your calendar for Fri 3 pm.');
+  assert.equal(await say(addTask, { title: "Floss", due: "2026-11-27" }), 'Added "Floss" to your tasks for Fri.');
+  assert.deepEqual((await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC)).events.map((event) => [event.calendar, event.start, event.end]), [["remy", FRIDAY, FRIDAY + HOUR]]);
+  assert.deepEqual((await tasks.get([], undefined, PACIFIC)).tasks.map((task) => [task.list, task.due, task.due_all_day]), [["remy", Date.UTC(2026, 10, 27, 8), true]]);
+
+  cloud = { apps: ["googlecalendar", "todoist"], run: fake.run };
+  await say(addEvent, { title: "Haircut", start: "2026-11-28", final: true });
+  assert.deepEqual(fake.executed.find((call) => call.tool_slug === "GOOGLECALENDAR_CREATE_EVENT")?.arguments, {
+    calendar_id: "me@example.com", summary: "Haircut", start_date: "2026-11-28", end_date: "2026-11-29", timezone: PACIFIC, create_meeting_room: false, send_updates: "none",
+  });
+  assert.equal(turn.finalText, 'Added "Haircut" to your calendar for Sat.');
+  await say(addTask, { title: "Expenses" });
+  assert.deepEqual(fake.executed.find((call) => call.tool_slug === "TODOIST_CREATE_TASK")?.arguments, { content: "Expenses", project_id: "p1" });
+  assert.equal(await say(addTask, { title: "Milk", list: "groceries" }), "Not done: There's no list called groceries.");
+  assert.equal(await say(addEvent, { title: "Remy test", start: "2026-11-28T10:00:00-08:00", calendar: "Personal" }), 'Added "Remy test" to your calendar for Sat 10 am.');
+  assert.ok(fake.executed.every((call) => !("attendees" in call.arguments)));
+  assert.deepEqual(changed.map(([what]) => what), ["calendar", "tasks", "calendar", "tasks", "calendar"]);
+});

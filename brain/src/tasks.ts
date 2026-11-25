@@ -1,0 +1,318 @@
+import { activity, type ActivityItem, instant, list, localDay, native, optional, PlanCache, proof, Refusal, REMY, startOfDay, text, when } from "./calendar.ts";
+import type { Execute } from "./feed.ts";
+import type { Sql } from "./memory.ts";
+
+/**
+ * The Home window's tasks, brain side: Remy's own list in the home's SQLite
+ * and the person's task apps through Composio. The Mac's Reminders stay on
+ * the node, which merges both halves.
+ */
+
+/** One list of tasks. `id` is "remy" or "<app>:<native id>"; `default` is where a task goes when no list is named. */
+export interface TaskList { id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
+
+/** One task; `due` is epoch ms, and an all-day due date is that day's midnight. */
+export interface Task {
+  id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string;
+  priority?: "high" | "medium" | "low";
+}
+
+/** A new or changed task's fields, as an app's write takes them. */
+type Change = Pick<Task, "title" | "due" | "due_all_day" | "notes">;
+
+const DAY = 24 * 60 * 60 * 1000;
+/** At most this many of an app's lists are read. */
+const MAX_LISTS = 10;
+/** Who the person is in an app, which doesn't change: kept until the app is disconnected. */
+const FOREVER = Number.POSITIVE_INFINITY;
+
+/** Composio returns some apps' answers inside their own `data`. */
+const unwrap = (value: any) => (value && typeof value === "object" && "data" in value ? value.data : value);
+
+/** Todoist's 4 (urgent) to 1 (normal); Linear's 1 (urgent) to 4 (low), with 0 for none. */
+const todoistPriority = (value: unknown): Task["priority"] => (value === 4 ? "high" : value === 3 ? "medium" : value === 2 ? "low" : undefined);
+const linearPriority = (value: unknown): Task["priority"] => (value === 1 || value === 2 ? "high" : value === 3 ? "medium" : value === 4 ? "low" : undefined);
+
+/** A due date as one of two fields: the day for an all-day date, the instant otherwise. */
+const dueFields = (task: Change, timeZone: string, day: string, time: string): Record<string, string> =>
+  task.due === undefined ? {} : task.due_all_day ? { [day]: localDay(task.due, timeZone) } : { [time]: new Date(task.due).toISOString() };
+
+const due = (value: unknown, timeZone: string, allDay: boolean): Pick<Task, "due" | "due_all_day"> => {
+  const at = instant(value, timeZone);
+  return Number.isFinite(at) ? { due: at, ...(allDay ? { due_all_day: true } : {}) } : {};
+};
+
+/** How each task app is read and written through Composio; ids in and out are the app's native ones. An app without update can only complete. */
+export const TASK_APPS: Record<string, {
+  name: string;
+  lists(run: Execute, cache: PlanCache): Promise<TaskList[]>;
+  tasks(run: Execute, lists: TaskList[], since: number, timeZone: string, cache: PlanCache): Promise<Task[]>;
+  create?(run: Execute, list: string, task: Change, timeZone: string, cache: PlanCache): Promise<{ url?: string }>;
+  update?(run: Execute, list: string, id: string, task: Change, timeZone: string): Promise<unknown>;
+  complete(run: Execute, list: string, id: string, done: boolean): Promise<unknown>;
+}> = {
+  todoist: {
+    name: "Todoist",
+    async lists(run) {
+      const data = unwrap(await run("TODOIST_GET_ALL_PROJECTS", { limit: 200 }));
+      return list(data?.results ?? data?.projects ?? data).map((project) => ({
+        id: `todoist:${project.id}`, name: String(project.name ?? "Todoist"), source: "todoist", writable: true,
+        ...(project.inbox_project || project.is_inbox_project ? { default: true } : {}),
+      }));
+    },
+    async tasks(run, _lists, since, timeZone) {
+      const [open, done] = await Promise.all([
+        run("TODOIST_GET_ALL_TASKS", { limit: 200 }),
+        run("TODOIST_GET_COMPLETED_TASKS_BY_COMPLETION_DATE", { since: new Date(since).toISOString(), until: new Date(since + DAY).toISOString(), limit: 200 }),
+      ]);
+      const task = (item: Record<string, any>, finished: boolean): Task => ({
+        id: `todoist:${item.id}`, list: `todoist:${item.project_id}`, title: text(item.content, 300) ?? "(untitled)",
+        ...due(item.due?.datetime ?? item.due?.date, timeZone, !item.due?.datetime), ...(finished ? { done: true } : {}),
+        ...optional({ notes: text(item.description, 2000), priority: todoistPriority(item.priority) }),
+      });
+      const opened = unwrap(open);
+      const closed = unwrap(done);
+      return [...list(opened?.results ?? opened?.tasks ?? opened).map((item) => task(item, false)), ...list(closed?.items ?? closed?.tasks).map((item) => task(item, true))];
+    },
+    async create(run, project, task, timeZone) {
+      await run("TODOIST_CREATE_TASK", { content: task.title, project_id: project, ...optional({ description: task.notes }), ...dueFields(task, timeZone, "due_date", "due_datetime") });
+      return {};
+    },
+    update: (run, _project, id, task, timeZone) =>
+      run("TODOIST_UPDATE_TASK", { task_id: id, content: task.title, description: task.notes ?? "", ...dueFields(task, timeZone, "due_date", "due_datetime") }),
+    complete: (run, _project, id, done) => run(done ? "TODOIST_CLOSE_TASK_V1" : "TODOIST_REOPEN_TASK2", { task_id: id }),
+  },
+  googletasks: {
+    name: "Google Tasks",
+    async lists(run) {
+      const data = unwrap(await run("GOOGLETASKS_LIST_TASK_LISTS", { maxResults: 100 }));
+      return list(data?.items ?? data?.task_lists).map((taskList, i) => ({
+        id: `googletasks:${taskList.id}`, name: String(taskList.title ?? "Tasks"), source: "googletasks", writable: true, ...(i === 0 ? { default: true } : {}),
+      }));
+    },
+    async tasks(run, lists, since, timeZone) {
+      const read = await Promise.all(lists.slice(0, MAX_LISTS).map(async (taskList) => {
+        const data = unwrap(await run("GOOGLETASKS_LIST_TASKS", { tasklist_id: native(taskList.id), showCompleted: true, showHidden: true, maxResults: 100 }));
+        return list(data?.tasks ?? data?.items).filter((item) => !item.deleted && (item.status !== "completed" || instant(item.completed, timeZone) >= since))
+          .map((item): Task => ({
+            id: `googletasks:${item.id}`, list: taskList.id, title: text(item.title, 300) ?? "(untitled)",
+            ...(item.due ? due(String(item.due).slice(0, 10), timeZone, true) : {}), ...(item.status === "completed" ? { done: true } : {}),
+            ...optional({ notes: text(item.notes, 2000), url: text(item.webViewLink) }),
+          }));
+      }));
+      return read.flat();
+    },
+    async create(run, taskList, task, timeZone) {
+      const data = unwrap(await run("GOOGLETASKS_INSERT_TASK", {
+        tasklist_id: taskList, title: task.title, ...optional({ notes: task.notes }), ...(task.due === undefined ? {} : { due: localDay(task.due, timeZone) }),
+      }));
+      return { url: data?.webViewLink };
+    },
+    update: (run, taskList, id, task, timeZone) => run("GOOGLETASKS_PATCH_TASK", {
+      tasklist_id: taskList, task_id: id, title: task.title, notes: task.notes ?? "", ...(task.due === undefined ? {} : { due: localDay(task.due, timeZone) }),
+    }),
+    complete: (run, taskList, id, done) => run("GOOGLETASKS_PATCH_TASK", { tasklist_id: taskList, task_id: id, status: done ? "completed" : "needsAction" }),
+  },
+  linear: {
+    name: "Linear",
+    lists: async () => [{ id: "linear:me", name: "Assigned to me", source: "linear", writable: false }],
+    async tasks(run, _lists, since, timeZone, cache) {
+      const me = await cache.read("me:linear", async () => String((await run("LINEAR_GET_CURRENT_USER", {}) as any)?.user?.id ?? ""), FOREVER);
+      if (!me) return [];
+      const data = await run("LINEAR_LIST_LINEAR_ISSUES", { assignee_id: me, first: 100 });
+      return list((data as any)?.issues).filter((issue) => !issue.canceledAt && (!issue.completedAt || instant(issue.completedAt, timeZone) >= since))
+        .map((issue) => ({
+          id: `linear:${issue.id}`, list: "linear:me", title: text(issue.title, 300) ?? String(issue.identifier ?? "(untitled)"),
+          ...(issue.dueDate ? due(issue.dueDate, timeZone, true) : {}), ...(issue.completedAt ? { done: true } : {}),
+          ...optional({ url: text(issue.url), priority: linearPriority(issue.priority) }),
+        }));
+    },
+    async complete(run, _list, id, done) {
+      const found = await run("LINEAR_GET_LINEAR_ISSUE", { issue_id: id }) as any;
+      const team = (found?.issue ?? found)?.team?.id;
+      if (!team) throw new Refusal("Linear didn't say which team that issue is in.");
+      const data = await run("LINEAR_LIST_LINEAR_STATES", { team_id: team, first: 100 }) as any;
+      const states = list(data?.states ?? data?.nodes ?? data?.items).sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0));
+      const state = done ? states.find((item) => item.type === "completed") : states.find((item) => item.type === "unstarted") ?? states.find((item) => item.type === "backlog");
+      if (!state) throw new Refusal(`Linear has no ${done ? "done" : "to-do"} state for that team.`);
+      return run("LINEAR_UPDATE_ISSUE", { issueId: id, stateId: state.id });
+    },
+  },
+  asana: {
+    name: "Asana",
+    async lists(run, cache) {
+      const mine = await cache.read("me:asana", async () => {
+        const workspace = list(unwrap(await run("ASANA_GET_CURRENT_USER", {}))?.workspaces)[0]?.gid;
+        if (!workspace) return { list: "", workspace: "" };
+        const taskList = unwrap(await run("ASANA_GET_A_USER_TASK_LIST", { user_task_list_gid: "me", workspace: String(workspace) }));
+        return { list: String(taskList?.gid ?? ""), workspace: String(workspace) };
+      }, FOREVER);
+      return mine.list ? [{ id: `asana:${mine.list}`, name: "My Tasks", source: "asana", writable: true, default: true }] : [];
+    },
+    async tasks(run, lists, since, timeZone) {
+      const read = await Promise.all(lists.map(async (taskList) => list(unwrap(await run("ASANA_GET_TASKS_FOR_USER_TASK_LIST", {
+        user_task_list_gid: native(taskList.id), completed_since: new Date(since).toISOString(), limit: 100,
+        opt_fields: ["name", "completed", "completed_at", "due_on", "due_at", "notes", "permalink_url"],
+      }))).map((item): Task => ({
+        id: `asana:${item.gid}`, list: taskList.id, title: text(item.name, 300) ?? "(untitled)",
+        ...(item.due_at ? due(item.due_at, timeZone, false) : item.due_on ? due(item.due_on, timeZone, true) : {}), ...(item.completed ? { done: true } : {}),
+        ...optional({ notes: text(item.notes, 2000), url: text(item.permalink_url) }),
+      }))));
+      return read.flat();
+    },
+    async create(run, _list, task, timeZone, cache) {
+      const { workspace } = await cache.read("me:asana", async () => ({ list: "", workspace: "" }), FOREVER);
+      if (!workspace) throw new Refusal("Asana didn't say which workspace to add it to.");
+      const data = unwrap(await run("ASANA_CREATE_A_TASK", { data: { name: task.title, assignee: "me", workspace, ...optional({ notes: task.notes }), ...dueFields(task, timeZone, "due_on", "due_at") } }));
+      return { url: data?.permalink_url };
+    },
+    update: (run, _list, id, task, timeZone) =>
+      run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { name: task.title, notes: task.notes ?? "", ...dueFields(task, timeZone, "due_on", "due_at") } }),
+    complete: (run, _list, id, done) => run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { completed: done } }),
+  },
+};
+
+/** The task the window or the voice tool sent, checked; a refusal says what's missing. */
+function checked(task: unknown): Task {
+  const given = (task && typeof task === "object" ? task : {}) as Record<string, unknown>;
+  const title = text(given.title, 300);
+  if (!title) throw new Refusal("A task needs a title.");
+  const at = given.due === undefined || given.due === null ? undefined : Number(given.due);
+  if (at !== undefined && !Number.isFinite(at)) throw new Refusal("That due date isn't a date.");
+  return {
+    id: String(given.id ?? ""), list: String(given.list || REMY), title, ...(at !== undefined ? { due: at, ...(given.due_all_day === true ? { due_all_day: true } : {}) } : {}),
+    ...optional({ notes: text(given.notes, 2000) }),
+  };
+}
+
+/** Where a Composio write's receipt links: Linear's issue page verifies it; another app's link is shown but unverified. */
+const receipt = (app: string, url: unknown): Pick<ActivityItem, "verified" | "proof"> =>
+  app === "linear" ? proof(url, "Open issue") : { verified: false, ...(typeof url === "string" && /^https:\/\//.test(url) ? { proof: { label: "Open task", url } } : {}) };
+
+/** Remy's own task list plus the connected task apps. Each app's reads are cached, and dropped on any write to that app. */
+export class Tasks {
+  readonly cache: PlanCache;
+
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+    this.cache = new PlanCache(sql, now);
+    sql.exec(`CREATE TABLE IF NOT EXISTS remy_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, due INTEGER, due_all_day INTEGER NOT NULL, notes TEXT,
+      priority TEXT, done_at INTEGER, at INTEGER NOT NULL)`);
+  }
+
+  /** Remy's own list and every list of `apps` (the connected ones). Exactly one is the default: the first app's own default, else Remy's. */
+  async lists(apps: string[], run?: Execute): Promise<TaskList[]> {
+    const read = run ? Object.keys(TASK_APPS).filter((app) => apps.includes(app)) : [];
+    const found = (await Promise.all(read.map((app) => this.cache.read(`tasks:${app}:lists`, () => TASK_APPS[app].lists(run!, this.cache)).catch((error) => {
+      console.error(JSON.stringify({ event: "task_lists_failed", app, error: error instanceof Error ? error.name : "error" }));
+      return [] as TaskList[];
+    })))).flat();
+    const chosen = found.find((taskList) => taskList.writable && taskList.default) ?? found.find((taskList) => taskList.writable);
+    return [{ id: REMY, name: "Remy", source: REMY, writable: true }, ...found]
+      .map(({ default: _, ...taskList }) => ({ ...taskList, ...(taskList.id === (chosen?.id ?? REMY) ? { default: true } : {}) }));
+  }
+
+  /** The lists, and their open tasks plus what was completed today in `timeZone`. */
+  async get(apps: string[], run: Execute | undefined, timeZone: string): Promise<{ lists: TaskList[]; tasks: Task[] }> {
+    const lists = await this.lists(apps, run);
+    const since = startOfDay(localDay(this.now(), timeZone), timeZone);
+    const read = [...new Set(lists.map((taskList) => taskList.source))].filter((app) => app !== REMY);
+    const found = await Promise.all(read.map((app) => this.cache.read(`tasks:${app}:tasks:${since}`,
+      () => TASK_APPS[app].tasks(run!, lists.filter((taskList) => taskList.source === app), since, timeZone, this.cache)).catch((error) => {
+      console.error(JSON.stringify({ event: "tasks_failed", app, error: error instanceof Error ? error.name : "error" }));
+      return [] as Task[];
+    })));
+    const own = this.sql.exec("SELECT * FROM remy_tasks WHERE done_at IS NULL OR done_at >= ? ORDER BY at", since).toArray().map((row): Task => ({
+      id: String(row.id), list: REMY, title: String(row.title),
+      ...(row.due === null ? {} : { due: Number(row.due), ...(Number(row.due_all_day) ? { due_all_day: true } : {}) }), ...(row.done_at === null ? {} : { done: true }),
+      ...optional({ notes: row.notes as string | undefined, priority: row.priority as Task["priority"] }),
+    }));
+    const tasks = [...own, ...found.flat()].sort((a, b) => Number(!!a.done) - Number(!!b.done) || (a.due ?? Infinity) - (b.due ?? Infinity));
+    console.log(JSON.stringify({ event: "tasks_read", lists: lists.length, tasks: tasks.length, apps: read }));
+    return { lists, tasks };
+  }
+
+  /** Where a spoken "add it to my tasks" goes: the writable list called `name`, else the default one. */
+  async target(apps: string[], run?: Execute, name = ""): Promise<string> {
+    const wanted = name.trim().toLowerCase();
+    const lists = await this.lists(apps, run);
+    if (!wanted) return lists.find((taskList) => taskList.default)?.id ?? REMY;
+    const writable = lists.filter((taskList) => taskList.writable);
+    const named = writable.find((taskList) => taskList.name.toLowerCase() === wanted) ?? writable.find((taskList) => taskList.name.toLowerCase().includes(wanted));
+    if (!named) throw new Refusal(`There's no list called ${name.trim()}.`);
+    return named.id;
+  }
+
+  async create(apps: string[], run: Execute | undefined, task: unknown, timeZone: string): Promise<ActivityItem> {
+    const made = checked(task);
+    const said = `Added "${made.title}" to your tasks${made.due === undefined ? "" : ` for ${when(made.due, timeZone, made.due_all_day, this.now())}`}`;
+    if (made.list === REMY) {
+      this.sql.exec("INSERT INTO remy_tasks (id, title, due, due_all_day, notes, priority, done_at, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
+        `remy:${crypto.randomUUID()}`, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes ?? null, this.now());
+      console.log(JSON.stringify({ event: "task_write", app: REMY, op: "create" }));
+      return activity({ app: REMY, text: said, undoable: false, verified: true });
+    }
+    const app = await this.reachable(made.list, apps, run, true);
+    const create = TASK_APPS[app].create;
+    if (!create) throw new Refusal(`Remy can't add tasks to ${TASK_APPS[app].name}.`);
+    const written = await create(run!, native(made.list), made, timeZone, this.cache);
+    this.cache.drop(`tasks:${app}:tasks:`);
+    console.log(JSON.stringify({ event: "task_write", app, op: "create" }));
+    return activity({ app, text: said, undoable: false, ...receipt(app, written.url) });
+  }
+
+  async update(apps: string[], run: Execute | undefined, task: unknown, timeZone: string): Promise<ActivityItem> {
+    const changed = checked(task);
+    const said = `Updated "${changed.title}"`;
+    if (changed.list === REMY) {
+      if (!this.sql.exec("SELECT id FROM remy_tasks WHERE id = ?", changed.id).toArray().length) throw new Refusal("That task has gone; refresh your tasks.");
+      this.sql.exec("UPDATE remy_tasks SET title = ?, due = ?, due_all_day = ?, notes = ? WHERE id = ?",
+        changed.title, changed.due ?? null, changed.due_all_day ? 1 : 0, changed.notes ?? null, changed.id);
+      console.log(JSON.stringify({ event: "task_write", app: REMY, op: "update" }));
+      return activity({ app: REMY, text: said, undoable: false, verified: true });
+    }
+    const app = await this.reachable(changed.list, apps, run, true);
+    const update = TASK_APPS[app].update;
+    if (!update || !changed.id.startsWith(`${app}:`)) throw new Refusal(`Remy can't change tasks in ${TASK_APPS[app].name}.`);
+    await update(run!, native(changed.list), native(changed.id), changed, timeZone);
+    this.cache.drop(`tasks:${app}:tasks:`);
+    console.log(JSON.stringify({ event: "task_write", app, op: "update" }));
+    return activity({ app, text: said, undoable: false, ...receipt(app, (task as Task).url) });
+  }
+
+  /** Checks a task off, or back on; a list that can't be written to can still be completed. */
+  async complete(apps: string[], run: Execute | undefined, task: unknown, done: boolean, timeZone: string): Promise<ActivityItem> {
+    const given = (task && typeof task === "object" ? task : {}) as Partial<Task>;
+    const id = String(given.id ?? "");
+    const listed = String(given.list || REMY);
+    const title = text(given.title, 300) ?? "that task";
+    const said = done ? `Checked off "${title}"` : `Reopened "${title}"`;
+    if (listed === REMY) {
+      if (!this.sql.exec("SELECT id FROM remy_tasks WHERE id = ?", id).toArray().length) throw new Refusal("That task has gone; refresh your tasks.");
+      this.sql.exec("UPDATE remy_tasks SET done_at = ? WHERE id = ?", done ? this.now() : null, id);
+      console.log(JSON.stringify({ event: "task_write", app: REMY, op: done ? "complete" : "reopen" }));
+      return activity({ app: REMY, text: said, undoable: false, verified: true });
+    }
+    const app = await this.reachable(listed, apps, run, false);
+    if (!id.startsWith(`${app}:`)) throw new Refusal("That task isn't in that list.");
+    await TASK_APPS[app].complete(run!, native(listed), native(id), done);
+    this.cache.drop(`tasks:${app}:tasks:`);
+    console.log(JSON.stringify({ event: "task_write", app, op: done ? "complete" : "reopen" }));
+    return activity({ app, text: said, undoable: false, ...receipt(app, given.url) });
+  }
+
+  /** Forgets one app's cached reads, or every app's; `everything` also forgets who the person is there, for a disconnect. */
+  invalidate(app?: string, everything = false): void {
+    this.cache.drop(app ? `tasks:${app}:` : "tasks:");
+    if (everything) this.cache.drop(app ? `me:${app}` : "me:");
+  }
+
+  private async reachable(listId: string, apps: string[], run: Execute | undefined, write: boolean): Promise<string> {
+    const app = listId.split(":")[0];
+    if (!TASK_APPS[app]) throw new Refusal("Remy can't reach that list.");
+    if (!run || !apps.includes(app)) throw new Refusal(`Connect ${TASK_APPS[app].name} first.`);
+    const found = (await this.lists(apps, run)).find((taskList) => taskList.id === listId);
+    if (!found) throw new Refusal("That list has gone; refresh your tasks.");
+    if (write && !found.writable) throw new Refusal(`You can't change "${found.name}" from Remy.`);
+    return app;
+  }
+}

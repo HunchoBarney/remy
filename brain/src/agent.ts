@@ -14,6 +14,7 @@ import { messagesTool } from "./tools/messages.ts";
 import { remindersTool } from "./tools/reminders.ts";
 import { shortcutTool } from "./tools/shortcuts.ts";
 import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
+import { type Plans, planTools } from "./tools/plans.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step. */
 export interface NodeResult {
@@ -88,6 +89,8 @@ export class Turn {
   toolMs = 0;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
   learning = true;
+  /** Runs an approved action the home does itself, such as deleting one of Remy's own events; undefined for an app's own action. */
+  local?: (action: AppAction) => Promise<{ ok: boolean; text: string }> | undefined;
 
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
@@ -197,7 +200,7 @@ export type Direct = (name: string, args: Record<string, unknown>, step: string)
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
-export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps): Agent {
+export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans): Agent {
   const call = (name: string, args: Record<string, unknown>, step: string) =>
     turn.call(name, args, step).then((result) => turn.text(result));
   const direct: Direct = async (name, args, step) => {
@@ -317,8 +320,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         }
         if (action) {
           turn.pending = undefined;
-          if (!apps) return "Cloud apps aren't available, so nothing was done.";
-          const result = await apps.run(action).catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
+          const ran = turn.local?.(action) ?? apps?.run(action);
+          if (!ran) return "Cloud apps aren't available, so nothing was done.";
+          const result = await ran.catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
           return result.ok ? `Approved and done: ${result.text}` : `It was approved but failed: ${result.text}`;
         }
@@ -350,7 +354,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), mailTool(direct), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct)] : []), ...passthrough],
+    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct)] : []), ...passthrough],
   });
 }
 

@@ -1,13 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
-import { type AppAction, ComposioApps, ComposioError } from "./apps.ts";
+import { type AppAction, asksFirst, ComposioApps, ComposioError } from "./apps.ts";
+import { activity, type ActivityItem, type Ask, Calendar, CALENDAR_APPS, localDay, Refusal, REMY_DELETE_EVENT, startOfDay } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { Feed, type Kept, SOURCES } from "./feed.ts";
+import { type Execute, Feed, type Kept, SOURCES } from "./feed.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
+import { TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
@@ -44,7 +46,13 @@ type Inbound =
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
-  | { type: "memory.learning"; id: string; on: boolean };
+  | { type: "memory.learning"; id: string; on: boolean }
+  | { type: "calendar.get"; id: string; from: number; to: number }
+  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown> }
+  | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
+  | { type: "tasks.get"; id: string }
+  | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
+  | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean };
 
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string }
@@ -65,6 +73,8 @@ const PLACE = "x-remy-place";
 const CONFIRM_TTL_MS = 5 * 60 * 1000;
 /** How many entries the Memory page gets when it doesn't say. */
 const MEMORY_PAGE = 200;
+/** The calendar a window gets before it has asked for a range: a week from today. */
+const CALENDAR_DAYS = 7;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -143,6 +153,10 @@ export class Home extends DurableObject<Env> {
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
+  private readonly calendar = new Calendar(this.ctx.storage.sql);
+  private readonly tasks = new Tasks(this.ctx.storage.sql);
+  /** The receipt each delete the window asked about gets once it's approved. */
+  private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
   private memory?: { home: string; store: Memory };
   /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
   private deletions = 0;
@@ -173,6 +187,8 @@ export class Home extends DurableObject<Env> {
     if (!key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
     console.log(JSON.stringify({ event: "apps_connected" }));
     this.feed.invalidate();
+    this.calendar.invalidate();
+    this.tasks.invalidate(undefined, true);
     for (const ws of this.ctx.getWebSockets()) {
       const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
       if (apps) ws.send(JSON.stringify({ type: "apps", apps: await apps.list() }));
@@ -244,16 +260,25 @@ export class Home extends DurableObject<Env> {
       case "memory.update":
       case "memory.forget":
       case "memory.learning":
+      case "calendar.get":
+      case "calendar.create":
+      case "calendar.update":
+      case "calendar.delete":
+      case "calendar.show":
+      case "tasks.get":
+      case "tasks.create":
+      case "tasks.update":
+      case "tasks.complete":
         this.ctx.waitUntil(this.window(ws, message).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
           console.error(JSON.stringify({ event: "window_failed", type: message.type, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error", ...(typeof status === "number" ? { status } : {}) }));
-          ws.send(JSON.stringify({ type: "error", id: message.id, error: "That didn't work. Try again in a moment." }));
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: error instanceof Refusal ? error.message : "That didn't work. Try again in a moment." }));
         }));
         break;
     }
   }
 
-  /** The Home window's requests: the chat transcript, connected apps, the feed, confirms and the Memory page. */
+  /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
   private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
@@ -293,6 +318,8 @@ export class Home extends DurableObject<Env> {
         const apps = await this.apps(home);
         if (apps) await apps.disconnect(String(message.slug ?? ""));
         this.feed.invalidate(String(message.slug ?? ""));
+        this.calendar.invalidate(String(message.slug ?? ""));
+        this.tasks.invalidate(String(message.slug ?? ""), true);
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get":
@@ -328,14 +355,16 @@ export class Home extends DurableObject<Env> {
         this.pending = this.pendingAction = this.pendingConfirm = undefined;
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const apps = await this.apps(home);
-        const result = apps ? await apps.run(action).catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }))
-          : { ok: false, text: "Cloud apps aren't available." };
-        const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : "That didn't work.", actions: [`${action.tool}: ${result.ok ? "done" : "failed"}`] });
+        const ran = this.local(action) ?? apps?.run(action);
+        const result = ran ? await ran.catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) })) : { ok: false, text: "Cloud apps aren't available." };
+        const actions = [`${action.tool}: ${result.ok ? "done" : "failed"}`];
+        const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : "That didn't work.", actions });
         const history = await this.history();
         history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
         await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
-        return send({ type: "turn", turn });
+        send({ type: "turn", turn });
+        return this.approved(ws, home, timeZone, actions, action);
       }
       case "memory.list":
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home, String(message.query ?? ""), Number(message.limit) || MEMORY_PAGE)) });
@@ -392,7 +421,108 @@ export class Home extends DurableObject<Env> {
         await this.ctx.storage.put("learning", message.on === true);
         if (this.turn && message.on !== true) this.turn.learning = false;
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
+      case "calendar.get": {
+        const { apps, run } = await this.cloud(home);
+        const from = Number(message.from);
+        const to = Number(message.to);
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone);
+        await this.ctx.storage.put("calendarRange", { from, to });
+        return send({ type: "calendar", id: message.id, from, to, ...calendar });
+      }
+      case "calendar.create":
+      case "calendar.update": {
+        const { apps, run } = await this.cloud(home);
+        const item = message.type === "calendar.create"
+          ? await this.calendar.create(apps, run, message.event, timeZone) : await this.calendar.update(apps, run, message.event, timeZone);
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+        return send({ type: "activity", item });
+      }
+      case "calendar.delete": {
+        const done = this.calendar.remove(message.event, timeZone);
+        if ("prompt" in done) this.ask(ws, done);
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+        if (!("prompt" in done)) send({ type: "activity", item: done });
+        return;
+      }
+      case "calendar.show":
+        this.calendar.show(String(message.calendar ?? ""), message.shown !== false);
+        return send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+      case "tasks.get":
+        return send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)) });
+      case "tasks.create":
+      case "tasks.update":
+      case "tasks.complete": {
+        const { apps, run } = await this.cloud(home);
+        const item = message.type === "tasks.complete" ? await this.tasks.complete(apps, run, message.task, message.done !== false, timeZone)
+          : message.type === "tasks.create" ? await this.tasks.create(apps, run, message.task, timeZone) : await this.tasks.update(apps, run, message.task, timeZone);
+        send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)) });
+        return send({ type: "activity", item });
+      }
     }
+  }
+
+  /** The connected apps, and a runner for the calendar's and tasks' own reads and writes; none without Composio. */
+  private async cloud(home: string | undefined): Promise<{ apps: string[]; run?: Execute }> {
+    const apps = await this.apps(home);
+    if (!apps) return { apps: [] };
+    return { apps: (await apps.connected()).map((app) => app.slug), run: (tool, args) => apps.execute(tool, args) };
+  }
+
+  /** The brain's half of the calendar, for the range the window last asked for. */
+  private async calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
+    const today = startOfDay(localDay(Date.now(), timeZone), timeZone);
+    const { from, to } = (await this.ctx.storage.get<{ from: number; to: number }>("calendarRange")) ?? { from: today, to: today + CALENDAR_DAYS * 24 * 60 * 60 * 1000 };
+    const { apps, run } = await this.cloud(home);
+    return { from, to, ...(await this.calendar.get(apps, run, from, to, timeZone)) };
+  }
+
+  private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
+    const { apps, run } = await this.cloud(home);
+    return this.tasks.get(apps, run, timeZone);
+  }
+
+  /** A change the window didn't ask for: its receipt, then the brain's half of the calendar or the tasks, without an id. */
+  private async changed(ws: WebSocket, home: string | undefined, timeZone: string, item: ActivityItem | undefined, what: ("calendar" | "tasks")[]): Promise<void> {
+    if (item) ws.send(JSON.stringify({ type: "activity", item }));
+    try {
+      if (what.includes("calendar")) ws.send(JSON.stringify({ type: "calendar", ...(await this.calendarNow(home, timeZone)) }));
+      if (what.includes("tasks")) ws.send(JSON.stringify({ type: "tasks", ...(await this.tasksNow(home, timeZone)) }));
+    } catch (error) {
+      console.error(JSON.stringify({ event: "plans_push_failed", error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+    }
+  }
+
+  /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
+  private ask(ws: WebSocket, ask: Ask): void {
+    this.pending = ask.prompt;
+    this.pendingAction = ask.action;
+    this.receipts.set(ask.action, ask.receipt);
+    this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
+    ws.send(JSON.stringify({ type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS }));
+  }
+
+  /** Runs an approved action the home does itself rather than an app; undefined for an app's own action. */
+  private local(action: AppAction): Promise<{ ok: boolean; text: string }> | undefined {
+    if (action.tool !== REMY_DELETE_EVENT) return undefined;
+    return Promise.resolve(this.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
+  }
+
+  /** After actions ran: the receipt for the delete the window asked about, and a fresh calendar or task list for each app a write touched. */
+  private async approved(ws: WebSocket, home: string | undefined, timeZone: string, actions: string[], asked?: AppAction): Promise<void> {
+    const what = new Set<"calendar" | "tasks">();
+    for (const line of actions) {
+      const tool = /\b([A-Z][A-Z0-9]*_[A-Z0-9_]+): done\b/.exec(line)?.[1];
+      if (!tool || !asksFirst(tool)) continue;
+      const app = tool.split("_")[0].toLowerCase();
+      if (CALENDAR_APPS[app] || tool === REMY_DELETE_EVENT) what.add("calendar");
+      if (CALENDAR_APPS[app]) this.calendar.invalidate(app);
+      if (TASK_APPS[app]) {
+        this.tasks.invalidate(app);
+        what.add("tasks");
+      }
+    }
+    const receipt = asked && actions.some((line) => line.endsWith(`${asked.tool}: done`)) ? this.receipts.get(asked) : undefined;
+    if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
   }
 
   /** The Memory page: what the home remembers, and whether it learns from conversations. */
@@ -479,6 +609,8 @@ export class Home extends DurableObject<Env> {
     turn.agent = HANDOFF.test(text);
     turn.pending = this.pending;
     turn.pendingAction = this.pendingAction;
+    turn.local = (action) => this.local(action);
+    const asked = this.pendingAction;
     this.pending = undefined;
     this.pendingAction = undefined;
     this.turn = turn;
@@ -488,7 +620,11 @@ export class Home extends DurableObject<Env> {
     const memory = this.memoryFor(attachment.home);
     const cloud = await this.apps(attachment.home);
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
-    const agent = buildAgent(keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
+    const plans = {
+      calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
+      changed: (item: ActivityItem, what: "calendar" | "tasks") => this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what])),
+    };
+    const agent = buildAgent(keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined), this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans);
     const recalled = Date.now();
     const facts = await memory.context(text);
     const memoryMs = Date.now() - recalled;
@@ -565,6 +701,7 @@ export class Home extends DurableObject<Env> {
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
     }));
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
+    await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
   }
 }
