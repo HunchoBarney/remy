@@ -37,6 +37,9 @@ public final class RemyBuddy {
         set { model.onStop = newValue }
     }
 
+    /// A press that moved the mark less than 4 points: a click, not a drag.
+    public var onClick: (() -> Void)?
+
     private let model: BuddyModel
     private let defaults: UserDefaults
     private var panel: BuddyPanel?
@@ -45,6 +48,8 @@ public final class RemyBuddy {
     private var dragOffset: CGPoint?
     private var lastDrag: (x: CGFloat, time: TimeInterval)?
     private var dragVelocity = 0.0
+    private var pressedAt: CGPoint?
+    private var travelled: CGFloat = 0
     private var cardSize = CGSize.zero
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
@@ -110,15 +115,21 @@ public final class RemyBuddy {
 
     private func drag(ended: Bool) {
         let mouse = NSEvent.mouseLocation
+        if let pressedAt { travelled = max(travelled, hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y)) }
         if ended {
+            let clicked = travelled < 4
             dragOffset = nil
             lastDrag = nil
             dragVelocity = 0
+            pressedAt = nil
+            travelled = 0
             model.setLifted(false)
             settle()
+            if clicked { onClick?() }
             return
         }
         if dragOffset == nil {
+            pressedAt = mouse
             dragOffset = CGPoint(x: center.x - mouse.x, y: center.y - mouse.y)
             model.setLifted(true)
         }

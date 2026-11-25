@@ -121,6 +121,13 @@ final class Voice {
         session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
     }
 
+    /// "Talk to Remy" in Home: as if the wake word was just heard. A
+    /// conversation already open keeps going.
+    func listenNow() {
+        guard session == nil || awaitingConfirm || gated else { return }
+        wake(at: ProcessInfo.processInfo.systemUptime)
+    }
+
     /// "Go to sleep": ends the conversation now; only the wake word listens.
     func sleep() {
         guard let session else { return }

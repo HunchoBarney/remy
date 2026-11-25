@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import Carbon.HIToolbox
 import os
 import RemyBuddy
 
@@ -14,6 +15,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--release-check") { ReleaseCheck.run() }
         #if DEBUG
         if CommandLine.arguments.contains("--tool") { Harness.run(CommandLine.arguments) }
+        if CommandLine.arguments.contains("--home-shots") { HomeHarness.run(CommandLine.arguments) }
         #endif
         let app = NSApplication.shared
         let delegate = RemyApp()
@@ -27,6 +29,8 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private lazy var brain = BrainLink(tools: tools)
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     private let buddy = RemyBuddy()
+    private lazy var home = HomeLink(brain: brain)
+    private var hotKey: HotKey?
     private let diagnostics = Diagnostics()
     private lazy var updates = Updates()
     private var statusItem: NSStatusItem?
@@ -43,10 +47,15 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         buildMenu()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
-        brain.onConnected = { [weak self] up in self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…" }
+        brain.onConnected = { [weak self] up in
+            self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
+            self?.home.connected(up)
+        }
+        brain.onHome = { [weak self] message in self?.home.fromBrain(message) }
         brain.onReply = { [weak self] id, text, state, _ in
             guard let self, !self.local.contains(id) else { return }
-            self.voice.reply(to: id, text: text)
+            if !self.home.isTyped(id) { self.voice.reply(to: id, text: text) }
+            self.home.replied(id: id, text: text, state: state)
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
@@ -60,7 +69,13 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         buddy.onStop = { [weak self] in self?.stopRun() }
         buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
         buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
+        buddy.onClick = { [weak self] in self?.home.window.show() }
         buddy.show()
+        home.ask = { [weak self] id, text in self?.route(id: id, text: text) }
+        home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
+        home.stop = { [weak self] in self?.stopRun() }
+        home.listen = { [weak self] in self?.voice.listenNow() }
+        hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
         let start = { [weak self] in
             guard let self else { return }
             self.brain.start()
@@ -84,6 +99,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
 
     private func show(_ state: RemyState) {
         buddy.state = state
+        home.show(state)
         statusLine.title = paused ? "Paused" : state.line
     }
 
@@ -160,6 +176,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     /// goes to the brain. A request can arrive twice when its transcript
     /// trailed the delegation; the second, fuller text wins.
     private func route(id: String, text: String) {
+        home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling) else {
             local.remove(id)
             tools.stopScrolling()
@@ -198,8 +215,9 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         Self.log.notice("lane \(String(describing: command), privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
-        voice.reply(to: id, text: result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")",
-                    quiet: result.ok && command != .sleep)
+        let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
+        if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
+        home.replied(id: id, text: said, state: result.ok ? "done" : "error")
         await tools.endRun()
         if command == .sleep {
             try? await Task.sleep(for: .seconds(3))
@@ -207,10 +225,11 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The buddy's Approve and Decline answer the brain's question as if spoken.
-    private func answer(_ text: String) {
+    /// The buddy's Approve and Decline, and Home's Allow and Not now, answer
+    /// the brain's question as if spoken.
+    private func answer(_ text: String, id: String = "buddy-" + UUID().uuidString) {
         show(.thinking)
-        brain.request(id: "buddy-" + UUID().uuidString, text: text)
+        brain.request(id: id, text: text)
     }
 }
 

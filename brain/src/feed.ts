@@ -20,7 +20,8 @@ export interface Kept extends FeedItem { ref?: Record<string, string> }
 /** Runs one Composio tool for the home and returns its data. */
 export type Execute = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 /**
  * How long one app's feed is reused before Composio is asked again. Each refresh is one billed tool call per
  * connected feed app ($0.0003 each); an hour keeps a typical user, about 10 opens a day across 4 apps, near
@@ -41,16 +42,19 @@ const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? 
 
 /** The last second of `day` (YYYY-MM-DD) in `timeZone`, as epoch ms; NaN if `day` isn't a date. */
 export function endOfDay(day: string, timeZone: string): number {
-  let at = Date.parse(`${day}T23:59:59Z`);
-  if (!Number.isFinite(at)) return NaN;
-  for (let i = 0; i < 2; i++) {
-    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
-      timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
-    }).formatToParts(at).map((part) => [part.type, part.value]));
-    const local = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
-    at -= local - Date.parse(`${day}T23:59:59Z`);
-  }
-  return at;
+  const target = Date.parse(`${day}T23:59:59Z`);
+  if (!Number.isFinite(target)) return NaN;
+  const format = new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  const local = (at: number) => {
+    const parts = Object.fromEntries(format.formatToParts(at).map((part) => [part.type, part.value]));
+    return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
+  };
+  let at = target;
+  for (let i = 0; i < 2; i++) at -= local(at) - target;
+  const later = [HOUR, HOUR / 2].find((step) => local(at + step) === target);
+  return later ? at + later : at;
 }
 
 /** "Priya Shah <priya@example.com>" as a name and a handle. */
