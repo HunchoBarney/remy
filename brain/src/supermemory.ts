@@ -157,6 +157,7 @@ export class SupermemoryMemory implements Memory {
     const ids = this.local.sql.exec("SELECT id, text, facts FROM supermemory_exchanges").toArray()
       .filter((row) => mentionsForgotten(String(row.text), forgotten) || facts.some((fact) => String(row.facts).includes(`,${fact},`)))
       .map((row) => String(row.id));
+    if (ids.length) this.local.sql.exec("DELETE FROM supermemory_listed");
     for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
     for (let i = 0; i < ids.length; i += 100) this.delete("/document", { ids: ids.slice(i, i + 100) });
   }
@@ -310,7 +311,9 @@ export class SupermemoryMemory implements Memory {
 
   unlearn(exchanges: string[]): void {
     const ids = exchanges.filter((id) => this.local.sql.exec("SELECT id FROM supermemory_exchanges WHERE id = ?", id).toArray().length);
-    if (ids.length) this.profile = undefined;
+    if (!ids.length) return;
+    this.profile = undefined;
+    this.local.sql.exec("DELETE FROM supermemory_listed");
     for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
     for (let i = 0; i < ids.length; i += 100) this.delete("/document", { ids: ids.slice(i, i + 100) });
   }
