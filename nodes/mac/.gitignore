@@ -4,3 +4,4 @@ build/
 scripts/release/dmg/node_modules/
 Home/node_modules/
 Home/dist/
+.wrangler/
