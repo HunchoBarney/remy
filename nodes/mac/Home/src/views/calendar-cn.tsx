@@ -82,7 +82,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         defaultView="week"
         onVisibleRangeChange={(r) => client.loadCalendar(r.start.getTime(), r.end.getTime())}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: toNew(e) }, "calendar-edit")}
-        onEventUpdate={(e) => { const was = byId.get(e.id); client.send({ type: "calendar.update", event: { ...was, ...toNew(e), id: e.id, notes: was?.notes } }, "calendar-edit") }}
+        onEventUpdate={(e) => { const was = byId.get(e.id); client.send({ type: "calendar.update", event: { ...was, ...toNew(e), id: e.id, notes: was?.notes, place: e.conference ? was?.place : e.location } }, "calendar-edit") }}
         onEventDelete={(e) => client.send({ type: "calendar.delete", event: e.id }, "calendar-edit")}
       >
         <div className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border bg-background">
