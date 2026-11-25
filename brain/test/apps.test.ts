@@ -84,7 +84,7 @@ test("one Composio session per home, open to every toolkit, and remade once if C
     user_id: "owner", manage_connections: { enable: false }, workbench: { enable: false }, instant: false,
   }]);
   drop();
-  assert.deepEqual(await apps.run({ tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } }), { ok: true, text: '{"messages":[{"subject":"Hi"}]}' });
+  assert.deepEqual(await apps.run({ tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } }), { ok: true, text: '{"messages":[{"subject":"Hi"}]}', data: { messages: [{ subject: "Hi" }] } });
   assert.deepEqual(calls.slice(-1)[0], { method: "POST", path: "/tool_router/session/trs_2/execute", body: { tool_slug: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } } });
 });
 

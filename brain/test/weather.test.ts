@@ -41,12 +41,20 @@ test("a forecast has now, today, twelve hours and seven days, in the place's uni
   assert.equal(forecast.hours.length, 12);
   assert.deepEqual(forecast.hours[1], { at: NOW + HOUR, temp: 51, code: 61, rain: 0.02, rain_chance: 1 });
   assert.equal(forecast.days.length, 7);
-  assert.deepEqual(forecast.days[0], { date: "2026-11-25", high: 86, low: 34, code: 63, text: "Rain", rain: 0.26, rain_chance: 40 });
+  assert.deepEqual(forecast.days[0], { date: "2026-11-25", high: 62, low: 50, code: 63, text: "Rain", rain: 0.26, rain_chance: 40 });
   assert.deepEqual(forecast.days[4], { date: "2026-11-29", high: 57, low: 46, code: 95, text: "Thunderstorms", rain: 0.4 });
   assert.ok(forecast.today.sunrise! < forecast.today.sunset!);
   assert.deepEqual(forecast.credit, { name: "MET Norway", url: "https://www.met.no/en" });
   const paris = shape(steps(met()), { ...OAKLAND, city: "Paris", country: "FR", lat: 48.85, lon: 2.35, tz: "Europe/Paris" }, NOW, "Europe/Paris")!;
   assert.deepEqual([paris.units, paris.now.temp, paris.now.wind], ["c", 10, 18]);
+});
+
+test("a six-hour extreme that runs past local midnight stays out of that day's high and low", () => {
+  const six = (at: number, temp: number, max: number, min: number) => ({ at, temp, humidity: 50, wind: 1, symbol6: "cloudy", amount6: 0, max6: max, min6: min });
+  const day = Date.UTC(2026, 10, 28, 0);
+  const series = [six(day, 10, 12, 8), six(day + 6 * HOUR, 11, 13, 9), six(day + 12 * HOUR, 12, 14, 10), six(day + 18 * HOUR, 9, 30, -5)];
+  const forecast = shape(series, { ...OAKLAND, country: "FR", tz: "Europe/Paris" }, day, "Europe/Paris")!;
+  assert.deepEqual([forecast.days[0].date, forecast.days[0].high, forecast.days[0].low], ["2026-11-28", 14, 8]);
 });
 
 test("one forecast per home for fifteen minutes; MET is asked again only once its copy expires, with If-Modified-Since", async () => {
@@ -77,8 +85,14 @@ test("one forecast per home for fifteen minutes; MET is asked again only once it
   assert.equal((await new Weather(storage, fetcher, () => now).get(OAKLAND, "America/Los_Angeles")).forecast!.at, now);
   assert.equal(asked.length, 2);
   assert.equal(asked[1].headers["if-modified-since"], "Wed, 25 Nov 2026 17:00:00 GMT");
-  const down = new Weather({ get: async () => undefined, put: async () => {} }, async () => { throw new TypeError("offline"); }, () => now);
+  let tries = 0;
+  const down = new Weather({ get: async () => undefined, put: async () => {} }, async () => { tries++; throw new TypeError("offline"); }, () => now);
   assert.deepEqual(await down.get(OAKLAND, "America/Los_Angeles"), { forecast: undefined, fresh: false });
+  await down.get(OAKLAND, "America/Los_Angeles");
+  assert.equal(tries, 1);
+  now += 5 * 60 * 1000;
+  await down.get(OAKLAND, "America/Los_Angeles");
+  assert.equal(tries, 2);
   assert.deepEqual(await down.get(undefined, "America/Los_Angeles"), { fresh: false });
 });
 
@@ -92,11 +106,11 @@ test("the place is the one the person set, else the IP guess, never promoted", a
 
 test("weather questions get the forecast as a note to answer from; others don't", () => {
   for (const text of ["What's the weather tomorrow?", "will it rain today", "do I need a jacket", "how cold is it"]) assert.ok(WEATHER.test(text), text);
-  for (const text of ["play some jazz", "text Sam I'm late", "open the forecast spreadsheet please".replace("forecast", "budget")]) assert.ok(!WEATHER.test(text), text);
+  for (const text of ["play some jazz", "text Sam I'm late", "close this window", "open Windows settings", "open the forecast spreadsheet please".replace("forecast", "budget")]) assert.ok(!WEATHER.test(text), text);
   const note = weatherNote(shape(steps(met()), OAKLAND, NOW, "America/Los_Angeles")!, "America/Los_Angeles");
   assert.match(note, /^Weather where the person is \(Oakland\), from MET Norway as of 10:00 AM:/);
   assert.match(note, /\nNow: partly cloudy, 50°F, feels like 41°F, wind 11 mph, humidity 60%; sunrise \d+:\d\d AM, sunset \d+:\d\d PM\./);
-  assert.match(note, /\nTomorrow \(2026-11-26\): rain, high 86°F, low 34°F, 0\.47 in of rain, 40% chance\./);
+  assert.match(note, /\nTomorrow \(2026-11-26\): rain, high 71°F, low 50°F, 0\.47 in of rain, 40% chance\./);
   assert.match(note, /\nSunday \(2026-11-29\): thunderstorms, high 57°F, low 46°F, 0\.4 in of rain\.\n/);
   assert.match(note, /\nNext hours: 10 AM 50°F, 1 PM 53°F \(0\.02 in of rain, 3% chance\),/);
   assert.match(note, /without web_search/);

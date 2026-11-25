@@ -11,6 +11,8 @@ const USER_AGENT = "Remy/1.0 github.com/HunchoBarney/remy";
 export const WEATHER_TTL_MS = 15 * 60 * 1000;
 /** At least this long between upstream fetches for one place, whatever MET's Expires says. */
 const REFETCH_MS = 30 * 60 * 1000;
+/** After a failed fetch, how long before MET is asked again. */
+const RETRY_MS = 5 * 60 * 1000;
 const HOURS = 12;
 const DAYS = 7;
 const DAY = 24 * 60 * 60 * 1000;
@@ -71,8 +73,6 @@ const FAHRENHEIT = new Set(["US", "PR", "GU", "VI", "AS", "MP", "LR", "MM", "BS"
 const feels = (temp: number, humidity: number, wind: number) =>
   temp + 0.33 * (humidity / 100) * 6.105 * Math.exp((17.27 * temp) / (237.7 + temp)) - 0.7 * wind - 4;
 
-const dateIn = (at: number, timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-
 /** The largest chance among `steps`, when any of them has one. */
 const chance = (values: (number | undefined)[]) => {
   const known = values.filter((value): value is number => value !== undefined);
@@ -91,14 +91,15 @@ export function shape(steps: Step[], place: Place, now: number, timeZone: string
   const [code, text] = weatherCode(current.symbol1 ?? current.symbol6);
   const dates = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
   const hours = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hourCycle: "h23" });
-  const days = new Map<string, (Step & { hour: number })[]>();
+  const days = new Map<string, (Step & { hour: number; within: boolean })[]>();
   for (const step of ahead) {
     const date = dates.format(step.at);
-    days.set(date, [...(days.get(date) ?? []), { ...step, hour: Number(hours.format(step.at)) }]);
+    const within = step.symbol1 === undefined && dates.format(step.at + 6 * 60 * 60 * 1000 - 1) === date;
+    days.set(date, [...(days.get(date) ?? []), { ...step, hour: Number(hours.format(step.at)), within }]);
   }
   const daily = [...days.entries()].slice(0, DAYS).map(([date, day]) => {
-    const highs = day.flatMap((step) => [step.temp, ...(step.max6 === undefined ? [] : [step.max6])]);
-    const lows = day.flatMap((step) => [step.temp, ...(step.min6 === undefined ? [] : [step.min6])]);
+    const highs = day.flatMap((step) => [step.temp, ...(step.within && step.max6 !== undefined ? [step.max6] : [])]);
+    const lows = day.flatMap((step) => [step.temp, ...(step.within && step.min6 !== undefined ? [step.min6] : [])]);
     const midday = day.reduce((best, step) => (Math.abs(step.hour - 12) < Math.abs(best.hour - 12) ? step : best));
     const [dayCode, dayText] = weatherCode(midday.symbol6 ?? midday.symbol1);
     const amount = day.reduce((sum, step) => sum + (step.symbol1 !== undefined ? step.amount1 ?? 0 : step.amount6 ?? 0), 0);
@@ -149,8 +150,9 @@ export function steps(data: unknown): Step[] {
 
 /** The forecast one home shares between its window and its voice answers. */
 export class Weather {
-  private latest?: Forecast;
-  private running?: Promise<Forecast | undefined>;
+  private latest?: { key: string; forecast: Forecast };
+  private running?: { key: string; forecast: Promise<Forecast | undefined> };
+  private failed?: number;
 
   constructor(
     private readonly storage: Storage,
@@ -161,21 +163,26 @@ export class Weather {
   /** The forecast for `place`, reused for WEATHER_TTL_MS; fresh says whether this call computed it. */
   async get(place: Place | undefined, timeZone: string): Promise<{ forecast?: Forecast; fresh: boolean }> {
     if (!place) return { fresh: false };
+    const key = [place.lat.toFixed(2), place.lon.toFixed(2), place.source, place.city, place.country, place.tz ?? timeZone].join(",");
     const latest = this.latest;
-    if (latest && latest.place.city === place.city && latest.place.source === place.source && this.now() - latest.at < WEATHER_TTL_MS) return { forecast: latest, fresh: false };
-    this.running ??= this.compute(place, timeZone).finally(() => { this.running = undefined; });
-    const forecast = await this.running;
+    if (latest?.key === key && this.now() - latest.forecast.at < WEATHER_TTL_MS) return { forecast: latest.forecast, fresh: false };
+    if (this.running?.key !== key) {
+      const running = { key, forecast: this.compute(place, timeZone, key).finally(() => { if (this.running === running) this.running = undefined; }) };
+      this.running = running;
+    }
+    const forecast = await this.running.forecast;
     return { forecast, fresh: Boolean(forecast) };
   }
 
-  private async compute(place: Place, timeZone: string): Promise<Forecast | undefined> {
+  private async compute(place: Place, timeZone: string, latestKey: string): Promise<Forecast | undefined> {
     const lat = place.lat.toFixed(2);
     const lon = place.lon.toFixed(2);
     const key = lat + "," + lon;
     let kept = await this.storage.get<Kept>("weather");
     if (kept?.key !== key) kept = undefined;
     const now = this.now();
-    if (!kept || (now >= kept.expires && now - kept.fetched >= REFETCH_MS)) {
+    const due = !kept || (now >= kept.expires && now - kept.fetched >= REFETCH_MS);
+    if (due && (this.failed === undefined || now - this.failed >= RETRY_MS)) {
       const started = Date.now();
       try {
         const response = await this.fetcher(MET + "?lat=" + lat + "&lon=" + lon, {
@@ -188,14 +195,16 @@ export class Weather {
           const fetched = steps(await response.json());
           if (fetched.length) kept = { key, fetched: now, expires, modified: response.headers.get("last-modified") ?? undefined, steps: fetched };
         }
+        this.failed = kept?.fetched === now ? undefined : now;
         console.log(JSON.stringify({ event: "weather_fetched", status: response.status, ms: Date.now() - started }));
       } catch (error) {
+        this.failed = now;
         console.error(JSON.stringify({ event: "weather_failed", error: error instanceof Error ? error.name : "error", ms: Date.now() - started }));
       }
       if (kept) await this.storage.put("weather", kept);
     }
     const forecast = kept ? shape(kept.steps, place, now, place.tz ?? timeZone) : undefined;
-    if (forecast) this.latest = forecast;
+    if (forecast) this.latest = { key: latestKey, forecast };
     return forecast;
   }
 }
@@ -206,11 +215,15 @@ export function weatherNote(forecast: Forecast, timeZone: string): string {
   const wind = forecast.units === "f" ? "mph" : "km/h";
   const wet = (when: { rain: number; rain_chance?: number }) => (when.rain > 0 ? when.rain + (forecast.units === "f" ? " in" : " mm") + " of rain" : "no rain expected")
     + (when.rain_chance === undefined ? "" : ", " + when.rain_chance + "% chance");
-  const weekday = (date: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long" }).format(Date.parse(date + "T12:00:00Z"));
-  const today = dateIn(forecast.at, timeZone);
-  const tomorrow = dateIn(forecast.at + DAY, timeZone);
-  const clock = (at: number, minute?: boolean) => new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", ...(minute ? { minute: "2-digit" } : {}) }).format(at);
-  const days = forecast.days.map((day) => (day.date === today ? "Today" : day.date === tomorrow ? "Tomorrow" : weekday(day.date))
+  const weekdays = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long" });
+  const weekday = (date: string) => weekdays.format(Date.parse(date + "T12:00:00Z"));
+  const dates = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+  const today = dates.format(forecast.at);
+  const tomorrow = dates.format(forecast.at + DAY);
+  const hour = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric" });
+  const minute = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" });
+  const clock = (at: number, minutes?: boolean) => (minutes ? minute : hour).format(at);
+  const days = forecast.days.map((day) => (day.date === today ? "Rest of today" : day.date === tomorrow ? "Tomorrow" : weekday(day.date))
     + " (" + day.date + "): " + day.text.toLowerCase() + ", high " + day.high + unit + ", low " + day.low + unit + ", " + wet(day) + ".");
   const hours = forecast.hours.filter((_, n) => n % 3 === 0).map((hour) => clock(hour.at) + " " + hour.temp + unit + (hour.rain > 0 ? " (" + wet(hour) + ")" : ""));
   const sun = [forecast.today.sunrise ? "sunrise " + clock(forecast.today.sunrise, true) : "", forecast.today.sunset ? "sunset " + clock(forecast.today.sunset, true) : ""].filter(Boolean).join(", ");
@@ -224,4 +237,4 @@ export function weatherNote(forecast: Forecast, timeZone: string): string {
 }
 
 /** Whether a request asks about the weather, so its run gets the forecast note. */
-export const WEATHER = /\b(weather|forecast|temperature|degrees|rain\w*|umbrella|snow\w*|sunny|sunrise|sunset|cloudy|wind\w*|hot|cold|warm|chilly|freezing|humid\w*|storm\w*|jacket|coat|sweater|shorts)\b/i;
+export const WEATHER = /\b(weather|forecast|temperature|degrees|rain\w*|umbrella|snow\w*|sunny|sunrise|sunset|cloudy|wind|windy|hot|cold|warm|chilly|freezing|humid\w*|storm\w*|jacket|coat|sweater|shorts)\b/i;
