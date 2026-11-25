@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -13,28 +13,29 @@ export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const [text, setText] = useState("")
   const [sending, setSending] = useState(false)
   const since = useRef(0)
+  const target = `feedback-${useId()}`
 
   useEffect(() => {
     if (!sending) return
-    if ((sent.feedback ?? 0) > since.current) {
+    if ((sent[target] ?? 0) > since.current) {
       setSending(false)
       setText("")
       onOpenChange(false)
       toast("Feedback sent")
-    } else if (errors.feedback) {
+    } else if (errors[target]) {
       setSending(false)
     }
-  }, [sending, sent.feedback, errors.feedback, onOpenChange])
+  }, [sending, sent[target], errors[target], onOpenChange])
 
   const send = () => {
     if (!text.trim() || sending) return
     since.current = Date.now() - 1
     setSending(true)
-    client.send({ type: "feedback.send", text: text.trim() }, "feedback")
+    client.send({ type: "feedback.send", text: text.trim() }, target)
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) client.clearError("feedback"); onOpenChange(o) }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!o) client.clearError(target); onOpenChange(o) }}>
       <DialogContent aria-describedby={undefined} className="sm:max-w-[440px]">
         <DialogHeader>
           <DialogTitle>Send feedback</DialogTitle>
@@ -48,7 +49,7 @@ export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           placeholder="What happened?"
           className="min-h-28 max-h-64 resize-none"
         />
-        <InlineError message={errors.feedback} onDismiss={() => client.clearError("feedback")} />
+        <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
         <DialogFooter>
           <Button onClick={send} disabled={!text.trim() || sending} className="rounded-full px-4">Send</Button>
         </DialogFooter>
