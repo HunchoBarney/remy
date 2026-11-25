@@ -170,6 +170,15 @@ test("a streamed body with no length is cut off at the limit instead of read to 
   assert.ok(pulled < 10, `read ${pulled} chunks`);
 });
 
+test("crash reports older than 30 days are gone even when no new report arrives", async () => {
+  const { deps } = brain();
+  const day = 24 * 60 * 60 * 1000;
+  const envelope = { schema: 1, kind: "diagnostic", app: { bundle: "com.karanvirkang.jarvis" }, payload: {} };
+  const old = deps.inbox.crash(install(1), envelope, Date.now() - 31 * day) as { id: string };
+  assert.deepEqual(deps.inbox.crashList(), []);
+  assert.equal(deps.inbox.crashReport(old.id), null);
+});
+
 test("the admin routes need the admin token, and don't exist without one", async () => {
   const { deps, call } = brain();
   assert.equal((await call("GET", "/admin/feedback", "wrong")).status, 401);
