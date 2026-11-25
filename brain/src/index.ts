@@ -1,12 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { type AppAction, ComposioApps, ComposioError } from "./apps.ts";
+import { Feed, type Kept, SOURCES } from "./feed.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply } from "./keys.ts";
 import { itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { spoken } from "./tools/web-search.ts";
+import { Transcript } from "./transcript.ts";
 
 setTracingDisabled(true);
 
@@ -18,14 +20,24 @@ interface Env extends KeysEnv, BrainEnv {
   COMPOSIO_API_KEY?: string;
   /** Supermemory's key; without it memory is the home's SQLite facts alone. */
   SUPERMEMORY_API_KEY?: string;
+  /** The brain's own address, where a browser lands after connecting an app. */
+  BRAIN_URL?: string;
 }
 
 /** Node → brain. */
 type Inbound =
   | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean }
-  | { type: "request"; id: string; text: string; apps?: string[] }
+  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed" }
   | { type: "result"; id: string } & NodeResult
-  | { type: "stop" };
+  | { type: "stop" }
+  | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
+  | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
+  | { type: "apps.list"; id: string }
+  | { type: "apps.connect"; id: string; slug: string }
+  | { type: "apps.disconnect"; id: string; slug: string }
+  | { type: "feed.get"; id: string; kinds?: string[] }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp"; until?: number; answer?: "yes" | "no" | "maybe" }
+  | { type: "confirm.answer"; id: string; yes: boolean };
 
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string }
@@ -38,11 +50,22 @@ const NODE_TOOLS = "nodeTools";
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
 const HOME = "x-remy-home";
+/** Set only by the Worker: the connection's city-level place, from Cloudflare's IP location. */
+const PLACE = "x-remy-place";
+/** A confirm the person doesn't answer in this long is dropped. */
+const CONFIRM_TTL_MS = 5 * 60 * 1000;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     if (pathname === "/") return new Response("Remy brain\n");
+    if (pathname === "/v1/apps/connected") {
+      const name = url.searchParams.get("home") ?? "";
+      if (name === OWNER || /^install:[0-9a-f]{64}$/.test(name)) await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? "");
+      return new Response("<!doctype html><meta charset=utf-8><title>Remy</title><p style=\"font:16px -apple-system,sans-serif;margin:3em\">Connected. You can close this tab.</p>",
+        { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
@@ -60,6 +83,11 @@ export default {
     headers.delete(BILLING);
     if (found.install) headers.set(BILLING, found.install);
     headers.set(HOME, found.home);
+    headers.delete(PLACE);
+    const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
+    if (cf?.latitude && cf.longitude) {
+      headers.set(PLACE, JSON.stringify({ city: cf.city, region: cf.region, country: cf.country, lat: Number(cf.latitude), lon: Number(cf.longitude), tz: cf.timezone }));
+    }
     return home(found.home).fetch(new Request(request, { headers }));
   },
 };
@@ -94,7 +122,11 @@ export class Home extends DurableObject<Env> {
   private turn?: Turn;
   private pending?: string;
   private pendingAction?: AppAction;
+  /** The confirm the Home window shows for `pending`, and when it was asked. */
+  private pendingConfirm?: { id: string; at: number };
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
+  private readonly transcript = new Transcript(this.ctx.storage.sql);
+  private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private memory?: { home: string; store: Memory };
 
   /** The home's memory: Supermemory over the SQLite facts when there's a key, the facts alone otherwise. */
@@ -106,6 +138,28 @@ export class Home extends DurableObject<Env> {
     return this.memory.store;
   }
 
+  /** The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window. */
+  private async apps(home: string | undefined): Promise<ComposioApps | undefined> {
+    if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
+    let key = await this.ctx.storage.get<string>("appsKey");
+    if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
+    const callback = this.env.BRAIN_URL ? `${this.env.BRAIN_URL}/v1/apps/connected?home=${encodeURIComponent(home)}&key=${key}` : undefined;
+    return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
+      get: () => this.ctx.storage.get<string>("composioSessionAll"),
+      put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
+    }, undefined, callback);
+  }
+
+  /** A sign-in finished in the browser: push the fresh app list to the Home window. */
+  async appsConnected(key: string): Promise<void> {
+    if (!key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
+    this.feed.invalidate();
+    for (const ws of this.ctx.getWebSockets()) {
+      const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
+      if (apps) ws.send(JSON.stringify({ type: "apps", apps: await apps.list() }));
+    }
+  }
+
   /** Only the Worker reaches a home, after it has checked the connection. */
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket only\n", { status: 426 });
@@ -113,6 +167,8 @@ export class Home extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined } satisfies Partial<Attachment>);
+    const place = request.headers.get(PLACE);
+    if (place) await this.ctx.storage.put("place", JSON.parse(place));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -139,6 +195,10 @@ export class Home extends DurableObject<Env> {
           screen: message.screen !== false,
         } satisfies Attachment);
         ws.send(JSON.stringify({ type: "ready" }));
+        {
+          const place = await this.ctx.storage.get<Record<string, unknown>>("place");
+          if (place) ws.send(JSON.stringify({ type: "place", ...place }));
+        }
         break;
       case "result": {
         const resolve = this.calls.get(message.id);
@@ -150,9 +210,108 @@ export class Home extends DurableObject<Env> {
         this.turn?.abort.abort();
         break;
       case "request":
-        this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? []));
+        this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via));
+        break;
+      case "history.get":
+      case "history.delete":
+      case "apps.list":
+      case "apps.connect":
+      case "apps.disconnect":
+      case "feed.get":
+      case "feed.act":
+      case "confirm.answer":
+        this.ctx.waitUntil(this.window(ws, message).catch((error) => {
+          const status = (error as { status?: unknown } | null | undefined)?.status;
+          console.error(JSON.stringify({ event: "window_failed", type: message.type, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error", ...(typeof status === "number" ? { status } : {}) }));
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: "That didn't work. Try again in a moment." }));
+        }));
         break;
     }
+  }
+
+  /** The Home window's requests: the chat transcript, connected apps, the feed and confirms. */
+  private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
+    const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
+    const home = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home;
+    switch (message.type) {
+      case "history.get":
+        return send({ type: "history", id: message.id, ...this.transcript.page(message) });
+      case "history.delete": {
+        const removed = this.transcript.remove({ turns: message.turns, conversation: message.conversation });
+        await this.forgetTurns(removed, home);
+        return send({ type: "history.deleted", id: message.id, turns: removed.turns.map((turn) => turn.id) });
+      }
+      case "apps.list": {
+        const apps = await this.apps(home);
+        return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+      }
+      case "apps.connect": {
+        const apps = await this.apps(home);
+        if (!apps) return send({ type: "apps.connect", id: message.id, error: "unavailable" });
+        const connection = await apps.connect(String(message.slug ?? ""));
+        return send("refused" in connection
+          ? { type: "apps.connect", id: message.id, error: connection.reason, ...(connection.name ? { name: connection.name } : {}) }
+          : { type: "apps.connect", id: message.id, url: connection.url });
+      }
+      case "apps.disconnect": {
+        const apps = await this.apps(home);
+        if (apps) await apps.disconnect(String(message.slug ?? ""));
+        this.feed.invalidate(String(message.slug ?? ""));
+        return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+      }
+      case "feed.get":
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, message.kinds)) });
+      case "feed.act": {
+        const item = this.feed.item(String(message.item ?? ""));
+        const apps = await this.apps(home);
+        if (message.action === "done" || message.action === "snooze") {
+          this.feed.hide(String(message.item), message.action === "snooze" ? Number(message.until) || undefined : undefined);
+          const done = item && message.action === "done" && apps ? SOURCES[item.app]?.done : undefined;
+          if (done && item && apps) {
+            this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args), item)
+              .catch((error) => console.error(JSON.stringify({ event: "feed_done_failed", app: item.app, error: error instanceof Error ? error.name : "error" }))));
+          }
+          return send({ type: "feed", id: message.id, ...(await this.feedNow(home)) });
+        }
+        if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+        const request = message.action === "rsvp" ? rsvpRequest(item, message.answer ?? "yes") : replyRequest(item);
+        await this.answer(ws, message.id, request, [], "typed");
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home)) });
+      }
+      case "confirm.answer": {
+        if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
+          return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
+        }
+        if (!message.yes) {
+          this.pending = this.pendingAction = this.pendingConfirm = undefined;
+          return send({ type: "confirm.cleared", id: message.id, outcome: "no" });
+        }
+        const action = this.pendingAction;
+        if (!action) return this.answer(ws, crypto.randomUUID(), "yes", [], "typed");
+        this.pending = this.pendingAction = this.pendingConfirm = undefined;
+        send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
+        const apps = await this.apps(home);
+        const result = apps ? await apps.run(action).catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }))
+          : { ok: false, text: "Cloud apps aren't available." };
+        const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : "That didn't work.", actions: [`${action.tool}: ${result.ok ? "done" : "failed"}`] });
+        return send({ type: "turn", turn });
+      }
+    }
+  }
+
+  /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
+  private async feedNow(home: string | undefined, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
+    const apps = await this.apps(home);
+    if (!apps) return { items: [], at: Date.now() };
+    const connected = (await apps.connected()).map((app) => app.slug);
+    const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds);
+    return { items, at: Date.now(), ...(partial.length ? { partial } : {}) };
+  }
+
+  /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */
+  private async forgetTurns(removed: { turns: { at: number }[]; exchanges: string[] }, home: string | undefined): Promise<void> {
+    if (removed.exchanges.length) this.memoryFor(home).unlearn(removed.exchanges);
+    if (removed.turns.some((turn) => Date.now() - turn.at <= HISTORY_TTL_MS)) await this.ctx.storage.delete(["history", "historyAt"]);
   }
 
   async webSocketClose(): Promise<void> {
@@ -187,9 +346,17 @@ export class Home extends DurableObject<Env> {
     return [];
   }
 
-  private async answer(ws: WebSocket, id: string, text: string, apps: string[]): Promise<void> {
+  private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed"): Promise<void> {
     const started = Date.now();
     this.turn?.abort.abort();
+    if (this.pendingConfirm) {
+      const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm.id, outcome: expired ? "expired" : affirmative(text) ? "yes" : "no" }));
+      if (expired) this.pending = this.pendingAction = undefined;
+      this.pendingConfirm = undefined;
+    }
+    const said = this.transcript.add({ who: "you", via, text });
+    ws.send(JSON.stringify({ type: "turn", turn: said }));
     const link = await this.link(ws);
     const turn = new Turn(link, text);
     turn.pending = this.pending;
@@ -201,12 +368,7 @@ export class Home extends DurableObject<Env> {
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
     const memory = this.memoryFor(attachment.home);
-    const cloud = this.env.COMPOSIO_API_KEY && attachment.home
-      ? new ComposioApps(this.env.COMPOSIO_API_KEY, attachment.home, {
-        get: () => this.ctx.storage.get<string>("composioSessionAll"),
-        put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
-      })
-      : undefined;
+    const cloud = await this.apps(attachment.home);
     const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
     const facts = await memory.context(text);
     const runner = new Runner({
@@ -245,11 +407,43 @@ export class Home extends DurableObject<Env> {
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
     items.push(assistant(reply));
     const kept = turn.forgotAll ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
-    if (state === "done" && !turn.forgotAll && !turn.forgotten.length) memory.learn(`user: ${text}\nassistant: ${reply}`, timeZone, turn.remembered);
+    const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
+    ws.send(JSON.stringify({ type: "turn", turn: answered }));
+    if (state === "done" && !turn.forgotAll && !turn.forgotten.length) {
+      const exchange = memory.learn(`user: ${text}\nassistant: ${reply}`, timeZone, turn.remembered);
+      if (exchange) this.transcript.learned([said.id, answered.id], exchange);
+    }
+    const forgotten = turn.forgotAll ? this.transcript.clear() : this.transcript.removeMentioning(turn.forgotten);
+    if (forgotten.turns.length) {
+      if (forgotten.exchanges.length) memory.unlearn(forgotten.exchanges);
+      ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
+    }
+    if (state === "confirm") {
+      this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
+      const tool = this.pendingAction?.tool ?? "";
+      ws.send(JSON.stringify({
+        type: "confirm", id: this.pendingConfirm.id, prompt: reply, ...(this.pendingAction ? { app: reply.split(":")[0] } : {}),
+        kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(tool) ? "send" : /_(DELETE|TRASH|REMOVE)(_|$)/.test(tool) ? "delete" : /_PAY(_|$)/.test(tool) ? "pay" : "other",
+        expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
+      }));
+    }
     await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
     await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
     const ms = Date.now() - started;
     console.log(JSON.stringify({ event: "answered", ms, state, steps: turn.actions.length }));
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
   }
+}
+
+/** What Remy is asked to do when the person presses Reply on a feed item. */
+function replyRequest(item: Kept): string {
+  const from = item.from?.name ?? "them";
+  const where = item.app === "gmail" ? ` (Gmail message ${item.ref?.message}, thread ${item.ref?.thread})`
+    : item.app === "slack" ? ` (Slack channel ${item.ref?.channel}, message ${item.ref?.ts})` : item.url ? ` (${item.url})` : "";
+  return `Reply to ${from} about "${item.title}"${item.snippet ? `: "${item.snippet}"` : ""}${where}. Draft the reply, then send it.`;
+}
+
+/** What Remy is asked to do when the person answers a calendar invite in the feed. */
+function rsvpRequest(item: Kept, answer: "yes" | "no" | "maybe"): string {
+  return `RSVP ${answer} to the Google Calendar invite "${item.title}"${item.ref?.event ? ` (event ${item.ref.event})` : ""}.`;
 }

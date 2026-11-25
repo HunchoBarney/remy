@@ -35,6 +35,27 @@ A node answers a consequential step (send, pay, delete, …) with `consent`; the
 
 New device kinds (iPhone, PC, TV) join the same way: their own `hello` and tools.
 
+## Home window
+
+The Mac's Home window shares the node's socket. Besides `request` (which now takes `via: "voice" | "typed"`), it sends these, and every answer carries the request's `id`:
+
+- **Chat transcript** (src/transcript.ts). Every turn, said or answered, is kept in the home's SQLite until the person deletes it, and pushed as `{type:"turn", turn}`. A `Turn` is `{id, conversation, at, who: "you"|"remy", via?, text, actions?: {summary}[]}`. A gap of more than an hour starts a new conversation. `history.get {before?, limit?, conversation?}` pages backward with no age limit and answers `history {turns, more}`. `history.delete {turns?, conversation?}` answers `history.deleted {turns}`. It also deletes the Supermemory exchange each turn was learned into, and the model's own one-hour chat if the turns were in it. A forget deletes the turns that mention what was forgotten, and "forget everything" deletes all of them. Both are pushed as `history.deleted`.
+- **Apps.** `apps.list` answers `apps {apps: {slug, name, logo?, status: "connected"|"needs_auth"|"error", error?}[]}`. `apps.connect {slug}` answers `apps.connect {url}`, or `{error: "no_managed_auth"|"no_auth"|"unknown"|"ambiguous", name?}`. The sign-in ends on `/v1/apps/connected`, which pushes a fresh `apps`; the link carries a per-home key, so nobody else can trigger that push. `apps.disconnect {slug}` deletes the home's Composio accounts for the app and answers `apps`.
+- **Feed** (src/feed.ts). `feed.get {kinds?}` answers `feed {items, at, partial?}`, built by rules from one read per connected app and no model call:
+  - Gmail: unread primary inbox mail from others in the last 3 days (`reply`).
+  - Slack: mentions in the last 3 days (`mention`).
+  - GitHub: open pull requests that request his review (`review`).
+  - Linear: open issues assigned to him that are due within 2 days (`due`) or were created in the last 2 days (`assigned`).
+  - Google Calendar: invites in the next 14 days he hasn't answered (`invite`).
+  - Notion has no rule: its API can't find comments that mention him.
+
+  Each app's read is reused for an hour (`FEED_CACHE_MS`). Composio bills each read as a tool call, so an hour keeps a typical user near $0.36 a month. Apps that haven't answered within 2 s are listed in `partial` and are ready by the next `feed.get`. `feed.act {item, action}`:
+  - `done` hides the item, and for Gmail also marks the message read, which can be undone. It never archives, closes or deletes anything.
+  - `snooze {until}` hides it until then.
+  - `reply` and `rsvp {answer}` start a run that drafts the reply or the answer. Sending it goes through `confirm` like any other write.
+- **Place.** After `ready`, the brain pushes `place {city, region, country, lat, lon, tz}` from Cloudflare's IP location. It's city-level and wrong behind a VPN.
+- **Confirms.** A run that stops for consent also sends `confirm {id, prompt, app?, kind: "send"|"delete"|"pay"|"other", expires_at}`. `confirm.answer {id, yes}` settles it. A yes to a cloud-app action runs that exact action with no model call; a yes to a Mac step starts the run. Each confirm ends with `confirm.cleared {id, outcome: "yes"|"no"|"expired"}`, whether it was answered by a spoken yes or no, or left for 5 minutes.
+
 ## Deploy
 
 ```sh

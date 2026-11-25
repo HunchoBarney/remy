@@ -18,8 +18,11 @@ export interface Memory {
   /**
    * Hands one finished exchange to the store to learn from; `timeZone` dates it in the person's day,
    * and `facts` are the ids remembered in it, so forgetting one of them also reaches the exchange.
+   * Returns the stored exchange's id, if the store keeps one.
    */
-  learn(exchange: string, timeZone: string, facts?: number[]): void;
+  learn(exchange: string, timeZone: string, facts?: number[]): string | undefined;
+  /** Deletes these stored exchanges and what was learned from them, as when the person deletes them from the chat. */
+  unlearn(exchanges: string[]): void;
 }
 
 /** What Remy never keeps: passwords, codes, card and social security numbers. */
@@ -102,7 +105,9 @@ export class SqlMemory implements Memory {
     return factsNote(await this.recall(query, 15));
   }
 
-  learn(): void {}
+  learn(): undefined {}
+
+  unlearn(): void {}
 }
 
 /**
