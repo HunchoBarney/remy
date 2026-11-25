@@ -211,7 +211,7 @@ export function Home({ go }: { go: (view: View) => void }) {
       )}
     </Section>
   )
-  const needs = loaded.apps && !connected ? <ConnectApps onBrowse={() => go("settings")} /> : <NeedsYou title={evening ? "Still open" : "Needs you"} limit={evening ? 3 : 5} />
+  const needs = loaded.apps && !connected && confirms.length === 0 ? <ConnectApps onBrowse={() => go("settings")} /> : <NeedsYou title={evening ? "Still open" : "Needs you"} limit={evening ? 3 : 5} />
 
   return (
     <div className="mx-auto w-full max-w-[880px] px-8 pt-2 pb-10">
