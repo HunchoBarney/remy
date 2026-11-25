@@ -141,8 +141,8 @@ final class Vosk: @unchecked Sendable {
 /// for Remy). The phrase counts when each word scores at least 0.6.
 /// What the wake word heard. `hit` is the checker's early read of a
 /// listener match, 0.7 s before it confirms it or not; `confirmed`
-/// carries where the phrase ended (seconds before the audio fed so far, from the spotter;
-/// an uptime moment, from the detector).
+/// carries where the phrase ended (seconds before the audio fed so far,
+/// from the spotter; an uptime moment, from the detector).
 enum WakeEvent: Sendable, Equatable {
     case hit
     case confirmed(at: TimeInterval)
