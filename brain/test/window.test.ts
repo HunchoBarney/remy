@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { endOfDay, Feed, person } from "../src/feed.ts";
+import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -321,4 +322,55 @@ test("a Linear due date ends at midnight in the home's time zone, not UTC's", as
   const tokyo = await new Feed(memorySql(), () => {}, () => at).get(["linear"], run, undefined, "Asia/Tokyo");
   assert.deepEqual(tokyo.items.map((item) => [item.kind, item.due_at]), [["due", Date.UTC(2026, 10, 26, 14, 59, 59)]]);
   assert.deepEqual(asked, [{ assignee_id: "LME", first: 50 }, { assignee_id: "LME", first: 50 }]);
+});
+
+test("the Memory page lists, searches, edits and forgets facts, and a forget leaves the chat too", async () => {
+  const { instance, stored, sent, say } = home();
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  const sister = await facts.remember("His sister is Priya.", "person");
+  await facts.remember("He likes jazz.", "preference");
+  const said = transcript.add({ who: "you", text: "my sister Priya is visiting" });
+  transcript.add({ who: "you", text: "play some jazz" });
+  stored.set("history", [{ role: "user", content: "my sister Priya is visiting" }, { role: "user", content: "play some jazz" }]);
+  stored.set("historyAt", Date.now());
+  const jazz = (await facts.recall("jazz", 1))[0];
+  await say({ type: "memory.list", id: "m1" });
+  assert.deepEqual(sent.pop(), { type: "memory", id: "m1", learning: true, facts: [
+    { id: "fact-2", kind: "preference", text: "He likes jazz.", at: jazz.at, source: "saved" },
+    { id: "fact-1", kind: "person", text: "His sister is Priya.", at: sister.at, source: "saved" },
+  ] });
+  await say({ type: "memory.list", id: "m2", query: "sister" });
+  assert.deepEqual(sent.pop().facts.map((fact: { id: string }) => fact.id), ["fact-1"]);
+  await say({ type: "memory.update", id: "m3", fact: "fact-1", text: "His sister is Priya Shah." });
+  assert.deepEqual(sent.pop().facts.map((fact: { kind: string; text: string }) => [fact.kind, fact.text]), [["person", "His sister is Priya Shah."], ["preference", "He likes jazz."]]);
+  await say({ type: "memory.update", id: "m4", fact: "fact-2", text: "His door code is 4512." });
+  assert.deepEqual(sent.pop(), { type: "error", id: "m4", error: "Remy doesn't remember passwords, codes or card numbers." });
+  await say({ type: "memory.update", id: "m5", fact: "fact-99", text: "He likes tea." });
+  assert.equal(sent.pop().type, "error");
+  await say({ type: "memory.forget", id: "m6" });
+  assert.deepEqual(sent.pop(), { type: "error", id: "m6", error: "Choose what to forget." });
+  const sisterNow = (await facts.recall("sister", 1))[0];
+  await say({ type: "memory.forget", id: "m7", ids: [`fact-${sisterNow.id}`] });
+  const answered = sent.pop();
+  assert.deepEqual([answered.type, answered.id, answered.forgotten, answered.facts.map((fact: { text: string }) => fact.text)], ["memory", "m7", 1, ["He likes jazz."]]);
+  assert.deepEqual(sent.pop(), { type: "history.deleted", turns: [said.id] });
+  assert.deepEqual(transcript.page().turns.map((turn) => turn.text), ["play some jazz"]);
+  assert.equal(stored.has("history"), false);
+});
+
+test("forget everything on the Memory page clears the chat; learning off stops conversations from being learned", async () => {
+  const { instance, sent, say } = home();
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  await facts.remember("He likes jazz.", "preference");
+  const turn = transcript.add({ who: "you", text: "hello" });
+  await say({ type: "memory.learning", id: "l1", on: false });
+  assert.deepEqual(sent.pop(), { type: "memory", id: "l1", learning: false, facts: await facts.list("", 200) });
+  await say({ type: "memory.list", id: "l2" });
+  assert.equal(sent.pop().learning, false);
+  await say({ type: "memory.forget", id: "l3", ids: "all" });
+  assert.deepEqual(sent.pop(), { type: "memory", id: "l3", forgotten: 1, learning: false, facts: [] });
+  assert.deepEqual(sent.pop(), { type: "history.deleted", turns: [turn.id] });
+  assert.deepEqual(transcript.page().turns, []);
 });

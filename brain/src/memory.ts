@@ -23,6 +23,10 @@ export interface Memory {
   learn(exchange: string, timeZone: string, facts?: number[]): string | undefined;
   /** Deletes these stored exchanges and what was learned from them, as when the person deletes them from the chat. */
   unlearn(exchanges: string[]): void;
+  /** The Memory page: saved facts and what the store learned from conversations, best first for `query`, newest first without one. */
+  list(query: string, limit: number): Promise<MemoryItem[]>;
+  /** Forgets learned memories by id; returns how many went and the text of those it could confirm. */
+  forgetLearned(ids: string[]): Promise<{ count: number; texts: string[] }>;
 }
 
 /** What Remy never keeps: passwords, codes, card and social security numbers. */
@@ -32,6 +36,11 @@ export const FACT_KINDS = ["preference", "person", "place", "routine", "note"] a
 export type FactKind = (typeof FACT_KINDS)[number];
 
 export interface Fact { id: number; kind: FactKind; text: string; at: number }
+
+/** One entry on the Memory page: a fact saved with remember (`fact-<id>`), or something learned from conversations (the store's own id). */
+export interface MemoryItem { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
+
+export const saved = (fact: Fact): MemoryItem => ({ ...fact, id: `fact-${fact.id}`, source: "saved" });
 
 /** The part of a Durable Object's `ctx.storage.sql` the store uses. */
 export interface Sql {
@@ -108,6 +117,16 @@ export class SqlMemory implements Memory {
   learn(): undefined {}
 
   unlearn(): void {}
+
+  /** Here a search keeps the facts that share a word with `query`. */
+  async list(query: string, limit: number): Promise<MemoryItem[]> {
+    const wanted = keywords(query);
+    return (await this.recall(query, limit)).filter((fact) => !wanted.size || [...keywords(fact.text)].some((word) => wanted.has(word))).map(saved);
+  }
+
+  async forgetLearned(): Promise<{ count: number; texts: string[] }> {
+    return { count: 0, texts: [] };
+  }
 }
 
 /**

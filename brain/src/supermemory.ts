@@ -1,4 +1,4 @@
-import { type Fact, type FactKind, factsNote, type Memory, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
+import { type Fact, type FactKind, factsNote, type Memory, type MemoryItem, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
 
 /** The day `at` falls on in `timeZone`, as YYYY-MM-DD. */
 export function localDay(at: number, timeZone: string): string {
@@ -26,8 +26,11 @@ const READ_MS = 400;
 /** How long "forget about X" waits for Supermemory before queueing the forget for retry. */
 const FORGET_MS = 1500;
 const PROFILE_TTL_MS = 10 * 60 * 1000;
+/** How long the Memory page waits for what Supermemory learned before showing the saved facts alone. */
+const LIST_MS = 3000;
 
 interface Entry { id: string; memory?: string }
+interface Learned extends Entry { createdAt?: string; updatedAt?: string; system?: { createdAt?: string; updatedAt?: string } }
 
 export class SupermemoryMemory implements Memory {
   private profile?: { at: number; text: string };
@@ -253,6 +256,38 @@ export class SupermemoryMemory implements Memory {
       if (!this.local.sql.exec("SELECT id FROM supermemory_exchanges WHERE id = ?", id).toArray().length) this.delete("/document", { ids: [id] });
     });
     return id;
+  }
+
+  async list(query: string, limit: number): Promise<MemoryItem[]> {
+    this.sync();
+    const savedItems = await this.local.list(query, limit);
+    const known = new Set((await this.local.recall("", Number.MAX_SAFE_INTEGER)).map((fact) => fact.text.toLowerCase()));
+    const size = Math.min(Math.max(limit, 1), 100);
+    const found = await (query.trim()
+      ? this.call<{ results?: Learned[] }>("POST", "/search", { query, searchMode: "memories", limit: size }, LIST_MS).then((reply) => reply.results ?? [])
+      : this.call<{ memories?: Learned[] }>("POST", `/list/memories?limit=${size}&sort=updatedAt&order=desc`, {}, LIST_MS).then((reply) => reply.memories ?? []))
+      .catch((error) => {
+        console.error(JSON.stringify({ event: "memory_list_failed", status: (error as { status?: number }).status ?? null }));
+        return [] as Learned[];
+      });
+    const learned = found.filter((entry) => entry.id && entry.memory?.trim() && !known.has(entry.memory.trim().toLowerCase())).map((entry): MemoryItem => {
+      const at = Date.parse(entry.system?.updatedAt ?? entry.updatedAt ?? entry.system?.createdAt ?? entry.createdAt ?? "");
+      return { id: entry.id, kind: "note", text: entry.memory!.trim(), at: Number.isFinite(at) ? at : 0, source: "learned" };
+    });
+    return (query.trim() ? [...savedItems, ...learned] : [...savedItems, ...learned].sort((a, b) => b.at - a.at)).slice(0, limit);
+  }
+
+  async forgetLearned(ids: string[]): Promise<{ count: number; texts: string[] }> {
+    if (!ids.length) return { count: 0, texts: [] };
+    this.profile = undefined;
+    const done = await this.call<{ matches?: Entry[] }>("DELETE", "/memories", { ids }, FORGET_MS).catch((error) => {
+      console.error("supermemory forget failed", String(error));
+      this.delete("/memories", { ids });
+      return undefined;
+    });
+    const texts = (done?.matches ?? []).map((match) => match.memory ?? "").filter(Boolean);
+    this.dropExchanges(texts);
+    return { count: done ? texts.length : ids.length, texts };
   }
 
   unlearn(exchanges: string[]): void {

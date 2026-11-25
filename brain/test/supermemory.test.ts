@@ -34,6 +34,15 @@ function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; s
       return Response.json({ results: [{ id: "m3", memory: "His sister is Priya." }, { id: "m4", memory: "Dinner with Priya on Friday at 7." }, ...chunks] });
     }
     if (path.endsWith("/memories/semantic")) return Response.json({ count: 1, matches: [{ id: "m9", memory: "Titan ships in Q3." }], errors: [] });
+    if (path.includes("/list/memories?")) {
+      return Response.json({ memories: [
+        { id: "m5", memory: "He is training for a marathon.", system: { createdAt: "2026-11-20T10:00:00Z", updatedAt: "2026-11-24T10:00:00Z" } },
+        { id: "m6", memory: "his sister is priya.", system: { updatedAt: "2026-11-23T10:00:00Z" } },
+      ], pagination: { hasMore: false } });
+    }
+    if (path.endsWith("/memories") && init.method === "DELETE") {
+      return Response.json({ count: 1, matches: body.ids.filter((id: string) => id === "m5").map((id: string) => ({ id, memory: "He is training for a marathon." })), errors: [] });
+    }
     return Response.json({ id: "x", status: "queued" });
   }) as unknown as typeof fetch;
   const pending: Promise<unknown>[] = [];
@@ -258,4 +267,38 @@ test("a home that used the day documents deletes them on its next request; a new
   await fresh.memory().context("");
   await fresh.settle();
   assert.deepEqual(fresh.calls.filter((c) => c.method === "DELETE"), []);
+});
+
+test("the Memory page shows what Supermemory learned beside the saved facts, without repeating a saved one", async () => {
+  const { calls, memory, settle } = fake();
+  const store = memory();
+  await store.remember("His sister is Priya.", "person");
+  const listed = await store.list("", 200);
+  assert.deepEqual(listed.map((item) => [item.id, item.source, item.text]), [
+    ["fact-1", "saved", "His sister is Priya."], ["m5", "learned", "He is training for a marathon."],
+  ]);
+  assert.equal(listed[1].at, Date.parse("2026-11-24T10:00:00Z"));
+  assert.ok(calls.some((c) => c.method === "POST" && c.path === "/ns/remy:owner/list/memories?limit=100&sort=updatedAt&order=desc"));
+  const found = await store.list("sister", 50);
+  assert.deepEqual(found.map((item) => item.id), ["fact-1", "m4"]);
+  assert.deepEqual(calls.filter((c) => c.path.endsWith("/search")).at(-1)?.body, { query: "sister", searchMode: "memories", limit: 50 });
+  await settle();
+});
+
+test("forgetting a learned memory forgets it by id and deletes the exchanges that mention it; a failure is retried", async () => {
+  const { calls, local, memory, settle, tick } = fake();
+  const store = memory();
+  store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  tick(1000);
+  store.learn("user: play jazz\nassistant: Playing jazz.", "UTC");
+  await settle();
+  assert.deepEqual(await store.forgetLearned(["m5"]), { count: 1, texts: ["He is training for a marathon."] });
+  await settle();
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/ns/remy:owner/memories" && c.body.ids[0] === "m5"));
+  assert.deepEqual(local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => String(row.text)), ["user: play jazz\nassistant: Playing jazz."]);
+  const down = fake({ down: true });
+  const offline = down.memory();
+  assert.deepEqual(await offline.forgetLearned(["m7"]), { count: 1, texts: [] });
+  await down.settle();
+  assert.deepEqual(down.local.sql.exec("SELECT op FROM supermemory_deletes").toArray().map((row) => JSON.parse(String(row.op))), [{ path: "/memories", body: { ids: ["m7"] } }]);
 });
