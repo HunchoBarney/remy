@@ -74,6 +74,9 @@ const initial: RemyState = {
 }
 
 let seq = 0
+
+/** A list a message replaces, or the one Home already has when the message leaves it out, so a partial push never empties a list or breaks a .length. */
+const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? next : kept)
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 
 /** How long Home waits for the brain before it shows what it has. */
@@ -203,19 +206,21 @@ export class RemyClient {
         return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
       case "history": {
         const first = message.id === this.firstHistory
-        const known = new Set(message.turns.map((turn) => turn.id))
+        const page = list(message.turns, [])
+        const known = new Set(page.map((turn) => turn.id))
         const rest = s.turns.filter((turn) => !known.has(turn.id))
-        const turns = first ? [...message.turns, ...rest].sort((a, b) => a.at - b.at) : [...message.turns, ...rest]
+        const turns = first ? [...page, ...rest].sort((a, b) => a.at - b.at) : [...page, ...rest]
         return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })
       }
       case "turn": {
+        if (!message.turn) return
         const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
         return this.set({ turns: [...rest, message.turn] })
       }
       case "memory":
         if (message.id) this.pending.delete(message.id)
-        if (message.id && message.id === this.search?.id) return this.set({ memorySearch: { query: this.search.query, facts: message.facts }, learning: message.learning })
-        return this.set({ facts: message.facts, learning: message.learning, loaded: { ...s.loaded, memory: true } })
+        if (message.id && message.id === this.search?.id) return this.set({ memorySearch: { query: this.search.query, facts: list(message.facts, []) }, learning: message.learning })
+        return this.set({ facts: list(message.facts, s.facts), learning: message.learning ?? s.learning, loaded: { ...s.loaded, memory: true } })
       case "confirm": {
         const { type: _type, ...confirm } = message
         return this.set({ confirms: [...s.confirms.filter((c) => c.id !== confirm.id), confirm] })
@@ -228,21 +233,23 @@ export class RemyClient {
         return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
       }
       case "agenda":
-        return this.set({ agenda: message.items, loaded: { ...s.loaded, node: true } })
+        return this.set({ agenda: list(message.items, s.agenda), loaded: { ...s.loaded, node: true } })
       case "activity":
-        if ("item" in message) return this.set({ activity: [message.item, ...s.activity.filter((a) => a.id !== message.item.id)].sort((a, b) => b.at - a.at) })
-        return this.set({ activity: message.items })
+        if ("item" in message) return message.item ? this.set({ activity: [message.item, ...s.activity.filter((a) => a.id !== message.item.id)].sort((a, b) => b.at - a.at) }) : undefined
+        return this.set({ activity: list(message.items, s.activity) })
       case "tasks": {
         if (message.id) this.pending.delete(message.id)
-        this.taskParts[message.part ?? "brain"] = { lists: message.lists, tasks: message.tasks }
+        const was = this.taskParts[message.part ?? "brain"]
+        this.taskParts[message.part ?? "brain"] = { lists: list(message.lists, was?.lists ?? []), tasks: list(message.tasks, was?.tasks ?? []) }
         const parts = [this.taskParts.mac, this.taskParts.brain].filter((p) => p !== undefined)
         return this.set({ tasks: { lists: parts.flatMap((p) => p.lists), tasks: parts.flatMap((p) => p.tasks) } })
       }
       case "feed.mutes":
-        return this.set({ mutes: message.senders })
+        return this.set({ mutes: list(message.senders, s.mutes) })
       case "calendar": {
         if (message.id) this.pending.delete(message.id)
-        this.calParts[message.part ?? "brain"] = { calendars: message.calendars, events: message.events }
+        const was = this.calParts[message.part ?? "brain"]
+        this.calParts[message.part ?? "brain"] = { calendars: list(message.calendars, was?.calendars ?? []), events: list(message.events, was?.events ?? []) }
         const parts = [this.calParts.mac, this.calParts.brain].filter((p) => p !== undefined)
         return this.set({ calendar: { from: message.from, to: message.to, calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events), loading: false } })
       }
@@ -251,11 +258,12 @@ export class RemyClient {
         return this.set({ suggestions: [...s.suggestions.filter((x) => x.id !== message.suggestion.id), message.suggestion], suggestionsUsed: s.suggestionsUsed + (message.suggestion.kind === "brief" || s.suggestions.some((x) => x.id === message.suggestion.id) ? 0 : 1) })
       case "suggestions":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ suggestions: message.suggestions, suggestionsUsed: message.used ?? 0 })
+        return this.set({ suggestions: list(message.suggestions, s.suggestions), suggestionsUsed: message.used ?? 0 })
       case "features":
-        return this.set({ features: message.types })
+        return this.set({ features: list(message.types, s.features) })
       case "feed.detail":
         if (message.id) this.pending.delete(message.id)
+        if (!message.item) return
         return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
       case "suggestions.settings": {
         if (message.id) this.pending.delete(message.id)
@@ -263,29 +271,29 @@ export class RemyClient {
         return this.set({ proactive })
       }
       case "quick":
-        return this.set({ quick: message.items })
+        return this.set({ quick: list(message.items, s.quick) })
       case "paused":
         return this.set({ paused: message.paused })
       case "apps.catalog": {
         this.pending.delete(message.id)
         if (message.id !== this.browsing || !s.catalog) return
-        return this.set({ catalog: { ...s.catalog, apps: [...s.catalog.apps, ...message.apps], total: message.total, next: message.next, categories: message.categories ?? s.catalog.categories, loading: false } })
+        return this.set({ catalog: { ...s.catalog, apps: [...s.catalog.apps, ...list(message.apps, [])], total: message.total, next: message.next, categories: message.categories ?? s.catalog.categories, loading: false } })
       }
       case "settings":
         return this.set({ settings: message.settings })
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ turns: s.turns.filter((turn) => !message.turns.includes(turn.id)) })
+        return this.set({ turns: s.turns.filter((turn) => !list(message.turns, []).includes(turn.id)) })
       case "apps":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ apps: message.apps, loaded: { ...s.loaded, apps: true } })
+        return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: true } })
       case "apps.connect":
         this.pending.delete(message.id)
         if (message.url) this.send({ type: "open", target: message.url })
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ feed: message.items, partial: message.partial ?? [], loaded: { ...s.loaded, feed: true }, errors: message.failed?.length ? { ...s.errors, drafts: `Couldn't send ${message.failed.length === 1 ? "one reply" : `${message.failed.length} replies`}: ${message.failed[0].error}` } : s.errors })
+        return this.set({ feed: list(message.items, s.feed), partial: list(message.partial, []), loaded: { ...s.loaded, feed: true }, errors: message.failed?.length ? { ...s.errors, drafts: `Couldn't send ${message.failed.length === 1 ? "one reply" : `${message.failed.length} replies`}: ${message.failed[0].error}` } : s.errors })
       case "place": {
         const { type: _type, ...place } = message
         return this.set({ place, loaded: { ...s.loaded, place: true } })
