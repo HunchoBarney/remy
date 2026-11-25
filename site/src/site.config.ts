@@ -3,21 +3,16 @@
  * footer, sitemap, page metadata, legal pages and the support address.
  */
 
-/**
- * The domain Remy will live on. Not registered yet: the candidates are
- * remyvoice.com and remyformac.com. Change it here and every email address
- * and legal page follows. The site itself is served from `servedAt` until the
- * domain is attached in wrangler.jsonc.
- */
-export const DOMAIN = "remyvoice.com";
+/** The domain Remy lives on (Cloudflare zone heyremy.net, bought 2026-11-25).
+ * Every email address and legal page follows it. */
+export const DOMAIN = "heyremy.net";
 
-/** The legal party named in the privacy policy and terms. Not chosen yet;
- * the placeholder is deliberate. The brand everywhere else is Remy. */
-export const COMPANY = "[Company]";
+/** The legal party named in the privacy policy and terms. There is no
+ * company yet, so Remy is operated by its owner in person. */
+export const COMPANY = "Karanvir Kang";
 
-/** Where the site is reachable today. Switch to `https://${DOMAIN}` once the
- * domain is attached, and update public/robots.txt to match. */
-const servedAt = "https://remy-website.gokayakusa.workers.dev";
+/** Canonical URLs, the sitemap and social tags use the domain. */
+const servedAt = `https://${DOMAIN}`;
 
 export const siteConfig = {
   name: "Remy",

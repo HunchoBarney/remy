@@ -2,7 +2,7 @@
 
 The public site for Remy: the landing page, features, FAQ, download, invite requests, support and the draft legal pages (privacy, terms, acceptable use). It's TanStack Start on Cloudflare Workers (free tier), adapted from [every-app/modern-website-template](https://github.com/every-app/modern-website-template) (MIT, see TEMPLATE-LICENSE). It moved here from the old Jarvis repository (website/ on jara-62-site at 1e7256aa).
 
-Live: https://remy-website.gokayakusa.workers.dev until the domain is bought.
+Live: https://heyremy.net once this deploys (the Worker also answers at https://remy-website.gokayakusa.workers.dev).
 
 ## Commands
 
@@ -19,7 +19,7 @@ Run from this folder with Node 22+ and pnpm through Corepack (`corepack pnpm …
 
 ## Where things live
 
-- **Identity**: `src/site.config.ts` holds `DOMAIN` (support@ and the legal pages follow it), `COMPANY` (the legal party, `[Company]` until one exists), the served URL, nav, the Turnstile site key and the download link. When the domain is bought: set `servedAt` to it, update `public/robots.txt`, add the domain in Cloudflare, uncomment `routes` in `wrangler.jsonc`, add it to the Turnstile widget's hostnames, and route support@ with Cloudflare Email Routing.
+- **Identity**: `src/site.config.ts` holds `DOMAIN` (support@ and the legal pages follow it), `COMPANY` (the legal party, `[Company]` until one exists), the served URL, nav, the Turnstile site key and the download link. The domain is heyremy.net: `routes` in `wrangler.jsonc` attach it on deploy, the Turnstile widget must list it, and support@ needs Cloudflare Email Routing with a verified destination.
 - **Download**: `siteConfig.download`. The URL always redirects to the newest DMG in the Sparkle appcast (the release pipeline owns it). Set `ready: true` once it serves a real DMG.
 - **Copy**: pages in `src/routes/`, the demo list on the landing page in `src/routes/index.tsx`, the examples and FAQ in `src/lib/content.ts`, and the legal pages in `content/legal/*.mdx`, which use `<Company />`, `<SupportEmail />` and `<Domain />` so the placeholders stay in one file. The legal pages are drafts that need a lawyer's review: each page says so, and each file opens with an MDX comment listing what to confirm.
 - **Media**: `public/media/`. Product imagery must be real renders or recordings of Remy. A demo's `clip` takes a real recording made with test accounts; until it has one, its window says the recording is in progress.

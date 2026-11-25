@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /api/
 
-Sitemap: https://remy-website.gokayakusa.workers.dev/sitemap.xml
+Sitemap: https://heyremy.net/sitemap.xml

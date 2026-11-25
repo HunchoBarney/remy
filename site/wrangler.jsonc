@@ -39,9 +39,10 @@
     },
   ],
 
-  // Once the domain in src/site.config.ts is bought and added to Cloudflare:
-  // "routes": [
-  //   { "pattern": "remyvoice.com", "custom_domain": true },
-  //   { "pattern": "www.remyvoice.com", "custom_domain": true },
-  // ],
+  // The domain (Cloudflare zone heyremy.net). `wrangler deploy` attaches both
+  // hostnames and creates their DNS records.
+  "routes": [
+    { "pattern": "heyremy.net", "custom_domain": true },
+    { "pattern": "www.heyremy.net", "custom_domain": true },
+  ],
 }
