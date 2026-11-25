@@ -18,5 +18,9 @@ test("anything mixed, elsewhere, past, about the person's plans or not about the
     "It's cold in here", "Will it be sunny when I land in Denver?", "Is it hot outside? Also play some jazz", "What's the weather where my sister lives?",
     "Should I wear shorts for my run?", "Open the forecast spreadsheet", "Is the window open?", "I have a cold, what should I take?",
     "Play some rain sounds", "What is the weather like for the game tonight?",
+    "Is it cold, buy me a coat", "Is it cold? Order me a coat", "Should I cancel my picnic if it rains?", "What's the weather around Tokyo?", "Weather Paris",
+    "How cold is the beer?", "What temperature should I cook chicken at?", "What temperature is a fever?", "Should I wear a coat to the party?",
+    "Is it hot in here?", "Weather app", "Weather notifications off", "Do cats get cold?", "Is a cold coming?", "How windy is Chicago?",
+    "Is it humid, close the windows", "Can you check if it's raining?", "Could it rain, ask Sam", "What's the weather 94110?", "What's the weather next month?",
   ]) assert.equal(simpleLane(text), undefined, text);
 });

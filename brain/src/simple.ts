@@ -14,6 +14,15 @@ const HANDOFF = "HANDOFF";
 const QUESTION = /^(what|what's|whats|what is|how|how's|hows|how is|will|is|are|does|do|should|can|could|any|weather|forecast|temperature|chance)\b/;
 /** Words a weather question can carry. */
 const WEATHER = /\b(weather|forecast|temperature|degrees|rain(s|ing|y)?|umbrella|snow(s|ing|y)?|sunny|sunrise|sunset|cloudy|wind(y)?|hot|cold|warm|chilly|freezing|humid(ity)?|storm(s|y)?|jacket|coat|sweater|shorts)\b/;
+/** Every word of a weather question must be one of these, so a name, a thing or a second request never takes the lane. */
+const WORDS = new Set((
+  "what what's whats is how how's hows will are does do should can could any it it's its it'll going gonna to be get gets getting "
+  + "the a an i need bring wear take like look looking feel feels supposed outside out time chance very too much really still yet "
+  + "right now currently today today's tonight tomorrow tomorrow's this next later morning afternoon evening night weekend week day rest of few hour hours "
+  + "in at for on monday tuesday wednesday thursday friday saturday sunday "
+  + "weather forecast temperature temp degrees rain rains raining rainy umbrella snow snows snowing snowy sunny sunrise sunset cloudy wind windy "
+  + "hot hotter cold colder warm warmer cool chilly freezing humid humidity storm storms stormy high low jacket coat sweater shorts"
+).split(" "));
 /** Anything that needs the full agent: another intent, another place or thing, the past, or a link to the person's plans. */
 const ELSEWHERE = [
   / and |\balso\b|\bthen\b|;|\?.+\?/,
@@ -22,6 +31,7 @@ const ELSEWHERE = [
   /\b(mac|computer|cpu|battery|oven|water|pool|thermostat|room|house|fridge)\b/,
   /\b(was|were|yesterday|last)\b/,
   /\b(where|there|during|before|after|when|while|until)\b/,
+  /\bin here\b/,
 ];
 /** After in, at, for, near, of or on, only these keep a question about here and now. */
 const NEARBY = /\b(in|at|for|near|of|on)\s+(?!(here|now|today|tonight|tomorrow|the (morning|afternoon|evening|weekend|week|day|rest of (the )?(day|week))|this (morning|afternoon|evening|week|weekend)|next (week|hour|few (hours|days))|(mon|tues|wednes|thurs|fri|satur|sun)day|morning|afternoon|evening|later|outside)\b)\w/;
@@ -30,6 +40,7 @@ const NEARBY = /\b(in|at|for|near|of|on)\s+(?!(here|now|today|tonight|tomorrow|t
 export function simpleLane(text: string): Lane | undefined {
   const said = text.toLowerCase().replace(/\u2019/g, "'").replace(/\s+/g, " ").trim();
   if (!said || said.split(" ").length > 14) return undefined;
+  if (!said.split(/[^a-z0-9']+/).filter(Boolean).every((word) => WORDS.has(word))) return undefined;
   if (!QUESTION.test(said) || !WEATHER.test(said) || NEARBY.test(said) || ELSEWHERE.some((rule) => rule.test(said))) return undefined;
   return "weather";
 }
