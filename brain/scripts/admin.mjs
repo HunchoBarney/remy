@@ -2,7 +2,7 @@
 // The owner's admin command for Remy's brain: invite testers, revoke them, and
 // read their feedback and crash reports. It needs the brain's ADMIN_TOKEN
 // secret in REMY_ADMIN_TOKEN, for example from the Keychain:
-//   REMY_ADMIN_TOKEN=$(security find-generic-password -s remy-brain-admin -w) node scripts/admin.mjs feedback
+//   REMY_ADMIN_TOKEN=$(security find-generic-password -s remy-admin-token -w) node scripts/admin.mjs feedback
 //
 //   invite [name] [--uses N]   a new invite code (shown once), good on N installs (default 5); one Mac at a time
 //   accounts                   every account, its installs, whether a Mac is signed in and whether it's revoked
