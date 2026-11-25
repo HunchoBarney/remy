@@ -46,6 +46,11 @@ test("voice stops one run by what it's about, the newest by default, or all of t
 
 test("a stop about something no run is doing is a new request", () => {
   assert.equal(control("stop the music", runs), undefined);
+  assert.equal(control("cancel all my meetings tomorrow", runs), undefined);
+  assert.equal(control("stop the music in all rooms", runs), undefined);
+  assert.deepEqual(control("stop all of them", runs), { kind: "stop", runs: ["inbox", "table", "desk"] });
+  assert.deepEqual(control("stop everything you're doing", runs), { kind: "stop", runs: ["inbox", "table", "desk"] });
+  assert.deepEqual(control("cancel both", runs.slice(0, 2)), { kind: "stop", runs: ["table", "desk"] });
   assert.equal(control("stop", []), undefined);
 });
 

@@ -75,7 +75,8 @@ export type Control =
 const STOP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no)[, ]+)*(?:stop|cancel|kill|end|abort|halt|quit)\b(.*)$|^(?:never ?mind|forget (?:it|that))\b(.*)$/i;
 const QUESTION = /^(?:(?:hey remy|remy|so|and|ok(?:ay)?)[, ]+)*(?:how|what|where|is|are|any|status|update|give me|tell me|check on)\b/i;
 const PROGRESS = /\b(?:going|doing|coming along|progress|status|done|finished|update|news|luck|up to|how far)\b/i;
-const EVERY = /\b(?:all|everything|every|both|them|agents)\b/i;
+const EVERY = /^(?:(?:all|everything|every|both|them|of|the|my|your|you|you're|are|it|that|those|these|agents?|tasks?|runs?|ones?|doing|going|now|right|please)\b[\s,]*)*$/i;
+const EVERY_WORD = /\b(?:all|everything|every|both|them|agents)\b/i;
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
 const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+\S/i;
 const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
@@ -101,7 +102,7 @@ export function control(text: string, running: Addressable[], answering = false)
   const stop = STOP.exec(said);
   if (stop) {
     const rest = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
-    if (EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
+    if (EVERY_WORD.test(rest) && EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
     if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
     const named = addressed(rest, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
