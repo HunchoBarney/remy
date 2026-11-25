@@ -124,7 +124,7 @@ final class Voice {
     /// "Talk to Remy" in Home: as if the wake word was just heard. A
     /// conversation already open keeps going.
     func listenNow() {
-        guard session == nil || awaitingConfirm else { return }
+        guard session == nil || awaitingConfirm || gated else { return }
         wake(at: ProcessInfo.processInfo.systemUptime)
     }
 
