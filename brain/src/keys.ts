@@ -42,12 +42,13 @@ export interface KeysEnv {
 /** Sends a request to jarvis-keys, through the service binding when there is one. */
 export const keysFetch = (env: KeysEnv) => (request: Request) => (env.KEYS ? env.KEYS.fetch(request) : fetch(request));
 
-/** What Remy says when jarvis-keys refused a call for a limit or a revoked install; undefined for any other failure. */
+/** What Remy says when jarvis-keys refused a call for a limit, a burst of requests or a revoked install; undefined for any other failure. */
 export function limitReply(error: unknown): string | undefined {
   switch ((error as { code?: unknown } | null)?.code) {
     case "daily_limit": return "I've reached today's usage limit for this Mac, so I can't do that until it resets.";
     case "service_daily_limit": return "Remy's service has reached its limit for today, so I can't do that right now.";
     case "revoked": return "This Mac's access to Remy has been turned off.";
+    case "rate_limited": return "Too many requests at once. Try again in a moment.";
     default: return undefined;
   }
 }
