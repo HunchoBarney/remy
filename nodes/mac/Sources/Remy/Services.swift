@@ -21,7 +21,7 @@ enum Services {
     }
 
     private static func register() async throws -> String {
-        var request = URLRequest(url: keys.appending(path: "v1/installs"))
+        var request = URLRequest(url: keys.appending(path: "v1/installs"), timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)
