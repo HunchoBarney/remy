@@ -265,6 +265,67 @@ test("a weather question is answered from the home's cached forecast in one mode
   }
 });
 
+test("the simple-ask lane answers a plain weather question in one small-model call, and hands off to the full agent on any doubt", async (t) => {
+  const met = fakeMet();
+  t.after(met.restore);
+  const bodies: any[] = [];
+  let answers = ["Clear skies and 54 tomorrow.", "HANDOFF", "Sorry, I can only see the forecast here.", "Sunny in Tokyo.", "It's clear now."];
+  const KEYS = { fetch: async (request: Request) => {
+    bodies.push(await request.json());
+    const text = answers.shift();
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { stored, sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "big", SIMPLE_MODEL: "small", SIMPLE_EFFORT: "none" });
+  stored.set("placeSet", { city: "Oakland", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles", source: "set" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const replies = () => sent.filter((reply) => reply.type === "reply").map((reply) => reply.text);
+
+  await say({ type: "request", id: "r1", text: "What's the weather tomorrow?" });
+  assert.deepEqual(bodies.map((body) => [body.model, body.reasoning?.effort, body.tools?.length ?? 0]), [["small", "none", 0]]);
+  assert.match(bodies[0].input, /^Weather where the person is \(Oakland\), from MET Norway/);
+  assert.match(bodies[0].input, /The person asked: What's the weather tomorrow\?$/);
+  assert.doesNotMatch(bodies[0].input, /web_search/);
+  assert.deepEqual(replies(), ["Clear skies and 54 tomorrow."]);
+
+  await say({ type: "request", id: "r2", text: "Will it snow on Saturday?" });
+  assert.deepEqual(bodies.slice(1).map((body) => body.model), ["small", "big"]);
+  assert.match(JSON.stringify(bodies[2].input), /Weather where the person is \(Oakland\)/);
+  assert.equal(replies()[1], "Sorry, I can only see the forecast here.");
+
+  await say({ type: "request", id: "r3", text: "What's the weather in Tokyo?" });
+  assert.deepEqual(bodies.slice(3).map((body) => body.model), ["big"]);
+  assert.equal(met.asked.length, 1);
+  assert.equal(sent.filter((reply) => reply.type === "weather").length, 1);
+
+  answers = [];
+  bodies.length = 0;
+  await say({ type: "request", id: "r4", text: "Is it cold outside?" });
+  assert.deepEqual(bodies.map((body) => body.model), ["small", "big"]);
+});
+
+test("the Mac's own location beats the IP guess, a set place beats both, and only a change is pushed", async (t) => {
+  const met = fakeMet();
+  t.after(met.restore);
+  const { stored, sent, say } = home();
+  stored.set("placeIp", { city: "Yuba City", country: "US", lat: 39.14, lon: -121.62, source: "ip" });
+  const mac = { city: "Oakland", region: "California", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles" };
+  await say({ type: "place.mac", place: { city: "Oakland", lat: 37.8 } });
+  assert.deepEqual(sent, []);
+  await say({ type: "place.mac", place: mac });
+  assert.deepEqual(sent.filter((message) => message.type === "place"), [{ type: "place", ...mac, source: "mac" }]);
+  assert.deepEqual(sent.find((message) => message.type === "weather")?.place, { city: "Oakland", source: "mac" });
+  sent.length = 0;
+  await say({ type: "place.mac", place: mac });
+  assert.deepEqual(sent, []);
+  await say({ type: "place.set", id: "p1", place: { ...mac, city: "Berkeley", lat: 37.87 } });
+  sent.length = 0;
+  await say({ type: "place.mac", place: { ...mac, city: "San Jose", lat: 37.33, lon: -121.89 } });
+  assert.deepEqual(sent, []);
+  await say({ type: "hello", device: "mac", tools: [] });
+  assert.equal(sent.find((message) => message.type === "place")?.city, "Berkeley");
+});
+
 test("a place the person set wins over every IP guess and is never replaced by one, and its forecast follows", async (t) => {
   const met = fakeMet();
   t.after(met.restore);
