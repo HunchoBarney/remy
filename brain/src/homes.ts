@@ -2,14 +2,21 @@
  * Which home a node connection belongs to. A Mac proves itself with its
  * jarvis-keys install token, which the brain checks with jarvis-keys and
  * forwards on every model call, so caps, tiers and revocation apply per
- * install. Each install gets its own home the first time it connects. The
- * owner's Mac, paired before installs had homes, also sends its old node
- * token once, and that binds its install to the owner's home.
+ * install. An install reaches a home only once it's bound to one: an invited
+ * person's, by redeeming their invite code (src/accounts.ts), or the
+ * owner's. The owner's Mac, paired before installs had homes, sends its old
+ * node token once, and that binds its install to the owner's home.
  */
 export const OWNER = "owner";
 
+/** An invited person's account id, which is also the name of their home. */
+export const ACCOUNT = /^acct_[0-9a-f]{20}$/;
+
 /** jarvis-keys' install token format; anything else is an old node token. */
 export const INSTALL_TOKEN = /^jv1_[A-Za-z0-9_-]{43}$/;
+
+/** Why an install that hasn't signed in is refused; the Mac then shows its sign-in step. */
+export const INVITE_REQUIRED = "invite_required";
 
 export interface Directory {
   /** The home an install is bound to, if any. */
@@ -46,8 +53,8 @@ export async function route(request: Request, routing: Routing): Promise<Route> 
   if (status !== 200) return { refused: 503, reason: "Remy's service is unavailable" };
   const install = await sha256(token);
   const bound = await routing.directory.home(install);
-  if (bound) return { home: bound, install: token };
+  if (bound === OWNER || (bound && ACCOUNT.test(bound))) return { home: bound, install: token };
   const node = request.headers.get("x-remy-node") ?? "";
-  const home = node && (await routing.ownsNode(node)) ? OWNER : `install:${install}`;
-  return { home: await routing.directory.bind(install, home), install: token };
+  if (!bound && node && (await routing.ownsNode(node))) return { home: await routing.directory.bind(install, OWNER), install: token };
+  return { refused: 403, reason: INVITE_REQUIRED };
 }

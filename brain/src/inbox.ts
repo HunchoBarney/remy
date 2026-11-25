@@ -1,0 +1,100 @@
+import type { Sql } from "./memory.ts";
+
+/** Feedback and crash reports each install may send in a UTC day. */
+const PER_DAY = 20;
+/** Crash reports older than this are dropped. */
+const KEEP_CRASH_DAYS = 30;
+const DAY = 24 * 60 * 60 * 1000;
+export const FEEDBACK_CHARS = 4000;
+const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export const CRASH_BUNDLES = new Set(["com.karanvirkang.jarvis", "com.karanvirkang.remy"]);
+
+const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
+const short = (value: unknown, max = 64) => (typeof value === "string" ? value.slice(0, max) : undefined);
+
+/** A home folder, `/Users/<name>`, becomes `~`, so a path never carries a person's account name. */
+export const scrubPaths = (text: string) => text.replace(/\/Users\/[^/\s"'\\]+/g, "~");
+
+/** `text` without email addresses, phone numbers or home-folder names. */
+export function redact(text: string): string {
+  return scrubPaths(text)
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "[email]")
+    .replace(/\+?\d[\d\s().-]{6,}\d/g, (run) => {
+      const digits = run.replace(/\D/g, "").length;
+      return digits >= 9 && digits <= 15 ? "[phone]" : run;
+    });
+}
+
+export type Stored = { id: string } | { status: 400 | 422 | 429; error: "invalid" | "rate_limited" };
+
+/**
+ * What testers send the owner: feedback from the menu bar or Home, and
+ * MetricKit crash and hang reports. Nothing stored says who sent it: no
+ * install, account or address, and feedback text has emails, phone numbers
+ * and home-folder names taken out. Only a per-install daily count is kept,
+ * to cap how many each Mac sends.
+ */
+export class Inbox {
+  constructor(private readonly sql: Sql) {
+    sql.exec("CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, day TEXT NOT NULL, text TEXT NOT NULL, requests TEXT NOT NULL, app TEXT NOT NULL, os TEXT, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS crashes (id TEXT PRIMARY KEY, day TEXT NOT NULL, app TEXT NOT NULL, os TEXT, arch TEXT, payload TEXT NOT NULL, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS sent_today (key TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (key, day))");
+  }
+
+  /** Counts one of today's sends of `kind` from `install`; false once it's over the day's allowance. */
+  private allow(kind: string, install: string, now: number): boolean {
+    const day = utcDay(now);
+    this.sql.exec("DELETE FROM sent_today WHERE day < ?", day);
+    const key = `${kind}:${install}`;
+    const sent = Number(this.sql.exec("SELECT count FROM sent_today WHERE key = ? AND day = ?", key, day).toArray()[0]?.count ?? 0);
+    if (sent >= PER_DAY) return false;
+    this.sql.exec("INSERT INTO sent_today (key, day, count) VALUES (?, ?, 1) ON CONFLICT (key, day) DO UPDATE SET count = count + 1", key, day);
+    return true;
+  }
+
+  /** `{text, requests, app: {version, build}, os}` from the window. */
+  feedback(install: string, body: Record<string, unknown>, now = Date.now()): Stored {
+    const { text, requests = [], app, os } = body;
+    if (typeof text !== "string" || !text.trim() || text.length > FEEDBACK_CHARS) return { status: 400, error: "invalid" };
+    if (!Array.isArray(requests) || requests.length > 10 || !requests.every((id) => typeof id === "string" && REQUEST_ID.test(id))) return { status: 400, error: "invalid" };
+    if (!this.allow("feedback", install, now)) return { status: 429, error: "rate_limited" };
+    const version = app && typeof app === "object" ? app as Record<string, unknown> : {};
+    const id = crypto.randomUUID();
+    this.sql.exec("INSERT INTO feedback (id, day, text, requests, app, os, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      id, utcDay(now), redact(text.trim()), JSON.stringify(requests),
+      JSON.stringify({ version: short(version.version), build: short(version.build) }), short(os, 128) ?? null, now);
+    return { id };
+  }
+
+  /** The Mac's schema-1 envelope, kept without its `install` id and with home folders scrubbed again. */
+  crash(install: string, body: Record<string, unknown>, now = Date.now()): Stored {
+    const app = body.app && typeof body.app === "object" ? body.app as Record<string, unknown> : {};
+    if (body.schema !== 1 || body.kind !== "diagnostic" || typeof app.bundle !== "string" || !CRASH_BUNDLES.has(app.bundle)
+      || !body.payload || typeof body.payload !== "object") return { status: 422, error: "invalid" };
+    if (!this.allow("crash", install, now)) return { status: 429, error: "rate_limited" };
+    const id = crypto.randomUUID();
+    this.sql.exec("DELETE FROM crashes WHERE at < ?", now - KEEP_CRASH_DAYS * DAY);
+    this.sql.exec("INSERT INTO crashes (id, day, app, os, arch, payload, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      id, utcDay(now), JSON.stringify({ bundle: app.bundle, version: short(app.version), build: short(app.build) }),
+      short(body.os, 128) ?? null, short(body.arch, 32) ?? null, scrubPaths(JSON.stringify(body.payload)), now);
+    return { id };
+  }
+
+  /** The newest feedback first. */
+  feedbackList(limit = 50): { id: string; day: string; text: string; requests: string[]; app: unknown; os?: string }[] {
+    return this.sql.exec("SELECT id, day, text, requests, app, os FROM feedback ORDER BY at DESC LIMIT ?", limit).toArray()
+      .map((row) => ({ id: row.id as string, day: row.day as string, text: row.text as string, requests: JSON.parse(row.requests as string), app: JSON.parse(row.app as string), ...(row.os ? { os: row.os as string } : {}) }));
+  }
+
+  /** The newest crash reports first, without their payloads. */
+  crashList(limit = 50): { id: string; day: string; app: unknown; os?: string; arch?: string; bytes: number }[] {
+    return this.sql.exec("SELECT id, day, app, os, arch, LENGTH(payload) AS bytes FROM crashes ORDER BY at DESC LIMIT ?", limit).toArray()
+      .map((row) => ({ id: row.id as string, day: row.day as string, app: JSON.parse(row.app as string), ...(row.os ? { os: row.os as string } : {}), ...(row.arch ? { arch: row.arch as string } : {}), bytes: Number(row.bytes) }));
+  }
+
+  /** One crash report with its payload. */
+  crashReport(id: string): Record<string, unknown> | null {
+    const row = this.sql.exec("SELECT id, day, app, os, arch, payload FROM crashes WHERE id = ?", id).toArray()[0];
+    return row ? { id: row.id, day: row.day, app: JSON.parse(row.app as string), os: row.os, arch: row.arch, payload: JSON.parse(row.payload as string) } : null;
+  }
+}

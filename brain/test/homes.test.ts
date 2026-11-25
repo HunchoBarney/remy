@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { OWNER, route, type Routing, sha256 } from "../src/homes.ts";
+import { INVITE_REQUIRED, OWNER, route, type Routing, sha256 } from "../src/homes.ts";
 
 const install = (n: number) => `jv1_${String(n).repeat(43).slice(0, 43)}`;
 const NODE = "a".repeat(64);
@@ -21,26 +21,30 @@ function fakes(statuses: Record<string, number> = {}): Routing & { homes: Map<st
 const connect = (token: string, node?: string) =>
   new Request("https://brain/v1/node", { headers: { authorization: `Bearer ${token}`, ...(node ? { "x-remy-node": node } : {}) } });
 
-test("each new install gets its own home and bills its own token", async () => {
+test("an install reaches only the home it's signed in to, billed to its own token; one that isn't signed in is sent to sign in", async () => {
   const routing = fakes();
-  const first = await route(connect(install(1)), routing);
-  const second = await route(connect(install(2)), routing);
-  assert.deepEqual(first, { home: `install:${await sha256(install(1))}`, install: install(1) });
-  assert.deepEqual(second, { home: `install:${await sha256(install(2))}`, install: install(2) });
-  assert.deepEqual(await route(connect(install(1)), routing), first);
+  const account = `acct_${"1".repeat(20)}`;
+  routing.homes.set(await sha256(install(1)), account);
+  assert.deepEqual(await route(connect(install(1)), routing), { home: account, install: install(1) });
+  assert.deepEqual(await route(connect(install(2)), routing), { refused: 403, reason: INVITE_REQUIRED });
+  routing.homes.set(await sha256(install(3)), `install:${await sha256(install(3))}`);
+  assert.deepEqual(await route(connect(install(3)), routing), { refused: 403, reason: INVITE_REQUIRED });
+  assert.equal(routing.homes.has(await sha256(install(2))), false);
 });
 
 test("the owner's old node token binds his install to the owner home, which it keeps", async () => {
   const routing = fakes();
   assert.deepEqual(await route(connect(install(1), NODE), routing), { home: OWNER, install: install(1) });
   assert.deepEqual(await route(connect(install(1)), routing), { home: OWNER, install: install(1) });
-  assert.deepEqual(await route(connect(install(2), "b".repeat(64)), routing), { home: `install:${await sha256(install(2))}`, install: install(2) });
+  assert.deepEqual(await route(connect(install(2), "b".repeat(64)), routing), { refused: 403, reason: INVITE_REQUIRED });
 });
 
-test("an install already in its own home isn't moved by a node token", async () => {
+test("an install already in another home isn't moved by a node token", async () => {
   const routing = fakes();
-  await route(connect(install(1)), routing);
-  assert.notEqual((await route(connect(install(1), NODE), routing) as { home: string }).home, OWNER);
+  routing.homes.set(await sha256(install(1)), `install:${await sha256(install(1))}`);
+  assert.deepEqual(await route(connect(install(1), NODE), routing), { refused: 403, reason: INVITE_REQUIRED });
+  routing.homes.set(await sha256(install(2)), `acct_${"2".repeat(20)}`);
+  assert.deepEqual(await route(connect(install(2), NODE), routing), { home: `acct_${"2".repeat(20)}`, install: install(2) });
 });
 
 test("the old app's node token still reaches the owner home on the brain's own billing", async () => {

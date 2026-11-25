@@ -7,7 +7,10 @@ import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
-import { OWNER, route, sha256 } from "./homes.ts";
+import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
+import { Accounts } from "./accounts.ts";
+import { api } from "./api.ts";
+import { Inbox } from "./inbox.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
@@ -34,6 +37,8 @@ interface Env extends KeysEnv, BrainEnv {
   /** The model and reasoning effort for the simple-ask lane (src/simple.ts). */
   SIMPLE_MODEL?: string;
   SIMPLE_EFFORT?: string;
+  /** The owner's admin command's bearer token (scripts/admin.mjs); without it there are no admin routes. */
+  ADMIN_TOKEN?: string;
 }
 
 /** Node → brain. */
@@ -116,6 +121,15 @@ const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
+/** The routes the Directory answers over HTTP (src/api.ts). */
+const DIRECTORY_ROUTES = /^\/(admin\/|v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+
+/** jarvis-keys' answer for an install token: 200, or the status it refused it with. */
+const installStatus = (env: Env) => async (token: string): Promise<number> => {
+  const reply = await keysFetch(env)(new Request(`${env.KEYS_URL}/v1/usage`, { headers: { authorization: `Bearer ${token}` } }));
+  await reply.body?.cancel();
+  return reply.status;
+};
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -124,19 +138,16 @@ export default {
     if (pathname === "/") return new Response("Remy brain\n");
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
-      if (name === OWNER || /^install:[0-9a-f]{64}$/.test(name)) await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? "");
+      if (name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name)) await env.HOME.get(env.HOME.idFromName(name)).appsConnected(url.searchParams.get("key") ?? "");
       return new Response("<!doctype html><meta charset=utf-8><title>Remy</title><p style=\"font:16px -apple-system,sans-serif;margin:3em\">Connected. You can close this tab.</p>",
         { headers: { "content-type": "text/html; charset=utf-8" } });
     }
+    const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
+    if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
-    const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
     const found = await route(request, {
-      checkInstall: async (token) => {
-        const reply = await keysFetch(env)(new Request(`${env.KEYS_URL}/v1/usage`, { headers: { authorization: `Bearer ${token}` } }));
-        await reply.body?.cancel();
-        return reply.status;
-      },
+      checkInstall: installStatus(env),
       directory: { home: (install) => directory.home(install), bind: (install, name) => directory.bind(install, name) },
       ownsNode: (token) => home(OWNER).ownsNode(token),
     });
@@ -154,24 +165,34 @@ export default {
   },
 };
 
-/** Which home each install belongs to, by the SHA-256 of its token; and Composio's app catalog, one copy for every home. */
+/**
+ * Which home each install belongs to, by the SHA-256 of its token, and the
+ * invited accounts (src/accounts.ts); what testers send the owner
+ * (src/inbox.ts); and Composio's app catalog, one copy for every home.
+ */
 export class Directory extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
   private readonly apps = new Catalog(this.sql, this.env.COMPOSIO_API_KEY);
-
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-    this.sql.exec("CREATE TABLE IF NOT EXISTS homes (install TEXT PRIMARY KEY, home TEXT NOT NULL, at INTEGER NOT NULL)");
-  }
+  private readonly accounts = new Accounts(this.sql);
+  private readonly inbox = new Inbox(this.sql);
 
   home(install: string): string | null {
-    const row = this.sql.exec<{ home: string }>("SELECT home FROM homes WHERE install = ?", install).toArray()[0];
-    return row?.home ?? null;
+    return this.accounts.home(install);
   }
 
   bind(install: string, home: string): string {
-    this.sql.exec("INSERT OR IGNORE INTO homes (install, home, at) VALUES (?, ?, ?)", install, home, Date.now());
-    return this.home(install) ?? home;
+    return this.accounts.bind(install, home);
+  }
+
+  /** Sign-in, feedback and crash reports from Macs, and the owner's admin command (src/api.ts). */
+  async fetch(request: Request): Promise<Response> {
+    return (await api(request, {
+      checkInstall: installStatus(this.env),
+      accounts: this.accounts,
+      inbox: this.inbox,
+      adminToken: this.env.ADMIN_TOKEN,
+      signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
+    })) ?? new Response("Not found\n", { status: 404 });
   }
 
   catalog(request: CatalogRequest, statuses: Record<string, "connected" | "needs_auth" | "error">): Promise<CatalogPage> {
@@ -266,6 +287,11 @@ export class Home extends DurableObject<Env> {
     const place = request.headers.get(PLACE);
     if (place) await this.ctx.storage.put("placeIp", { ...JSON.parse(place), source: "ip" });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
+  async signOut(): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) ws.close(4003, "signed out");
   }
 
   /** Whether `token` is this home's node token, from the pairing before installs had homes. */
@@ -1118,6 +1144,7 @@ export class Home extends DurableObject<Env> {
         const status = (error as { status?: unknown } | null | undefined)?.status;
         console.error(JSON.stringify({
           event: "run_failed",
+          request: id,
           error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error",
           ...(typeof status === "number" ? { status } : {}),
         }));
@@ -1162,7 +1189,7 @@ export class Home extends DurableObject<Env> {
     await this.schedule();
     const ms = Date.now() - started;
     console.log(JSON.stringify({
-      event: "answered", ms, state, steps: turn.actions.length, agent: turn.agent, ...(lane ? { lane, handed_off: !simple } : {}),
+      event: "answered", request: id, ms, state, steps: turn.actions.length, agent: turn.agent, ...(lane ? { lane, handed_off: !simple } : {}),
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
     }));
     if (changes.length) link.finish(changes);
