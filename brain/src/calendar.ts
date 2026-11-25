@@ -30,6 +30,45 @@ export class Refusal extends Error {
 /** A change that needs the person's yes first: the question, the app's name, the action a yes runs, and its receipt. */
 export interface Ask { prompt: string; app: string; action: AppAction; receipt: Omit<ActivityItem, "id" | "at"> }
 
+/**
+ * How to take back what Remy made, by the receipt's id, and which receipts each run pushed, kept for a week.
+ * Taking an undo removes it, so it runs at most once.
+ */
+export class Undos {
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+    sql.exec("CREATE TABLE IF NOT EXISTS undo_actions (activity TEXT PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS run_changes (run TEXT NOT NULL, activity TEXT NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run, activity))");
+  }
+
+  keep(activity: string, action: AppAction): void {
+    this.sql.exec("DELETE FROM undo_actions WHERE at < ?", this.now() - 7 * DAY);
+    this.sql.exec("INSERT OR REPLACE INTO undo_actions (activity, at, action) VALUES (?, ?, ?)", activity, this.now(), JSON.stringify(action));
+  }
+
+  take(activity: string): AppAction | undefined {
+    const row = this.sql.exec("SELECT action FROM undo_actions WHERE activity = ? AND at >= ?", activity, this.now() - 7 * DAY).toArray()[0];
+    this.sql.exec("DELETE FROM undo_actions WHERE activity = ?", activity);
+    return row ? JSON.parse(String(row.action)) : undefined;
+  }
+
+  /** A receipt `run` pushed. */
+  noted(run: string, item: ActivityItem): void {
+    this.sql.exec("DELETE FROM run_changes WHERE at < ?", this.now() - 7 * DAY);
+    this.sql.exec("INSERT OR REPLACE INTO run_changes (run, activity, app, text, at) VALUES (?, ?, ?, ?, ?)", run, item.id, item.app, item.text, this.now());
+  }
+
+  /** A change `run` made that has been taken back, so a retry counts only what's left. */
+  undone(run: string, activity: string): void {
+    this.sql.exec("DELETE FROM run_changes WHERE run = ? AND activity = ?", run, activity);
+  }
+
+  /** What `run` changed, in order. */
+  changes(run: string): { activity: string; app: string; text: string }[] {
+    return this.sql.exec("SELECT activity, app, text FROM run_changes WHERE run = ? AND at >= ? ORDER BY at, rowid", run, this.now() - 7 * DAY).toArray()
+      .map((row) => ({ activity: String(row.activity), app: String(row.app), text: String(row.text) }));
+  }
+}
+
 /** The action a yes runs to delete an event from Remy's own calendar; the home runs it itself. */
 export const REMY_DELETE_EVENT = "REMY_DELETE_EVENT";
 
@@ -148,7 +187,7 @@ export const CALENDAR_APPS: Record<string, {
   name: string;
   calendars(run: Execute): Promise<Listed[]>;
   events(run: Execute, calendar: string, from: number, to: number, timeZone: string): Promise<Omit<CalEvent, "calendar">[]>;
-  create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string }>;
+  create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string; id?: string }>;
   update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before?: CalEvent): Promise<{ url?: string }>;
   remove(calendar: string, id: string): AppAction;
 }> = {
@@ -187,7 +226,8 @@ export const CALENDAR_APPS: Record<string, {
         calendar_id: calendar, summary: event.title, ...times(event, timeZone, ["start_date", "end_date"], ["start_datetime", "end_datetime"]),
         timezone: timeZone, create_meeting_room: false, send_updates: "none", ...optional({ location: event.place, description: event.notes }),
       }) as any;
-      return { url: (data?.response_data ?? data)?.htmlLink };
+      const written = data?.response_data ?? data;
+      return { url: written?.htmlLink, ...(written?.id ? { id: String(written.id) } : {}) };
     },
     async update(run, calendar, id, event, timeZone, before) {
       const data = await run("GOOGLECALENDAR_PATCH_EVENT", {
@@ -294,8 +334,11 @@ export class Calendar {
   /** Events whose RSVP is being written, so a second tap can't answer twice. */
   private readonly answering = new Set<string>();
 
+  private readonly undos: Undos;
+
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     this.cache = new PlanCache(sql, now);
+    this.undos = new Undos(sql, now);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
       all_day INTEGER NOT NULL, place TEXT, link TEXT, notes TEXT, by_remy INTEGER NOT NULL)`);
     sql.exec("CREATE TABLE IF NOT EXISTS calendar_shown (id TEXT PRIMARY KEY, shown INTEGER NOT NULL)");
@@ -432,16 +475,21 @@ export class Calendar {
     const made = checked(event);
     const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
     if (made.calendar === REMY) {
+      const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_events (id, title, start_at, end_at, all_day, place, link, notes, by_remy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        `remy:${crypto.randomUUID()}`, made.title, made.start, made.end, made.all_day ? 1 : 0, made.place ?? null, made.link ?? null, made.notes ?? null, byRemy ? 1 : 0);
+        id, made.title, made.start, made.end, made.all_day ? 1 : 0, made.place ?? null, made.link ?? null, made.notes ?? null, byRemy ? 1 : 0);
       console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "create" }));
-      return activity({ app: REMY, text: said, undoable: false, verified: true });
+      const created = activity({ app: REMY, text: said, undoable: false, verified: true });
+      this.undos.keep(created.id, { tool: REMY_DELETE_EVENT, arguments: { id } });
+      return created;
     }
     const app = await this.writable(made.calendar, apps, run);
     const written = await CALENDAR_APPS[app].create(run!, native(made.calendar), made, timeZone);
     this.cache.drop(`cal:${app}:events:`);
     console.log(JSON.stringify({ event: "calendar_write", app, op: "create" }));
-    return activity({ app, text: said, undoable: false, ...proof(written.url) });
+    const item = activity({ app, text: said, undoable: false, ...proof(written.url) });
+    if (written.id) this.undos.keep(item.id, CALENDAR_APPS[app].remove(native(made.calendar), written.id));
+    return item;
   }
 
   async update(apps: string[], run: Execute | undefined, event: unknown, timeZone: string): Promise<ActivityItem> {

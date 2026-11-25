@@ -300,7 +300,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -1357,7 +1357,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -1518,4 +1518,42 @@ test("the morning brief leaves out what he asked to see less of, and the window 
     globalThis.fetch = original;
     console.log = log;
   }
+});
+
+test("a run's last status lists what it changed, and Undo takes back the event and task Remy made in it, once", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  let calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    const output = calls === 1 ? [
+      { type: "function_call", id: "fc1", call_id: "c1", name: "add_event", arguments: JSON.stringify({ title: "Dentist", start: "2026-12-04T15:00:00" }), status: "completed" },
+      { type: "function_call", id: "fc2", call_id: "c2", name: "add_task", arguments: JSON.stringify({ title: "Buy milk" }), status: "completed" },
+    ] : [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Added both.", annotations: [] }] }];
+    return Response.json({ id: "r" + calls, object: "response", status: "completed", output, usage });
+  } };
+  const { sent, say, sql } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  sent.length = 0;
+  await say({ type: "request", id: "run1", text: "add a dentist appointment next Friday at 3 and a task to buy milk" });
+  const reply = sent.findIndex((message) => message.type === "reply");
+  const last = sent.slice(0, reply).filter((message) => message.type === "status").pop();
+  assert.equal(last.id, "run1");
+  assert.deepEqual(last.changes.map((change: { app: string; text: string }) => [change.app, change.text.split(" for ")[0]]), [["remy", 'Added "Dentist" to your calendar'], ["remy", 'Added "Buy milk" to your tasks']]);
+  const receipts = sent.filter((message) => message.type === "activity").map((message) => message.item.id);
+  assert.deepEqual(last.changes.map((change: { activity: string }) => change.activity).sort(), [...receipts].sort());
+  const rows = () => [sql.exec("SELECT COUNT(*) AS n FROM remy_events").toArray()[0].n, sql.exec("SELECT COUNT(*) AS n FROM remy_tasks").toArray()[0].n];
+  assert.deepEqual(rows(), [1, 1]);
+
+  await say({ type: "run.review", id: "k1", run: "run1", keep: true });
+  assert.deepEqual(sent.pop(), { type: "ok", id: "k1" });
+  assert.deepEqual(rows(), [1, 1]);
+  sent.length = 0;
+  await say({ type: "run.review", id: "k2", run: "run1", keep: false });
+  assert.deepEqual(rows(), [0, 0]);
+  assert.deepEqual(sent.filter((message) => message.type === "activity").map((message) => [message.item.id, message.item.undone]).sort(), receipts.map((id) => [id, true]).sort());
+  assert.deepEqual(sent.pop(), { type: "ok", id: "k2" });
+  await say({ type: "run.review", id: "k3", run: "run1", keep: false });
+  assert.deepEqual(sent.pop(), { type: "error", id: "k3", error: "Remy can't undo that yet." });
+  await say({ type: "run.review", id: "k4", run: "other", keep: false });
+  assert.deepEqual(sent.pop(), { type: "error", id: "k4", error: "Remy can't undo that yet." });
 });

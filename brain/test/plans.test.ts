@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
-import { type Ask, Calendar, PlanCache, REMY_DELETE_EVENT } from "../src/calendar.ts";
+import { type Ask, Calendar, PlanCache, REMY_DELETE_EVENT, Undos } from "../src/calendar.ts";
 import { TASK_APPS, Tasks } from "../src/tasks.ts";
 import { planTools } from "../src/tools/plans.ts";
 import { memorySql } from "./sqlite.ts";
@@ -509,7 +509,7 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
   await withFetch(fake.send, async () => {
     const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review"] });
     await say({ type: "event.rsvp", id: "v0", event: "googlecalendar:e1", answer: "yes" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v0", error: "Refresh the calendar first." });
     await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + DAY });
@@ -638,3 +638,92 @@ test("an RSVP from an all-day feed invite reads the day the invite is on, though
     assert.equal(sent.pop().item.text.startsWith('Declined "Offsite"'), true);
   });
 });
+
+test("an event Remy adds to Google Calendar keeps the delete that takes it back, and a run's undo that fails can be tried again", async () => {
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS,
+    GOOGLECALENDAR_CREATE_EVENT: { response_data: { id: "new1", htmlLink: "https://calendar.google.com/event?eid=new1" } },
+  }, ["googlecalendar"]);
+  const sql = memorySql();
+  const calendar = new Calendar(sql, () => NOW);
+  const item = await calendar.create(["googlecalendar"], fake.run, { calendar: "googlecalendar:me@example.com", title: "Dentist", start: FRIDAY, end: FRIDAY + HOUR }, PACIFIC, true);
+  assert.equal(item.undoable, false);
+  const undos = new Undos(sql, () => NOW);
+  assert.deepEqual(undos.take(item.id), { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } });
+  assert.equal(undos.take(item.id), undefined);
+
+  const failing = composio({ GOOGLECALENDAR_DELETE_EVENT: () => { throw new Error("nope"); } }, ["googlecalendar"]);
+  await withFetch(failing.send, async () => {
+    const { sent, say, sql: homeSql } = home({ COMPOSIO_API_KEY: "key" });
+    const kept = new Undos(homeSql);
+    kept.keep("a1", { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } });
+    kept.noted("run9", { id: "a1", at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
+    await say({ type: "run.review", id: "u1", run: "run9", keep: false });
+    assert.equal(sent.pop().type, "error");
+    assert.deepEqual(kept.take("a1")?.tool, "GOOGLECALENDAR_DELETE_EVENT");
+  });
+});
+
+test("a run's undo deletes only the Google event that run made, never one older than a week, and never puts back a delete whose outcome is unknown", async () => {
+  const remove = { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } };
+  const fake = composio({ GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS, GOOGLECALENDAR_DELETE_EVENT: {} }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
+    const undos = new Undos(sql);
+    undos.keep("a1", remove);
+    undos.noted("run9", { id: "a1", at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
+    const old = new Undos(sql, () => Date.now() - 8 * DAY);
+    old.keep("b1", { ...remove, arguments: { ...remove.arguments, event_id: "old1" } });
+    old.noted("run8", { id: "b1", at: NOW, app: "googlecalendar", text: 'Added "Lunch" to your calendar', undoable: false });
+
+    await say({ type: "run.review", id: "u1", run: "run9", keep: false });
+    assert.deepEqual(fake.executed.filter((call) => call.tool_slug.endsWith("_DELETE_EVENT")), [{ tool_slug: remove.tool, arguments: remove.arguments }]);
+    assert.deepEqual(sent.find((message) => message.type === "activity")?.item.id, "a1");
+    assert.equal(sent.find((message) => message.type === "activity")?.item.undone, true);
+    assert.deepEqual(sent.pop(), { type: "ok", id: "u1" });
+
+    await say({ type: "run.review", id: "u2", run: "run8", keep: false });
+    assert.deepEqual(sent.pop(), { type: "error", id: "u2", error: "Remy can't undo that yet." });
+    assert.equal(fake.executed.filter((call) => call.tool_slug.endsWith("_DELETE_EVENT")).length, 1);
+  });
+
+  const unsure = composio({ GOOGLECALENDAR_DELETE_EVENT: () => { throw new TypeError("network"); } }, ["googlecalendar"]);
+  await withFetch(unsure.send, async () => {
+    const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
+    const undos = new Undos(sql);
+    undos.keep("c1", remove);
+    undos.noted("run7", { id: "c1", at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
+    await say({ type: "run.review", id: "u3", run: "run7", keep: false });
+    assert.equal(sent.pop().type, "error");
+    assert.equal(undos.take("c1"), undefined);
+  });
+});
+
+
+test("a Google delete Composio says wasn't successful is put back, and a retry after a partial undo finishes with ok", async () => {
+  const remove = (id: string) => ({ tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: id, send_updates: "none" } });
+  const added = (id: string) => ({ id, at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
+  let refused = true;
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS,
+    GOOGLECALENDAR_DELETE_EVENT: (args: { event_id: string }) => args.event_id === "e2" && refused ? { successful: false, error: "forbidden" } : { successful: true },
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
+    const undos = new Undos(sql);
+    for (const id of ["e1", "e2"]) {
+      undos.keep("a-" + id, remove(id));
+      undos.noted("run6", added("a-" + id));
+    }
+    await say({ type: "run.review", id: "u1", run: "run6", keep: false });
+    assert.deepEqual(sent.filter((message) => message.type === "activity").map((message) => message.item.id), ["a-e1"]);
+    assert.deepEqual(sent.pop(), { type: "error", id: "u1", error: "Undid 1 of 2 changes; the rest didn't go through, so try again in a moment." });
+    refused = false;
+    sent.length = 0;
+    await say({ type: "run.review", id: "u2", run: "run6", keep: false });
+    assert.deepEqual(sent.filter((message) => message.type === "activity").map((message) => message.item.id), ["a-e2"]);
+    assert.deepEqual(sent.pop(), { type: "ok", id: "u2" });
+    assert.deepEqual(fake.executed.filter((call) => call.tool_slug.endsWith("_DELETE_EVENT")).map((call) => call.arguments.event_id), ["e1", "e2", "e2"]);
+  });
+});
+
