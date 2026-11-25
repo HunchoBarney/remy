@@ -241,8 +241,8 @@ export class SupermemoryMemory implements Memory {
     }
   }
 
-  learn(exchange: string, timeZone: string, facts: number[] = []): void {
-    if (SECRETS.test(exchange)) return;
+  learn(exchange: string, timeZone: string, facts: number[] = []): string | undefined {
+    if (SECRETS.test(exchange)) return undefined;
     const at = this.now();
     const day = localDay(at, timeZone);
     const id = `chat-${day}-${at}`;
@@ -252,5 +252,13 @@ export class SupermemoryMemory implements Memory {
       await this.call("POST", "/document", { id, content: exchange, metadata: { source: "conversation", day } });
       if (!this.local.sql.exec("SELECT id FROM supermemory_exchanges WHERE id = ?", id).toArray().length) this.delete("/document", { ids: [id] });
     });
+    return id;
+  }
+
+  unlearn(exchanges: string[]): void {
+    const ids = exchanges.filter((id) => this.local.sql.exec("SELECT id FROM supermemory_exchanges WHERE id = ?", id).toArray().length);
+    if (ids.length) this.profile = undefined;
+    for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
+    for (let i = 0; i < ids.length; i += 100) this.delete("/document", { ids: ids.slice(i, i + 100) });
   }
 }

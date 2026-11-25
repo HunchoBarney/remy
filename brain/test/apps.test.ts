@@ -99,10 +99,10 @@ test("any app in Composio's catalog connects by name, with its managed auth conf
 
 test("an app Composio can't sign in to by itself, or that needs no sign-in, says so plainly", async () => {
   const { apps, calls } = fakeComposio();
-  assert.deepEqual(await apps.connect("Salesforce"), { refused: "Salesforce can't be connected yet: it needs its own sign-in setup, which Remy doesn't have." });
-  assert.deepEqual(await apps.connect("Hacker News"), { refused: "Hacker News needs no sign-in, so there's nothing to connect. Just ask for what you want from it." });
-  assert.deepEqual(await apps.connect("Zzyzx"), { refused: "Composio has no app called Zzyzx." });
-  assert.deepEqual(await apps.connect("lin"), { refused: "No app is called exactly lin. Did they mean Linear, LinkedIn? Connect again with the exact name." });
+  assert.deepEqual(await apps.connect("Salesforce"), { refused: "Salesforce can't be connected yet: it needs its own sign-in setup, which Remy doesn't have.", reason: "no_managed_auth", name: "Salesforce" });
+  assert.deepEqual(await apps.connect("Hacker News"), { refused: "Hacker News needs no sign-in, so there's nothing to connect. Just ask for what you want from it.", reason: "no_auth", name: "Hacker News" });
+  assert.deepEqual(await apps.connect("Zzyzx"), { refused: "Composio has no app called Zzyzx.", reason: "unknown" });
+  assert.deepEqual(await apps.connect("lin"), { refused: "No app is called exactly lin. Did they mean Linear, LinkedIn? Connect again with the exact name.", reason: "ambiguous" });
   assert.equal(calls.some((c) => c.path === "/auth_configs" || c.path.endsWith("/link")), false);
 });
 
@@ -151,7 +151,7 @@ test("connect opens the sign-in page on the Mac and that is the answer", async (
 
 test("a yes runs exactly the stored action once; anything else drops it", async () => {
   const ran: unknown[] = [];
-  const apps = { connect: async () => ({ refused: "" }), connected: async () => [], find: async () => "", appOf: async () => undefined, run: async (action: unknown) => { ran.push(action); return { ok: true, text: "sent" }; } };
+  const apps = { connect: async () => ({ refused: "", reason: "unknown" as const }), connected: async () => [], find: async () => "", appOf: async () => undefined, run: async (action: unknown) => { ran.push(action); return { ok: true, text: "sent" }; } };
   const action = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com" } };
   const confirm = (request: string) => {
     const turn = new Turn(node([]), request);

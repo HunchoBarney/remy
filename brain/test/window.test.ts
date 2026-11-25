@@ -1,0 +1,307 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { ComposioApps } from "../src/apps.ts";
+import { Feed, person } from "../src/feed.ts";
+import { Transcript } from "../src/transcript.ts";
+import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+test("the transcript keeps every turn, pages backward, and splits conversations at an hour's gap", () => {
+  let now = 1_000_000;
+  const transcript = new Transcript(memorySql(), () => now);
+  const first = transcript.add({ who: "you", via: "voice", text: "what's on today" });
+  now += 1000;
+  transcript.add({ who: "remy", text: "Two meetings.", actions: ["Calendar: done"] });
+  now += HOUR + 1;
+  const later = transcript.add({ who: "you", via: "typed", text: "thanks" });
+  assert.notEqual(first.conversation, later.conversation);
+  const page = transcript.page({ limit: 2 });
+  assert.deepEqual(page.turns.map((turn) => turn.text), ["Two meetings.", "thanks"]);
+  assert.equal(page.more, true);
+  assert.deepEqual(page.turns[0].actions, [{ summary: "Calendar: done" }]);
+  const older = transcript.page({ before: page.turns[0].id, limit: 2 });
+  assert.deepEqual(older, { turns: [first], more: false });
+  assert.deepEqual(transcript.page({ conversation: later.conversation }).turns.map((turn) => turn.id), [later.id]);
+});
+
+test("deleting a turn or a conversation returns the exchanges to unlearn; a forget reaches the turns that mention it", () => {
+  const transcript = new Transcript(memorySql());
+  const said = transcript.add({ who: "you", text: "my sister Priya is visiting Friday" });
+  const answered = transcript.add({ who: "remy", text: "Nice, I'll remember." });
+  transcript.learned([said.id, answered.id], "chat-2026-11-25-1");
+  const other = transcript.add({ who: "you", text: "play jazz" });
+  assert.deepEqual(transcript.removeMentioning(["His sister is Priya."]).turns.map((turn) => turn.id), [said.id]);
+  const removed = transcript.remove({ conversation: other.conversation });
+  assert.deepEqual(removed.turns.map((turn) => turn.id).sort(), [answered.id, other.id].sort());
+  assert.deepEqual(removed.exchanges, ["chat-2026-11-25-1"]);
+  assert.deepEqual(transcript.page(), { turns: [], more: false });
+});
+
+const NOW = Date.UTC(2026, 10, 25, 18);
+const DATA: Record<string, unknown> = {
+  GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString() }] },
+  SLACK_WHO_AM_I: { data: { user_id: "UME" } },
+  SLACK_SEARCH_MESSAGES: { messages: { matches: [
+    { ts: String((NOW - 2 * HOUR) / 1000), user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" }, permalink: "https://slack.com/p1" },
+    { ts: String((NOW - 5 * DAY) / 1000), user: "U2", text: "<@UME> old", channel: { id: "C1", name: "eng" } },
+    { ts: String((NOW - HOUR) / 1000), user: "UME", text: "<@UME> me", channel: { id: "C1", name: "eng" } },
+  ] } },
+  GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS: { items: [{ id: 7, number: 42, title: "Fix login", user: { login: "alex" }, html_url: "https://github.com/o/r/pull/42", repository_url: "https://api.github.com/repos/o/r", updated_at: new Date(NOW - 3 * HOUR).toISOString() }] },
+  LINEAR_LIST_LINEAR_ISSUES: { issues: [
+    { id: "i1", identifier: "ENG-1", title: "Ship it", dueDate: "2026-11-26", createdAt: new Date(NOW - 10 * DAY).toISOString(), url: "https://linear.app/i1", state: { name: "In Progress" } },
+    { id: "i2", identifier: "ENG-2", title: "New one", createdAt: new Date(NOW - DAY).toISOString(), url: "https://linear.app/i2" },
+    { id: "i3", identifier: "ENG-3", title: "Old", createdAt: new Date(NOW - 10 * DAY).toISOString() },
+    { id: "i4", identifier: "ENG-4", title: "Done", dueDate: "2026-11-25", completedAt: "x", createdAt: new Date(NOW).toISOString() },
+  ] },
+  GOOGLECALENDAR_EVENTS_LIST: { items: [
+    { id: "e1", summary: "Design review", status: "confirmed", created: new Date(NOW - 2 * DAY).toISOString(), start: { dateTime: new Date(NOW + DAY).toISOString() }, htmlLink: "https://cal/e1",
+      organizer: { email: "lee@example.com", displayName: "Lee" }, attendees: [{ self: true, responseStatus: "needsAction" }] },
+    { id: "e2", summary: "Accepted", start: { dateTime: new Date(NOW + DAY).toISOString() }, organizer: { email: "lee@example.com" }, attendees: [{ self: true, responseStatus: "accepted" }] },
+    { id: "e3", summary: "Mine", start: { dateTime: new Date(NOW + DAY).toISOString() }, organizer: { self: true }, attendees: [{ self: true, responseStatus: "needsAction" }] },
+  ] },
+};
+
+test("the feed finds what's waiting on the person in each app, by rules, newest first", async () => {
+  const ran: string[] = [];
+  const feed = new Feed(memorySql(), () => {}, () => NOW);
+  const { items, partial } = await feed.get(["gmail", "slack", "github", "linear", "googlecalendar", "notion"], async (tool) => { ran.push(tool); return DATA[tool]; });
+  assert.deepEqual(partial, []);
+  assert.deepEqual(items.map((item) => [item.id, item.kind]), [
+    ["gmail:m1", "reply"], ["slack:C1:" + String((NOW - 2 * HOUR) / 1000), "mention"], ["github:7", "review"],
+    ["linear:ENG-2", "assigned"], ["googlecalendar:e1", "invite"], ["linear:ENG-1", "due"],
+  ]);
+  assert.deepEqual(items[0], { id: "gmail:m1", app: "gmail", kind: "reply", from: { name: "Priya Shah", handle: "priya@example.com" }, title: "Dinner Friday?",
+    snippet: "Are we still on?", at: NOW - HOUR, url: "https://mail.google.com/mail/u/0/#inbox/t1" });
+  assert.equal(items[1].snippet, "@you can you look?");
+  assert.equal(items.find((item) => item.id === "googlecalendar:e1")?.due_at, NOW + DAY);
+  assert.ok(items.every((item) => !("ref" in item)));
+  assert.deepEqual(ran.sort(), ["GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", "GMAIL_FETCH_EMAILS", "GOOGLECALENDAR_EVENTS_LIST", "LINEAR_LIST_LINEAR_ISSUES", "SLACK_SEARCH_MESSAGES", "SLACK_WHO_AM_I"]);
+});
+
+test("an app's read is reused for an hour, a slow app comes back as partial, and hidden items stay hidden until they're due", async () => {
+  let now = NOW;
+  let calls = 0;
+  const pending: Promise<unknown>[] = [];
+  const feed = new Feed(memorySql(), (work) => { pending.push(work); }, () => now, 20);
+  const fast = async (tool: string) => { calls++; return DATA[tool]; };
+  await feed.get(["gmail"], fast);
+  await feed.get(["gmail"], fast);
+  assert.equal(calls, 1);
+  feed.hide("gmail:m1", now + HOUR);
+  assert.deepEqual((await feed.get(["gmail"], fast)).items, []);
+  now += HOUR;
+  assert.equal(calls, 1);
+  assert.deepEqual((await feed.get(["gmail"], fast)).items.map((item) => item.id), ["gmail:m1"]);
+  assert.equal(calls, 2);
+  feed.hide("gmail:m1");
+  now += 10 * DAY;
+  const slow = (tool: string) => new Promise((resolve) => setTimeout(() => resolve(DATA[tool]), 60));
+  assert.deepEqual(await feed.get(["gmail", "github"], slow), { items: [], partial: ["gmail", "github"] });
+  await Promise.all(pending);
+  assert.deepEqual((await feed.get(["gmail", "github"], slow)).items.map((item) => item.id), ["github:7"]);
+  now += HOUR;
+  let reads = 0;
+  const counted = (tool: string) => { reads++; return slow(tool); };
+  await feed.get(["github"], counted);
+  await feed.get(["github"], counted);
+  await Promise.all(pending);
+  assert.equal(reads, 1);
+});
+
+test("a sender becomes a name and a handle", () => {
+  assert.deepEqual(person('"Shah, Priya" <priya@example.com>'), { name: "Shah, Priya", handle: "priya@example.com" });
+  assert.deepEqual(person("<lee@example.com>"), { name: "lee@example.com", handle: "lee@example.com" });
+  assert.deepEqual(person("sam"), { name: "sam" });
+  assert.equal(person(""), undefined);
+});
+
+function composio() {
+  const calls: { method: string; path: string; body?: any }[] = [];
+  const send = (async (url: string, init: RequestInit) => {
+    const path = url.replace("https://backend.composio.dev/api/v3.1", "");
+    calls.push({ method: String(init.method), path, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (path.startsWith("/connected_accounts?")) {
+      const accounts = [
+        { id: "ca1", status: "INITIATED", toolkit: { slug: "gmail" } }, { id: "ca2", status: "ACTIVE", toolkit: { slug: "gmail" } },
+        { id: "ca3", status: "EXPIRED", toolkit: { slug: "slack" } }, { id: "ca4", status: "FAILED", status_reason: "Token revoked", toolkit: { slug: "linear" } },
+      ];
+      const only = new URL(url).searchParams.get("toolkit_slugs");
+      return Response.json({ items: accounts.filter((account) => !only || account.toolkit.slug === only) });
+    }
+    if (path.startsWith("/connected_accounts/") && init.method === "DELETE") return Response.json({ success: true });
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "gmail", name: "Gmail", logo: "https://logo/gmail.png" }, { slug: "slack", name: "Slack", meta: { logo: "https://logo/slack.png" } }, { slug: "linear", name: "Linear" }] });
+    }
+    if (path.startsWith("/toolkits?")) return Response.json({ items: [{ slug: "notion", name: "Notion", composio_managed_auth_schemes: ["OAUTH2"] }] });
+    if (path.startsWith("/auth_configs?")) return Response.json({ items: [{ id: "ac", toolkit: { slug: "notion" } }] });
+    if (path.endsWith("/link")) return Response.json({ redirect_url: "https://connect.composio.dev/link/lk" }, { status: 201 });
+    if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: { data: { messages: [] }, successful: true, error: null } });
+    return Response.json({ error: { message: "unexpected " + path } }, { status: 500 });
+  }) as unknown as typeof fetch;
+  let saved: string | undefined;
+  const apps = new ComposioApps("key", "owner", { get: async () => saved, put: async (id) => { saved = id; } }, send, "https://brain/v1/apps/connected?home=owner&key=k");
+  return { apps, calls };
+}
+
+test("the Home window's app list says which apps work, need a sign-in, or failed", async () => {
+  const { apps, calls } = composio();
+  assert.deepEqual(await apps.list(), [
+    { slug: "gmail", name: "Gmail", logo: "https://logo/gmail.png", status: "connected" },
+    { slug: "slack", name: "Slack", logo: "https://logo/slack.png", status: "needs_auth" },
+    { slug: "linear", name: "Linear", status: "error", error: "Token revoked" },
+  ]);
+  await apps.disconnect("slack");
+  assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => call.path), ["/connected_accounts/ca3"]);
+  assert.deepEqual(await apps.connect("notion"), { app: { slug: "notion", name: "Notion" }, url: "https://connect.composio.dev/link/lk" });
+  assert.deepEqual(calls.find((call) => call.path.endsWith("/link"))?.body, { toolkit: "notion", callback_url: "https://brain/v1/apps/connected?home=owner&key=k" });
+  assert.deepEqual(await apps.execute("GMAIL_FETCH_EMAILS", {}), { messages: [] });
+});
+
+function home(env: Record<string, unknown> = {}) {
+  const stored = new Map<string, unknown>();
+  const sql = memorySql();
+  const sockets: unknown[] = [];
+  const work: Promise<unknown>[] = [];
+  const ctx = {
+    storage: {
+      sql,
+      get: async (key: string) => structuredClone(stored.get(key)),
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        if (typeof key === "string") stored.set(key, structuredClone(value));
+        else for (const [k, v] of Object.entries(key)) stored.set(k, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      setAlarm: async () => {},
+    },
+    getWebSockets: () => sockets,
+    waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
+  };
+  let attachment: unknown = { home: "owner" };
+  const sent: any[] = [];
+  const ws = {
+    serializeAttachment: (value: unknown) => { attachment = structuredClone(value); },
+    deserializeAttachment: () => structuredClone(attachment),
+    send: (message: string) => { sent.push(JSON.parse(message)); },
+  };
+  sockets.push(ws);
+  const instance = new Home(ctx as never, env as never);
+  const say = async (message: Record<string, unknown>) => {
+    await instance.webSocketMessage(ws as never, JSON.stringify(message));
+    while (work.length) await work.shift();
+  };
+  return { instance, sql, stored, sent, say, ws, work };
+}
+
+test("after its hello, a node hears the home's place from Cloudflare's IP location", async () => {
+  const { stored, sent, say } = home();
+  stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  assert.deepEqual(sent, [{ type: "ready" }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" }]);
+});
+
+test("the window pages the transcript and deletes turns, dropping the model's chat when they were in it", async () => {
+  const { instance, stored, sent, say } = home();
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  const turn = transcript.add({ who: "you", text: "hello" });
+  stored.set("history", [{ role: "user", content: "hello" }]);
+  stored.set("historyAt", Date.now());
+  await say({ type: "history.get", id: "h1" });
+  assert.deepEqual(sent.pop(), { type: "history", id: "h1", turns: [turn], more: false });
+  await say({ type: "history.delete", id: "h2", turns: [turn.id] });
+  assert.deepEqual(sent.pop(), { type: "history.deleted", id: "h2", turns: [turn.id] });
+  assert.equal(stored.has("history"), false);
+});
+
+test("without Composio, the app list and feed are empty, and a stale confirm is reported as expired", async () => {
+  const { sent, say } = home();
+  await say({ type: "apps.list", id: "a1" });
+  await say({ type: "feed.get", id: "f1" });
+  await say({ type: "apps.connect", id: "a2", slug: "notion" });
+  await say({ type: "confirm.answer", id: "nope", yes: true });
+  assert.deepEqual(sent.map(({ at, ...reply }) => reply), [
+    { type: "apps", id: "a1", apps: [] }, { type: "feed", id: "f1", items: [] },
+    { type: "apps.connect", id: "a2", error: "unavailable" }, { type: "confirm.cleared", id: "nope", outcome: "expired" },
+  ]);
+});
+
+test("a turn deleted while Remy is still answering stays deleted: no reply turn, nothing learned, no model chat kept", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const KEYS = { fetch: async () => {
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Sushi it is.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, stored, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "I love sushi" }));
+  while (!sent.some((reply) => reply.type === "turn")) await new Promise((resolve) => setTimeout(resolve, 1));
+  const said = sent.find((reply) => reply.type === "turn").turn;
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "history.delete", id: "d", turns: [said.id] }));
+  release();
+  while (work.length) await work.shift();
+  assert.equal(sent.find((reply) => reply.type === "reply")?.text, "Sushi it is.");
+  assert.deepEqual(sent.filter((reply) => reply.type === "turn").map((reply) => reply.turn.who), ["you"]);
+  assert.deepEqual(stored.get("history"), []);
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  assert.deepEqual(transcript.page().turns, []);
+});
+
+test("only a literal yes: true approves; an unknown feed action never starts a run", async () => {
+  const { instance, sent, say } = home();
+  const state = instance as unknown as { pending?: string; pendingAction?: unknown; pendingConfirm?: { id: string; at: number } };
+  Object.assign(state, { pending: "Gmail: send email. Should I go ahead?", pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: {} }, pendingConfirm: { id: "c1", at: Date.now() } });
+  await say({ type: "confirm.answer", id: "c1", yes: "false" });
+  assert.deepEqual(sent.pop(), { type: "confirm.cleared", id: "c1", outcome: "no" });
+  assert.equal(state.pendingAction, undefined);
+  await say({ type: "feed.act", id: "f1", item: "gmail:m1", action: "archive" });
+  assert.deepEqual(sent.pop(), { type: "error", id: "f1", error: "Unknown action." });
+});
+
+test("a yes from the window runs the stored app action once; done hides an item and marks the email read", async () => {
+  const executed: any[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      executed.push(body);
+      return Response.json({ result_type: "completed", data: body.tool_slug === "GMAIL_FETCH_EMAILS" ? DATA.GMAIL_FETCH_EMAILS : {} });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
+    const state = instance as unknown as { pending?: string; pendingAction?: unknown; pendingConfirm?: { id: string; at: number } };
+    const action = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Yes!" } };
+    Object.assign(state, { pending: "Gmail: send email. Should I go ahead?", pendingAction: action, pendingConfirm: { id: "c1", at: Date.now() } });
+    await say({ type: "confirm.answer", id: "c1", yes: true });
+    await say({ type: "confirm.answer", id: "c1", yes: true });
+    assert.deepEqual(executed, [{ tool_slug: "GMAIL_SEND_EMAIL", arguments: action.arguments }]);
+    assert.deepEqual(sent.map((reply) => reply.type === "turn" ? [reply.type, reply.turn.text] : [reply.type, reply.outcome]),
+      [["confirm.cleared", "yes"], ["turn", "Done."], ["confirm.cleared", "expired"]]);
+    assert.match(JSON.stringify(stored.get("history")), /approved this in the Home window\. GMAIL_SEND_EMAIL: done/);
+    sent.length = 0;
+    await say({ type: "feed.get", id: "f1" });
+    assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), ["gmail:m1"]);
+    await say({ type: "feed.act", id: "f2", item: "gmail:m1", action: "done" });
+    assert.deepEqual(sent.pop().items, []);
+    assert.deepEqual(executed.slice(-1), [{ tool_slug: "GMAIL_ADD_LABEL_TO_EMAIL", arguments: { message_id: "m1", remove_label_ids: ["UNREAD"] } }]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -11,7 +11,10 @@
 export interface App { slug: string; name: string }
 
 /** Connecting an app: its sign-in page, or, in plain words, why it can't be connected. */
-export type Connection = { app: App; url: string } | { refused: string };
+export type Connection = { app: App; url: string } | { refused: string; reason: "unknown" | "ambiguous" | "no_auth" | "no_managed_auth"; name?: string };
+
+/** One of the home's connected apps, as the Home window lists it. */
+export interface AppStatus extends App { logo?: string; status: "connected" | "needs_auth" | "error"; error?: string }
 
 /** One app tool call, as the model asked for it. */
 export interface AppAction { tool: string; arguments: Record<string, unknown> }
@@ -90,6 +93,8 @@ export class ComposioApps implements Apps {
     private readonly user: string,
     private readonly store: SessionStore,
     private readonly send: typeof fetch = (input, init) => fetch(input, init),
+    /** Where the browser lands after a sign-in, so the home can tell the Home window. */
+    private readonly callback?: string,
   ) {}
 
   private request(method: string, path: string, body?: unknown): Promise<Response> {
@@ -156,20 +161,65 @@ export class ComposioApps implements Apps {
   async connect(name: string): Promise<Connection> {
     const toolkit = await this.toolkit(name);
     if (Array.isArray(toolkit)) {
-      return { refused: toolkit.length ? `No app is called exactly ${name}. Did they mean ${toolkit.join(", ")}? Connect again with the exact name.` : `Composio has no app called ${name}.` };
+      return toolkit.length
+        ? { refused: `No app is called exactly ${name}. Did they mean ${toolkit.join(", ")}? Connect again with the exact name.`, reason: "ambiguous" }
+        : { refused: `Composio has no app called ${name}.`, reason: "unknown" };
     }
-    if (toolkit.no_auth) return { refused: `${toolkit.name} needs no sign-in, so there's nothing to connect. Just ask for what you want from it.` };
+    if (toolkit.no_auth) return { refused: `${toolkit.name} needs no sign-in, so there's nothing to connect. Just ask for what you want from it.`, reason: "no_auth", name: toolkit.name };
     if (!toolkit.composio_managed_auth_schemes?.length) {
-      return { refused: `${toolkit.name} can't be connected yet: it needs its own sign-in setup, which Remy doesn't have.` };
+      return { refused: `${toolkit.name} can't be connected yet: it needs its own sign-in setup, which Remy doesn't have.`, reason: "no_managed_auth", name: toolkit.name };
     }
     await this.ensureAuthConfig(toolkit.slug);
-    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug });
+    const { redirect_url } = await this.call<{ redirect_url: string }>("POST", "/link", { toolkit: toolkit.slug, ...(this.callback ? { callback_url: this.callback } : {}) });
     return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url };
   }
 
   async connected(): Promise<App[]> {
     const { items } = await this.call<{ items: { slug: string; name: string; connected_account: unknown }[] }>("GET", "/toolkits?is_connected=true&limit=50");
     return items.filter((item) => item.connected_account).map(({ slug, name }) => ({ slug, name }));
+  }
+
+  /** Every app this home has a Composio account for, with whether it works: connected, waiting for a sign-in, or failed. */
+  async list(): Promise<AppStatus[]> {
+    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
+    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
+    const { items = [] } = (await listed.json()) as { items?: { toolkit?: { slug?: string }; status?: string; status_reason?: string | null; is_disabled?: boolean }[] };
+    const rank = { connected: 2, needs_auth: 1, error: 0 } as const;
+    const best = new Map<string, { status: AppStatus["status"]; error?: string }>();
+    for (const item of items) {
+      const slug = item.toolkit?.slug;
+      if (!slug) continue;
+      const status: AppStatus["status"] = item.status === "ACTIVE" && !item.is_disabled ? "connected" : item.status === "FAILED" ? "error" : "needs_auth";
+      const seen = best.get(slug);
+      if (!seen || rank[status] > rank[seen.status]) best.set(slug, { status, ...(status === "error" && item.status_reason ? { error: item.status_reason } : {}) });
+    }
+    if (!best.size) return [];
+    const { items: kits = [] } = await this.call<{ items?: { slug: string; name: string; logo?: string; meta?: { logo?: string } }[] }>(
+      "GET", `/toolkits?toolkits=${[...best.keys()].join(",")}&limit=50`);
+    return [...best].map(([slug, state]) => {
+      const kit = kits.find((item) => item.slug === slug);
+      const logo = kit?.logo ?? kit?.meta?.logo;
+      return { slug, name: kit?.name ?? slug, ...(logo ? { logo } : {}), ...state };
+    });
+  }
+
+  /** Deletes every Composio account this home has for `slug`. */
+  async disconnect(slug: string): Promise<void> {
+    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&toolkit_slugs=${encodeURIComponent(slug)}&limit=100`);
+    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
+    const { items = [] } = (await listed.json()) as { items?: { id: string; toolkit?: { slug?: string } }[] };
+    for (const item of items.filter((account) => account.toolkit?.slug === slug)) {
+      const gone = await this.request("DELETE", `/connected_accounts/${encodeURIComponent(item.id)}`);
+      if (!gone.ok && gone.status !== 404) throw new ComposioError(gone.status, "/connected_accounts", await failure(gone));
+    }
+  }
+
+  /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
+  async execute(tool: string, args: Record<string, unknown>): Promise<unknown> {
+    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args });
+    if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
+    const data = done.data as { data?: unknown; successful?: unknown } | undefined;
+    return data && typeof data === "object" && "successful" in data && "data" in data ? data.data : data;
   }
 
   async find(task: string): Promise<string> {
