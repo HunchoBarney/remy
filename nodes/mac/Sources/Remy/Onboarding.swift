@@ -211,6 +211,7 @@ final class Onboarding {
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     @ObservationIgnored private var closeObserver: NSObjectProtocol?
     @ObservationIgnored private var start: (() -> Void)?
+    @ObservationIgnored private var relaunching = false
 
     init(check: @escaping (Permission) -> Bool = { $0.granted }, prompts: @escaping (Permission) -> Bool = { $0.prompts },
          defaults: UserDefaults = .standard) {
@@ -339,6 +340,7 @@ final class Onboarding {
     /// Back from System Settings after asking for Screen Recording: relaunch so it applies.
     private func cameBack() {
         guard askedScreen, step == .permission(.screenRecording), !check(.screenRecording) else { return }
+        relaunching = true
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
@@ -353,6 +355,7 @@ final class Onboarding {
         activeObserver = nil
         closeObserver = nil
         window = nil
+        if !relaunching { defaults.removeObject(forKey: Self.resumeKey) }
         begin()
     }
 }
