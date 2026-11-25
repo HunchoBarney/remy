@@ -24,6 +24,7 @@ import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
+import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 
 setTracingDisabled(true);
 
@@ -45,15 +46,17 @@ interface Env extends KeysEnv, BrainEnv {
   /** The beta's daily allowances in cents (src/spend.ts): each tester's home, and every tester's home together. */
   BETA_HOME_DAILY_CENTS?: string;
   BETA_DAILY_CENTS?: string;
+  /** Agents at once per tier, as JSON over src/runs.ts's defaults, such as {"standard":4,"pro":6,"max":8,"owner":8}. */
+  RUN_LIMITS?: string;
 }
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean }
+  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed" }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
-  | { type: "stop" }
+  | { type: "stop"; run?: string }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
@@ -94,7 +97,11 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 /** `suggestions`: the window asked for this suggestion shape (`suggestions.get {shape: 2}`), so it gets `suggestion` pushes. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean }
+/** `runs`: the node runs several agent runs at once, each with its own cursor; without it a new request stops the one in progress. */
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean; runs?: boolean }
+
+/** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -219,16 +226,23 @@ export class Directory extends DurableObject<Env> {
 }
 
 /**
- * One home: its conversation, its connected devices and the one agent run
- * at a time. A new request stops the run in progress, so "no, not that
- * one" lands at once.
+ * One home: its conversation, its connected devices and its agent runs. A
+ * node that runs several at once gets up to its tier's limit side by side,
+ * and voice steers them ("stop the desk one", "how's the booking going"); a
+ * correction ("no, not that one") replaces the newest. With any other node a
+ * new request stops the run in progress.
  */
 export class Home extends DurableObject<Env> {
   private calls = new Map<string, (result: NodeResult) => void>();
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
   private sending = new Set<string>();
-  private turn?: Turn;
+  /** The runs going now, by request id. */
+  private runs = new Map<string, Run>();
+  /** The last history append, which the next one waits for. */
+  private historyWrites: Promise<void> = Promise.resolve();
   private pending?: string;
+  /** The run that stopped to ask `pending`, whose label and colour its approval carries on. */
+  private pendingRun?: { label: string; slot: number };
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, and when it was asked. */
   private pendingConfirm?: { id: string; at: number };
@@ -410,7 +424,7 @@ export class Home extends DurableObject<Env> {
         ws.serializeAttachment({
           ...(ws.deserializeAttachment() as Partial<Attachment> | null),
           device: message.device, timeZone: message.time_zone ?? "America/Los_Angeles",
-          screen: message.screen !== false,
+          screen: message.screen !== false, runs: message.runs === true,
         } satisfies Attachment);
         await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
         await this.schedule();
@@ -427,9 +441,12 @@ export class Home extends DurableObject<Env> {
         resolve?.(message);
         break;
       }
-      case "stop":
-        this.turn?.abort.abort();
+      case "stop": {
+        const run = typeof message.run === "string" ? this.runs.get(message.run) : undefined;
+        if (message.run !== undefined && !run) break;
+        for (const going of run ? [run] : [...this.runs.values()]) going.turn.abort.abort();
         break;
+      }
       case "place.mac": {
         const mac = checkedPlace(message.place, "mac");
         if (!mac) break;
@@ -740,7 +757,7 @@ export class Home extends DurableObject<Env> {
         const memory = this.memoryFor(home);
         if (message.ids === "all") {
           const gone = await memory.forget("all");
-          if (this.turn) this.turn.forgotAll = true;
+          for (const run of this.runs.values()) run.turn.forgotAll = true;
           this.deletions++;
           await this.ctx.storage.delete(["history", "historyAt"]);
           await this.forgetTurns(this.transcript.clear(), home, ws);
@@ -770,7 +787,7 @@ export class Home extends DurableObject<Env> {
       }
       case "memory.learning":
         await this.ctx.storage.put("learning", message.on === true);
-        if (this.turn && message.on !== true) this.turn.learning = false;
+        if (message.on !== true) for (const run of this.runs.values()) run.turn.learning = false;
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
       case "calendar.get": {
         const { apps, run } = await this.cloud(home);
@@ -966,7 +983,7 @@ export class Home extends DurableObject<Env> {
   private async forgetInChat(texts: string[], home: string | undefined, ws: WebSocket): Promise<void> {
     if (!texts.length) return;
     this.deletions++;
-    this.turn?.forgotten.push(...texts);
+    for (const run of this.runs.values()) run.turn.forgotten.push(...texts);
     await this.forgetTurns(this.transcript.removeMentioning(texts), home, ws);
     const history = await this.history();
     const kept = history.filter((item) => !mentionsForgotten(itemText(item), texts));
@@ -1013,21 +1030,21 @@ export class Home extends DurableObject<Env> {
   async webSocketClose(): Promise<void> {
     for (const resolve of this.calls.values()) resolve({ ok: false, error: "The Mac disconnected." });
     this.calls.clear();
-    this.turn?.abort.abort();
+    for (const run of this.runs.values()) run.turn.abort.abort();
   }
 
   /**
    * The node as one run sees it. Each status carries the request's id and start, and says the run is stuck
    * when no step has finished for STUCK_MS or the same tool has run with the same arguments three times.
    */
-  private async link(ws: WebSocket, id: string, started: number): Promise<NodeLink & { close(): void; finish(changes: { app: string; text: string; activity: string }[]): void }> {
+  private async link(ws: WebSocket, id: string, started: number, run?: { label: string; slot: number }): Promise<NodeLink & { close(): void; finish(changes: { app: string; text: string; activity: string }[]): void }> {
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     let last: Status = { state: "thinking" };
     let finished = started;
     let stuck: string | undefined;
     const recent: string[] = [];
     const send = () => {
-      const status: RunStatus = { ...last, id, started_at: started, ...(stuck ? { stuck } : {}) };
+      const status: RunStatus = { ...last, id, started_at: started, ...(run ? { label: run.label, slot: run.slot } : {}), ...(stuck ? { stuck } : {}) };
       ws.send(JSON.stringify({ type: "status", ...status }));
     };
     const what = () => (last.state === "acting" ? last.step.charAt(0).toLowerCase() + last.step.slice(1) : "");
@@ -1055,7 +1072,7 @@ export class Home extends DurableObject<Env> {
           resolve({ ok: false, error: `${tool} took too long` });
         }, CALL_TIMEOUT_MS);
         this.calls.set(call, (result) => { clearTimeout(timer); finished = Date.now(); resolve(result); });
-        ws.send(JSON.stringify({ type: "call", id: call, tool, args }));
+        ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}) }));
       }),
       status: (status: Status) => {
         last = status;
@@ -1066,7 +1083,7 @@ export class Home extends DurableObject<Env> {
         watching();
       },
       activity: (item) => this.activity(ws, item),
-      finish: (changes) => ws.send(JSON.stringify({ type: "status", ...last, id, started_at: started, ...(stuck ? { stuck } : {}), changes })),
+      finish: (changes) => ws.send(JSON.stringify({ type: "status", ...last, id, started_at: started, ...(run ? { label: run.label, slot: run.slot } : {}), ...(stuck ? { stuck } : {}), changes })),
       close: () => {
         closed = true;
         clearInterval(watch);
@@ -1081,10 +1098,82 @@ export class Home extends DurableObject<Env> {
     return [];
   }
 
-  /** Answers one request; says how it ended, or nothing when a newer request replaced it. */
+  /** The home's tier, which sets how many agents may run at once: the owner's, or what billing set (standard until it does). */
+  private async tier(home: string | undefined): Promise<Tier> {
+    if (home === OWNER) return "owner";
+    const tier = await this.ctx.storage.get<Tier>("tier");
+    return tier === "pro" || tier === "max" ? tier : "standard";
+  }
+
+  /** A newer request takes over `run`: it ends without a word, and its label and colour are free to carry on. */
+  private replace(run: Run): { label: string; slot: number } {
+    run.replaced = true;
+    run.turn.abort.abort();
+    this.runs.delete(run.id);
+    return { label: run.label, slot: run.slot };
+  }
+
+  /** Appends to the conversation one write at a time, so runs that finish together keep each other's turns. */
+  private appendHistory(items: AgentInputItem[], keep: (item: AgentInputItem) => boolean = () => true): Promise<void> {
+    const write = this.historyWrites.then(async () => {
+      await this.ctx.storage.put({ history: [...(await this.history()), ...items].filter(keep).slice(-HISTORY_ITEMS), historyAt: Date.now() });
+    });
+    this.historyWrites = write.catch(() => {});
+    return write;
+  }
+
+  /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. */
+  private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string): Promise<void> {
+    ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
+    ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
+    await this.appendHistory([user(text), assistant(reply)]);
+    await this.schedule();
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [] }));
+  }
+
+  /** A spoken stop or progress question about the runs going now, answered from their state. */
+  private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>): Promise<void> {
+    const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
+    if (steer.kind === "stop") {
+      for (const run of runs) {
+        run.quiet = true;
+        run.turn.abort.abort();
+      }
+      return this.say(ws, id, text, via, runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
+    }
+    const now = Date.now();
+    return this.say(ws, id, text, via, runs.map((run) => {
+      const minutes = Math.floor((now - run.started) / 60_000);
+      const doing = run.status.state === "acting" ? run.status.step.charAt(0).toLowerCase() + run.status.step.slice(1) : "thinking";
+      const name = named(run);
+      return `${name.charAt(0).toUpperCase()}${name.slice(1)}: ${doing}${minutes ? `, ${minutes} min in` : ""}.`;
+    }).join(" "));
+  }
+
+  /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed"): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
-    this.turn?.abort.abort();
+    const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
+    let carried: { label: string; slot: number } | undefined;
+    if (concurrent) {
+      const answering = this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+      const steer = control(text, [...this.runs.values()], answering);
+      if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!);
+      else if (steer) return void await this.steer(ws, id, text, via, steer);
+    }
+    const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
+    carried ??= this.pending ? this.pendingRun : undefined;
+    const tag = { label: carried?.label ?? runLabel(text), slot: 0 };
+    const link = await this.link(ws, id, started, concurrent ? tag : undefined);
+    if (!concurrent) for (const run of [...this.runs.values()]) this.replace(run);
+    const others = [...this.runs.values()];
+    if (others.length >= limit) {
+      link.close();
+      await this.say(ws, id, text, via, `You've got ${others.length} agents working: ${listed(others.map(named))}. Stop one and I'll start this.`);
+      return undefined;
+    }
+    const taken = others.map((run) => run.slot);
+    tag.slot = carried && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;
     if (this.pendingConfirm) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm.id, outcome: expired ? "expired" : affirmative(text) ? "yes" : "no" }));
@@ -1094,7 +1183,6 @@ export class Home extends DurableObject<Env> {
     const deletions = this.deletions;
     const said = this.transcript.add({ who: "you", via, text });
     ws.send(JSON.stringify({ type: "turn", turn: said }));
-    const link = await this.link(ws, id, started);
     const changes: { app: string; text: string; activity: string }[] = [];
     const noted = (item: ActivityItem) => {
       changes.push({ app: item.app, text: item.text, activity: item.id });
@@ -1106,7 +1194,9 @@ export class Home extends DurableObject<Env> {
       pushed?.(item);
     };
     const turn = new Turn(link, text);
-    turn.agent = HANDOFF.test(text);
+    const handoff = HANDOFF.test(text);
+    turn.agent = handoff || others.length > 0;
+    for (const other of others) other.turn.agent = true;
     turn.pending = this.pending;
     turn.pendingAction = this.pendingAction;
     turn.local = (action) => this.local(action);
@@ -1114,7 +1204,14 @@ export class Home extends DurableObject<Env> {
     const asked = this.pendingAction;
     this.pending = undefined;
     this.pendingAction = undefined;
-    this.turn = turn;
+    this.pendingRun = undefined;
+    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" } };
+    this.runs.set(id, run);
+    const status = link.status;
+    link.status = (now) => {
+      run.status = now;
+      status(now);
+    };
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
@@ -1132,7 +1229,7 @@ export class Home extends DurableObject<Env> {
     const client = keysClient(this.env, attachment.install, model, tier, this.budget(attachment.home));
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans);
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
-    const lane = !turn.pending && !turn.agent && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
+    const lane = !turn.pending && !handoff && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
     let simple: string | undefined;
     if (lane === "weather") {
       const weather = await forecast;
@@ -1171,10 +1268,8 @@ export class Home extends DurableObject<Env> {
       if (turn.consent) {
         reply = turn.consent;
         state = "confirm";
-        this.pending = turn.consent;
-        this.pendingAction = turn.consentAction;
       } else if (turn.abort.signal.aborted) {
-        if (this.turn !== turn) return;
+        if (run.replaced) return;
         reply = "Okay, I stopped.";
       } else {
         const status = (error as { status?: unknown } | null | undefined)?.status;
@@ -1191,13 +1286,12 @@ export class Home extends DurableObject<Env> {
       link.close();
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
-    if (this.turn === turn) this.turn = undefined;
+    if (this.runs.get(id) === run) this.runs.delete(id);
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, reply)}` : reply;
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
-    const kept = turn.forgotAll || deleted ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
       ws.send(JSON.stringify({ type: "turn", turn: answered }));
@@ -1214,6 +1308,9 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
     if (state === "confirm") {
+      this.pending = turn.consent;
+      this.pendingAction = turn.consentAction;
+      this.pendingRun = tag;
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
       const tool = this.pendingAction?.tool ?? "";
       ws.send(JSON.stringify({
@@ -1222,15 +1319,16 @@ export class Home extends DurableObject<Env> {
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
       }));
     }
-    await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
+    if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
+    else await this.appendHistory(items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     await this.schedule();
     const ms = Date.now() - started;
     console.log(JSON.stringify({
-      event: "answered", request: id, ms, state, steps: turn.actions.length, agent: turn.agent, ...(lane ? { lane, handed_off: !simple } : {}),
+      event: "answered", request: id, ms, state, steps: turn.actions.length, agent: turn.agent, running: others.length, ...(lane ? { lane, handed_off: !simple } : {}),
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
     }));
     if (changes.length) link.finish(changes);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, ...(run.quiet ? { quiet: true } : {}) }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return { state, deleted };
@@ -1262,6 +1360,9 @@ async function drafts(client: OpenAI, model: string, items: Kept[]): Promise<str
     return item.kind === "promised" && CLAIMED.test(draft) ? "" : draft;
   });
 }
+
+/** How voice names a run: "the desk one". */
+const named = (run: { label: string }) => `the ${run.label.toLowerCase()} one`;
 
 /** A follow-through that says a file is attached or the thing is done, which only the person can make true. */
 const CLAIMED = /\b(attached|attaching|enclosed)\b|\bi(['’]ve| have) (just |now |already )?(sent|attached|shared|finished|done|completed)\b|\b(it['’]?s|it is|all) (done|finished|sent)\b/i;
