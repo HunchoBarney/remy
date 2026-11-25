@@ -598,3 +598,23 @@ test("an RSVP from a feed invite or a suggestion reads that day's calendar first
     assert.equal(sent.pop().item.text.startsWith('Said maybe to "Offsite"'), true);
   });
 });
+
+test("an RSVP from a feed invite skips that read when the calendar Remy holds already has the event", async () => {
+  const start = new Date(NOW + 3 * DAY).toISOString();
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "e1", status: "confirmed", summary: "Offsite", created: new Date(NOW - DAY).toISOString(), start: { dateTime: start },
+      end: { dateTime: new Date(NOW + 3 * DAY + HOUR).toISOString() }, organizer: { email: "lee@example.com" },
+      attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }, { email: "lee@example.com", organizer: true, responseStatus: "accepted" }] }] },
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + 7 * DAY });
+    const before = fake.executed.length;
+    await say({ type: "event.rsvp", id: "v1", event: "googlecalendar:e1", answer: "yes" });
+    const patch = fake.executed.findIndex((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT");
+    assert.ok(patch >= before);
+    assert.deepEqual(fake.executed.slice(before, patch).map((call) => call.tool_slug), []);
+  });
+});
