@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type RunStatus, type Status, trimScreenshots, Turn } from "./agent.ts";
-import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt } from "./apps.ts";
+import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type Kept, type Proof, SOURCES } from "./feed.ts";
@@ -616,14 +616,15 @@ export class Home extends DurableObject<Env> {
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const apps = await this.apps(home);
         const ran = this.local(action) ?? apps?.run(action);
-        const result: { ok: boolean; text: string; data?: unknown } = ran ? await ran.catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }))
-          : { ok: false, text: "Cloud apps aren't available." };
+        const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = ran ? await settle(ran) : { ok: false, text: "Cloud apps aren't available." };
         const app = apps && !this.receipts.has(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
-        const actions = [`${action.tool}: ${result.ok ? "done" : "failed"}`];
-        const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : "That didn't work.", actions });
+        const unsure = result.unsure === true;
+        const name = app?.name ?? "The app";
+        const actions = [`${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed" : "failed"}`];
+        const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : "That didn't work.", actions });
         const history = await this.history();
-        history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`), assistant(turn.text));
+        history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : `failed (${result.text.slice(0, 160)})`}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
         await this.schedule();
         send({ type: "turn", turn });
@@ -1090,12 +1091,6 @@ function within<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("The app took too long."), { name: "TimeoutError" })), ms); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
-}
-
-/** Whether a failed send may still have posted: it timed out, the network dropped, or Composio failed on its side. A refusal means it didn't. */
-function unknownOutcome(error: unknown): boolean {
-  if (error instanceof ComposioError) return error.status >= 500 || error.status === 408;
-  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError);
 }
 
 /** A place the window or the node sent, checked and trimmed; undefined without a city, a country and coordinates. */

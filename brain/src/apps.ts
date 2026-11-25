@@ -41,9 +41,9 @@ export interface ActivityItem {
 const LINKS = ["htmlLink", "permalink", "webViewLink", "web_url", "html_url", "url"];
 
 /** The receipt for an approved cloud action: what was done, and proof when the app's answer carries it. */
-export function receipt(action: AppAction, app: App, result: { ok: boolean; data?: unknown }): Omit<ActivityItem, "id" | "at"> {
+export function receipt(action: AppAction, app: App, result: { ok: boolean; data?: unknown; unsure?: boolean }): Omit<ActivityItem, "id" | "at"> {
   const what = question(action, app).replace(/\. Should I go ahead\?$/, "");
-  const base = { app: app.slug, text: `${result.ok ? "Done" : "Failed"}: ${what}`, undoable: false, afterYes: true };
+  const base = { app: app.slug, text: `${result.ok ? "Done" : result.unsure ? "Not confirmed" : "Failed"}: ${what}`, undoable: false, afterYes: true };
   if (!result.ok) return base;
   const data = (result.data ?? {}) as Record<string, any>;
   const found = [data, data.data, data.event, data.issue, data.message].filter((value) => value && typeof value === "object");
@@ -96,6 +96,21 @@ export class ComposioError extends Error {
   }
 }
 const MAX_RESULT = 8000;
+
+/** Whether a failed action may still have gone through: it timed out, the network dropped, or Composio failed on its side. A refusal means it didn't. */
+export function unknownOutcome(error: unknown): boolean {
+  if (error instanceof ComposioError) return error.status >= 500 || error.status === 408;
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError);
+}
+
+/** An approved action's result; one whose outcome is unknown is `unsure`, so nobody takes it for a failure and runs it again. */
+export function settle(ran: Promise<{ ok: boolean; text: string; data?: unknown }>): Promise<{ ok: boolean; text: string; data?: unknown; unsure?: boolean }> {
+  return ran.catch((error) => {
+    if (!unknownOutcome(error)) return { ok: false, text: error instanceof Error ? error.message : String(error) };
+    console.error(JSON.stringify({ event: "action_unsure", error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+    return { ok: false, unsure: true, text: "The app didn't say whether it went through." };
+  });
+}
 /** Longer than feed.send's own 20 s limit, so a slow send is still judged by the send guard first. */
 export const COMPOSIO_TIMEOUT_MS = 60_000;
 

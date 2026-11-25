@@ -1199,3 +1199,34 @@ test("a window that hasn't asked for the new suggestion shape gets no suggestion
   await say({ type: "suggestions.get", id: "g1" });
   assert.deepEqual(sent.pop().suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id), ["brief.morning"]);
 });
+
+test("a yes from the window whose action gets no answer from Composio says to check the app, not that it failed", async () => {
+  const executed: unknown[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      executed.push(JSON.parse(String(init.body)));
+      return Response.json({ error: { message: "Gateway timeout" } }, { status: 504 });
+    }
+    if (path.includes("/tools/")) return Response.json({ toolkit: { slug: "gmail", name: "Gmail" } });
+    return Response.json({ items: [] });
+  }) as typeof fetch;
+  const failures = console.error;
+  console.error = () => {};
+  try {
+    const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
+    const action = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Yes!" } };
+    Object.assign(instance as unknown as Record<string, unknown>, { pending: "Gmail: send email. Should I go ahead?", pendingAction: action, pendingConfirm: { id: "c1", at: Date.now() } });
+    await say({ type: "confirm.answer", id: "c1", yes: true });
+    assert.equal(executed.length, 1);
+    assert.equal(sent.find((reply) => reply.type === "turn")?.turn.text, "Gmail didn't say whether it went through. Check Gmail before trying again.");
+    assert.match(sent.find((reply) => reply.type === "activity")?.item.text ?? "", /^Not confirmed: /);
+    assert.match(JSON.stringify(stored.get("history")), /GMAIL_SEND_EMAIL: unconfirmed: it may have gone through/);
+  } finally {
+    globalThis.fetch = original;
+    console.error = failures;
+  }
+});
