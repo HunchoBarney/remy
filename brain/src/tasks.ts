@@ -15,6 +15,34 @@ export interface TaskList { id: string; name: string; source: string; account?: 
 export interface Task {
   id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string;
   priority?: "high" | "medium" | "low";
+  /** Its subtasks, each also listed as a task of its own. */
+  subtasks?: { id: string; title: string; done?: boolean }[];
+  /** The links in its notes, with the app each one opens. */
+  links?: { title: string; url: string; app: string }[];
+  /** The parent task's id, as an app's read keeps it; it never goes to the window. */
+  parent?: string;
+}
+
+/** A link in a task's notes: a Markdown link or a bare URL. */
+const LINK = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()"']+)/g;
+const LINK_APPS: [RegExp, string][] = [
+  [/^github\.com$/, "github"], [/^linear\.app$/, "linear"], [/(^|\.)figma\.com$/, "figma"], [/(^|\.)notion\.(so|site)$/, "notion"],
+  [/^docs\.google\.com$/, "googledocs"], [/^drive\.google\.com$/, "googledrive"], [/^mail\.google\.com$/, "gmail"], [/^calendar\.google\.com$/, "googlecalendar"],
+  [/^meet\.google\.com$/, "googlemeet"], [/(^|\.)slack\.com$/, "slack"], [/(^|\.)zoom\.us$/, "zoom"], [/(^|\.)atlassian\.net$/, "jira"],
+];
+const MAX_LINKS = 5;
+
+/** The links in a task's notes, at most MAX_LINKS, each titled by its Markdown text or its site. */
+export function links(notes: string | undefined): NonNullable<Task["links"]> {
+  const found = new Map<string, NonNullable<Task["links"]>[number]>();
+  for (const match of (notes ?? "").matchAll(LINK)) {
+    const url = (match[2] ?? match[3]).replace(/[.,;:!?]+$/, "");
+    let host: string;
+    try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { continue; }
+    if (found.size >= MAX_LINKS || found.has(url)) continue;
+    found.set(url, { title: match[1]?.trim() || host, url, app: LINK_APPS.find(([site]) => site.test(host))?.[1] ?? "web" });
+  }
+  return [...found.values()];
 }
 
 /**
@@ -71,6 +99,7 @@ export const TASK_APPS: Record<string, {
       const task = (item: Record<string, any>, finished: boolean): Task => ({
         id: `todoist:${item.id}`, list: `todoist:${item.project_id}`, title: text(item.content, 300) ?? "(untitled)",
         ...due(item.due?.datetime ?? item.due?.date, timeZone, !item.due?.datetime), ...(finished ? { done: true } : {}),
+        ...(item.parent_id ? { parent: `todoist:${item.parent_id}` } : {}),
         ...optional({ notes: text(item.description, 2000), priority: todoistPriority(item.priority) }),
       });
       const opened = unwrap(open);
@@ -101,6 +130,7 @@ export const TASK_APPS: Record<string, {
           .map((item): Task => ({
             id: `googletasks:${item.id}`, list: taskList.id, title: text(item.title, 300) ?? "(untitled)",
             ...(item.due ? due(String(item.due).slice(0, 10), timeZone, true) : {}), ...(item.status === "completed" ? { done: true } : {}),
+            ...(item.parent ? { parent: `googletasks:${item.parent}` } : {}),
             ...optional({ notes: text(item.notes, 2000), url: text(item.webViewLink) }),
           }));
       }));
@@ -237,7 +267,13 @@ export class Tasks {
       ...(row.due === null ? {} : { due: Number(row.due), ...(Number(row.due_all_day) ? { due_all_day: true } : {}) }), ...(row.done_at === null ? {} : { done: true }),
       ...optional({ notes: row.notes as string | undefined, priority: row.priority as Task["priority"] }),
     }));
-    const tasks = [...own, ...found.flat()].sort((a, b) => Number(!!a.done) - Number(!!b.done) || (a.due ?? Infinity) - (b.due ?? Infinity));
+    const sorted = [...own, ...found.flat()].sort((a, b) => Number(!!a.done) - Number(!!b.done) || (a.due ?? Infinity) - (b.due ?? Infinity));
+    const children = new Map<string, NonNullable<Task["subtasks"]>>();
+    for (const task of sorted) if (task.parent) children.set(task.parent, [...(children.get(task.parent) ?? []), { id: task.id, title: task.title, ...(task.done ? { done: true } : {}) }]);
+    const tasks = sorted.map(({ parent: _, ...task }): Task => {
+      const linked = links(task.notes);
+      return { ...task, ...(children.get(task.id) ? { subtasks: children.get(task.id) } : {}), ...(linked.length ? { links: linked } : {}) };
+    });
     console.log(JSON.stringify({ event: "tasks_read", lists: lists.length, tasks: tasks.length, apps: read }));
     return { lists, tasks };
   }
