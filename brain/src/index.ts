@@ -337,6 +337,9 @@ export class Home extends DurableObject<Env> {
         const memory = this.memoryFor(home);
         if (message.ids === "all") {
           const gone = await memory.forget("all");
+          if (this.turn) this.turn.forgotAll = true;
+          this.deletions++;
+          await this.ctx.storage.delete(["history", "historyAt"]);
           await this.forgetTurns(this.transcript.clear(), home, ws);
           return send({ type: "memory", id: message.id, forgotten: gone.length, ...(await this.memoryNow(home)) });
         }
@@ -374,6 +377,7 @@ export class Home extends DurableObject<Env> {
   private async forgetInChat(texts: string[], home: string | undefined, ws: WebSocket): Promise<void> {
     if (!texts.length) return;
     this.deletions++;
+    this.turn?.forgotten.push(...texts);
     await this.forgetTurns(this.transcript.removeMentioning(texts), home, ws);
     const history = await this.history();
     const kept = history.filter((item) => !mentionsForgotten(itemText(item), texts));
@@ -456,7 +460,7 @@ export class Home extends DurableObject<Env> {
     const cloud = await this.apps(attachment.home);
     const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
     const facts = await memory.context(text);
-    const learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
+    let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),
@@ -491,6 +495,7 @@ export class Home extends DurableObject<Env> {
         state = "error";
       }
     }
+    learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
     if (this.turn === turn) this.turn = undefined;
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));

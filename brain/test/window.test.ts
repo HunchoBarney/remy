@@ -374,3 +374,65 @@ test("forget everything on the Memory page clears the chat; learning off stops c
   assert.deepEqual(sent.pop(), { type: "history.deleted", turns: [turn.id] });
   assert.deepEqual(transcript.page().turns, []);
 });
+
+test("a Memory-page forget while Remy is answering reaches that answer: no reply turn that mentions it, nothing learned", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const KEYS = { fetch: async () => {
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Your sister Priya is visiting.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, stored, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const learned: string[] = [];
+  facts.learn = ((exchange: string) => { learned.push(exchange); return undefined; }) as never;
+  const sister = await facts.remember("His sister is Priya.", "person");
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "who is coming this weekend" }));
+  while (!sent.some((reply) => reply.type === "turn")) await new Promise((resolve) => setTimeout(resolve, 1));
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "memory.forget", id: "f", ids: [`fact-${sister.id}`] }));
+  while (work.length > 1) await work.pop();
+  release();
+  while (work.length) await work.shift();
+  assert.equal(sent.find((reply) => reply.type === "reply")?.text, "Your sister Priya is visiting.");
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  assert.deepEqual(transcript.page().turns.map((turn) => turn.text), ["who is coming this weekend"]);
+  assert.deepEqual(learned, []);
+  assert.deepEqual(stored.get("history"), []);
+});
+
+test("learning switched off while Remy is answering keeps that exchange out of the store", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let asked = false;
+  const KEYS = { fetch: async () => {
+    asked = true;
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Sushi it is.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const learned: string[] = [];
+  facts.learn = ((exchange: string) => { learned.push(exchange); return undefined; }) as never;
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "I love sushi" }));
+  while (!asked) await new Promise((resolve) => setTimeout(resolve, 1));
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "memory.learning", id: "l", on: false }));
+  while (work.length > 1) await work.pop();
+  release();
+  while (work.length) await work.shift();
+  assert.equal(sent.find((reply) => reply.type === "reply")?.text, "Sushi it is.");
+  assert.deepEqual(learned, []);
+});
+
+test("forget everything on the Memory page drops the model's chat even when the chat transcript is empty", async () => {
+  const { stored, sent, say } = home();
+  stored.set("history", [{ role: "user", content: "my sister Priya is visiting" }]);
+  stored.set("historyAt", Date.now());
+  await say({ type: "memory.forget", id: "a", ids: "all" });
+  assert.equal(sent.pop().type, "memory");
+  assert.equal(stored.has("history"), false);
+});
+
