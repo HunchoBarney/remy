@@ -29,6 +29,12 @@ struct ScreenControlTests {
         #expect(!ScriptableBrowser.sameSite(URL(string: "https://www.google.com/"), watch))
     }
 
+    @Test func aSearchOnTheSiteHesOnIsntMistakenForSomethingOnScreen() {
+        #expect(ScriptableBrowser.isSearch(URL(string: "https://www.google.com/search?q=weather+today")!))
+        #expect(ScriptableBrowser.isSearch(URL(string: "https://www.youtube.com/results?search_query=lofi")!))
+        #expect(!ScriptableBrowser.isSearch(URL(string: "https://www.youtube.com/watch?v=X5FuYnLtB6k")!))
+    }
+
     @Test func aForegroundAskRunsInTheBackgroundInsteadOfFailing() {
         let args: [String: JSONValue] = ["pid": .number(1), "key": .string("f"), "delivery_mode": .string("foreground"),
                                          "foreground_fallback": .bool(true),

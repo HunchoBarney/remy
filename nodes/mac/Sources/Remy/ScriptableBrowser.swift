@@ -59,6 +59,13 @@ enum ScriptableBrowser {
         return bare(tabHost) == bare(host)
     }
 
+    /// A search on a site (Google's q, YouTube's search_query), which asks
+    /// for new results rather than something already on his screen.
+    static func isSearch(_ url: URL) -> Bool {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return items.contains { ["q", "query", "search_query"].contains($0.name) && !($0.value ?? "").isEmpty }
+    }
+
     static func samePage(_ tab: URL?, _ asked: URL) -> Bool {
         guard let tab, sameSite(tab, asked) else { return false }
         let path = asked.path()

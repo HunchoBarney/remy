@@ -857,7 +857,7 @@ final class NodeTools {
             workingPID = running.processIdentifier
             return shown
         }
-        if !background, !newTab, let running, let shown = Self.frontTabURL(of: running), ScriptableBrowser.sameSite(shown, parsed) {
+        if !background, !newTab, !ScriptableBrowser.isSearch(parsed), let running, let shown = Self.frontTabURL(of: running), ScriptableBrowser.sameSite(shown, parsed) {
             let name = running.localizedName ?? "The browser"
             if ScriptableBrowser.samePage(shown, parsed) {
                 running.activate()
