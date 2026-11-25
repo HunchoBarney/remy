@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { control, DEFAULT_LIMITS, freeSlot, runLabel, runLimit, SLOTS } from "../src/runs.ts";
+
+const runs = [
+  { id: "desk", request: "look for a standing desk on Amazon", label: "Standing desk", started: 1 },
+  { id: "table", request: "book a table at Nopa for 8 tonight", label: "Table", started: 2 },
+  { id: "inbox", request: "have an agent clean up my inbox", label: "Inbox", started: 3 },
+];
+
+test("each tier's limit comes from RUN_LIMITS over the defaults, between 1 and the palette", () => {
+  assert.deepEqual(DEFAULT_LIMITS, { standard: 4, pro: 6, max: 8, owner: 8 });
+  assert.equal(runLimit("standard"), 4);
+  assert.equal(runLimit("pro", '{"pro":5}'), 5);
+  assert.equal(runLimit("max", '{"pro":5}'), 8);
+  assert.equal(runLimit("owner", '{"owner":20}'), SLOTS);
+  assert.equal(runLimit("standard", '{"standard":0}'), 1);
+  assert.equal(runLimit("standard", "not json"), 4);
+});
+
+test("a new run takes the lowest colour slot nobody holds, and none past the limit", () => {
+  assert.equal(freeSlot([], 4), 0);
+  assert.equal(freeSlot([0, 2], 4), 1);
+  assert.equal(freeSlot([1, 0, 2], 4), 3);
+  assert.equal(freeSlot([0, 1, 2, 3], 4), undefined);
+  assert.equal(freeSlot([0, 1, 2, 3], 6), 4);
+});
+
+test("a run is labelled by what it's about", () => {
+  assert.equal(runLabel("book a table at Nopa for 8 tonight"), "Table");
+  assert.equal(runLabel("Hey Remy, look for a standing desk on Amazon"), "Standing desk");
+  assert.equal(runLabel("have an agent clean up my inbox"), "Inbox");
+  assert.equal(runLabel("find me flights to Tokyo"), "Flights");
+  assert.equal(runLabel("research electric bikes under 2000 dollars"), "Electric bikes");
+  assert.equal(runLabel("do it"), "Do");
+});
+
+test("voice stops one run by what it's about, the newest by default, or all of them", () => {
+  assert.deepEqual(control("stop the desk one", runs), { kind: "stop", runs: ["desk"] });
+  assert.deepEqual(control("Cancel the booking.", runs), { kind: "stop", runs: ["table"] });
+  assert.deepEqual(control("stop", runs), { kind: "stop", runs: ["inbox"] });
+  assert.deepEqual(control("okay stop that", runs), { kind: "stop", runs: ["inbox"] });
+  assert.deepEqual(control("stop everything", runs), { kind: "stop", runs: ["inbox", "table", "desk"] });
+  assert.deepEqual(control("never mind", runs), { kind: "stop", runs: ["inbox"] });
+});
+
+test("a stop about something no run is doing is a new request", () => {
+  assert.equal(control("stop the music", runs), undefined);
+  assert.equal(control("stop", []), undefined);
+});
+
+test("voice asks how one run or all of them are going", () => {
+  assert.deepEqual(control("how's the booking going?", runs), { kind: "status", runs: ["table"] });
+  assert.deepEqual(control("is the desk search done", runs), { kind: "status", runs: ["desk"] });
+  assert.deepEqual(control("what are my agents doing", runs), { kind: "status", runs: ["inbox", "table", "desk"] });
+  assert.deepEqual(control("how's it going", runs), { kind: "status", runs: ["inbox", "table", "desk"] });
+});
+
+test("other questions and requests start a run of their own", () => {
+  assert.equal(control("what's the weather today", runs), undefined);
+  assert.equal(control("what time is it", runs), undefined);
+  assert.equal(control("play some jazz on Spotify", runs), undefined);
+  assert.equal(control("open the desk lamp app", runs), undefined);
+});
+
+test("a correction replaces the newest run", () => {
+  assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
+  assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });
+  assert.equal(control("no", runs), undefined);
+});

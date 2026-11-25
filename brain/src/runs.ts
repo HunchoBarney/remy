@@ -1,0 +1,120 @@
+/**
+ * Several agent runs at once in one home. A run is one request the brain is working on: it has an id (the
+ * request's), a short label the person can call it by ("the desk one") and a colour slot, which the Mac turns
+ * into that run's agent cursor colour and Home into its card colour. How many may run together comes from the
+ * home's tier.
+ */
+
+export type Tier = "standard" | "pro" | "max" | "owner";
+
+/** Agents at once per tier: one cursor colour each, so never more than the palette (SLOTS). RUN_LIMITS overrides them. */
+export const DEFAULT_LIMITS: Record<Tier, number> = { standard: 4, pro: 6, max: 8, owner: 8 };
+
+/** Cursor colours: slot n is the nth colour on the Mac and in Home. */
+export const SLOTS = 8;
+
+/** The concurrency limit for `tier`, from RUN_LIMITS (JSON such as {"standard":4}) over the defaults, between 1 and SLOTS. */
+export function runLimit(tier: Tier, configured?: string): number {
+  let limits: Partial<Record<Tier, unknown>> = {};
+  try { limits = configured ? JSON.parse(configured) : {}; } catch {}
+  const limit = Math.floor(Number(limits?.[tier] ?? DEFAULT_LIMITS[tier]));
+  return Number.isFinite(limit) ? Math.min(Math.max(limit, 1), SLOTS) : DEFAULT_LIMITS[tier];
+}
+
+/** The lowest colour slot no running run holds, below `limit`; undefined when all are taken. */
+export function freeSlot(taken: Iterable<number>, limit: number): number | undefined {
+  const used = new Set(taken);
+  for (let slot = 0; slot < Math.min(limit, SLOTS); slot++) if (!used.has(slot)) return slot;
+  return undefined;
+}
+
+const FILLER = new Set(("hey remy hi hello ok okay so please can could would will you u i me my we our us let lets let's want need like have has "
+  + "go and then also just now quickly real quick a an the some this that these those it its to for of on in at by with from "
+  + "agent agents background up out into over about around using via another new other one").split(" "));
+const VERBS = new Set(("find look search book reserve order buy get grab open check make write draft compose send reply answer play put "
+  + "add create set start research compare fill plan schedule read show tell help do clean sort organize organise tidy update "
+  + "fix review summarize summarise watch track keep pick choose get see figure work handle take sign apply pay cancel move copy "
+  + "download upload email text message call price shop browse").split(" "));
+const BREAK = new Set("at on in for to from by with near before after under over about tonight today tomorrow and or but while when then than so".split(" "));
+
+const words = (text: string) => text.toLowerCase().replace(/[’']/g, "'").split(/[^a-z0-9']+/).filter(Boolean).map((word) => word.replace(/'s$/, ""));
+
+/** A word's rough stem, so "booking", "booked" and "book" match. */
+export function stem(word: string): string {
+  if (word.length > 5 && word.endsWith("ing")) return word.slice(0, -3);
+  if (word.length > 4 && word.endsWith("ed")) return word.slice(0, -2);
+  if (word.length > 4 && word.endsWith("es")) return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
+  return word;
+}
+
+/** What a run is about in a word or two, for its card and badge: "book a table at Nopa" is "Table". */
+export function runLabel(text: string): string {
+  const all = words(text);
+  let start = 0;
+  while (start < all.length && (FILLER.has(all[start]) || VERBS.has(all[start]))) start++;
+  const phrase: string[] = [];
+  for (const word of all.slice(start)) {
+    if (BREAK.has(word) || FILLER.has(word)) { if (phrase.length) break; continue; }
+    phrase.push(word);
+    if (phrase.length === 2) break;
+  }
+  const label = (phrase.length ? phrase : all.filter((word) => !FILLER.has(word)).slice(0, 1)).join(" ") || "task";
+  return (label.charAt(0).toUpperCase() + label.slice(1)).slice(0, 24);
+}
+
+/** A run as voice addresses it. */
+export interface Addressable { id: string; request: string; label: string; started: number }
+
+/** What a request says about the runs already going. `runs` are ids, newest first. */
+export type Control =
+  | { kind: "stop"; runs: string[] }
+  | { kind: "status"; runs: string[] }
+  | { kind: "redirect"; run: string };
+
+const STOP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no)[, ]+)*(?:stop|cancel|kill|end|abort|halt|quit)\b(.*)$|^(?:never ?mind|forget (?:it|that))\b(.*)$/i;
+const QUESTION = /^(?:(?:hey remy|remy|so|and|ok(?:ay)?)[, ]+)*(?:how|what|where|is|are|any|status|update|give me|tell me|check on)\b/i;
+const PROGRESS = /\b(?:going|doing|coming along|progress|status|done|finished|update|news|luck|up to|how far)\b/i;
+const EVERY = /\b(?:all|everything|every|both|them|agents)\b/i;
+const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
+const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+\S/i;
+const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
+  "is", "are", "was", "s", "status", "progress", "update", "news", "luck", "far", "done", "yet", "task", "job", "run", "thing"]);
+
+/** The runs whose request shares a meaningful word with `phrase`, newest first. */
+function addressed(phrase: string, runs: Addressable[]): string[] {
+  const wanted = new Set(words(phrase).filter((word) => !ADDRESS_FILLER.has(word)).map(stem));
+  if (!wanted.size) return [];
+  return runs.filter((run) => words(`${run.request} ${run.label}`).some((word) => wanted.has(stem(word)))).map((run) => run.id);
+}
+
+/**
+ * Whether `text` steers the runs going now rather than asking for something new: stop one, some or all of them,
+ * ask how they're doing, or correct the newest. Undefined for a new request, including "stop the music" when no run
+ * is about music.
+ */
+export function control(text: string, running: Addressable[]): Control | undefined {
+  const runs = [...running].sort((a, b) => b.started - a.started);
+  if (!runs.length) return undefined;
+  const said = text.trim().replace(/[.!?]+$/, "");
+  const stop = STOP.exec(said);
+  if (stop) {
+    const rest = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
+    if (EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
+    if (THIS.test(rest)) return { kind: "stop", runs: [runs[0].id] };
+    const named = addressed(rest, runs);
+    return named.length ? { kind: "stop", runs: named } : undefined;
+  }
+  if (QUESTION.test(said) && PROGRESS.test(said)) {
+    const named = addressed(said, runs);
+    if (named.length) return { kind: "status", runs: named };
+    return /\b(?:agents|everything|all|you|it|things|stuff)\b|^(?:status|update)\b|\bthe status\b/i.test(said) ? { kind: "status", runs: runs.map((run) => run.id) } : undefined;
+  }
+  if (REDIRECT.test(said)) return { kind: "redirect", run: runs[0].id };
+  return undefined;
+}
+
+/** "A, B and C". */
+export function listed(items: string[]): string {
+  return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}

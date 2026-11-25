@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+
+/** A home whose model calls hang until their run is stopped, so runs stay going; `sent` is everything the node got. */
+function setup(attachment: Record<string, unknown>, env: Record<string, unknown> = {}) {
+  const stored = new Map<string, unknown>();
+  const work: Promise<unknown>[] = [];
+  const ctx = {
+    storage: {
+      sql: memorySql(),
+      get: async (key: string) => structuredClone(stored.get(key)),
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string" ? [[key, value]] : Object.entries(key)) stored.set(k as string, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      setAlarm: async () => {},
+    },
+    getWebSockets: () => [],
+    waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
+  };
+  const models: Request[] = [];
+  const hang = (request: Request) => {
+    models.push(request);
+    return new Promise<Response>((_, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason)));
+  };
+  const directory = { spendCheck: async () => undefined, spendCharge: async () => {} };
+  const home = new Home(ctx as never, {
+    KEYS: { fetch: hang }, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test",
+    DIRECTORY: { idFromName: () => "directory", get: () => directory }, ...env,
+  } as never);
+  const sent: any[] = [];
+  const ws = { serializeAttachment() {}, deserializeAttachment: () => structuredClone({ home: "owner", device: "mac", timeZone: "UTC", screen: true, ...attachment }), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  /** Sends a request and waits until it is running or answered, so requests start in the order sent. */
+  const say = async (id: string, text: string) => {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, text }));
+    const running = (home as unknown as { runs: Map<string, unknown> }).runs;
+    for (let i = 0; i < 400 && !running.has(id) && !sent.some((message) => message.type === "reply" && message.id === id); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const settle = async (ready: () => boolean = () => true) => {
+    for (let i = 0; i < 400 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const runs = () => (home as unknown as { runs: Map<string, { slot: number; label: string; turn: { abort: AbortController; agent: boolean } }> }).runs;
+  /** Stops every run and waits for each to finish, so no run's watch timer outlives its test. */
+  const done = async () => {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop" }));
+    await Promise.allSettled(work);
+  };
+  return { home, ws, sent, say, settle, runs, models, stored, done };
+}
+
+const replies = (sent: any[]) => sent.filter((message) => message.type === "reply");
+
+test("on a node that runs several at once, a new request starts beside the run going, with its own colour and label", async () => {
+  const { sent, say, settle, runs, home, ws, done } = setup({ runs: true });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await settle();
+    await say("r2", "book a table at Nopa for 8 tonight");
+    await settle();
+    assert.deepEqual([...runs().values()].map((run) => [run.label, run.slot, run.turn.abort.signal.aborted, run.turn.agent]), [["Standing desk", 0, false, true], ["Table", 1, false, true]]);
+    const statuses = sent.filter((message) => message.type === "status");
+    assert.ok(statuses.some((status) => status.id === "r1" && status.slot === 0 && status.label === "Standing desk"));
+    assert.ok(statuses.some((status) => status.id === "r2" && status.slot === 1 && status.label === "Table"));
+    assert.equal(replies(sent).length, 0);
+  } finally {
+    await done();
+  }
+});
+
+test("the Home window's stop with a run id stops that run alone", async () => {
+  const { say, settle, runs, home, ws, sent, done } = setup({ runs: true });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await say("r2", "book a table at Nopa for 8 tonight");
+    await settle();
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "r1" }));
+    await settle();
+    assert.deepEqual([...runs().keys()], ["r2"]);
+    assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text]), [["r1", "Okay, I stopped."]]);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "gone" }));
+    assert.deepEqual([...runs().keys()], ["r2"]);
+  } finally {
+    await done();
+  }
+});
+
+test("voice stops the run it names and answers once for it", async () => {
+  const { say, settle, runs, sent, done, home, ws } = setup({ runs: true });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await say("r2", "book a table at Nopa for 8 tonight");
+    await settle();
+    await say("r3", "stop the desk one");
+    await settle();
+    assert.deepEqual([...runs().keys()], ["r2"]);
+    assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text, reply.quiet]), [["r3", "Stopped the standing desk one.", undefined], ["r1", "Okay, I stopped.", true]]);
+  } finally {
+    await done();
+  }
+});
+
+test("voice asks how a run is going and hears its last step", async () => {
+  const { say, settle, sent, done, home, ws, runs } = setup({ runs: true });
+  try {
+    await say("r1", "book a table at Nopa for 8 tonight");
+    await settle();
+    const run = runs().get("r1") as unknown as { turn: { node: { status(status: unknown): void } } };
+    run.turn.node.status({ state: "acting", device: "mac", step: "Opening OpenTable" });
+    await say("r2", "how's the booking going?");
+    await settle();
+    assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text]), [["r2", "The table one: opening OpenTable."]]);
+    assert.equal(runs().size, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("a home at its tier's limit hears which agents are working instead of starting another", async () => {
+  const { say, settle, sent, runs, done, home, ws } = setup({ runs: true, home: "acct_x" }, { RUN_LIMITS: '{"standard":2}' });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await say("r2", "book a table at Nopa for 8 tonight");
+    await settle();
+    await say("r3", "find me flights to Tokyo");
+    await settle();
+    assert.equal(runs().size, 2);
+    assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text]), [["r3", "You've got 2 agents working: the standing desk one and the table one. Stop one and I'll start this."]]);
+  } finally {
+    await done();
+  }
+});
+
+test("the owner's home runs eight at once, one colour each", async () => {
+  const { say, settle, runs, sent, done } = setup({ runs: true });
+  try {
+    for (let i = 1; i <= 9; i++) await say(`r${i}`, `research topic number ${i}`);
+    await settle(() => runs().size === 8 && replies(sent).length === 1);
+    assert.deepEqual([...runs().values()].map((run) => run.slot), [0, 1, 2, 3, 4, 5, 6, 7]);
+  } finally {
+    await done();
+  }
+});
+
+test("a correction replaces the newest run and keeps its colour", async () => {
+  const { say, settle, sent, runs, done, home, ws } = setup({ runs: true });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await say("r2", "book a table at Nopa for 8 tonight");
+    await settle();
+    await say("r3", "no, make it 9 instead");
+    await settle(() => runs().has("r3") && !runs().has("r2"));
+    assert.deepEqual([...runs().values()].map((run) => [run.label, run.slot]), [["Standing desk", 0], ["Table", 1]]);
+    assert.deepEqual([...runs().keys()], ["r1", "r3"]);
+    assert.equal(replies(sent).length, 0);
+  } finally {
+    await done();
+  }
+});
+
+test("with a node that runs one at a time, a new request still stops the run in progress without a word", async () => {
+  const { say, settle, sent, runs, done, home, ws } = setup({});
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await settle();
+    const first = runs().get("r1")!;
+    await say("r2", "stop the desk one");
+    await settle();
+    assert.equal(first.turn.abort.signal.aborted, true);
+    assert.deepEqual([...runs().keys()], ["r2"]);
+    assert.equal(replies(sent).length, 0);
+    assert.ok(!sent.some((message) => message.type === "call" && "slot" in message));
+    assert.ok(!sent.some((message) => message.type === "status" && "slot" in message));
+  } finally {
+    await done();
+  }
+});
