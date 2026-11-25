@@ -71,7 +71,9 @@ export type BrainIn =
   | ({ type: "weather"; id?: string } & Weather)
   | { type: "apps.catalog"; id: string; apps: CatalogApp[]; total: number; next?: string; categories?: CatalogCategory[] }
   | { type: "suggestion"; suggestion: Suggestion }
-  | { type: "suggestions"; id?: string; suggestions: Suggestion[]; used: number }
+  | { type: "suggestions"; id?: string; suggestions: Suggestion[]; used?: number }
+  | { type: "features"; types: string[] }
+  | { type: "feed.detail"; id?: string; item: FeedItem }
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
 
 export type NodeIn =
@@ -114,6 +116,7 @@ export type BrainOut =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string; shape?: 2 }
+  | { type: "feed.detail"; id: string; item: string }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
   | { type: "run.review"; id: string; run: string; keep: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }

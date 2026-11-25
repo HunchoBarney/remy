@@ -12,11 +12,11 @@ final class HomeLink {
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings",
+        "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "suggestions.get", "calendar.get", "tasks.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get"]
 
     let window = HomeWindow()
     var ask: ((_ id: String, _ text: String) -> Void)?
@@ -46,6 +46,12 @@ final class HomeLink {
     private let eventKit = HomeEventKit()
     private var range: (from: Int, to: Int)?
     private var eventKitObserver: NSObjectProtocol?
+    /// Home's Working on: each request's run from the moment it's asked, with
+    /// the brain's step, stage and changes and the Mac's latest screenshot of
+    /// what Remy is driving. The newest 12 are kept for a window that opens later.
+    private var runs: [String: [String: Any]] = [:]
+    private var runOrder: [String] = []
+    private var lastFrame = ContinuousClock.now - .seconds(2)
 
     init(brain: BrainLink) {
         self.brain = brain
@@ -78,24 +84,65 @@ final class HomeLink {
 
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
+        let at = asked[id]?.at ?? now
+        asked[id] = (text, at)
+        update(run: id, ["title": text, "state": "running", "started_at": at])
         guard !brainSpeaks else { return }
-        let at = now
-        asked[id] = (text, asked[id]?.at ?? at)
-        make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: asked[id]!.at,
-                                           via: typed.contains(id) ? "typed" : "voice")])
-        make(["type": "run", "id": id, "title": text, "app": "", "device": "Mac", "state": "running"])
+        make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: at, via: typed.contains(id) ? "typed" : "voice")])
+    }
+
+    /// The brain's progress on a request. A status after the reply carries the
+    /// run's changes, for Home's review card.
+    func status(_ message: JSONValue) {
+        guard let object = message.foundation as? [String: Any], let id = object["id"] as? String else { return }
+        var patch: [String: Any] = ["stuck": object["stuck"] ?? NSNull()]
+        for key in ["started_at", "stage", "changes"] { if let value = object[key] { patch[key] = value } }
+        if let step = object["step"] as? String, !step.isEmpty { patch["step"] = step }
+        if runs[id] == nil {
+            guard object["changes"] != nil else { return }
+            patch["state"] = "done"
+        }
+        update(run: id, patch)
+    }
+
+    /// The page Remy is driving, as the running run's thumbnail: the Mac's own
+    /// latest screenshot, scaled down, at most once a second and only while
+    /// Home is open. It never leaves the Mac.
+    func frame(_ png: String) {
+        guard window.webView != nil, ContinuousClock.now - lastFrame >= .seconds(1),
+              let id = runOrder.last(where: { runs[$0]?["state"] as? String == "running" }),
+              let data = Data(base64Encoded: png), let image = NSImage(data: data), image.size.width > 0 else { return }
+        lastFrame = .now
+        let size = NSSize(width: 480, height: (480 * image.size.height / image.size.width).rounded())
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
+                                            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        image.draw(in: NSRect(origin: .zero, size: size))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.6]) else { return }
+        update(run: id, ["frame": "data:image/jpeg;base64," + jpeg.base64EncodedString()])
+    }
+
+    private func update(run id: String, _ patch: [String: Any]) {
+        var run = runs[id] ?? ["id": id, "title": asked[id]?.text ?? "Working", "app": "", "device": "Mac", "state": "running"]
+        for (key, value) in patch { run[key] = value is NSNull ? nil : value }
+        runs[id] = run
+        runOrder = runOrder.filter { $0 != id } + [id]
+        if runOrder.count > 12 { runs[runOrder.removeFirst()] = nil }
+        window.send(run.merging(["type": "run"]) { $1 })
     }
 
     func replied(id: String, text: String, state: String) {
         typed.remove(id)
         let request = asked.removeValue(forKey: id)
+        let ended = state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"
+        if runs[id] != nil { update(run: id, ["state": ended, "stuck": NSNull()]) }
         guard !brainSpeaks else { return }
         make(["type": "turn", "turn": turn(id: id + ".remy", who: "remy", text: text, at: now)])
         let run = request.map { (id, $0.text) } ?? question.map { ($0.run, $0.title) }
-        if let run {
-            make(["type": "run", "id": run.0, "title": run.1, "app": "", "device": "Mac",
-                  "state": state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"])
-        }
+        if let run, run.0 != id { update(run: run.0, ["title": run.1, "state": ended]) }
         if let question { make(["type": "confirm.cleared", "id": question.id, "outcome": "expired"]) }
         question = nil
         guard state == "confirm", let run else { return }
@@ -110,6 +157,9 @@ final class HomeLink {
         switch object["type"] as? String {
         case "place": place = object
         case "calendar", "tasks": object["part"] = "brain"
+        case "confirm.cleared":
+            let outcome = object["outcome"] as? String == "yes" ? "done" : "stopped"
+            for id in runOrder where runs[id]?["state"] as? String == "waiting" { update(run: id, ["state": outcome]) }
         default: break
         }
         window.send(object)
@@ -186,9 +236,9 @@ final class HomeLink {
         window.send(["type": "paused", "paused": paused])
         window.send(["type": "settings", "settings": settings()])
         window.send(["type": "activity", "items": [Any]()])
-        window.send(["type": "suggestion", "suggestion": NSNull()])
         if let place { window.send(place) }
         made.forEach(window.send)
+        runOrder.compactMap { runs[$0] }.forEach { window.send($0.merging(["type": "run"]) { $1 }) }
         Task { window.send(["type": "agenda", "items": await agenda()]) }
     }
 

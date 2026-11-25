@@ -30,6 +30,8 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     private let buddy = RemyBuddy()
     private lazy var home = HomeLink(brain: brain)
+    private let nextEvent = NextEventItem()
+    private let place = MacPlace()
     private var hotKey: HotKey?
     private let diagnostics = Diagnostics()
     private lazy var updates = Updates()
@@ -45,13 +47,18 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         diagnostics.start()
         OpenAtLogin.turnOnOnce()
         buildMenu()
+        nextEvent.openHome = { [weak self] in self?.home.window.show() }
+        nextEvent.start()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
         brain.onConnected = { [weak self] up in
             self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
             self?.home.connected(up)
+            if up { self?.place.report { message in self?.brain.forward(message) {} } }
         }
         brain.onHome = { [weak self] message in self?.home.fromBrain(message) }
+        brain.onRunStatus = { [weak self] message in self?.home.status(message) }
+        brain.onFrame = { [weak self] png in self?.home.frame(png) }
         brain.onReply = { [weak self] id, text, state, _ in
             guard let self, !self.local.contains(id) else { return }
             if !self.home.isTyped(id) { self.voice.reply(to: id, text: text) }

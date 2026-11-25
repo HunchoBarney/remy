@@ -41,6 +41,7 @@ function Starts({ e, now }: { e: CalEvent; now: number }) {
 /** Home's next event: when, who, what to read first, and the one action it needs. */
 export function NextUp() {
   const client = useClient()
+  const { features } = useRemyState()
   const { event: e, now, color } = useNextEvent()
   const you = e?.attendees?.find((p) => p.you)
   const others = e?.attendees?.filter((p) => !p.you) ?? []
@@ -83,7 +84,7 @@ export function NextUp() {
                 </RowActions>
               )}
               <RowActions className="ml-auto">
-                {you?.status === "pending" ? (
+                {you?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:") ? (
                   <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value="" onValueChange={(v) => v && client.send({ type: "event.rsvp", event: e.id, answer: v as "yes" | "no" | "maybe" }, `rsvp-${e.id}`)} aria-label="Going?">
                     {(["yes", "maybe", "no"] as const).map((a) => <ToggleGroupItem key={a} value={a} className="h-7 px-2.5 text-[12px] capitalize">{a}</ToggleGroupItem>)}
                   </ToggleGroup>

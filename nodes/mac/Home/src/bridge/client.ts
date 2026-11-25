@@ -34,6 +34,8 @@ export interface RemyState {
   tasks: { lists: TaskList[]; tasks: Task[] } | null
   catalog: { query: string; category: string; apps: CatalogApp[]; total: number; next?: string; categories: CatalogCategory[]; loading: boolean } | null
   settings: Settings | null
+  /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
+  features: string[]
   errors: Record<string, string>
 }
 
@@ -67,6 +69,7 @@ const initial: RemyState = {
   mutes: [],
   tasks: null,
   settings: null,
+  features: [],
   errors: {},
 }
 
@@ -244,10 +247,16 @@ export class RemyClient {
         return this.set({ calendar: { from: message.from, to: message.to, calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events), loading: false } })
       }
       case "suggestion":
+        if (!message.suggestion) return
         return this.set({ suggestions: [...s.suggestions.filter((x) => x.id !== message.suggestion.id), message.suggestion], suggestionsUsed: s.suggestionsUsed + (message.suggestion.kind === "brief" || s.suggestions.some((x) => x.id === message.suggestion.id) ? 0 : 1) })
       case "suggestions":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ suggestions: message.suggestions, suggestionsUsed: message.used })
+        return this.set({ suggestions: message.suggestions, suggestionsUsed: message.used ?? 0 })
+      case "features":
+        return this.set({ features: message.types })
+      case "feed.detail":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
       case "suggestions.settings": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, ...proactive } = message

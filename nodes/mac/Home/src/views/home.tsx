@@ -94,11 +94,11 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
 }
 
 function useDay() {
-  const { runs, confirms, agenda, loaded, apps, calendar, connection } = useRemyState()
+  const { runs, confirms, agenda, loaded, apps, calendar, connection, features } = useRemyState()
   const part = daypart()
   const evening = part === "evening"
   const t = currentTime()
-  const live = runs.filter((r) => r.state === "running" || r.state === "waiting" || (r.state === "done" && r.changes?.length))
+  const live = runs.filter((r) => r.state === "running" || r.state === "waiting" || (r.state === "done" && r.changes?.length && features.includes("run.review")))
   const todayLabel = dayLabel(t, t)
   const today = agenda.filter((a) => a.kind === "event" && (a.end ?? a.at) > t && dayLabel(a.at, t) === todayLabel)
   const tomorrow = agenda.filter((a) => a.kind === "event" && dayLabel(a.at, t) === "Tomorrow")

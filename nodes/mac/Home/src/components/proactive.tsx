@@ -21,12 +21,13 @@ const accept = (client: ReturnType<typeof useClient>, s: Suggestion) => {
 
 function Feedback({ s }: { s: Suggestion }) {
   const client = useClient()
+  const { features } = useRemyState()
   const less = () => {
     client.send({ type: "suggestion.feedback", suggestion: s.id, less: s.rule ? "rule" : "kind" }, `suggestion-${s.id}`)
     toast("Fewer like this", { description: s.rule?.label ?? suggestionKinds[s.kind].label, action: { label: "Undo", onClick: () => client.send({ type: "suggestion.feedback", suggestion: s.id, less: null }, `suggestion-${s.id}`) } })
   }
   const buttons = [
-    { label: "Less like this", Icon: ThumbsDown, run: less },
+    ...(features.includes("suggestion.feedback") ? [{ label: "Less like this", Icon: ThumbsDown, run: less }] : []),
     { label: "Dismiss", Icon: X, run: () => client.send({ type: "suggestion.act", suggestion: s.id, action: "dismiss" }, `suggestion-${s.id}`) },
   ]
   return (

@@ -71,11 +71,15 @@ function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
 
 function Thread({ item, container, open }: { item: FeedItem } & CardProps) {
   const client = useClient()
-  const { apps, errors } = useRemyState()
+  const { apps, errors, features } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
   const replyable = item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const [text, setText] = useState(item.draft ?? "")
-  const [drafting, setDrafting] = useState(false)
+  const [drafting, setDrafting] = useState((item.kind === "waiting" || item.kind === "promised") && !item.draft)
+  useEffect(() => {
+    if (open && features.includes("feed.detail") && !item.thread) client.send({ type: "feed.detail", item: item.id })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
   useEffect(() => {
     if (item.draft && drafting) { setText(item.draft); setDrafting(false) }
   }, [item.draft, drafting])
@@ -294,7 +298,8 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
   const cal = calendar?.calendars.find((c) => c.id === e.calendar)
   const virtual = Boolean(e.link)
   const attendees = e.attendees ?? []
-  const pending = attendees.find((p) => p.you)?.status === "pending"
+  const { features } = useRemyState()
+  const pending = attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   return (
     <DetailCard

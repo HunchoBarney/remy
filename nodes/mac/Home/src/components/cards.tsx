@@ -99,8 +99,7 @@ export function RunCard({ run, color }: { run: Run; color: string }) {
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
           <p className="max-w-[55%] shrink-0 truncate text-[13px] font-medium">{run.title}</p>
           <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
-            <span className="shrink-0">{run.app}</span>
-            <span className="text-faint">·</span>
+            {run.app && <><span className="shrink-0">{run.app}</span><span className="text-faint">·</span></>}
             {stuck ? (
               <span className="truncate text-coral">{run.stuck}</span>
             ) : running && run.step ? (
