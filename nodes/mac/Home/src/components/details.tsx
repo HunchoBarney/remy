@@ -1,0 +1,371 @@
+import { useEffect, useState } from "react"
+import { ArrowUpRight, Car, Check, Circle, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
+import { toast } from "sonner"
+import { Button } from "@/components/ui/button"
+import { TextShimmer } from "@/components/ui/text-shimmer"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import type { CalEvent, FeedItem, Suggestion, Task } from "@/bridge/types"
+import { clock as timeOf, dayLabel, until } from "@/lib/format"
+import { clock } from "@/lib/clock"
+import { href } from "@/lib/calendar-adapt"
+import { morphId, openDetail, useDetail } from "@/lib/detail"
+import { cn } from "@/lib/utils"
+import { useClient, useRemyState } from "@/state"
+import type { View } from "@/shell"
+import { AppLogo } from "./app-logo"
+import { DetailCard, Fact, Group } from "./detail-card"
+import { appName, Attendees, Conversation, DraftBox, FileTile, MapTile, RelatedList } from "./evidence"
+import { InlineError } from "./inline-error"
+import { logoOf, PersonAvatar } from "./person"
+import { SourceIcon } from "./source-icon"
+
+export const suggestionKinds = {
+  nudge: { label: "Heads up", dot: "bg-blue" },
+  follow_up: { label: "Follow-up", dot: "bg-coral" },
+  offer: { label: "Offer", dot: "bg-lime-600 dark:bg-lime-400" },
+  brief: { label: "Brief", dot: "bg-amber-500" },
+} as const
+
+const taskApps: Record<string, string> = { mac: "Reminders", remy: "Remy", linear: "Linear", todoist: "Todoist", asana: "Asana", notion: "Notion", googletasks: "Google Tasks", microsoft_todo: "Microsoft To Do", ticktick: "TickTick" }
+const close = () => openDetail(null)
+const onOpenChange = (o: boolean) => !o && close()
+type CardProps = { container: HTMLElement | null; open: boolean }
+
+function More({ children }: { children: React.ReactNode }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label="More" className="ml-auto rounded-full text-muted-foreground"><MoreHorizontal /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">{children}</DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+const overlaps = (e: CalEvent, events: CalEvent[]) => events.filter((o) => o.id !== e.id && !o.all_day && !e.all_day && o.start < e.end && o.end > e.start)
+
+/** When, where, who and what clashes, for one event. Shared by the event card and a suggestion about an event. */
+function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
+  const { calendar } = useRemyState()
+  const now = clock()
+  const clashes = overlaps(e, calendar?.events ?? [])
+  return (
+    <div className="space-y-3">
+      <div className="flex items-baseline gap-2">
+        <p className={cn("tabular", compact ? "text-body" : "text-lead font-medium")}>{e.all_day ? dayLabel(e.start, now) : `${dayLabel(e.start, now)}, ${timeOf(e.start)} – ${timeOf(e.end)}`}</p>
+        {!e.all_day && e.start > now && e.start - now < 12 * 3_600_000 && <span className="text-small text-blue tabular">{until(e.start, now)}</span>}
+      </div>
+      {e.leave_by && e.leave_by > now && (
+        <div className="flex items-center gap-2.5 rounded-card bg-event-blue-bg px-3 py-2 text-body text-event-blue-strong" role="note">
+          <Car className="size-4 shrink-0" />
+          <span className="flex-1">Leave by <span className="font-medium tabular">{timeOf(e.leave_by)}</span>{e.travel && <> · {e.travel}</>}</span>
+        </div>
+      )}
+      {clashes.map((c) => (
+        <div key={c.id} className="flex items-center gap-2.5 rounded-card bg-coral/10 px-3 py-2 text-body text-coral" role="note">
+          <TriangleAlert className="size-4 shrink-0" />
+          <span className="flex-1 truncate">Overlaps {c.title} · <span className="tabular">{timeOf(c.start)} – {timeOf(c.end)}</span></span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Thread({ item, container, open }: { item: FeedItem } & CardProps) {
+  const client = useClient()
+  const { apps, errors, features } = useRemyState()
+  const app = apps.find((a) => a.slug === item.app)
+  const replyable = item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
+  const [text, setText] = useState(item.draft ?? "")
+  const [drafting, setDrafting] = useState((item.kind === "waiting" || item.kind === "promised") && !item.draft)
+  useEffect(() => {
+    if (open && features.includes("feed.detail") && !item.thread) client.send({ type: "feed.detail", item: item.id })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+  useEffect(() => {
+    if (item.draft && drafting) { setText(item.draft); setDrafting(false) }
+  }, [item.draft, drafting])
+  const target = `feed-${item.id}`
+  const act = (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) => { client.send({ type: "feed.act", item: item.id, action, ...extra }, target); close() }
+  const tonight = new Date(clock()); tonight.setHours(18, 0, 0, 0)
+  const tomorrow = new Date(clock()); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0)
+  const name = app?.name ?? appName(item.app)
+  const send = () => {
+    client.send({ type: "feed.send", replies: [{ item: item.id, text: text.trim() }] }, "drafts")
+    toast(`Sent to ${item.from?.name ?? name}`, { description: name })
+    close()
+  }
+  const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
+  const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
+  return (
+    <DetailCard
+      open={open}
+      onOpenChange={onOpenChange}
+      container={container}
+      layoutId={morphId({ kind: "feed", id: item.id })}
+      eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{item.from?.handle ? ` · ${item.from.handle}` : ""}</span>{item.due_at && <><span className="text-faint">·</span><span className="shrink-0 text-coral tabular">due {dayLabel(item.due_at, clock())}</span></>}</>}
+      title={item.title}
+      info={item.why}
+      footer={
+        <>
+          {replyable && item.maybe_sent ? (
+            <>
+              <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>Check in {name} <ArrowUpRight /></Button>
+              <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim()} onClick={send}>Send anyway</Button>
+            </>
+          ) : replyable ? (
+            <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || drafting} onClick={send}>Send</Button>
+          ) : item.kind === "invite" ? (
+            <Button size="sm" className="rounded-full px-3.5" onClick={() => act("rsvp", { answer: "yes" })}>Accept</Button>
+          ) : null}
+          {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
+          <More>
+            <DropdownMenuItem onSelect={() => { act("done"); toast("Marked done") }}>Mark done</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => act("snooze", { until: tonight.getTime() })}>Snooze until 6 PM</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => act("snooze", { until: tomorrow.getTime() })}>Snooze until tomorrow</DropdownMenuItem>
+            {item.from && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => { act("mute"); toast(`Muted ${item.from!.name}`, { action: { label: "Undo", onClick: () => client.send({ type: "feed.unmute", app: item.app, sender: item.from!.id ?? item.from!.name }, target) } }) }}>Mute {item.from.name}</DropdownMenuItem>
+              </>
+            )}
+          </More>
+        </>
+      }
+      aside={
+        (item.files?.length || item.history?.length || item.from) && (
+          <>
+            {item.from && (
+              <div className="flex items-center gap-2.5">
+                <PersonAvatar person={item.from} size="lg" />
+                <div className="min-w-0">
+                  <p className="truncate text-body font-medium">{item.from.name}</p>
+                  <p className="truncate text-small text-muted-foreground">{item.from.email ?? item.from.handle ?? name}</p>
+                </div>
+              </div>
+            )}
+            {item.files?.length ? <Group title="Attachments"><div className="space-y-2">{item.files.map((f) => <FileTile key={f.name} file={f} />)}</div></Group> : null}
+            {item.history?.length ? <Group title={item.from ? `Recent with ${item.from.name.split(" ")[0]}` : "Recent"}><RelatedList items={item.history} /></Group> : null}
+          </>
+        )
+      }
+    >
+      <Conversation messages={messages} />
+      {replyable && (
+        <div className="relative mt-5">
+          {drafting ? (
+            <div className="grid min-h-28 place-items-start rounded-card border px-3 py-2.5"><TextShimmer as="span" duration={1.4} className="text-body">Drafting</TextShimmer></div>
+          ) : (
+            <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={setText} maybeSent={item.maybe_sent} placeholder="Reply" />
+          )}
+          {!drafting && (
+            <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" onClick={() => { setDrafting(true); client.send({ type: "feed.draft", items: [item.id] }, "drafts") }}>
+              <PenLine /> {text ? "Redraft" : "Draft"}
+            </Button>
+          )}
+        </div>
+      )}
+      <InlineError message={errors[target] ?? errors.drafts} onDismiss={() => { client.clearError(target); client.clearError("drafts") }} />
+    </DetailCard>
+  )
+}
+
+function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view: View) => void } & CardProps) {
+  const client = useClient()
+  const { apps, calendar } = useRemyState()
+  const k = suggestionKinds[s.kind]
+  const [text, setText] = useState(s.draft?.text ?? "")
+  const act = (action: "accept" | "dismiss" | "snooze" | "never", until?: number) => { client.send({ type: "suggestion.act", suggestion: s.id, action, until, draft: action === "accept" && s.draft ? text.trim() : undefined }, `suggestion-${s.id}`); close() }
+  const logo = new Map(apps.map((a) => [a.slug, a.logo]))
+  const event = s.event ? calendar?.events.find((e) => e.id === s.event) : undefined
+  const evidence = Boolean(s.source?.length || s.draft || event)
+  return (
+    <DetailCard
+      open={open}
+      onOpenChange={onOpenChange}
+      container={container}
+      layoutId={morphId({ kind: "suggestion", id: s.id })}
+      eyebrow={<><span className={cn("size-1.5 rounded-full", k.dot)} />{k.label}{s.expires_at && <><span className="text-faint">·</span><span className="tabular">until {timeOf(s.expires_at)}</span></>}</>}
+      title={s.title}
+      info={s.why}
+      footer={
+        <>
+          {s.offer && <Button size="sm" className="rounded-full px-3.5" disabled={Boolean(s.draft) && !text.trim()} onClick={() => { act("accept"); toast(s.offer!.label === "Send" && s.draft ? `Sent to ${s.draft.to.map((p) => p.name).join(", ")}` : s.offer!.label) }}>{s.offer.label}</Button>}
+          {event && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => openDetail({ kind: "event", id: event.id })}>{event.title} <ArrowUpRight /></Button>}
+          {s.kind !== "brief" && !event && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => act("snooze", clock() + 3_600_000)}>In an hour</Button>}
+          <More>
+            {s.kind !== "brief" && event && <DropdownMenuItem onSelect={() => act("snooze", clock() + 3_600_000)}>Remind me in an hour</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => act("dismiss")}>Dismiss</DropdownMenuItem>
+            {s.rule && <DropdownMenuItem onSelect={() => { act("never"); toast(`Remy won't suggest ${s.rule!.label}`, { action: { label: "Settings", onClick: () => go("settings") } }) }}>Stop suggesting {s.rule.label}</DropdownMenuItem>}
+          </More>
+        </>
+      }
+      aside={
+        (s.files?.length || s.related?.length || event?.attendees?.length || s.place) && (
+          <>
+            {s.files?.length ? <Group title={s.files.length === 1 ? "File" : "Files"}><div className="space-y-2">{s.files.map((f) => <FileTile key={f.name} file={f} />)}</div></Group> : null}
+            {event?.attendees?.length ? <Group title="People"><Attendees people={event.attendees} /></Group> : null}
+            {s.place && <MapTile lat={s.place.lat} lon={s.place.lon} name={s.place.name} />}
+            {s.related?.length ? <Group title={s.related.every((r) => r.kind === "pr") ? "Changes" : "Related"}><RelatedList items={s.related} /></Group> : null}
+          </>
+        )
+      }
+    >
+      {!evidence && s.detail && <p className="text-body text-muted-foreground">{s.detail}</p>}
+      {event && <EventFacts e={event} />}
+      {s.source?.length ? <div className={cn(event && "mt-5")}><Conversation messages={s.source} /></div> : null}
+      {s.draft && <div className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></div>}
+      {s.items && (
+        <ul className="-mx-3 mt-1">
+          {s.items.map((i) => (
+            <li key={i.title}>
+              <button onClick={() => client.send({ type: "open", target: i.url ?? i.app })} className="flex w-full items-start gap-3 rounded-row px-3 py-2 text-left transition-colors duration-150 hover:bg-muted/70 active:bg-muted">
+                <AppLogo src={logo.get(i.app) ?? logoOf(i.app)} name={i.app} className="mt-0.5 size-4 rounded" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-body">{i.title}</span>
+                  <span className="block text-small text-muted-foreground">{i.why}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </DetailCard>
+  )
+}
+
+function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
+  const client = useClient()
+  const { tasks } = useRemyState()
+  const list = tasks?.lists.find((l) => l.id === task.list)
+  const app = taskApps[list?.source ?? "remy"] ?? list?.source ?? "Tasks"
+  const now = clock()
+  const due = task.due === undefined ? undefined : `${dayLabel(task.due, now)}${task.due_all_day ? "" : `, ${timeOf(task.due)}`}`
+  const subtasks = task.subtasks ?? []
+  return (
+    <DetailCard
+      open={open}
+      onOpenChange={onOpenChange}
+      container={container}
+      layoutId={morphId({ kind: "task", id: task.id })}
+      eyebrow={<><SourceIcon source={list?.source ?? "remy"} mac="Reminders" className="size-3.5" /><span className="truncate">{list?.source === "mac" || list?.source === "remy" ? list.name : `${app} · ${list?.name ?? ""}`}</span></>}
+      title={<span className={cn(task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</span>}
+      footer={
+        <>
+          <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.completeTask(task.id, !task.done); if (!task.done) close() }}><Check /> {task.done ? "Mark not done" : "Complete"}</Button>
+          {task.url && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: task.url! })}>Open in {app} <ArrowUpRight /></Button>}
+        </>
+      }
+      aside={
+        (due || task.priority || task.links?.length) && (
+          <>
+            {(due || task.priority) && (
+              <div className="divide-y">
+                {due && <Fact label="Due"><span className={cn("tabular", !task.done && task.due! < now && "text-coral")}>{due}</span></Fact>}
+                {task.priority && <Fact label="Priority"><span className="capitalize">{task.priority}</span></Fact>}
+              </div>
+            )}
+            {task.links?.length ? <Group title="Links"><RelatedList items={task.links.map((l) => ({ kind: "thread", app: l.app, title: l.title, url: l.url, meta: new URL(l.url).hostname.replace(/^www\./, "") }))} /></Group> : null}
+          </>
+        )
+      }
+    >
+      {task.notes && <p className="text-body whitespace-pre-wrap text-pretty">{task.notes}</p>}
+      {subtasks.length > 0 && (
+        <div className={cn(task.notes && "mt-4")}>
+          <p className="mb-1 text-small text-muted-foreground tabular">{subtasks.filter((t) => t.done).length} of {subtasks.length}</p>
+          <ul>
+            {subtasks.map((t) => (
+              <li key={t.title} className="flex items-center gap-2.5 py-1 text-body">
+                {t.done ? <span className="grid size-4 place-items-center rounded-full bg-blue"><Check className="size-2.5 text-white" strokeWidth={3} /></span> : <Circle className="size-4 text-faint" />}
+                <span className={cn(t.done && "text-muted-foreground line-through decoration-faint")}>{t.title}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {task.source && <div className={cn((task.notes || subtasks.length > 0) && "mt-5")}><Conversation messages={[task.source]} /></div>}
+      {!task.notes && !subtasks.length && !task.source && !due && <p className="text-small text-muted-foreground">No details</p>}
+    </DetailCard>
+  )
+}
+
+function EventDetail({ id, container, go, open }: { id: string; go: (view: View) => void } & CardProps) {
+  const client = useClient()
+  const { calendar, agenda } = useRemyState()
+  const full = calendar?.events.find((e) => e.id === id)
+  const brief = agenda.find((a) => a.id === id)
+  const e: CalEvent | undefined = full ?? (brief && { id, calendar: "", title: brief.title, start: brief.at, end: brief.end ?? brief.at, place: brief.place, link: brief.link })
+  if (!e) return null
+  const cal = calendar?.calendars.find((c) => c.id === e.calendar)
+  const virtual = Boolean(e.link)
+  const attendees = e.attendees ?? []
+  const { features } = useRemyState()
+  const pending = attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
+  const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
+  return (
+    <DetailCard
+      open={open}
+      onOpenChange={onOpenChange}
+      container={container}
+      layoutId={morphId({ kind: "event", id })}
+      eyebrow={cal ? <><span className="size-2 rounded-full" style={{ background: cal.color }} /><span className="truncate">{cal.name}</span></> : <span>{dayLabel(e.start, clock())}</span>}
+      title={e.title}
+      footer={
+        <>
+          {pending && (
+            <>
+              <Button size="sm" className="rounded-full px-3.5" onClick={() => rsvp("yes")}>Going</Button>
+              <Button size="sm" variant="outline" className="rounded-full px-3" onClick={() => rsvp("maybe")}>Maybe</Button>
+              <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => rsvp("no")}>Decline</Button>
+            </>
+          )}
+          {e.link && !pending && <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.send({ type: "open", target: href(e.link!) }); close() }}><Video /> Join</Button>}
+          {!virtual && e.place && <Button size="sm" variant={e.link ? "ghost" : "default"} className="rounded-full px-3.5" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(e.place!)}` })}><Car /> Directions</Button>}
+          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { close(); go("calendar") }}>Open in Calendar</Button>
+        </>
+      }
+      aside={
+        (attendees.length > 0 || (e.place && !virtual)) && (
+          <>
+            {attendees.length > 0 && (
+              <Group title={`${attendees.length} people · ${attendees.filter((p) => p.status === "yes").length} going`}>
+                <Attendees people={attendees} />
+              </Group>
+            )}
+            {e.place && !virtual && (
+              <Group title="Where">
+                <p className="text-body">{e.place}</p>
+                {e.lat !== undefined && e.lon !== undefined && <MapTile lat={e.lat} lon={e.lon} name={e.place} className="mt-2" />}
+              </Group>
+            )}
+          </>
+        )
+      }
+    >
+      <EventFacts e={e} />
+      {e.notes && <p className="mt-4 text-body whitespace-pre-wrap text-pretty">{e.notes}</p>}
+    </DetailCard>
+  )
+}
+
+export function DetailHost({ container, go }: { container: HTMLElement | null; go: (view: View) => void }) {
+  const current = useDetail()
+  const { feed, suggestions, tasks } = useRemyState()
+  const [last, setLast] = useState(current)
+  useEffect(() => { if (current) setLast(current) }, [current])
+  const detail = current ?? last
+  const open = current !== null
+  if (!detail) return null
+  if (detail.kind === "feed") {
+    const item = feed.find((f) => f.id === detail.id)
+    return item ? <Thread key={item.id} item={item} container={container} open={open} /> : null
+  }
+  if (detail.kind === "suggestion") {
+    const s = suggestions.find((x) => x.id === detail.id)
+    return s ? <SuggestionDetail key={s.id} s={s} container={container} open={open} go={go} /> : null
+  }
+  if (detail.kind === "task") {
+    const t = tasks?.tasks.find((x) => x.id === detail.id)
+    return t ? <TaskDetail key={t.id} task={t} container={container} open={open} /> : null
+  }
+  return <EventDetail key={detail.id} id={detail.id} container={container} go={go} open={open} />
+}

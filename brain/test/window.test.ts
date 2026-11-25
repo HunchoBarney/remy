@@ -300,7 +300,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "run.review"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -1357,7 +1357,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "run.review"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -1471,6 +1471,54 @@ test("a card's detail is read again when its item changes, and detail older than
   assert.deepEqual(sql.exec("SELECT key FROM feed_cache WHERE key LIKE '%:detail:%'").toArray().map((row) => row.key), [`gmail:b:detail:${NOW}`]);
 });
 
+
+test("the morning brief leaves out what he asked to see less of, and the window hears the reordered list", async () => {
+  const now = Date.now();
+  const DATA: Record<string, unknown> = {
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "e1", status: "confirmed", summary: "Design review", created: new Date(now - DAY).toISOString(), start: { dateTime: new Date(now + 3 * HOUR).toISOString() },
+      organizer: { email: "lee@example.com", displayName: "Lee" }, attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }], htmlLink: "https://calendar.google.com/e1" }] },
+    GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS: { items: [{ id: 7, number: 7, title: "Add retries", user: { login: "alex" }, repository_url: "https://api.github.com/repos/acme/api",
+      updated_at: new Date(now - 3 * DAY).toISOString(), html_url: "https://github.com/acme/api/pull/7" }] },
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca1" } }, { slug: "github", name: "GitHub", connected_account: { id: "ca2" } }] });
+    }
+    if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: DATA[JSON.parse(String(init.body)).tool_slug] ?? {} });
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  const log = console.log;
+  console.log = () => {};
+  try {
+    const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
+    stored.set("homeName", "owner");
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+    await say({ type: "suggestions.get", id: "g0", shape: 2 });
+    await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
+    stored.set("checkAt", now - 1);
+    await instance.alarm();
+    await say({ type: "suggestion.feedback", id: "f1", suggestion: "calendar.rsvp:googlecalendar:e1", less: "rule" });
+    const answered = sent.pop();
+    assert.deepEqual([answered.type, answered.id, answered.suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id)], ["suggestions", "f1", ["github.review", "calendar.rsvp"]]);
+    await say({ type: "suggestion.feedback", id: "f2", suggestion: "github.review:github:7", less: "kind" });
+    await say({ type: "suggestion.feedback", id: "f3", suggestion: "gone", less: "kind" });
+    assert.deepEqual(sent.pop(), { type: "error", id: "f3", error: "That suggestion has gone." });
+    await say({ type: "suggestions.settings", id: "s1", kinds: { brief: true }, brief_at: thisMinute() });
+
+    sent.length = 0;
+    stored.set("checkAt", now - 1);
+    await instance.alarm();
+    const briefed = sent.find((message) => message.type === "suggestion" && message.suggestion.kind === "brief")?.suggestion;
+    assert.ok(briefed);
+    assert.deepEqual(briefed.items.filter((item: { title: string; why?: string }) => item.title === "Add retries" || /haven't answered/.test(item.why ?? "")), []);
+  } finally {
+    globalThis.fetch = original;
+    console.log = log;
+  }
+});
 
 test("a run's last status lists what it changed, and Undo takes back the event and task Remy made in it, once", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };

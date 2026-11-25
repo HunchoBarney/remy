@@ -1,5 +1,6 @@
 import { clock, daypart } from "../lib/clock"
-import type { ActivityItem, AgendaItem, Bridge, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Outbound, Place, Run, Settings, Suggestion, Turn } from "./types"
+import { brainWeather } from "./mock-weather"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -76,25 +77,98 @@ function seed(now: number) {
   ]
 
   const activity: ActivityItem[] = [
-    { id: "a6", at: now - 38 * MIN, app: "Safari", text: "Put Safari and Notes side by side", undoable: true },
-    { id: "a5", at: now - 95 * MIN, app: "Messages", text: "Sent “Running 10 late, sorry!” to Maya", undoable: false, afterYes: true },
-    { id: "a4", at: now - 130 * MIN, app: "Remy", text: "Remembered you prefer window seats", undoable: true },
-    { id: "a3", at: now - 170 * MIN, app: "Reminders", text: "Added “Renew passport photos” for Saturday", undoable: true },
-    { id: "a2", at: now - 200 * MIN, app: "Spotify", text: "Played Focus", undoable: false },
-    { id: "a1", at: now - 228 * MIN, app: "Calendar", text: "Moved 1:1 with Priya to 3:30 PM", undoable: true },
+    { id: "a6", at: now - 38 * MIN, app: "Safari", text: "Put Safari and Notes side by side", undoable: true, verified: true },
+    { id: "a5", at: now - 95 * MIN, app: "Messages", text: "Sent “Running 10 late, sorry!” to Maya", undoable: false, afterYes: true, verified: true, proof: { label: "View in Messages", url: "messages://maya" } },
+    { id: "a4", at: now - 130 * MIN, app: "Remy", text: "Remembered you prefer window seats", undoable: true, verified: true, proof: { label: "Edit", url: "remy://memory" } },
+    { id: "a3", at: now - 170 * MIN, app: "Reminders", text: "Added “Renew passport photos” for Saturday", undoable: true, verified: false },
+    { id: "a2", at: now - 200 * MIN, app: "Spotify", text: "Played Focus", undoable: false, verified: true },
+    { id: "a1", at: now - 228 * MIN, app: "Calendar", text: "Moved 1:1 with Priya to 3:30 PM", undoable: true, verified: true, proof: { label: "Open event", url: "https://calendar.google.com" } },
   ]
 
   const runs: Run[] = [
-    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", step: "Reading Wirecutter's pick", state: "running", progress: 0.42 },
+    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
+    { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", app: "Safari", device: "MacBook Pro", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
   ]
 
   const confirms: Confirm[] = [
     { id: "c-alex", prompt: "Send Alex Chen: “Friday works. 3 pm at the office?”", app: "Mail", kind: "send", expires_at: now + 4 * MIN + 12_000 },
   ]
 
-  const suggestion: Suggestion = evening
-    ? { id: "s2", text: `Leave by ${new Date(now + 25 * MIN).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })} for dinner with Maya`, reason: "From Calendar · 18 min drive to Nopa, light traffic", action: "Directions" }
-    : { id: "s1", text: "Remy design review starts in 9 minutes", reason: "From Calendar · Zoom link in the invite", action: "Join" }
+  const morning = daypart(now) === "morning"
+  const time = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+  const suggestions: Suggestion[] = [
+    ...(morning ? [{ id: "brief", kind: "brief" as const, title: "Your morning, in 4 things", detail: "Design review 9:30 · Alex is waiting · REM-212 due tonight", at: at(8, 0), items: [
+      { app: "googlecalendar", title: "Design review at 9:30, then lunch with Jordan at 1", why: "4 meetings today, the first in 9 min" },
+      { app: "gmail", title: "Alex is waiting on a time for Friday", why: "Asked 3 h ago", url: "https://mail.google.com" },
+      { app: "slack", title: "Priya wants onboarding notes before 4", why: "Mentioned you in #remy-launch", url: "https://slack.com" },
+      { app: "linear", title: "REM-212 is due tonight", why: "In progress · High", url: "https://linear.app", due_at: now + 6 * HOUR },
+    ], rule: { id: "brief", label: "the morning brief" } }] : []),
+    evening
+      ? { id: "s-leave", kind: "nudge", title: `Leave by ${time(now + 25 * MIN)} for Nopa`, detail: "Dinner with Maya at 7 · 18 min drive", at: now, expires_at: now + 25 * MIN, offer: { label: "Directions", request: "Open directions to Nopa in Maps" }, rule: { id: "calendar.leave", label: "leave-by times" } }
+      : { id: "s-join", kind: "nudge", title: "Design review in 9 min", detail: "Zoom · with Priya, Sam and 3 others", at: now, expires_at: now + 9 * MIN, offer: { label: "Join", request: "Join the Remy design review on Zoom" }, rule: { id: "calendar.join", label: "meeting reminders" } },
+    { id: "s-deck", kind: "follow_up", title: "Send Sam the Q4 deck", detail: "You said you would today", at: now - 40 * MIN, offer: { label: "Draft it", request: "Draft a message to Sam with the Q4 deck attached" }, rule: { id: "followup.promises", label: "follow-ups you promised" } },
+    { id: "s-replies", kind: "offer", title: "Draft replies to Priya and Alex", detail: "Both asked you something today", why: "You usually answer within a day", at: now - 10 * MIN, offer: { label: "Draft 2", request: "Draft replies to Priya and Alex" }, rule: { id: "offer.drafts", label: "draft offers" } },
+    { id: "s-lease", kind: "follow_up", title: "Sign Dana's lease renewal", detail: "Due Monday · PDF in Gmail", at: now - 26 * HOUR, offer: { label: "Open PDF", request: "Open the lease renewal from Dana" }, rule: { id: "followup.deadlines", label: "deadline reminders" } },
+    { id: "s-planning", kind: "nudge", title: "Answer the planning invite", detail: "Quarterly planning · Thu 10:00", at: now - 5 * HOUR, offer: { label: "Accept", request: "Accept the Quarterly planning invite" }, rule: { id: "calendar.rsvp", label: "invite reminders" } },
+    { id: "s-review", kind: "offer", title: "Summarise PR #41 before you review", detail: "maya-dev · 23 files changed", why: "You're the only reviewer and it touches billing", at: now - 2 * HOUR, offer: { label: "Summarise", request: "Summarise PR #41 Per-user homes and billing" }, rule: { id: "offer.summaries", label: "summary offers" } },
+    { id: "s-focus", kind: "offer", title: "Block 2–4 PM for REM-212", detail: "Your afternoon is free · due tonight", at: now - 30 * MIN, offer: { label: "Block it", request: "Block 2 to 4 PM today for REM-212" }, rule: { id: "offer.focus", label: "focus-time offers" } },
+    { id: "s-jordan", kind: "nudge", title: "Lunch with Jordan moved to Souvla", detail: "Hayes St · 12 min walk", why: "Jordan updated the invite's location an hour ago", at: now - 60 * MIN, offer: { label: "Directions", request: "Open walking directions to Souvla on Hayes St" }, rule: { id: "calendar.changes", label: "event change alerts" } },
+    { id: "s-passport", kind: "follow_up", title: "Book passport photos", detail: "On your Reminders for Saturday", why: "CVS on Divisadero has slots Saturday morning", at: now - 3 * HOUR, offer: { label: "Find a slot", request: "Find a passport photo slot on Saturday morning near me" }, rule: { id: "followup.reminders", label: "reminder follow-ups" } },
+    { id: "s-standup", kind: "offer", title: "Write tomorrow's standup notes", detail: "From what you shipped today", why: "You post them most mornings", at: now - 15 * MIN, offer: { label: "Write", request: "Write my standup notes from what I shipped today" }, rule: { id: "offer.standup", label: "standup offers" } },
+  ]
+  const calendars: CalendarSource[] = [
+    { id: "google:karan@hey.com", name: "karan@hey.com", source: "googlecalendar", account: "Google Calendar", color: "#507EEC", writable: true, shown: true },
+    { id: "mac:home", name: "Home", source: "mac", account: "iCloud, on this Mac", color: "#7BB32E", writable: true, shown: true },
+    { id: "mac:family", name: "Family", source: "mac", account: "iCloud, on this Mac (read-only)", color: "#E8A33B", writable: false, shown: true },
+    { id: "remy", name: "Remy", source: "remy", account: "Kept by Remy", color: "#E85262", writable: true, shown: true },
+  ]
+  const lists: TaskList[] = [
+    { id: "mac:reminders", name: "Reminders", source: "mac", account: "iCloud, on this Mac", writable: true, default: true },
+    { id: "mac:groceries", name: "Groceries", source: "mac", account: "iCloud, on this Mac", writable: true },
+    { id: "linear:me", name: "Assigned to me", source: "linear", account: "Northwind", writable: true },
+    { id: "todoist:inbox", name: "Inbox", source: "todoist", account: "karan@hey.com", writable: true },
+    { id: "asana:remy", name: "Remy launch", source: "asana", account: "Northwind", writable: true },
+    { id: "remy", name: "Remy", source: "remy", account: "Kept by Remy", writable: true },
+  ]
+  const tasks: Task[] = [
+    { id: "t1", list: "mac:reminders", title: "Pick up dry cleaning", due: at(17, 30) },
+    { id: "t2", list: "mac:reminders", title: "Call Mom", due: at(18, 0) },
+    { id: "t3", list: "linear:me", title: "REM-212 Ship the Home window prototype", due: now + 6 * HOUR, url: "https://linear.app", priority: "high" },
+    { id: "t4", list: "linear:me", title: "REM-219 Calendar tab: merge EventKit and Composio", due: at(12, 0, 3), url: "https://linear.app", priority: "medium" },
+    { id: "t5", list: "todoist:inbox", title: "Renew car registration", due: at(0, 0, -1), due_all_day: true, url: "https://todoist.com", priority: "high" },
+    { id: "t6", list: "todoist:inbox", title: "Book flights for Lena's wedding", due: at(0, 0, 6), due_all_day: true, url: "https://todoist.com" },
+    { id: "t7", list: "asana:remy", title: "Review onboarding copy with Priya", due: at(16, 0), url: "https://app.asana.com" },
+    { id: "t8", list: "asana:remy", title: "Write the launch FAQ", due: at(0, 0, 2), due_all_day: true, url: "https://app.asana.com" },
+    { id: "t9", list: "mac:groceries", title: "Oat milk" },
+    { id: "t10", list: "mac:groceries", title: "Coffee beans" },
+    { id: "t11", list: "remy", title: "Passport photos", due: at(11, 0, 4), notes: "You said “remind me to get passport photos on Saturday”." },
+    { id: "t12", list: "remy", title: "Send tax docs to Lena", due: at(0, 0, 9), due_all_day: true },
+    { id: "t13", list: "linear:me", title: "REM-201 Fix wake word false positives", url: "https://linear.app", priority: "low" },
+    { id: "t14", list: "mac:reminders", title: "Water the plants", due: at(9, 0), done: true },
+  ]
+  const events: CalEvent[] = []
+  for (let day = -21; day <= 35; day++) {
+    const dow = new Date(at(0, 0, day)).getDay()
+    if (dow >= 1 && dow <= 5) events.push({ id: `std-${day}`, calendar: "google:karan@hey.com", title: "Standup", start: at(9, 30, day), end: at(9, 45, day), link: "https://zoom.us/j/1201", place: "Zoom" })
+    if (dow === 1) events.push({ id: `plan-${day}`, calendar: "google:karan@hey.com", title: "Weekly planning", start: at(11, 0, day), end: at(12, 0, day), place: "Office · Room 4B" })
+    if (dow === 3) events.push({ id: `lunch-${day}`, calendar: "google:karan@hey.com", title: "Lunch with Jordan", start: at(13, 0, day), end: at(14, 0, day), place: "Souvla, Hayes St", leave_by: at(12, 48, day), travel: "12 min walk" })
+    if (dow === 2 || dow === 4) events.push({ id: `gym-${day}`, calendar: "mac:home", title: "Climbing", start: at(18, 30, day), end: at(20, 0, day), place: "Mission Cliffs", leave_by: at(18, 5, day), travel: "20 min drive" })
+    if (dow === 6) events.push({ id: `brunch-${day}`, calendar: "mac:family", title: "Family brunch", start: at(10, 30, day), end: at(12, 0, day), place: "Zazie, Cole St" })
+    if (dow === 0 && day % 14 === 0) events.push({ id: `call-${day}`, calendar: "mac:family", title: "Call Mom and Dad", start: at(17, 0, day), end: at(17, 30, day), link: "facetime://mom" })
+  }
+  events.push(
+    { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 9 * MIN, end: now + 54 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
+    { id: "dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
+    { id: "passport", calendar: "remy", title: "Passport photos", start: at(11, 0, 4), end: at(11, 30, 4), place: "CVS, Divisadero", notes: "Added by Remy when you said “remind me to get passport photos on Saturday”." },
+    { id: "taxes", calendar: "remy", title: "Send tax docs to Lena", start: at(0, 0, 9), end: at(0, 0, 10), all_day: true },
+  )
+  const proactive: ProactiveSettings = { on: true, brief_at: "08:00", kinds: { nudge: true, follow_up: true, offer: true, brief: true }, muted: [{ id: "calendar.travel", label: "travel-time alerts for Zoom calls" }] }
+  const quick: QuickAction[] = [
+    { text: "Put Safari and Notes side by side", count: 14, pinned: true },
+    { text: "Play my Focus playlist", count: 8 },
+    { text: "Check my inbox", count: 6 },
+    { text: "Tidy my windows", count: 5 },
+  ]
 
   const settings: Settings = {
     hotkey: "⌃⌥Space",
@@ -120,29 +194,210 @@ function seed(now: number) {
   ]
 
   const feed: FeedItem[] = [
-    { id: "slack:C08:1732", app: "slack", kind: "mention", from: { name: "Priya Raman", handle: "#remy-launch" }, title: "Can you look at the onboarding copy before 4?", snippet: "I left comments on the second screen, mostly the permissions step.", at: now - 38 * MIN, url: "https://slack.com" },
-    { id: "gmail:18f2a", app: "gmail", kind: "reply", from: { name: "Alex Chen" }, title: "Re: Friday design sync", snippet: "Does 3 pm work for you? I can book the big room.", at: now - 3 * HOUR, url: "https://mail.google.com" },
-    { id: "gmail:18f19", app: "gmail", kind: "reply", from: { name: "Dana Whitfield" }, title: "Lease renewal for 2026", snippet: "Attached is the renewal. Please sign by Monday so I can file it.", at: now - 26 * HOUR, due_at: now + 5 * 24 * HOUR, url: "https://mail.google.com" },
-    { id: "github:remy#41", app: "github", kind: "review", from: { name: "maya-dev" }, title: "Per-user homes and billing #41", snippet: "Review requested", at: now - 2 * HOUR, url: "https://github.com" },
+    { id: "slack:C08:1732", app: "slack", kind: "mention", from: { name: "Priya Raman", handle: "#remy-launch" }, title: "Can you look at the onboarding copy before 4?", snippet: "I left comments on the second screen, mostly the permissions step.", at: now - 38 * MIN, url: "https://slack.com", draft: "Looking now. I'll have notes on the permissions step before 4." },
+    { id: "gmail:18f2a", app: "gmail", kind: "reply", from: { name: "Alex Chen" }, title: "Re: Friday design sync", snippet: "Does 3 pm work for you? I can book the big room.", at: now - 3 * HOUR, url: "https://mail.google.com", draft: "3 pm Friday works. Book the big room and I'll be there." },
+    { id: "gmail:18f19", app: "gmail", kind: "reply", from: { name: "Dana Whitfield" }, title: "Lease renewal for 2026", snippet: "Attached is the renewal. Please sign by Monday so I can file it.", at: now - 26 * HOUR, due_at: now + 5 * 24 * HOUR, url: "https://mail.google.com", draft: "Thanks Dana, I'll sign it this weekend and send it back Sunday." },
+    { id: "github:remy#41", app: "github", kind: "review", from: { name: "maya-dev" }, title: "Per-user homes and billing #41", snippet: "Review requested", at: now - 2 * HOUR, url: "https://github.com", why: "You're the only reviewer requested" },
     { id: "googlecalendar:qp", app: "googlecalendar", kind: "invite", from: { name: "Sam Lee" }, title: "Quarterly planning · Thu 10:00 AM", snippet: "You haven't replied", at: now - 5 * HOUR },
     { id: "linear:REM-212", app: "linear", kind: "due", title: "REM-212 Ship the Home window prototype", snippet: "In progress · High", at: now - 24 * HOUR, due_at: now + 6 * HOUR, url: "https://linear.app" },
   ]
 
   const place: Place = { city: "San Francisco", region: "California", country: "US", lat: 37.7749, lon: -122.4194, tz: "America/Los_Angeles", source: "ip" }
 
-  return { facts, older, turns, agenda, activity, runs, confirms, suggestion, settings, apps, feed, place }
+  const you: Person = { name: "Karan Kang", you: true }
+  const sam: Person = { name: "Sam Lee", handle: "@sam", email: "sam@northwind.co" }
+  const priya: Person = { name: "Priya Raman", handle: "@priya", email: "priya@northwind.co" }
+  const alex: Person = { name: "Alex Chen", email: "alex@studio-chen.com" }
+  const dana: Person = { name: "Dana Whitfield", email: "dana@whitfieldproperty.com" }
+  const jordan: Person = { name: "Jordan Park", email: "jordan.park@gmail.com" }
+  const mayaDev: Person = { name: "Maya Ortiz", handle: "maya-dev" }
+  const DAY = 24 * HOUR
+  const svg = (body: string, w: number, h: number) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="#fff"/>${body}</svg>`)}`
+  const deckThumb = svg('<rect x="0" y="0" width="320" height="6" fill="#507EEC"/><text x="22" y="60" font-family="Helvetica,Arial" font-size="26" font-weight="700" fill="#111">Q4 Review</text><text x="22" y="84" font-family="Helvetica,Arial" font-size="12" fill="#666">Northwind · Board, December 2026</text><g fill="#507EEC"><rect x="22" y="136" width="26" height="30"/><rect x="58" y="122" width="26" height="44"/><rect x="94" y="112" width="26" height="54"/><rect x="130" y="96" width="26" height="70"/></g><rect x="22" y="166" width="276" height="1" fill="#ddd"/>', 320, 180)
+  const leaseThumb = svg('<text x="20" y="34" font-family="Georgia,serif" font-size="13" font-weight="700" fill="#111">Residential Lease Renewal</text><g fill="#d9d9d9"><rect x="20" y="50" width="150" height="4"/><rect x="20" y="60" width="160" height="4"/><rect x="20" y="70" width="140" height="4"/><rect x="20" y="88" width="160" height="4"/><rect x="20" y="98" width="120" height="4"/><rect x="20" y="108" width="155" height="4"/><rect x="20" y="126" width="160" height="4"/><rect x="20" y="136" width="90" height="4"/></g><rect x="20" y="196" width="80" height="1" fill="#999"/><text x="20" y="208" font-family="Helvetica" font-size="7" fill="#999">Tenant signature</text>', 200, 240)
+  const lunch = events.find((e) => e.id.startsWith("lunch-") && e.start > now - 7 * DAY && e.start < now + 7 * DAY)
+  events.push(
+    { id: "qplan", calendar: "google:karan@hey.com", title: "Quarterly planning", start: at(10, 0, 2), end: at(11, 30, 2), place: "Office · Room 4B", notes: "1. Q4 retro (Sam)\n2. Q1 roadmap: Remy launch, billing\n3. Hiring plan", attendees: [{ ...sam, organizer: true, status: "yes" }, { ...priya, status: "yes" }, { ...alex, status: "maybe" }, { ...you, status: "pending" }] },
+    { id: "boardprep", calendar: "google:karan@hey.com", title: "Board prep with Sam", start: at(14, 0, 2), end: at(14, 30, 2), link: "https://zoom.us/j/4410", place: "Zoom", attendees: [{ ...sam, organizer: true, status: "yes" }, { ...you, status: "yes" }] },
+  )
+  const geo: Record<string, { lat: number; lon: number }> = { dinner: { lat: 37.77493, lon: -122.43745 }, passport: { lat: 37.77953, lon: -122.43822 } }
+  const people: Record<string, CalEvent["attendees"]> = {
+    "design-review": [{ ...priya, organizer: true, status: "yes" }, { ...sam, status: "yes" }, { ...alex, status: "yes" }, { ...mayaDev, status: "maybe" }, { name: "Lena Park", status: "pending" }, { ...you, status: "yes" }],
+    dinner: [{ name: "Maya", status: "yes" }, { ...you, status: "yes" }],
+  }
+  for (const e of events) {
+    if (geo[e.id]) Object.assign(e, geo[e.id])
+    if (people[e.id]) e.attendees = people[e.id]
+    if (e.id === "design-review") e.notes = "Walk through Home rev 6: detail cards, the day timeline, and what From Remy shows."
+    if (e.id.startsWith("lunch-")) Object.assign(e, { lat: 37.77656, lon: -122.42415, attendees: [{ ...jordan, organizer: true, status: "yes" }, { ...you, status: "yes" }] })
+    if (e.id.startsWith("gym-")) Object.assign(e, { lat: 37.76118, lon: -122.41207 })
+    if (e.id.startsWith("brunch-")) Object.assign(e, { lat: 37.76545, lon: -122.44977 })
+  }
+  const evidence: Record<string, Partial<Suggestion>> = {
+    "s-deck": {
+      source: [
+        { from: sam, at: now - 3 * HOUR, app: "slack", where: "DM", text: "Can you send me the Q4 deck before board prep on Friday? Want to go through the revenue slides first.", url: "https://slack.com" },
+        { from: you, at: now - 2 * HOUR - 38 * MIN, app: "slack", where: "DM", text: "Yep, I'll send the deck today.", url: "https://slack.com" },
+      ],
+      files: [{ name: "Q4 Review — Northwind", kind: "slides", app: "googledrive", where: "Drive › Northwind › Board", pages: 24, size: 8_400_000, modified: now - 20 * HOUR, url: "https://drive.google.com", preview: deckThumb }],
+      draft: { app: "slack", to: [sam], text: "Here's the Q4 deck. Revenue is on slides 6–9, happy to walk through it before Friday." },
+      related: [
+        { kind: "event", app: "googlecalendar", title: "Board prep with Sam", at: at(14, 0, 2), meta: "30 min · Zoom" },
+        { kind: "thread", app: "slack", title: "Q3 numbers", at: now - 27 * DAY, meta: "DM · 12 messages" },
+      ],
+      offer: { label: "Send", request: "Send Sam the Q4 deck in Slack" },
+    },
+    "s-replies": {
+      source: [
+        { from: priya, at: now - 38 * MIN, app: "slack", where: "#remy-launch", text: "Can you look at the onboarding copy before 4? I left comments on the second screen, mostly the permissions step.", url: "https://slack.com" },
+        { from: alex, at: now - 3 * HOUR, app: "gmail", where: "Re: Friday design sync", text: "Does 3 pm work for you? I can book the big room.", url: "https://mail.google.com" },
+      ],
+    },
+    "s-lease": {
+      source: [{ from: dana, at: now - 26 * HOUR, app: "gmail", where: "Lease renewal for 2026", text: "Hi Karan, attached is the renewal for 2026. Rent stays at $3,150. Please sign by Monday so I can file it.", url: "https://mail.google.com" }],
+      files: [{ name: "Lease renewal 2026.pdf", kind: "pdf", app: "gmail", where: "Attachment from Dana Whitfield", pages: 6, size: 412_000, url: "https://mail.google.com", preview: leaseThumb }],
+      related: [{ kind: "thread", app: "gmail", title: "Lease renewal for 2025", at: now - 378 * DAY, meta: "You signed it in 2 days" }],
+    },
+    "s-review": {
+      why: undefined,
+      source: [{ from: mayaDev, at: now - 2 * HOUR, app: "github", where: "remy#41", text: "Adds per-user homes and moves billing to Stripe metered usage. Would love a second pair of eyes on the webhook retries.", url: "https://github.com" }],
+      related: [
+        { kind: "pr", app: "github", title: "billing/stripe.ts", at: now - 2 * HOUR, meta: "+212 −40" },
+        { kind: "pr", app: "github", title: "billing/webhooks.ts", at: now - 2 * HOUR, meta: "+148 −31" },
+        { kind: "pr", app: "github", title: "homes/provision.ts", at: now - 2 * HOUR, meta: "+96 −12" },
+        { kind: "pr", app: "github", title: "20 more files", at: now - 2 * HOUR, meta: "+311 −64" },
+      ],
+    },
+    "s-jordan": {
+      why: undefined,
+      source: [{ from: jordan, at: now - HOUR, app: "googlecalendar", where: "Lunch with Jordan", text: "Moved lunch from Tartine Manufactory to Souvla on Hayes St." }],
+      event: lunch?.id,
+      place: { name: "Souvla, Hayes St", lat: 37.77656, lon: -122.42415 },
+    },
+    "s-passport": {
+      why: undefined,
+      source: [{ from: you, at: now - 3 * HOUR, app: "remy", where: "Said to Remy", text: "Remind me to get passport photos on Saturday." }],
+      place: { name: "CVS Pharmacy, Divisadero St", lat: 37.77953, lon: -122.43822 },
+      related: [{ kind: "event", app: "googlemaps", title: "CVS Pharmacy, Divisadero St", at: at(9, 30, 4), meta: "Open slots Sat 9:30, 10:15, 11:00 · 6 min walk" }],
+    },
+    "s-focus": {
+      event: "design-review",
+      related: [{ kind: "task", app: "linear", title: "REM-212 Ship the Home window prototype", at: now + 6 * HOUR, meta: "Due tonight · High" }],
+    },
+    "s-planning": {
+      source: [{ from: sam, at: now - 5 * HOUR, app: "googlecalendar", where: "Invitation", text: "Quarterly planning, Thu 10:00–11:30 AM in Room 4B. Agenda in the invite." }],
+      event: "qplan",
+    },
+    "s-standup": {
+      why: undefined,
+      related: [
+        { kind: "pr", app: "github", title: "#38 Wake word: fewer false positives", at: now - 5 * HOUR, meta: "Merged" },
+        { kind: "pr", app: "github", title: "#39 Calendar: EventKit half on the node", at: now - 3 * HOUR, meta: "Merged" },
+        { kind: "pr", app: "github", title: "#40 Weather from the brain cache", at: now - 70 * MIN, meta: "Merged" },
+      ],
+      draft: { app: "slack", to: [{ name: "#standup" }], text: "Yesterday: merged #38 (wake word false positives), #39 (EventKit calendar on the node) and #40 (weather cache).\nToday: REM-212, the Home window prototype." },
+      offer: { label: "Post", request: "Post my standup notes in #standup" },
+    },
+    "s-join": { event: "design-review" },
+    "s-leave": { event: "dinner", place: { name: "Nopa, Divisadero St", lat: 37.77493, lon: -122.43745 } },
+  }
+  for (const s of suggestions) if (evidence[s.id]) Object.assign(s, evidence[s.id])
+  const threads: Record<string, Partial<FeedItem>> = {
+    "slack:C08:1732": {
+      thread: [
+        { from: priya, at: now - 52 * MIN, app: "slack", where: "#remy-launch", text: "Pushed onboarding v3 to the Figma file, second screen is the permissions step." },
+        { from: priya, at: now - 38 * MIN, app: "slack", where: "#remy-launch", text: "@karan can you look at the onboarding copy before 4? I left comments on the second screen, mostly the permissions step." },
+      ],
+      history: [{ kind: "thread", app: "slack", title: "Onboarding v2 feedback", at: now - DAY, meta: "#remy-launch · 9 replies" }, { kind: "task", app: "asana", title: "Review onboarding copy with Priya", at: at(16, 0), meta: "Asana · due 4:00 PM" }],
+    },
+    "gmail:18f2a": {
+      thread: [
+        { from: you, at: now - 2 * DAY, app: "gmail", text: "Could we move the design sync to Friday? Thursday is planning all morning." },
+        { from: alex, at: now - 3 * HOUR, app: "gmail", text: "Sure. Does 3 pm work for you? I can book the big room." },
+      ],
+      history: [{ kind: "thread", app: "gmail", title: "Design crit notes", at: now - 6 * DAY, meta: "4 messages" }, { kind: "event", app: "googlecalendar", title: "Design sync", at: now - 7 * DAY, meta: "Last Thursday" }],
+    },
+    "gmail:18f19": {
+      thread: [{ from: dana, at: now - 26 * HOUR, app: "gmail", text: "Hi Karan, attached is the renewal for 2026. Rent stays at $3,150. Please sign by Monday so I can file it." }],
+      files: [{ name: "Lease renewal 2026.pdf", kind: "pdf", app: "gmail", where: "Attachment", pages: 6, size: 412_000, url: "https://mail.google.com", preview: leaseThumb }],
+      history: [{ kind: "thread", app: "gmail", title: "Lease renewal for 2025", at: now - 378 * DAY, meta: "You signed it in 2 days" }, { kind: "thread", app: "gmail", title: "Dishwasher repair", at: now - 41 * DAY, meta: "3 messages" }],
+    },
+    "github:remy#41": {
+      thread: [{ from: mayaDev, at: now - 2 * HOUR, app: "github", where: "remy#41", text: "Adds per-user homes and moves billing to Stripe metered usage. Would love a second pair of eyes on the webhook retries." }],
+      history: [{ kind: "pr", app: "github", title: "#37 Home provisioning", at: now - 9 * DAY, meta: "You approved" }],
+    },
+    "googlecalendar:qp": {
+      thread: [{ from: sam, at: now - 5 * HOUR, app: "googlecalendar", text: "Quarterly planning, Thu 10:00–11:30 AM in Room 4B. Agenda in the invite." }],
+    },
+    "linear:REM-212": {
+      thread: [{ from: priya, at: now - 20 * HOUR, app: "linear", text: "Moved to In progress. Owner wants the rev 6 preview before the PR." }],
+    },
+  }
+  for (const f of feed) if (threads[f.id]) Object.assign(f, threads[f.id])
+  const taskMore: Record<string, Partial<Task>> = {
+    t3: { subtasks: [{ title: "Detail card", done: true }, { title: "Two Home directions", done: true }, { title: "Deploy rev 6 preview" }, { title: "Owner review" }], links: [{ title: "REM-212 in Linear", url: "https://linear.app", app: "linear" }, { title: "Home rev 6 in Figma", url: "https://figma.com", app: "figma" }], notes: "Ship the Home window prototype behind the preview URL first." },
+    t7: { source: { from: priya, at: now - 38 * MIN, app: "slack", where: "#remy-launch", text: "Can you look at the onboarding copy before 4?" }, links: [{ title: "Onboarding v3", url: "https://figma.com", app: "figma" }] },
+    t11: { source: { from: you, at: now - 3 * HOUR, app: "remy", where: "Said to Remy", text: "Remind me to get passport photos on Saturday." }, notes: undefined },
+    t5: { links: [{ title: "DMV renewal", url: "https://www.dmv.ca.gov", app: "safari" }] },
+  }
+  for (const t of tasks) if (taskMore[t.id]) Object.assign(t, taskMore[t.id])
+
+  const mike: Person = { name: "Mike Alvarez", email: "mike@alvarezbuild.com" }
+  const deck = evidence["s-deck"]
+  feed.push(
+    { id: "promise:sam-deck", app: "slack", kind: "promised", from: sam, title: "Send Sam the Q4 deck", snippet: "You: “Yep, I'll send the deck today.”", at: now - 2 * HOUR - 38 * MIN, sent_at: now - 2 * HOUR - 38 * MIN, url: "https://slack.com", thread: deck.source, files: deck.files, history: deck.related, draft: deck.draft!.text, rank: 2, chip: "said today" },
+    { id: "gmail:waiting-mike", app: "gmail", kind: "waiting", from: mike, title: "Kitchen quote, final numbers?", snippet: "You: “Can you send the final numbers by Wednesday?”", at: now - 3 * DAY, sent_at: now - 3 * DAY, url: "https://mail.google.com", thread: [{ from: you, at: now - 3 * DAY, app: "gmail", text: "Hi Mike, thanks for coming by. Can you send the final numbers for the kitchen by Wednesday? We'd like to start in January." }], draft: "Hi Mike, just checking in on the kitchen quote. Still hoping to lock it in this week.", history: [{ kind: "thread", app: "gmail", title: "Kitchen walkthrough", at: now - 9 * DAY, meta: "5 messages" }], rank: 6, chip: "no reply 3 d" },
+    { id: "slack:waiting-jordan", app: "slack", kind: "waiting", from: jordan, title: "Which weekend works for the cabin?", snippet: "You: “Which weekend in January works for the cabin?”", at: now - 2 * DAY, sent_at: now - 2 * DAY, url: "https://slack.com", thread: [{ from: you, at: now - 2 * DAY, app: "slack", where: "DM", text: "Which weekend in January works for the cabin? I can do the 10th or the 17th." }], draft: "Bumping this: 10th or 17th for the cabin? I'll book once you pick.", rank: 7, chip: "no reply 2 d" },
+    { id: "figma:comments", app: "figma", kind: "mention", from: { name: "Figma" }, title: "3 new comments on Onboarding v3", snippet: "Priya, Sam and Alex commented", at: now - 50 * MIN, url: "https://figma.com", bundle: true, rank: 20 },
+    { id: "vercel:deploy", app: "vercel", kind: "assigned", from: { name: "Vercel" }, title: "Preview deployment ready: remy-site", snippet: "Branch home-rev6 · 2 min build", at: now - 70 * MIN, url: "https://vercel.com", bundle: true, rank: 21 },
+  )
+  const ranks: Record<string, Partial<FeedItem>> = {
+    "slack:C08:1732": { rank: 1, chip: "due 4 PM" },
+    "gmail:18f19": { rank: 3, chip: "$3,150 · due Mon" },
+    "gmail:18f2a": { rank: 4, chip: "waiting 3 h" },
+    "github:remy#41": { rank: 19, bundle: true },
+    "googlecalendar:qp": { rank: 30 },
+  }
+  for (const f of feed) if (ranks[f.id]) Object.assign(f, ranks[f.id])
+  const drop = new Set(["s-leave", "s-join", "s-planning", "s-deck", "s-lease", "s-replies"])
+  const order = ["brief", "s-focus", "s-review", "s-standup", "s-passport", "s-jordan"]
+  const kept = suggestions.filter((s) => !drop.has(s.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+  suggestions.splice(0, suggestions.length, ...kept)
+  for (const e of events) {
+    if (e.id === "design-review") e.prep = [{ kind: "thread", app: "slack", title: "Onboarding v3 notes", at: now - 52 * MIN, meta: "#remy-launch · Priya" }, { kind: "thread", app: "figma", title: "Home rev 6", at: now - 2 * HOUR, meta: "Figma · edited 2 h ago", url: "https://figma.com" }]
+    if (e.id === "dinner") e.prep = [{ kind: "thread", app: "opentable", title: "Nopa, table for 2", at: now - DAY, meta: "Confirmation #4471" }]
+    if (e.id === "boardprep") e.prep = deck.files!.map((f) => ({ kind: "thread" as const, app: f.app, title: f.name, at: f.modified ?? now, meta: "24 slides" }))
+  }
+
+  return { facts, older, turns, agenda, activity, runs, confirms, suggestions, proactive, quick, settings, apps, feed, place, calendars, events, lists, tasks }
 }
 
+const frames = ["desk-1", "desk-2", "desk-3"].map((f) => `${import.meta.env.BASE_URL}frames/${f}.jpg`)
 const deskSteps = ["Reading Wirecutter's pick", "Checking prices on Amazon", "Reading r/StandingDesk", "Writing the note"]
 
 export class MockBrain implements Bridge {
   private listeners = new Set<(message: Inbound) => void>()
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private data = seed(clock())
+  /** The brain prefetches weather after ready; the preview starts it as the page loads. */
+  private prefetched = brainWeather(this.data.place).catch(() => null)
   private learning = true
   private hidden = new Set<string>()
+  private parked = new Map<string, Suggestion>()
+  private drafted = new Set<string>()
+  private muted: { app: string; id: string; name: string }[] = []
+  private calRange = { from: 0, to: 0 }
+  private feedItems() {
+    return this.data.feed.filter((f) => !this.hidden.has(f.id) && !this.muted.some((m) => m.app === f.app && m.id === (f.from?.id ?? f.from?.name))).map((f) => (this.drafted.has(f.id) || f.kind === "waiting" || f.kind === "promised" ? f : { ...f, draft: undefined }))
+  }
+  private emitCalendar(id?: string, delay = 260) {
+    const { from, to } = this.calRange
+    this.emit({ type: "calendar", id, from, to, calendars: this.data.calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to) }, delay)
+  }
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
+  private paused = false
+  private used = 0
   failWrites = false
 
   subscribe(listener: (message: Inbound) => void) {
@@ -172,7 +427,7 @@ export class MockBrain implements Bridge {
     this.mode = mode
     this.data = seed(clock())
     if (mode === "empty") {
-      this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestion: null as unknown as Suggestion, apps: [], feed: [] }
+      this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
     this.learning = true
     this.hidden.clear()
@@ -188,14 +443,18 @@ export class MockBrain implements Bridge {
       }
     } catch {}
     this.emit({ type: "place", ...place }, 0)
+    if (this.mode === "offline") return
+    const near = Math.abs(place.lat - this.data.place.lat) < 0.3 && Math.abs(place.lon - this.data.place.lon) < 0.3
+    const weather = await (near ? this.prefetched : brainWeather(place).catch(() => null))
+    if (weather) this.emit({ type: "weather", ...weather, place: { city: place.city, source: place.source } }, 0)
   }
 
-  send(message: Outbound) {
+  async send(message: Outbound) {
     if (this.mode === "loading") {
       this.pendingBoot.push(message)
       return
     }
-    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.answer", "voice.start"]
+    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
       const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
@@ -212,11 +471,13 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
+        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review"] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
         this.emit({ type: "activity", items: d.activity }, 90)
-        this.emit({ type: "suggestion", suggestion: d.suggestion ?? null }, 900)
+        this.emit({ type: "quick", items: d.quick }, 120)
+        this.emit({ type: "paused", paused: this.paused }, 60)
         d.runs.forEach((run) => this.emit({ type: "run", ...run }, 260))
         d.confirms.forEach((confirm) => {
           this.emit({ type: "confirm", ...confirm }, 280)
@@ -231,12 +492,133 @@ export class MockBrain implements Bridge {
       case "apps.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Connected apps are unavailable while Remy is offline." }, 400)
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 300)
+      case "apps.catalog": {
+        const { apps: all, names } = await loadCatalog()
+        const q = message.query?.toLowerCase() ?? ""
+        const status = new Map(d.apps.map((a) => [a.slug, a.status]))
+        const pool = all.filter((a) => (!message.ready || a.a !== "unavailable") && (!q || a.n.toLowerCase().includes(q) || a.s.includes(q)))
+        const counts = new Map<string, number>()
+        pool.forEach((a) => a.c.forEach((c) => counts.set(c, (counts.get(c) ?? 0) + 1)))
+        const rank = (a: Raw) => (status.has(a.s) ? 0 : 2) + (q && a.n.toLowerCase().startsWith(q) ? 0 : 1)
+        const list = pool.filter((a) => !message.category || a.c.includes(message.category)).map((a, i) => ({ a, i })).sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map(({ a }) => a)
+        const start = Number(message.cursor ?? 0)
+        const limit = Math.min(message.limit ?? 60, 200)
+        const page = list.slice(start, start + limit).map((a) => ({ slug: a.s, name: a.n, logo: a.l ?? `https://logos.composio.dev/api/${a.s}`, description: a.d, categories: a.c, auth: a.a, status: status.get(a.s) }))
+        const categories = message.cursor ? undefined : [...counts].sort((x, y) => y[1] - x[1]).map(([id, count]) => ({ id, name: (names[id] ?? id).replace(/\b(crm|ai|hr|seo|sms)\b/g, (w) => w.toUpperCase()).replace(/^./, (c) => c.toUpperCase()), count })).filter((c) => c.id !== "model-context-protocol")
+        return this.emit({ type: "apps.catalog", id: message.id, apps: page, total: list.length, next: start + limit < list.length ? String(start + limit) : undefined, categories }, start ? 260 : 380)
+      }
+      case "suggestions.get":
+        if (this.mode === "offline") return
+        this.used = d.suggestions.filter((s) => s.kind !== "brief").length
+        return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 900)
+      case "suggestion.act": {
+        const s = d.suggestions.find((x) => x.id === message.suggestion)
+        d.suggestions = d.suggestions.filter((x) => x.id !== message.suggestion)
+        if (s && message.action === "accept" && s.offer) this.answer(message.id, s.offer.request, "typed")
+        if (s?.rule && message.action === "never") {
+          d.proactive = { ...d.proactive, muted: [...d.proactive.muted, s.rule] }
+          this.emit({ type: "suggestions.settings", ...d.proactive }, 120)
+        }
+        return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 160)
+      }
+      case "suggestion.feedback": {
+        if (message.less === null) {
+          const s = this.parked.get(message.suggestion)
+          if (s) d.suggestions = [s, ...d.suggestions]
+        } else {
+          const s = d.suggestions.find((x) => x.id === message.suggestion)
+          if (s) this.parked.set(s.id, s)
+          d.suggestions = d.suggestions.filter((x) => x.id !== message.suggestion)
+        }
+        return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 140)
+      }
+      case "run.review": {
+        const run = d.runs.find((r) => r.id === message.run)
+        if (run && !message.keep) run.changes?.forEach((c) => { if (c.activity) d.activity = d.activity.map((a) => (a.id === c.activity ? { ...a, undone: true } : a)) })
+        this.updateRun(message.run, { changes: [] })
+        this.emit({ type: "activity", items: d.activity }, 200)
+        return this.emit({ type: "ok", id: message.id }, 160)
+      }
+      case "event.rsvp": {
+        d.events = d.events.map((e) => (e.id === message.event ? { ...e, attendees: e.attendees?.map((p) => (p.you ? { ...p, status: message.answer } : p)) } : e))
+        this.emit({ type: "calendar", from: 0, to: 8.64e15, calendars: d.calendars, events: d.events }, 200)
+        return this.emit({ type: "ok", id: message.id }, 200)
+      }
+      case "suggestions.settings": {
+        const { kinds, unmute, on, brief_at } = message
+        d.proactive = { ...d.proactive, on: on ?? d.proactive.on, brief_at: brief_at ?? d.proactive.brief_at, kinds: { ...d.proactive.kinds, ...kinds }, muted: d.proactive.muted.filter((m) => m.id !== unmute) }
+        return this.emit({ type: "suggestions.settings", id: message.id, ...d.proactive }, 140)
+      }
+      case "quick.pin":
+        d.quick = d.quick.map((q) => (q.text === message.text ? { ...q, pinned: message.pinned } : q))
+        return this.emit({ type: "quick", items: d.quick }, 120)
+      case "quick.remove":
+        d.quick = d.quick.filter((q) => q.text !== message.text)
+        return this.emit({ type: "quick", items: d.quick }, 120)
+      case "pause":
+        this.paused = message.on
+        return this.emit({ type: "paused", paused: message.on }, 120)
+      case "place.set":
+        d.place = message.place
+        brainWeather(message.place).then((w) => this.emit({ type: "weather", ...w }, 0)).catch(() => {})
+        return this.emit({ type: "place", ...message.place }, 160)
+      case "feed.draft":
+        message.items.forEach((i) => this.drafted.add(i))
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 900)
+      case "feed.mutes":
+        return this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 160)
+      case "feed.unmute":
+        this.muted = this.muted.filter((m) => !(m.app === message.app && m.id === message.sender))
+        this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 120)
+        return this.emit({ type: "feed", items: this.feedItems() }, 160)
+      case "tasks.get":
+        return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 420)
+      case "tasks.create": {
+        const task: Task = { ...message.task, id: `task-${clock()}` }
+        d.tasks = [...d.tasks, task]
+        const list = d.lists.find((l) => l.id === task.list)
+        this.addActivity({ id: `a-${task.id}`, at: clock(), app: list?.source === "mac" ? "Reminders" : "Remy", text: `Added “${task.title}” to ${list?.name ?? "your tasks"}`, undoable: true, verified: true })
+        return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 260)
+      }
+      case "tasks.update":
+        d.tasks = d.tasks.map((t) => (t.id === message.task.id ? message.task : t))
+        return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 200)
+      case "tasks.complete":
+        d.tasks = d.tasks.map((t) => (t.id === message.task ? { ...t, done: message.done } : t))
+        return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 200)
+      case "calendar.get":
+        this.calRange = { from: message.from, to: message.to }
+        return this.emitCalendar(message.id, 320)
+      case "calendar.show":
+        d.calendars = d.calendars.map((c) => (c.id === message.calendar ? { ...c, shown: message.shown } : c))
+        return this.emitCalendar(message.id, 80)
+      case "calendar.create": {
+        const event: CalEvent = { ...message.event, id: `ev-${clock()}` }
+        d.events = [...d.events, event]
+        this.addActivity({ id: `a-${event.id}`, at: clock(), app: d.calendars.find((c) => c.id === event.calendar)?.source === "mac" ? "Calendar" : "Remy", text: `Added “${event.title}” to your calendar`, undoable: true, verified: true })
+        return this.emitCalendar(message.id)
+      }
+      case "calendar.update":
+        if (!d.calendars.find((c) => c.id === message.event.calendar)?.writable) return this.emit({ type: "error", id: message.id, error: "That calendar is read-only." }, 200)
+        d.events = d.events.map((e) => (e.id === message.event.id ? message.event : e))
+        return this.emitCalendar(message.id)
+      case "calendar.delete":
+        d.events = d.events.filter((e) => e.id !== message.event)
+        return this.emitCalendar(message.id)
+      case "feed.send": {
+        message.replies.forEach((r) => {
+          const item = d.feed.find((f) => f.id === r.item)
+          this.hidden.add(r.item)
+          if (item) this.addActivity({ id: `a-${r.item}`, at: clock(), app: item.app === "slack" ? "Slack" : "Gmail", text: `Replied to ${item.from?.name ?? "them"}: “${r.text}”`, undoable: false, afterYes: true, verified: true, proof: { label: "View sent", url: item.url ?? item.app } })
+        })
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 600)
+      }
       case "apps.connect": {
-        const known = catalog.find((a) => a.slug === message.slug)
-        if (known?.managed === false) return this.emit({ type: "apps.connect", id: message.id, error: "no_managed_auth", name: known.name }, 400)
+        const known = (await loadCatalog()).apps.find((a) => a.s === message.slug)
+        if (known?.a === "unavailable") return this.emit({ type: "apps.connect", id: message.id, error: "no_managed_auth", name: known.n }, 400)
         this.emit({ type: "apps.connect", id: message.id, url: `https://connect.composio.dev/link/${message.slug}` }, 350)
         this.later(() => {
-          const app = { slug: message.slug, name: known?.name ?? message.slug, logo: `https://logos.composio.dev/api/${message.slug}`, status: "connected" as const }
+          const app = { slug: message.slug, name: known?.n ?? message.slug, logo: `https://logos.composio.dev/api/${message.slug}`, status: "connected" as const }
           d.apps = [...d.apps.filter((a) => a.slug !== message.slug), app]
           this.emit({ type: "apps", apps: d.apps }, 0)
           if (message.slug === "gmail" && !d.feed.length) {
@@ -253,10 +635,11 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 200)
       case "feed.get":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Can't check your apps while Remy is offline." }, 400)
-        return this.emit({ type: "feed", id: message.id, items: d.feed.filter((f) => !this.hidden.has(f.id)) }, 700)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 700)
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
         if (message.action === "done" || message.action === "snooze") this.hidden.add(message.item)
+        if (item?.from && message.action === "mute") this.muted.push({ app: item.app, id: item.from.id ?? item.from.name, name: item.from.name })
         if (item && message.action === "reply") {
           const draft = item.app === "slack" ? "Looking now, I'll have notes on the permissions step before 4." : item.id === "gmail:18f2a" ? "3 pm Friday works. See you in the big room." : "Thanks Dana, I'll sign it this weekend."
           const confirm: Confirm = { id: `c-${item.id}`, prompt: `Reply to ${item.from?.name ?? "them"}: “${draft}”`, app: item.app === "slack" ? "Slack" : "Gmail", kind: "send", expires_at: clock() + 5 * MIN }
@@ -268,7 +651,7 @@ export class MockBrain implements Bridge {
           d.confirms.push(confirm)
           this.emit({ type: "confirm", ...confirm }, 500)
         }
-        return this.emit({ type: "feed", id: message.id, items: d.feed.filter((f) => !this.hidden.has(f.id)) }, 220)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 220)
       }
       case "history.delete": {
         const ids = d.turns.filter((t) => (message.turns ?? []).includes(t.id) || t.conversation === message.conversation).map((t) => t.id)
@@ -302,7 +685,7 @@ export class MockBrain implements Bridge {
         if (confirm && message.yes && confirm.id.startsWith("c-") && confirm.id.includes(":")) {
           const item = confirm.id.slice(2)
           this.hidden.add(item)
-          this.emit({ type: "feed", items: d.feed.filter((f) => !this.hidden.has(f.id)) }, 300)
+          this.emit({ type: "feed", items: this.feedItems() }, 300)
           this.addActivity({ id: `a-${message.id}`, at: clock(), app: confirm.app ?? "Remy", text: confirm.prompt.replace(/^Reply to /, "Replied to ").replace(/:.*$/, ""), undoable: false, afterYes: true })
           return
         }
@@ -329,9 +712,6 @@ export class MockBrain implements Bridge {
       case "permission.request":
         d.settings = { ...d.settings, apps: d.settings.apps.map((a) => (a.app === message.app ? { ...a, granted: true } : a)) }
         return this.emit({ type: "settings", settings: d.settings }, 1100)
-      case "suggestion.answer":
-        d.suggestion = null as unknown as Suggestion
-        return this.emit({ type: "suggestion", suggestion: null }, 120)
       case "voice.start":
         return this.heyRemy()
       case "request":
@@ -373,7 +753,7 @@ export class MockBrain implements Bridge {
       const run = this.data.runs.find((r) => r.id === "run-desk")
       if (!run || run.state !== "running") return
       if (step + 1 >= deskSteps.length) return
-      this.updateRun("run-desk", { step: deskSteps[step + 1], progress: Math.min(0.95, (run.progress ?? 0) + 0.18) })
+      this.updateRun("run-desk", { step: deskSteps[step + 1], progress: Math.min(0.95, (run.progress ?? 0) + 0.18), stage: { n: step + 2, of: deskSteps.length }, frame: frames[Math.min(step + 1, frames.length - 1)] })
       this.tickDesk(step + 1)
     }, 7000)
   }
@@ -381,8 +761,9 @@ export class MockBrain implements Bridge {
   finishRun() {
     const run = this.data.runs.find((r) => r.id === "run-desk")
     if (!run || run.state !== "running") return
-    this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1 })
-    this.addActivity({ id: `a-desk-${clock()}`, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: true })
+    const activity = `a-desk-${clock()}`
+    this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1, stage: { n: deskSteps.length, of: deskSteps.length }, changes: [{ app: "Notes", text: "Created “Standing desks under $600” with 3 picks", activity }, { app: "Safari", text: "Opened 4 tabs: Wirecutter, Uplift, Fully, Flexispot" }] })
+    this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: true })
     this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: Uplift V2 ($599), Fully Jarvis ($579) and Flexispot E7 ($449). The Uplift wins on stability.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
   }
 
@@ -437,11 +818,6 @@ export class MockBrain implements Bridge {
   }
 }
 
-export const catalog: { slug: string; name: string; managed?: boolean }[] = [
-  { slug: "gmail", name: "Gmail" }, { slug: "slack", name: "Slack" }, { slug: "googlecalendar", name: "Google Calendar" },
-  { slug: "notion", name: "Notion" }, { slug: "linear", name: "Linear" }, { slug: "github", name: "GitHub" },
-  { slug: "outlook", name: "Outlook" }, { slug: "googledrive", name: "Google Drive" }, { slug: "todoist", name: "Todoist" },
-  { slug: "asana", name: "Asana" }, { slug: "jira", name: "Jira" }, { slug: "discord", name: "Discord" },
-  { slug: "trello", name: "Trello" }, { slug: "hubspot", name: "HubSpot" }, { slug: "figma", name: "Figma", managed: false },
-  { slug: "dropbox", name: "Dropbox" }, { slug: "zoom", name: "Zoom" }, { slug: "airtable", name: "Airtable" },
-]
+type Raw = { s: string; n: string; l?: string; c: string[]; d: string; a: "managed" | "none" | "unavailable"; k: number }
+let catalogData: Promise<{ apps: Raw[]; names: Record<string, string> }> | undefined
+const loadCatalog = () => (catalogData ??= import("@/data/catalog.json").then((m) => m.default as unknown as { apps: Raw[]; names: Record<string, string> }))

@@ -2,11 +2,13 @@ import { clock as currentTime } from "@/lib/clock"
 import { useEffect, useState, type ReactNode } from "react"
 import { motion } from "motion/react"
 import { BorderBeam } from "border-beam"
-import { ThinkingOrb } from "thinking-orbs"
 import { useTheme } from "next-themes"
-import { Check, Square, Undo2 } from "lucide-react"
+import { BadgeCheck, CircleAlert, Square, Undo2 } from "lucide-react"
+import { toast } from "sonner"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
-import { TextShimmer } from "@/components/ui/text-shimmer"
+import { ShimmerText } from "@/vendor/boardui/agent-log"
+import { RemyCharacter } from "./remy-character"
 import type { ActivityItem, Confirm, Run } from "@/bridge/types"
 import { clock, countdown } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -17,8 +19,8 @@ import { InlineError } from "./inline-error"
 export function Section({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={className} aria-label={title}>
-      <div className="mb-2 flex h-6 items-center justify-between px-1">
-        <h2 className="text-[11.5px] font-semibold tracking-[0.02em] text-muted-foreground">{title}</h2>
+      <div className="mb-1 flex h-7 items-center justify-between gap-2 px-3">
+        <h2 className="text-small font-medium text-muted-foreground">{title}</h2>
         {action}
       </div>
       {children}
@@ -27,7 +29,7 @@ export function Section({ title, action, children, className }: { title: string;
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <p className="rounded-xl border border-dashed px-4 py-5 text-center text-[12.5px] leading-relaxed text-muted-foreground">{children}</p>
+  return <p className="px-3 py-2 text-small text-muted-foreground">{children}</p>
 }
 
 const verbs = { send: "Send", delete: "Delete", pay: "Pay", other: "Allow" } as const
@@ -46,15 +48,15 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const late = confirm.expires_at - now < 60_000
   return (
     <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14}>
-      <div className="rounded-[14px] border bg-card p-3.5">
+      <div className="rounded-[14px] border bg-card p-3">
         <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
           <span className="size-1.5 rounded-full bg-coral" />
           <span className="font-medium text-foreground/90">Needs your yes</span>
           {confirm.app && <span>· {confirm.app}</span>}
-          <span className={cn("ml-auto tabular transition-colors", late && "text-coral")} aria-label="Time left">{countdown(confirm.expires_at, now)}</span>
+          <span className={cn("ml-auto tabular transition-colors", late && "text-coral")}>Cancels in {countdown(confirm.expires_at, now)}</span>
         </div>
         <p className="mt-2 text-[13.5px] leading-[19px] text-pretty">{confirm.prompt}</p>
-        <div className="mt-3 flex gap-2">
+        <div className="mt-2.5 flex gap-2">
           <Button size="sm" variant={confirm.kind === "delete" ? "destructive" : "default"} onClick={() => answer(true)} className="rounded-full px-3.5 active:scale-[0.97]">
             {verbs[confirm.kind]}
           </Button>
@@ -69,60 +71,118 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
 export function RunCard({ run, color }: { run: Run; color: string }) {
   const client = useClient()
   const { errors } = useRemyState()
-  const { resolvedTheme } = useTheme()
   const target = `run-${run.id}`
   const running = run.state === "running"
   const finished = run.state === "done" || run.state === "stopped" || run.state === "failed"
+  const stuck = running && run.stuck
+  const minutes = run.started_at ? Math.max(1, Math.round((currentTime() - run.started_at) / 60_000)) : undefined
+  const [big, setBig] = useState(false)
   return (
-    <div className="rounded-[14px] border bg-card p-3.5">
-      <div className="flex items-start gap-3">
-        <span className="relative mt-0.5 grid size-5 shrink-0 place-items-center" aria-hidden>
-          {finished ? (
-            <span className="grid size-5 place-items-center rounded-full" style={{ background: `${color}24`, color }}>
-              {run.state === "done" ? <Check className="size-3" strokeWidth={2.5} /> : <Square className="size-2.5 fill-current" />}
-            </span>
-          ) : (
-            <ThinkingOrb state={running ? "working" : "breathing"} size={20} color={color} theme={resolvedTheme === "dark" ? "dark" : "light"} />
-          )}
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[13.5px] font-medium">{run.title}</p>
-          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
-            <span className="shrink-0">{run.app}</span>
-            <span className="text-faint">·</span>
-            {running && run.step ? (
-              <TextShimmer as="span" duration={2.2} className="truncate [--base-color:var(--muted-foreground)] [--base-gradient-color:var(--foreground)] dark:[--base-color:var(--muted-foreground)] dark:[--base-gradient-color:var(--foreground)]">{run.step}</TextShimmer>
+    <div className={cn("flex gap-3 rounded-xl border bg-card px-3 py-2 transition-colors duration-200", run.frame && !finished && "pl-2", stuck && "border-coral/40")}>
+      {run.frame && !finished && (
+        <>
+          <button onClick={() => setBig(true)} aria-label={`Watch ${run.app}`} className="relative h-[44px] w-[70px] shrink-0 overflow-hidden rounded-[7px] border bg-muted outline-none transition-transform duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/50">
+            <img src={run.frame} alt="" className="size-full object-cover object-top" draggable={false} />
+            {running && <span className="absolute top-1 left-1 size-1.5 rounded-full bg-coral shadow-[0_0_0_2px_rgb(255_255_255/0.8)]" aria-hidden />}
+          </button>
+          <Dialog open={big} onOpenChange={setBig}>
+            <DialogContent aria-describedby={undefined} className="gap-2 p-2 sm:max-w-[760px]">
+              <DialogTitle className="px-1.5 pt-1 text-small font-medium">{run.title} <span className="font-normal text-muted-foreground">· {run.app}{run.stage ? ` · ${run.stage.n} of ${run.stage.of}` : ""}</span></DialogTitle>
+              <img src={run.frame} alt={`${run.app}, ${run.step ?? ""}`} className="w-full rounded-[8px] border" />
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
+      <div className="min-w-0 flex-1 self-center">
+      <div className="flex items-center gap-2.5">
+        <RemyCharacter state={finished ? (run.state === "done" ? "done" : "idle") : stuck ? "error" : running ? "acting" : "confirm"} size={20} className="shrink-0" label={stuck ? "Stuck" : running ? "Working" : run.state} />
+        <div className="flex min-w-0 flex-1 items-baseline gap-2">
+          <p className="max-w-[55%] shrink-0 truncate text-[13px] font-medium">{run.title}</p>
+          <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+            {run.app && <><span className="shrink-0">{run.app}</span><span className="text-faint">·</span></>}
+            {stuck ? (
+              <span className="truncate text-coral">{run.stuck}</span>
+            ) : running && run.step ? (
+              <span className="truncate"><ShimmerText>{run.step}</ShimmerText></span>
             ) : (
               <span className={cn("truncate", run.state === "waiting" && "text-coral")}>{run.step}</span>
             )}
+            {running && run.stage ? <span className="shrink-0 tabular text-faint">· {run.stage.n} of {run.stage.of}</span> : running && minutes !== undefined && <span className="shrink-0 tabular text-faint">· {minutes} min</span>}
           </div>
         </div>
-        {!finished && (
+        {!finished && !stuck && (
           <Button size="xs" variant="ghost" onClick={() => client.send({ type: "stop", run: run.id }, target)} className="rounded-full text-muted-foreground active:scale-[0.97]">
             <Square className="size-2.5 fill-current" /> Stop
           </Button>
         )}
       </div>
-      {running && run.progress !== undefined && (
-        <div className="mt-3 ml-8 h-[3px] overflow-hidden rounded-full bg-muted">
+      {stuck && (
+        <div className="mt-2 ml-[30px] flex flex-wrap gap-1.5">
+          <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
+          <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.ask(`Try another way: ${run.title}`)}>Try another way</Button>
+          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" onClick={() => client.send({ type: "stop", run: run.id }, target)}>Stop</Button>
+        </div>
+      )}
+      {running && !stuck && run.progress !== undefined && (
+        <div className="mt-1.5 ml-[30px] h-[2px] overflow-hidden rounded-full bg-muted">
           <motion.div className="h-full origin-left rounded-full" style={{ background: color }} initial={false} animate={{ scaleX: run.progress }} transition={{ duration: 0.6, ease: [0.23, 1, 0.32, 1] }} />
         </div>
       )}
       <InlineError message={errors[target]} onRetry={() => client.send({ type: "stop", run: run.id }, target)} onDismiss={() => client.clearError(target)} />
+      </div>
+    </div>
+  )
+}
+
+/** A finished run that changed something: what changed, then keep it or undo all of it. */
+export function ReviewCard({ run }: { run: Run }) {
+  const client = useClient()
+  const changes = run.changes ?? []
+  const review = (keep: boolean) => {
+    client.send({ type: "run.review", run: run.id, keep }, `run-${run.id}`)
+    if (!keep) toast(`Undid ${changes.filter((c) => c.activity).length} change${changes.filter((c) => c.activity).length === 1 ? "" : "s"}`, { description: run.title })
+  }
+  return (
+    <div className="rounded-xl border bg-card px-3 py-2.5">
+      <div className="flex items-center gap-2.5">
+        <RemyCharacter state="done" size={20} className="shrink-0" label="Done" />
+        <p className="min-w-0 flex-1 truncate text-[13px] font-medium">{run.title}</p>
+        {run.started_at && <span className="shrink-0 text-small text-faint tabular">{Math.max(1, Math.round((currentTime() - run.started_at) / 60_000))} min</span>}
+      </div>
+      <ul className="mt-2 ml-[30px] space-y-1">
+        {changes.map((c) => (
+          <li key={c.text} className="flex items-center gap-2 text-small">
+            <AppIcon app={c.app} className="size-4" />
+            <span className="min-w-0 flex-1 truncate">{c.text}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-2.5 ml-[30px] flex gap-1.5">
+        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => review(true)}>Keep</Button>
+        <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground active:scale-[0.97]" onClick={() => review(false)}><Undo2 /> Undo</Button>
+      </div>
     </div>
   )
 }
 
 export function ActivityRow({ item, onUndo }: { item: ActivityItem; onUndo: (item: ActivityItem) => void }) {
+  const client = useClient()
   const { errors } = useRemyState()
   return (
     <div className="group flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 transition-colors duration-150 hover:bg-muted/60">
       <AppIcon app={item.app} />
       <div className="min-w-0 flex-1">
         <p className={cn("truncate text-[13px] transition-colors", item.undone && "text-muted-foreground line-through decoration-faint")}>{item.text}</p>
-        {errors[`undo-${item.id}`] && <p className="text-[11.5px] text-destructive">{errors[`undo-${item.id}`]}</p>}
+        {errors[`undo-${item.id}`] ? (
+          <p className="text-[11.5px] text-destructive">{errors[`undo-${item.id}`]}</p>
+        ) : item.verified !== undefined && !item.undone ? (
+          <p className="flex min-w-0 items-center gap-1 text-[11.5px] text-muted-foreground">
+            {item.verified ? <BadgeCheck className="size-3 shrink-0 text-lime-600 dark:text-lime-400" /> : <CircleAlert className="size-3 shrink-0 text-coral" />}
+            <span className="truncate">{item.verified ? "Checked it landed" : "Couldn't check it landed"}{item.afterYes ? " · after your yes" : ""}</span>
+            {item.proof && <><span className="text-faint">·</span><button onClick={() => client.send({ type: "open", target: item.proof!.url })} className="shrink-0 text-foreground/80 underline decoration-faint underline-offset-2 hover:decoration-current">{item.proof.label}</button></>}
+          </p>
+        ) : null}
       </div>
-      {item.afterYes && <span className="shrink-0 text-[11px] text-faint max-sm:hidden">after your yes</span>}
       <span className="w-[58px] shrink-0 text-right text-[11.5px] text-muted-foreground tabular">{clock(item.at)}</span>
       <span className="w-[60px] shrink-0 text-right">
         {item.undone ? (
