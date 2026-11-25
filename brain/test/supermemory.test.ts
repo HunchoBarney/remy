@@ -362,3 +362,17 @@ test("forgetting everything, or a topic, drops the text the Memory page listed",
   await settle();
   assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
 });
+
+test("deleting chat turns also drops the learned texts the Memory page listed, since what they taught may be among them", async () => {
+  const { local, memory, settle } = fake();
+  const store = memory();
+  const exchange = store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  await settle();
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  store.unlearn(["chat-never-stored"]);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  store.unlearn([exchange!]);
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
+});
