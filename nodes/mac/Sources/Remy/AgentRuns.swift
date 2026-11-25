@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// One of several agent runs the brain has going at once on this Mac: the
@@ -12,11 +13,13 @@ struct AgentRun: Sendable, Equatable {
     /// which the badge trims, chosen so the cursor gets the slot's colour.
     let session: String
 
-    init(id: String, label: String, slot: Int) {
+    /// `taken`: sessions earlier runs used. An ended session rejects later calls, so a run that carries on
+    /// another's label and slot (a redirect, or the yes to its question) needs a session of its own.
+    init(id: String, label: String, slot: Int, taken: Set<String> = []) {
         self.id = id
         self.label = label
         self.slot = slot
-        session = Self.session(label: label, slot: slot)
+        session = Self.session(label: label, slot: slot, taken: taken)
     }
 
     /// cua-driver's session palette (cursor-overlay/src/theme.rs, the same
@@ -48,14 +51,14 @@ struct AgentRun: Sendable, Equatable {
     /// never applies, then the first run of trailing spaces and no-break
     /// spaces whose hash lands on the slot's colour. The badge shows the
     /// label alone, because it trims trailing whitespace.
-    static func session(label: String, slot: Int) -> String {
+    static func session(label: String, slot: Int, taken: Set<String> = []) -> String {
         let base = String(label.map { "-_.".contains($0) ? " " : $0 }).trimmingCharacters(in: .whitespaces)
         let name = base.isEmpty ? "Agent" : base
         let wanted = order[((slot % order.count) + order.count) % order.count]
-        for length in 0...8 {
+        for length in 0...12 {
             for mask in 0..<(1 << length) {
                 let tail = String((0..<length).map { (mask >> $0) & 1 == 1 ? "\u{00A0}" : " " })
-                if paletteIndex(name + tail) == wanted { return name + tail }
+                if paletteIndex(name + tail) == wanted, !taken.contains(name + tail) { return name + tail }
             }
         }
         return name

@@ -66,6 +66,14 @@ struct AgentRunsTests {
         #expect(link.runs["redirect"] != nil)
     }
 
+    @Test func aRunThatCarriesOnAnEndedRunsLabelAndSlotGetsItsOwnSessionInTheSameColour() {
+        let first = AgentRun(id: "ask", label: "Desk", slot: 3)
+        let yes = AgentRun(id: "yes", label: "Desk", slot: 3, taken: [first.session])
+        #expect(yes.session != first.session)
+        #expect(AgentRun.paletteIndex(yes.session) == AgentRun.order[3])
+        #expect(yes.session.trimmingCharacters(in: .whitespaces) == "Desk")
+    }
+
     @Test func aCallStillInFlightWhenItsRunEndsClaimsNoWindow() async throws {
         let tools = NodeTools(run: AgentRun(id: "ended", label: "Inbox", slot: 1))
         await tools.finishRun()

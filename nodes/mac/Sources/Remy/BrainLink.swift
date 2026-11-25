@@ -32,6 +32,8 @@ final class BrainLink {
     private var acting: (device: String, step: String)?
     /// The tools of each agent run the brain has going, by its request id: each has its own cua-driver session and cursor.
     var runs: [String: NodeTools] = [:]
+    /// Every cua-driver session a run has used, so no later run reuses an ended one.
+    private var sessions: Set<String> = []
     /// Runs that ended here, so a late status from one never ends the run that took its slot.
     private var ended: Set<String> = []
     /// Runs still ending their cua-driver session. Calls wait for it, since a run that carries on another's label and slot has the same session name.
@@ -146,7 +148,8 @@ final class BrainLink {
                 runs[run] ?? {
                     let slot = message["slot"]?.integer ?? 0
                     takeSlot(slot, for: run)
-                    let made = NodeTools(run: AgentRun(id: run, label: message["label"]?.string ?? "Agent", slot: slot))
+                    let made = NodeTools(run: AgentRun(id: run, label: message["label"]?.string ?? "Agent", slot: slot, taken: sessions))
+                    sessions.insert(made.run!.session)
                     runs[run] = made
                     return made
                 }()
