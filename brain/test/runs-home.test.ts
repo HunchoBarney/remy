@@ -230,7 +230,7 @@ test("a run that needs the app another run is working in waits, says so once, an
   };
   const busy = { ok: false, error: "Another Remy agent is working in TextEdit.", busy: { app: "TextEdit", run: "e" } };
   try {
-    const typing = link.call("type_text", { pid: 7, text: "one" });
+    const typing = link.call("type_text", { pid: 7, element_token: "s00000004:3", text: "one" });
     await answer(busy);
     await new Promise((resolve) => setTimeout(resolve, 1200));
     assert.equal(sent.filter((message) => message.type === "call").length, 1);
@@ -292,5 +292,31 @@ test("two runs each waiting for the app the other holds don't wait out the clock
     notes.turn.abort.abort();
     deskLink.close();
     notesLink.close();
+  }
+});
+
+test("after the wait, a step that acts where the focus or a point is isn't sent again blind: the run is told to look again", async () => {
+  const { home, ws, sent, runs } = setup({ runs: true });
+  const holder = { turn: { abort: new AbortController() } };
+  const waiter = { turn: { abort: new AbortController() } };
+  runs().set("e", holder as never);
+  runs().set("f", waiter as never);
+  const link = await (home as unknown as { link(...args: unknown[]): Promise<any> }).link(ws, "f", Date.now(), { label: "Textedit", slot: 1 });
+  const call = sent.filter((message) => message.type === "call");
+  try {
+    const typing = link.call("press_key", { pid: 7, key: "return" });
+    const asked = sent.filter((message) => message.type === "call").at(-1);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: asked.id, ok: false, error: "Another Remy agent is working in TextEdit.", busy: { app: "TextEdit", run: "e" } }));
+    runs().delete("e");
+    const result = await typing;
+    assert.equal(result.ok, false);
+    assert.equal(result.busy, undefined);
+    assert.match(result.error, /TextEdit is free now.*look at it again/);
+    assert.equal(sent.filter((message) => message.type === "call").length, call.length + 1);
+    assert.equal(sent.filter((message) => message.type === "status").at(-1).state, "thinking");
+  } finally {
+    holder.turn.abort.abort();
+    waiter.turn.abort.abort();
+    link.close();
   }
 });

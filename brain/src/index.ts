@@ -110,6 +110,8 @@ const CALL_TIMEOUT_MS = 30_000;
 /** How long a run waits for another run to finish in the app it needs, and how often it looks. */
 const APP_WAIT_MS = 3 * 60 * 1000;
 const APP_POLL_MS = 1000;
+/** Steps that act on whatever has focus or sits at a point in an app: after another run worked there, they need a fresh look, not a replay. */
+const WHERE_IT_IS = new Set(["click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "set_value", "invoke_menu", "drag"]);
 const NODE_TOOLS = "nodeTools";
 /** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -1101,6 +1103,10 @@ export class Home extends DurableObject<Env> {
             await new Promise((resolve) => setTimeout(resolve, APP_POLL_MS));
             finished = Date.now();
             if (abort.aborted || this.runs.has(result.busy.run)) continue;
+            if (tool === "run_steps" || (WHERE_IT_IS.has(tool) && typeof args.element_token !== "string")) {
+              node.status(was);
+              return { ok: false, error: `${result.busy.app} is free now, but the other agent may have changed it while you waited: look at it again, then act.` };
+            }
             result = await ask(tool, args);
           }
         } finally {
