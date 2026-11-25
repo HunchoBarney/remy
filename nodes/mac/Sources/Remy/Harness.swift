@@ -144,7 +144,7 @@ enum Harness {
 
     private static func resolve(_ value: JSONValue, _ seen: [String]) -> JSONValue {
         guard var text = value.string else { return value }
-        if text.hasPrefix("$find:") { text = "{find:\(text.dropFirst(6))}" }
+        if text.hasPrefix("$find:") { text = find(String(text.dropFirst(6)), in: seen) ?? "" }
         while let start = text.range(of: "{find:"), let end = text.range(of: "}", range: start.upperBound..<text.endIndex) {
             let pattern = String(text[start.upperBound..<end.lowerBound])
             text.replaceSubrange(start.lowerBound..<end.upperBound, with: find(pattern, in: seen) ?? "")
