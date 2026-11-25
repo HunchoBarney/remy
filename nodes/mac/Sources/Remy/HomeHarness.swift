@@ -29,7 +29,7 @@ enum HomeHarness {
                 }
             }
         }
-        home.answer = { yes in home.replied(id: "buddy-1", text: yes ? "Sent." : "Okay, I won't send it.", state: "done") }
+        home.answer = { id, yes in home.replied(id: id, text: yes ? "Sent." : "Okay, I won't send it.", state: "done") }
         Task {
             home.window.showHidden()
             try? await Task.sleep(for: .seconds(3))
@@ -48,6 +48,9 @@ enum HomeHarness {
             await home.window.evaluate("[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Settings'))?.click()")
             try? await Task.sleep(for: .seconds(1.5))
             await shot(home, dir, "4-settings")
+            await home.window.evaluate("[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Memory'))?.click()")
+            try? await Task.sleep(for: .seconds(1.5))
+            await shot(home, dir, "5-memory")
             home.window.close()
             exit(0)
         }
@@ -92,7 +95,10 @@ enum HomeHarness {
                 ["id": "linear:REM-212", "app": "linear", "kind": "due", "title": "REM-212 Ship the Home window",
                  "snippet": "In progress · High", "at": now - 24 * hour, "due_at": now + 6 * hour],
             ]],
-            ["type": "memory", "facts": [["id": 1, "kind": "preference", "text": "Likes meetings after 10 am", "at": now - 48 * hour]], "learning": true],
+            ["type": "memory", "facts": [
+                ["id": "fact-1", "source": "saved", "kind": "preference", "text": "Likes meetings after 10 am", "at": now - 48 * hour],
+                ["id": "sm_8f2c", "source": "learned", "kind": "note", "text": "Is building Remy, a voice assistant for the Mac", "at": now - 20 * hour],
+            ], "learning": true],
             ["type": "history", "id": "", "more": false, "turns": [
                 ["id": "h1", "conversation": "c1", "at": now - 26 * hour, "who": "you", "via": "voice", "text": "Remind me to call the landlord tomorrow at 5"],
                 ["id": "h1.remy", "conversation": "c1", "at": now - 26 * hour + 4000, "who": "remy", "text": "Okay, I'll remind you tomorrow at 5 pm."],

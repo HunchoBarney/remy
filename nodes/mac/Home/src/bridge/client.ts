@@ -15,6 +15,7 @@ export interface RemyState {
   moreHistory: boolean
   loadingHistory: boolean
   facts: Fact[]
+  memorySearch: { query: string; facts: Fact[] } | null
   learning: boolean
   confirms: Confirm[]
   runs: Run[]
@@ -38,6 +39,7 @@ const initial: RemyState = {
   moreHistory: false,
   loadingHistory: false,
   facts: [],
+  memorySearch: null,
   learning: true,
   confirms: [],
   runs: [],
@@ -61,6 +63,7 @@ export class RemyClient {
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
   private firstHistory?: string
+  private search?: { id: string; query: string }
   private unsubscribe = () => {}
 
   constructor(private bridge: Bridge) {}
@@ -120,6 +123,16 @@ export class RemyClient {
     this.send({ type: "request", text, via: "typed" }, "composer")
   }
 
+  /** Searches memory on the brain, which ranks by meaning; an empty query ends the search. */
+  searchMemory(query: string) {
+    const q = query.trim()
+    if (!q) {
+      this.search = undefined
+      return this.set({ memorySearch: null })
+    }
+    this.search = { id: this.send({ type: "memory.list", query: q }), query: q }
+  }
+
   loadEarlier() {
     if (this.state.loadingHistory || !this.state.moreHistory) return
     this.set({ loadingHistory: true })
@@ -146,6 +159,7 @@ export class RemyClient {
       }
       case "memory":
         if (message.id) this.pending.delete(message.id)
+        if (message.id && message.id === this.search?.id) return this.set({ memorySearch: { query: this.search.query, facts: message.facts }, learning: message.learning })
         return this.set({ facts: message.facts, learning: message.learning, loaded: { ...s.loaded, memory: true } })
       case "confirm": {
         const { type: _type, ...confirm } = message
@@ -189,7 +203,7 @@ export class RemyClient {
       case "error": {
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)
-        return this.set({ errors: { ...s.errors, [target]: message.message ?? message.error ?? "That didn't work. Try again in a moment." }, loadingHistory: false })
+        return this.set({ errors: { ...s.errors, [target]: message.error || "That didn't work. Try again in a moment." }, loadingHistory: false })
       }
     }
   }

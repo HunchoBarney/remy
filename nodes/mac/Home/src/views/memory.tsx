@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { Pencil, Search, X } from "lucide-react"
@@ -68,15 +68,21 @@ function FactRow({ fact, onForget }: { fact: Fact; onForget: (fact: Fact) => voi
 
 export function Memory() {
   const client = useClient()
-  const { facts, learning, loaded, errors, connection } = useRemyState()
+  const { facts, memorySearch, learning, loaded, errors, connection } = useRemyState()
   const [query, setQuery] = useState("")
-  const [hidden, setHidden] = useState<number[]>([])
-  const commits = useRef(new Map<number, ReturnType<typeof setTimeout>>())
+  const [hidden, setHidden] = useState<string[]>([])
+  const commits = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+
+  useEffect(() => {
+    const search = setTimeout(() => client.searchMemory(query), 200)
+    return () => clearTimeout(search)
+  }, [client, query])
 
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return facts.filter((f) => !hidden.includes(f.id) && (!q || f.text.toLowerCase().includes(q)))
-  }, [facts, hidden, query])
+    const q = query.trim()
+    const found = !q ? facts : memorySearch?.query === q ? memorySearch.facts : facts.filter((f) => f.text.toLowerCase().includes(q.toLowerCase()))
+    return found.filter((f) => !hidden.includes(f.id))
+  }, [facts, memorySearch, hidden, query])
 
   const forget = (fact: Fact) => {
     setHidden((h) => [...h, fact.id])

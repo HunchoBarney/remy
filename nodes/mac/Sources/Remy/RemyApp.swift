@@ -72,7 +72,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         buddy.onClick = { [weak self] in self?.home.window.show() }
         buddy.show()
         home.ask = { [weak self] id, text in self?.route(id: id, text: text) }
-        home.answer = { [weak self] yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.") }
+        home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] in self?.stopRun() }
         home.listen = { [weak self] in self?.voice.listenNow() }
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
@@ -225,10 +225,11 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The buddy's Approve and Decline answer the brain's question as if spoken.
-    private func answer(_ text: String) {
+    /// The buddy's Approve and Decline, and Home's Allow and Not now, answer
+    /// the brain's question as if spoken.
+    private func answer(_ text: String, id: String = "buddy-" + UUID().uuidString) {
         show(.thinking)
-        brain.request(id: "buddy-" + UUID().uuidString, text: text)
+        brain.request(id: id, text: text)
     }
 }
 

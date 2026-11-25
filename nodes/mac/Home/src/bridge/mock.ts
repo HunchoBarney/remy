@@ -23,16 +23,16 @@ function seed(now: number) {
   const at = (h: number, m: number, dayOffset = 0) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + dayOffset, h, m).getTime()
 
   const facts: Fact[] = [
-    { id: 41, kind: "preference", text: "Prefers window seats, never the last row", at: now - 2 * HOUR },
-    { id: 40, kind: "person", text: "Maya is your partner; her birthday is March 3", at: now - 26 * HOUR },
-    { id: 39, kind: "routine", text: "Gym at 7 am on Mondays, Wednesdays and Fridays", at: now - 3 * 24 * HOUR },
-    { id: 38, kind: "place", text: "Office is at 500 Howard St, 4th floor", at: now - 4 * 24 * HOUR },
-    { id: 37, kind: "person", text: "Alex Chen runs design at Northwind and prefers email to Slack", at: now - 6 * 24 * HOUR },
-    { id: 36, kind: "preference", text: "Coffee: oat flat white, no sugar", at: now - 9 * 24 * HOUR },
-    { id: 35, kind: "note", text: "Passport expires in June 2027", at: now - 12 * 24 * HOUR },
-    { id: 34, kind: "routine", text: "Plans the week on Sunday evenings", at: now - 14 * 24 * HOUR },
-    { id: 33, kind: "place", text: "Favourite dinner spot is Nopa on Divisadero", at: now - 20 * 24 * HOUR },
-    { id: 32, kind: "preference", text: "Keeps Spotify on the Focus playlist while working", at: now - 22 * 24 * HOUR },
+    { id: "fact-41", source: "saved", kind: "preference", text: "Prefers window seats, never the last row", at: now - 2 * HOUR },
+    { id: "fact-40", source: "saved", kind: "person", text: "Maya is your partner; her birthday is March 3", at: now - 26 * HOUR },
+    { id: "fact-39", source: "saved", kind: "routine", text: "Gym at 7 am on Mondays, Wednesdays and Fridays", at: now - 3 * 24 * HOUR },
+    { id: "fact-38", source: "saved", kind: "place", text: "Office is at 500 Howard St, 4th floor", at: now - 4 * 24 * HOUR },
+    { id: "fact-37", source: "saved", kind: "person", text: "Alex Chen runs design at Northwind and prefers email to Slack", at: now - 6 * 24 * HOUR },
+    { id: "fact-36", source: "saved", kind: "preference", text: "Coffee: oat flat white, no sugar", at: now - 9 * 24 * HOUR },
+    { id: "fact-35", source: "saved", kind: "note", text: "Passport expires in June 2027", at: now - 12 * 24 * HOUR },
+    { id: "fact-34", source: "saved", kind: "routine", text: "Plans the week on Sunday evenings", at: now - 14 * 24 * HOUR },
+    { id: "fact-33", source: "saved", kind: "place", text: "Favourite dinner spot is Nopa on Divisadero", at: now - 20 * 24 * HOUR },
+    { id: "fact-32", source: "saved", kind: "preference", text: "Keeps Spotify on the Focus playlist while working", at: now - 22 * 24 * HOUR },
   ]
 
   const older = conv([
@@ -97,10 +97,7 @@ function seed(now: number) {
     : { id: "s1", text: "Remy design review starts in 9 minutes", reason: "From Calendar · Zoom link in the invite", action: "Join" }
 
   const settings: Settings = {
-    voice: "live",
-    suggestions: "few",
     hotkey: "⌃⌥Space",
-    sounds: false,
     apps: [
       { app: "Calendar", granted: true },
       { app: "Reminders", granted: true },
@@ -198,10 +195,10 @@ export class MockBrain implements Bridge {
       this.pendingBoot.push(message)
       return
     }
-    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "settings.set", "permission.request", "suggestion.answer", "voice.start"]
+    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.answer", "voice.start"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
       const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
-      return this.emit({ type: "error", id: message.id, message: text }, 420)
+      return this.emit({ type: "error", id: message.id, error: text }, 420)
     }
     const d = this.data
     switch (message.type) {
@@ -228,11 +225,11 @@ export class MockBrain implements Bridge {
         if (d.runs.some((r) => r.id === "run-desk")) this.tickDesk(0)
         return
       case "history.get":
-        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, message: "History is unavailable while Remy is offline." }, 500)
+        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "History is unavailable while Remy is offline." }, 500)
         if (!message.before) return this.emit({ type: "history", id: message.id, turns: d.turns, more: d.older.length > 0 }, 380)
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
       case "apps.list":
-        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, message: "Connected apps are unavailable while Remy is offline." }, 400)
+        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Connected apps are unavailable while Remy is offline." }, 400)
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 300)
       case "apps.connect": {
         const known = catalog.find((a) => a.slug === message.slug)
@@ -255,7 +252,7 @@ export class MockBrain implements Bridge {
         this.emit({ type: "feed", items: d.feed }, 200)
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 200)
       case "feed.get":
-        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, message: "Can't check your apps while Remy is offline." }, 400)
+        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Can't check your apps while Remy is offline." }, 400)
         return this.emit({ type: "feed", id: message.id, items: d.feed.filter((f) => !this.hidden.has(f.id)) }, 700)
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
@@ -280,15 +277,21 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "history.deleted", id: message.id, turns: ids }, 200)
       }
       case "memory.list":
-        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, message: "Memory is unavailable while Remy is offline." }, 500)
-        return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning }, 420)
+        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Memory is unavailable while Remy is offline." }, 500)
+        {
+          const q = message.query?.trim().toLowerCase()
+          return this.emit({ type: "memory", id: message.id, facts: q ? d.facts.filter((f) => f.text.toLowerCase().includes(q)) : d.facts, learning: this.learning }, q ? 180 : 420)
+        }
       case "memory.update":
         d.facts = d.facts.map((f) => (f.id === message.fact ? { ...f, text: message.text, at: clock() } : f))
         return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning }, 260)
       case "memory.forget": {
-        const ids = message.ids
-        d.facts = ids === "all" ? [] : d.facts.filter((f) => !ids.includes(f.id))
-        return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning }, 260)
+        const ids = message.ids ?? []
+        const about = message.about?.toLowerCase()
+        const kept = ids === "all" ? [] : d.facts.filter((f) => !ids.includes(f.id) && !(about && f.text.toLowerCase().includes(about)))
+        const forgotten = d.facts.length - kept.length
+        d.facts = kept
+        return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning, forgotten }, 260)
       }
       case "memory.learning":
         this.learning = message.on
@@ -323,9 +326,6 @@ export class MockBrain implements Bridge {
         d.agenda = d.agenda.filter((a) => a.id !== message.reminder)
         this.emit({ type: "agenda", items: d.agenda }, 200)
         return this.addActivity({ id: `a-${message.reminder}-${clock()}`, at: clock(), app: "Reminders", text: "Completed a reminder", undoable: true })
-      case "settings.set":
-        d.settings = { ...d.settings, ...message.patch }
-        return this.emit({ type: "settings", settings: d.settings }, 160)
       case "permission.request":
         d.settings = { ...d.settings, apps: d.settings.apps.map((a) => (a.app === message.app ? { ...a, granted: true } : a)) }
         return this.emit({ type: "settings", settings: d.settings }, 1100)
