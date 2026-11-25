@@ -1,4 +1,4 @@
-import type { AppAction } from "./apps.ts";
+import type { ActivityItem, AppAction } from "./apps.ts";
 import { endOfDay, type Execute, FEED_CACHE_MS } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
@@ -14,11 +14,7 @@ export interface CalendarSource { id: string; name: string; source: string; acco
 /** One event; times are epoch ms, and an all-day event ends at the following midnight. */
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; guests?: boolean }
 
-/** One thing Remy did, as the window's Activity lists it. */
-export interface ActivityItem {
-  id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; verified?: boolean;
-  proof?: { label: string; url: string };
-}
+export type { ActivityItem };
 
 /** Words for the person when a calendar or task change can't be made; the window shows them as they are. */
 export class Refusal extends Error {

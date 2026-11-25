@@ -2,7 +2,7 @@ import {
   Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, tool, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
-import type { AppAction, Apps } from "./apps.ts";
+import { type ActivityItem, type AppAction, type Apps, receipt } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import type { Memory } from "./memory.ts";
 import { findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
@@ -36,6 +36,9 @@ export type Status =
   | { state: "thinking" }
   | { state: "acting"; device: string; app?: string; step: string };
 
+/** A status as it goes to the node: which request it belongs to, when that began, and why it looks stuck. */
+export type RunStatus = Status & { id: string; started_at: number; stuck?: string };
+
 /** The brain's side of one connected device. */
 export interface NodeLink {
   device: string;
@@ -44,6 +47,8 @@ export interface NodeLink {
   screen: boolean;
   call(tool: string, args: Record<string, unknown>): Promise<NodeResult>;
   status(status: Status): void;
+  /** A receipt for the Home window's Activity. */
+  activity?(item: ActivityItem): void;
 }
 
 /**
@@ -91,6 +96,8 @@ export class Turn {
   learning = true;
   /** Runs an approved action the home does itself, such as deleting one of Remy's own events; undefined for an app's own action. */
   local?: (action: AppAction) => Promise<{ ok: boolean; text: string }> | undefined;
+  /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */
+  receipted?: (action: AppAction) => boolean;
 
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
@@ -322,8 +329,10 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           turn.pending = undefined;
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
-          const result = await ran.catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
+          const result: { ok: boolean; text: string; data?: unknown } = await ran.catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
+          const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
+          if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
           return result.ok ? `Approved and done: ${result.text}` : `It was approved but failed: ${result.text}`;
         }
         turn.approved = turn.pending;
