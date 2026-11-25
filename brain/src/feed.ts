@@ -77,7 +77,7 @@ const SENT_SLACK_MS = 2 * 60 * 1000;
 
 /** Whether an app's copy of a message says what the person sent: the same words, ignoring spacing and formatting marks. */
 export function same(copy: unknown, text: string): boolean {
-  const plain = (value: string) => value.replace(/[*_~`>]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const plain = (value: string) => value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/[*_~`<>]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
   const wanted = plain(text);
   return typeof copy === "string" && wanted.length > 0 && plain(copy).includes(wanted.slice(0, 300));
 }
