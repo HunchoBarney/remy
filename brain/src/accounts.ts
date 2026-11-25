@@ -59,11 +59,12 @@ export class Accounts {
 
   /** Binds `install` to the account whose code this is. Redeeming its own account's code again changes nothing. */
   async redeem(install: string, code: string, now = Date.now()): Promise<Redeemed> {
+    const plain = normalizeCode(code);
+    const hash = plain ? await sha256(plain) : undefined;
     const hour = Math.floor(now / HOUR);
     const tries = Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", install, hour).toArray()[0]?.count ?? 0);
     if (tries >= TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
-    const plain = normalizeCode(code);
-    const row = plain ? this.sql.exec("SELECT id, name, macs, revoked_at FROM accounts WHERE code = ?", await sha256(plain)).toArray()[0] : undefined;
+    const row = hash ? this.sql.exec("SELECT id, name, macs, revoked_at FROM accounts WHERE code = ?", hash).toArray()[0] : undefined;
     if (!row) {
       this.sql.exec("DELETE FROM redeem_tries WHERE hour < ?", hour);
       this.sql.exec("INSERT INTO redeem_tries (install, hour, count) VALUES (?, ?, 1) ON CONFLICT (install, hour) DO UPDATE SET count = count + 1", install, hour);
