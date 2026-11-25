@@ -618,3 +618,23 @@ test("an RSVP from a feed invite skips that read when the calendar Remy holds al
     assert.deepEqual(fake.executed.slice(before, patch).map((call) => call.tool_slug), []);
   });
 });
+
+test("an RSVP from an all-day feed invite reads the day the invite is on, though the feed dates it at UTC midnight", async () => {
+  const date = new Date(NOW + 3 * DAY).toISOString().slice(0, 10);
+  const next = new Date(NOW + 4 * DAY).toISOString().slice(0, 10);
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: (args: { timeMin: string; timeMax: string }) => ({ items: [{ id: "e1", status: "confirmed", summary: "Offsite", created: new Date(NOW - DAY).toISOString(), start: { date },
+      end: { date: next }, organizer: { email: "lee@example.com" },
+      attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }, { email: "lee@example.com", organizer: true, responseStatus: "accepted" }] }]
+      .filter(() => Date.parse(args.timeMin) < Date.parse(`${next}T08:00:00Z`) && Date.parse(args.timeMax) > Date.parse(`${date}T08:00:00Z`)) }),
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    await say({ type: "event.rsvp", id: "v1", event: "googlecalendar:e1", answer: "no" });
+    assert.deepEqual(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT").map((call) => call.arguments),
+      [{ calendar_id: "me@example.com", event_id: "e1", rsvp_response: "declined" }]);
+    assert.equal(sent.pop().item.text.startsWith('Declined "Offsite"'), true);
+  });
+});

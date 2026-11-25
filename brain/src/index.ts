@@ -735,7 +735,7 @@ export class Home extends DurableObject<Env> {
         const invite = this.feed.item(String(message.event ?? ""));
         if (invite?.due_at !== undefined && !this.calendar.cached(String(message.event))) {
           const day = localDay(invite.due_at, timeZone);
-          await this.calendar.get(apps, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
+          await this.calendar.get(apps, run, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
         }
         const item = await this.calendar.rsvp(apps, run, message.event, message.answer, timeZone);
         this.feed.hide(String(message.event));
