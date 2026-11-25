@@ -18,7 +18,8 @@ export function useRemyState(): RemyState {
   return useSyncExternalStore(client.subscribe, () => client.state)
 }
 
-export const agentColors = ["#507EEC", "#B8DC36", "#F784AA", "#E85262"]
+/** The logo's four, then the cua-driver cursor palette's amber, mint, violet and cyan: slot n is run n's cursor on the Mac. */
+export const agentColors = ["#507EEC", "#B8DC36", "#F784AA", "#E85262", "#F4B242", "#60DAAE", "#B284FF", "#4CCCE0"]
 
 export const spring = { type: "spring", duration: 0.4, bounce: 0 } as const
 export const easeOut = [0.23, 1, 0.32, 1] as const

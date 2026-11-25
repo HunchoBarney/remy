@@ -68,7 +68,8 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   )
 }
 
-export function RunCard({ run, color }: { run: Run; color: string }) {
+/** A live run, edged in its cursor's colour so the card and the cursor on the Mac read as one. Dense when four or more run at once: one line, a smaller thumbnail. */
+export function RunCard({ run, color, dense }: { run: Run; color: string; dense?: boolean }) {
   const client = useClient()
   const { errors } = useRemyState()
   const target = `run-${run.id}`
@@ -78,10 +79,10 @@ export function RunCard({ run, color }: { run: Run; color: string }) {
   const minutes = run.started_at ? Math.max(1, Math.round((currentTime() - run.started_at) / 60_000)) : undefined
   const [big, setBig] = useState(false)
   return (
-    <div className={cn("flex gap-3 rounded-xl border bg-card px-3 py-2 transition-colors duration-200", run.frame && !finished && "pl-2", stuck && "border-coral/40")}>
+    <div className={cn("flex gap-3 rounded-xl border border-l-[3px] bg-card px-3 transition-colors duration-200", dense ? "py-1.5" : "py-2", run.frame && !finished && "pl-2", stuck && "border-coral/40")} style={{ borderLeftColor: color }}>
       {run.frame && !finished && (
         <>
-          <button onClick={() => setBig(true)} aria-label={`Watch ${run.app}`} className="relative h-[44px] w-[70px] shrink-0 overflow-hidden rounded-[7px] border bg-muted outline-none transition-transform duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/50">
+          <button onClick={() => setBig(true)} aria-label={`Watch ${run.app}`} className={cn("relative shrink-0 overflow-hidden rounded-[7px] border bg-muted outline-none", "transition-transform duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/50", dense ? "h-[28px] w-[44px] self-center" : "h-[44px] w-[70px]")}>
             <img src={run.frame} alt="" className="size-full object-cover object-top" draggable={false} />
             {running && <span className="absolute top-1 left-1 size-1.5 rounded-full bg-coral shadow-[0_0_0_2px_rgb(255_255_255/0.8)]" aria-hidden />}
           </button>
@@ -97,6 +98,7 @@ export function RunCard({ run, color }: { run: Run; color: string }) {
       <div className="flex items-center gap-2.5">
         <RemyCharacter state={finished ? (run.state === "done" ? "done" : "idle") : stuck ? "error" : running ? "acting" : "confirm"} size={20} className="shrink-0" label={stuck ? "Stuck" : running ? "Working" : run.state} />
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
+          {run.label && <span className="shrink-0 self-center rounded-full px-1.5 text-[11px] leading-[18px] font-medium" style={{ background: `color-mix(in oklab, ${color} 22%, transparent)` }}>{run.label}</span>}
           <p className="max-w-[55%] shrink-0 truncate text-[13px] font-medium">{run.title}</p>
           <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
             {run.app && <><span className="shrink-0">{run.app}</span><span className="text-faint">·</span></>}

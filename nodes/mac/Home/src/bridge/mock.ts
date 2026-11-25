@@ -86,8 +86,8 @@ function seed(now: number) {
   ]
 
   const runs: Run[] = [
-    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
-    { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", app: "Safari", device: "MacBook Pro", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
+    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", label: "Desk", slot: 0, step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
+    { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", label: "Table", slot: 1, app: "Safari", device: "MacBook Pro", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
   ]
 
   const confirms: Confirm[] = [
@@ -765,6 +765,18 @@ export class MockBrain implements Bridge {
     this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1, stage: { n: deskSteps.length, of: deskSteps.length }, changes: [{ app: "Notes", text: "Created “Standing desks under $600” with 3 picks", activity }, { app: "Safari", text: "Opened 4 tabs: Wirecutter, Uplift, Fully, Flexispot" }] })
     this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: true })
     this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: Uplift V2 ($599), Fully Jarvis ($579) and Flexispot E7 ($449). The Uplift wins on stability.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
+  }
+
+  /** Four more runs at once, so Working on shows six with their cursor colours. */
+  manyRuns() {
+    const more = ([
+      { id: "run-flights", title: "Find flights to Austin for Lena's wedding", label: "Flights", slot: 2, app: "Safari", device: "MacBook Pro", step: "Comparing United and Southwest", state: "running", started_at: clock() - 3 * MIN },
+      { id: "run-tidy", title: "Tidy the Downloads folder", label: "Tidy", slot: 3, app: "Finder", device: "MacBook Pro", step: "Sorting 212 files by type", state: "running", started_at: clock() - 2 * MIN },
+      { id: "run-photos", title: "Pick 20 photos from the cabin trip", label: "Photos", slot: 4, app: "Photos", device: "MacBook Pro", step: "Skipping blurry and duplicate shots", state: "running", started_at: clock() - MIN },
+      { id: "run-notes", title: "Turn the design review notes into tasks", label: "Notes", slot: 5, app: "Notes", device: "MacBook Pro", step: "Reading the meeting notes", state: "running", started_at: clock() },
+    ] as Run[]).filter((r) => !this.data.runs.some((x) => x.id === r.id))
+    this.data.runs.push(...more)
+    more.forEach((run, i) => this.emit({ type: "run", ...run }, 120 * (i + 1)))
   }
 
   newConfirm() {
