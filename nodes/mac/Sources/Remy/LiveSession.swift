@@ -42,7 +42,7 @@ final class LiveSession: LiveSessionSending {
         case ended(LiveSessionEnding)
     }
 
-    private static let log = Logger(subsystem: "com.karanvirkang.jarvis", category: "live")
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "live")
 
     private(set) var phase: Phase = .idle
     private(set) var sessionID: String?

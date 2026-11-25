@@ -10,7 +10,7 @@ import os
 /// hears every buffer on the Mac, and the session's input track plays from
 /// `relay`, which holds the request said in the same breath as the wake word.
 final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked Sendable {
-    private static let log = Logger(subsystem: "com.karanvirkang.jarvis", category: "live")
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "live")
     static let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
 
     /// 10 s of backlog: wake (about 1.4 s), a pause, up to about 5 s of
