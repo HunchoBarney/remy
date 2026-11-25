@@ -55,7 +55,7 @@ final class NodeTools {
     /// field's position instead.
     private var fields: [String: (pid: Int, window: Int, rect: CGRect, secure: Bool)] = [:]
     /// Whether the agent cursor shows in the current cua-driver session.
-    private var cursorShown: (session: String, shown: Bool)?
+    private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     /// The consent questions this node asked that haven't been approved yet.
     /// An approval counts once, and only for a question asked here.
     private var asked: Set<String> = []
@@ -650,17 +650,23 @@ final class NodeTools {
     /// his clipboard put back. Nil when the field's position isn't known.
     private func typeAtField(_ args: [String: JSONValue]) async throws -> NodeResult? {
         guard let token = args["element_token"]?.string, let field = fields[token] else { return nil }
-        if field.secure { return .failed("Refused: I never type passwords.") }
+        if field.secure || Self.secureField(pid: field.pid, at: CGPoint(x: field.rect.midX, y: field.rect.midY)) {
+            return .failed("Refused: I never type passwords.")
+        }
         let text = args["text"]?.string ?? ""
         let window: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)), "session": .string(session)]
         var focus: [String: JSONValue] = ["element_token": .string(token), "session": .string(session)]
         if CGPreflightScreenCaptureAccess() {
-            let shot = try await cua().callResult("get_window_state", arguments: window.merging(["include_screenshot": .bool(true), "max_elements": .number(1)]) { $1 }).structured
-            guard let left = shot["window_bounds"]?["x"]?.double, let top = shot["window_bounds"]?["y"]?.double,
-                  let scale = shot["screenshot_scale"]?.double else { return nil }
-            focus = window.merging(["x": .number((field.rect.midX - left) * scale), "y": .number((field.rect.midY - top) * scale)]) { $1 }
+            let shot = try await cua().callResult("get_window_state", arguments: window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 }).structured
+            guard let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
+                  let width = bounds["width"]?.double, let height = bounds["height"]?.double, width > 0, height > 0,
+                  let pixelsWide = shot["screenshot_width"]?.double, let pixelsHigh = shot["screenshot_height"]?.double else { return nil }
+            focus = window.merging(["x": .number((field.rect.midX - left) * pixelsWide / width),
+                                    "y": .number((field.rect.midY - top) * pixelsHigh / height)]) { $1 }
             do {
                 return try await cuaCall("type_text", focus.merging(["text": .string(text)]) { $1 })
+            } catch let error as CuaUncertainOutcome {
+                throw error
             } catch {
                 Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
             }
@@ -683,12 +689,23 @@ final class NodeTools {
         return NodeResult(text: "Pasted the text into the field.")
     }
 
+    /// Whether the element at a screen point in an app is a password field,
+    /// by its role and subrole, which cua-driver's element rows leave out.
+    private static func secureField(pid: Int, at point: CGPoint) -> Bool {
+        var element: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(Int32(pid)), Float(point.x), Float(point.y), &element) == .success,
+              let element else { return false }
+        let role = (attribute(element, kAXRoleAttribute) ?? "") + " " + (attribute(element, kAXSubroleAttribute) ?? "")
+        return DriveCandidates.isSecure(role: role, label: label(of: element) ?? "")
+    }
+
     /// The agent cursor is for agents: a request he hands to one shows it,
     /// and a request he makes of Remy directly does its work without it.
     private func showAgentCursor(_ shown: Bool) async {
-        guard cursorShown?.session != session || cursorShown?.shown != shown,
-              let connection = try? await cua() else { return }
-        cursorShown = (session, shown)
+        guard let connection = try? await cua() else { return }
+        let id = ObjectIdentifier(connection)
+        guard cursorShown?.session != session || cursorShown?.connection != id || cursorShown?.shown != shown else { return }
+        cursorShown = (session, id, shown)
         await connection.setAgentCursorEnabled(shown, session: session)
     }
 
