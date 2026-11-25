@@ -1,5 +1,5 @@
 import { type CalEvent, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
-import type { FeedItem } from "./feed.ts";
+import type { FeedItem, Message, Related } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 import type { Forecast } from "./weather.ts";
 
@@ -26,6 +26,12 @@ export interface Suggestion {
   offer?: { label: string; request: string };
   /** Only a brief has items. */
   items?: { app: string; title: string; why?: string; url?: string; due_at?: number }[];
+  /** The messages behind it, oldest first. */
+  source?: Message[];
+  /** For an unanswered invite, the calendar event's id, which event.rsvp takes. */
+  event?: string;
+  /** What it's about, such as the pull request a review nudge is for. */
+  related?: Related[];
 }
 
 export interface Settings { on: boolean; brief_at: string; kinds: Record<Kind, boolean>; muted: { id: string; label: string }[] }
@@ -43,6 +49,16 @@ const BRIEF_ITEMS = 5;
 /** A brief that missed its time is dropped at noon, or this long after a brief time set later in the day. */
 const BRIEF_LATE_MS = 4 * HOUR;
 const BRIEF = "brief.morning";
+/** At most this many messages behind one suggestion. */
+const SOURCE_MAX = 5;
+
+/** A feed item as the message behind a suggestion, saying `text`. */
+const said = (item: FeedItem, text = item.snippet ?? item.title): Message[] => (item.from ? [{
+  from: { name: item.from.name, ...(item.from.handle ? (item.from.handle.includes("@") ? { email: item.from.handle } : { handle: item.from.handle }) : {}) },
+  at: item.at, text, app: item.app, ...(item.url ? { url: item.url } : {}),
+}] : []);
+/** Only the fields that have something in them. */
+const filled = (fields: { source?: Message[]; related?: Related[] }) => Object.fromEntries(Object.entries(fields).filter(([, value]) => value?.length));
 
 export const RULES: Record<string, { label: string; kind: Kind }> = {
   "calendar.rsvp": { label: "Invites you haven't answered", kind: "nudge" },
@@ -73,12 +89,14 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
   for (const item of items) {
     if (item.kind === "invite" && item.due_at !== undefined && item.due_at > now && item.due_at - now <= DAY) {
       const starts = `Starts${localDay(item.due_at, timeZone) === today ? "" : " tomorrow"} at ${clock(item.due_at, timeZone)}`;
-      add("calendar.rsvp", item.app, item.id, { title: item.title, detail: starts, why: `${starts} and you haven't answered${item.from ? ` ${item.from.name}` : ""}` }, item.id, item.due_at);
+      add("calendar.rsvp", item.app, item.id, { title: item.title, detail: starts, why: `${starts} and you haven't answered${item.from ? ` ${item.from.name}` : ""}`,
+        event: item.id, ...filled({ source: said(item, item.title) }) }, item.id, item.due_at);
     } else if (item.app === "linear" && item.kind === "due" && item.due_at !== undefined && localDay(item.due_at, timeZone) === today) {
       add("linear.due", item.app, item.id, { title: item.title, why: `${item.title.split(" ")[0]} is due today` }, item.id, item.due_at);
     } else if (item.kind === "review" && now - item.at > DAY) {
       const ago = localDay(item.at, timeZone) === localDay(now - DAY, timeZone) ? "yesterday" : `on ${weekday(item.at, timeZone)}`;
-      add("github.review", item.app, item.id, { title: item.title, ...(item.snippet ? { detail: item.snippet } : {}), why: `${item.from?.name ?? "Someone"} asked for your review ${ago}` }, item.id);
+      add("github.review", item.app, item.id, { title: item.title, ...(item.snippet ? { detail: item.snippet } : {}), why: `${item.from?.name ?? "Someone"} asked for your review ${ago}`,
+        ...filled({ source: said(item, item.title), related: [{ kind: "pr", app: item.app, title: item.title, at: item.at, ...(item.snippet ? { meta: item.snippet } : {}), ...(item.url ? { url: item.url } : {}) }] }) }, item.id);
     }
   }
   const unread = new Map<string, FeedItem[]>();
@@ -91,6 +109,7 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
     add("gmail.reply", "gmail", `${sender}:${newest.id}`, {
       title: `Reply to ${name}`, detail: `${mail.length} unread emails`, why: `${name} wrote ${mail.length} times since ${weekday(oldest, timeZone)}`,
       offer: { label: "Draft replies", request: `Draft replies to the ${mail.length} unread emails from ${name} (${sender}), and show me before sending anything.` },
+      ...filled({ source: [...mail].sort((a, b) => a.at - b.at).slice(-SOURCE_MAX).flatMap((item) => said(item)) }),
     });
   }
   return found;
@@ -169,6 +188,30 @@ export class Suggestions {
     return settings;
   }
 
+  /** The rules and kinds he asked to see less of: they rank after everything else and stay out of the brief. */
+  less(): { rules: string[]; kinds: string[] } {
+    const row = this.sql.exec("SELECT value FROM suggestion_settings WHERE key = 'less'").toArray()[0];
+    return row ? JSON.parse(String(row.value)) : { rules: [], kinds: [] };
+  }
+
+  /** Whether he asked to see less of the suggestion's rule or kind. */
+  demoted(suggestion: Suggestion, less = this.less()): boolean {
+    return less.rules.includes(suggestion.rule.id) || less.kinds.includes(suggestion.kind);
+  }
+
+  /** "Less like this" on a suggestion: its rule or its kind ranks last and leaves the brief; null takes both back. */
+  feedback(id: string, less: unknown): void {
+    const suggestion = this.get(id);
+    if (!suggestion) throw new Refusal("That suggestion has gone.");
+    if (less !== "rule" && less !== "kind" && less !== null) throw new Refusal("Choose less of this rule or this kind.");
+    const current = this.less();
+    const rules = current.rules.filter((rule) => rule !== suggestion.rule.id);
+    const kinds = current.kinds.filter((kind) => kind !== suggestion.kind);
+    if (less === "rule") rules.push(suggestion.rule.id);
+    if (less === "kind") kinds.push(suggestion.kind);
+    this.sql.exec("INSERT OR REPLACE INTO suggestion_settings (key, value) VALUES ('less', ?)", JSON.stringify({ rules, kinds }));
+  }
+
   /** Stops a rule suggesting anything. */
   mute(id: string): void {
     if (!RULES[id]) throw new Refusal("That suggestion can't be stopped.");
@@ -212,15 +255,17 @@ export class Suggestions {
     return this.sql.exec("SELECT 1 FROM suggestions WHERE id = ?", `${BRIEF}:${day}`).toArray().length > 0;
   }
 
-  /** Every live suggestion, the brief first, then closest deadline first; `hidden` drops any whose feed item he has dealt with. */
+  /** Every live suggestion, the brief first, then closest deadline first, with what he wants less of last; `hidden` drops any whose feed item he has dealt with. */
   open(now: number, hidden: (item: string) => boolean): Suggestion[] {
     const settings = this.settings();
     if (!settings.on) return [];
+    const less = this.less();
     return this.sql.exec(`SELECT item, value FROM suggestions WHERE expires > ? AND (state = 'open' OR (state = 'snoozed' AND until <= ?))
       ORDER BY rule = ? DESC, deadline IS NULL, deadline, at`, now, now, BRIEF).toArray()
       .filter((row) => !(row.item && hidden(String(row.item))))
       .map((row) => JSON.parse(String(row.value)) as Suggestion)
-      .filter((suggestion) => allowed(settings, suggestion));
+      .filter((suggestion) => allowed(settings, suggestion))
+      .sort((a, b) => Number(this.demoted(a, less)) - Number(this.demoted(b, less)));
   }
 
   get(id: string): Suggestion | undefined {
