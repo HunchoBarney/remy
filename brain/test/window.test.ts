@@ -1230,3 +1230,22 @@ test("a yes from the window whose action gets no answer from Composio says to ch
     console.error = failures;
   }
 });
+
+test("a burst that jarvis-keys refuses with rate_limited is answered as too many requests, not a plain failure", async () => {
+  let calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    return Response.json({ error: { code: "rate_limited", message: "Too many requests. Try again in a moment." } }, { status: 429, headers: { "retry-after": "45" } });
+  } };
+  const { sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const failures = console.error;
+  console.error = () => {};
+  try {
+    await say({ type: "request", id: "r1", text: "what do you remember about me" });
+  } finally {
+    console.error = failures;
+  }
+  assert.equal(calls, 1);
+  assert.deepEqual(sent.filter((reply) => reply.type === "reply").map((reply) => [reply.text, reply.state]), [["Too many requests at once. Try again in a moment.", "error"]]);
+});
