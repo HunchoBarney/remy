@@ -27,7 +27,7 @@ export function Activity() {
         {!loaded.node ? (
           <div className="space-y-1.5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-10 rounded-lg" />)}</div>
         ) : items.length === 0 ? (
-          <Empty>{filter === "undo" ? "Nothing to undo." : "No activity yet. What Remy does shows up here, with Undo where it can."}</Empty>
+          <Empty>{filter === "undo" ? "Nothing to undo" : "No activity yet"}</Empty>
         ) : (
           days.map((day) => (
             <section key={day} className="mb-5" aria-label={day}>

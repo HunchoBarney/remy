@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Check, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -52,10 +52,9 @@ export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange
   const apps = catalog?.apps ?? []
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[min(640px,85vh)] flex-col gap-0 p-0 sm:max-w-[760px]">
+      <DialogContent aria-describedby={undefined} className="flex h-[min(640px,85vh)] flex-col gap-0 p-0 sm:max-w-[760px]">
         <DialogHeader className="border-b px-5 pt-5 pb-3">
           <DialogTitle>Connect an app</DialogTitle>
-          <DialogDescription>Every app here works with Remy today. Connecting one opens its sign-in.</DialogDescription>
           <div className="mt-3 flex items-center gap-3">
             <label className="flex h-9 flex-1 items-center gap-2 rounded-lg border bg-background px-3 focus-within:border-ring/50 focus-within:ring-[3px] focus-within:ring-ring/20">
               <Search className="size-4 text-muted-foreground" />

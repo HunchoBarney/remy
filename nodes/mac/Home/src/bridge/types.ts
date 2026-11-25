@@ -19,7 +19,7 @@ export interface Run { id: string; title: string; app: string; device: string; s
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
-export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; why: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string } }
+export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string } }
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
 export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string }
@@ -29,6 +29,17 @@ export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "not
 /** Which half of a calendar or tasks answer: the Mac's EventKit, or the brain's apps and Remy's own. */
 export type Part = "mac" | "brain"
 export type NewEvent = Omit<CalEvent, "id" | "leave_by" | "travel">
+/** One forecast per home, prefetched and cached by the brain and pushed after ready. code is the WMO weather code; rain is the expected amount (inches when units is "f", mm when "c"); rain_chance only when the source gives it. */
+export interface Weather {
+  place: { city: string; source?: Place["source"] }
+  at: number
+  units: "c" | "f"
+  credit: { name: string; url: string }
+  now: { temp: number; feels: number; code: number; text: string; wind?: number; humidity?: number }
+  today: { high: number; low: number; rain: number; rain_chance?: number; sunrise?: number; sunset?: number }
+  hours: { at: number; temp: number; code: number; rain: number; rain_chance?: number }[]
+  days: { date: string; high: number; low: number; code: number; text: string; rain: number; rain_chance?: number }[]
+}
 export interface QuickAction { text: string; count: number; pinned?: boolean }
 export interface CatalogApp { slug: string; name: string; logo?: string; description?: string; categories: string[]; auth: "managed" | "none" | "unavailable"; status?: AppStatus }
 export interface CatalogCategory { id: string; name: string; count: number }
@@ -48,6 +59,7 @@ export type BrainIn =
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
   | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[]; failed?: { item: string; error: string }[] }
   | ({ type: "place" } & Place)
+  | ({ type: "weather"; id?: string } & Weather)
   | { type: "apps.catalog"; id: string; apps: CatalogApp[]; total: number; next?: string; categories?: CatalogCategory[] }
   | { type: "suggestion"; suggestion: Suggestion }
   | { type: "suggestions"; id?: string; suggestions: Suggestion[]; used: number }
@@ -93,6 +105,7 @@ export type BrainOut =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string }
+  | { type: "weather.get"; id: string }
   | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Partial<Record<SuggestionKind, boolean>>; unmute?: string }
   | { type: "memory.list"; id: string; query?: string; limit?: number }

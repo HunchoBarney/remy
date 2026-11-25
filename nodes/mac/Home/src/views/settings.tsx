@@ -34,12 +34,7 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   )
 }
 
-const kinds: Record<SuggestionKind, [string, string]> = {
-  brief: ["Morning brief", "Your day in one card: meetings, who's waiting on you, what's due."],
-  nudge: ["Heads-ups", "Leave-by times and meetings about to start."],
-  follow_up: ["Follow-ups", "Things you said you'd do that haven't happened yet."],
-  offer: ["Offers", "Work Remy could do for you, done only after your tap."],
-}
+const kinds: Record<SuggestionKind, string> = { brief: "Morning brief", nudge: "Heads-ups", follow_up: "Follow-ups", offer: "Offers" }
 
 export function SettingsView() {
   const client = useClient()
@@ -53,21 +48,21 @@ export function SettingsView() {
       <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
       <div className="h-4" />
       <Group title="Voice">
-        <Row label="Wake phrase" hint="Heard on this Mac. Audio never leaves it until you say it.">
+        <Row label="Wake phrase">
           <span className="text-[13px] text-muted-foreground">Hey Remy</span>
         </Row>
       </Group>
 
       <Group title="Keyboard">
-        <Row label="Open Remy" hint="Clicking the buddy opens it too.">
+        <Row label="Open Remy">
           <span className="flex gap-1">{["⌃", "⌥", "Space"].map((k) => <Kbd key={k}>{k}</Kbd>)}</span>
         </Row>
       </Group>
 
       <Group title="Connected apps">
-        {apps.length === 0 && <Row label="No apps yet" hint="Connect Gmail, Slack, Calendar or any of hundreds of apps so Remy can see what needs you and act there."><span /></Row>}
+        {apps.length === 0 && <Row label="No apps yet"><span /></Row>}
         {apps.map((a) => (
-          <Row key={a.slug} label={a.name} hint={a.status === "connected" ? a.account : a.error ?? "Needs you to sign in again"}>
+          <Row key={a.slug} label={a.name} hint={a.status === "connected" ? a.account : a.error ?? "Signed out"}>
             <span className="-order-1"><AppLogo src={a.logo} name={a.name} className="size-6" /></span>
             {a.status === "connected" ? (
               <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "apps.disconnect", slug: a.slug }, "settings")}>Disconnect</Button>
@@ -84,14 +79,14 @@ export function SettingsView() {
 
       {proactive && (
         <Group title="Proactive">
-          <Row label="Suggestions from Remy" hint="Ranked by how useful they are, each with why it's showing. Remy never acts on one without your tap.">
+          <Row label="Suggestions from Remy">
             <Switch checked={proactive.on} onCheckedChange={(on) => client.send({ type: "suggestions.settings", on }, "settings")} aria-label="Suggestions from Remy" />
           </Row>
           {proactive.on && (
             <>
               {(Object.keys(kinds) as SuggestionKind[]).map((k) => (
-                <Row key={k} label={kinds[k][0]} hint={kinds[k][1]}>
-                  <Switch size="sm" checked={proactive.kinds[k]} onCheckedChange={(on) => client.send({ type: "suggestions.settings", kinds: { [k]: on } }, "settings")} aria-label={kinds[k][0]} />
+                <Row key={k} label={kinds[k]}>
+                  <Switch size="sm" checked={proactive.kinds[k]} onCheckedChange={(on) => client.send({ type: "suggestions.settings", kinds: { [k]: on } }, "settings")} aria-label={kinds[k]} />
                 </Row>
               ))}
               {proactive.kinds.brief && (
@@ -121,8 +116,8 @@ export function SettingsView() {
       )}
 
       <Group title="Location">
-        <Row label={place && place.source !== "ip" ? place.city : "Not set"} hint="Used for weather and travel times. Remy never guesses it silently.">
-          <PlacePicker place={place}><Button size="xs" variant="outline" className="rounded-full px-2.5">Change…</Button></PlacePicker>
+        <Row label={place && place.source !== "ip" ? place.city : "Not set"}>
+          <PlacePicker><Button size="xs" variant="outline" className="rounded-full px-2.5">Change…</Button></PlacePicker>
         </Row>
       </Group>
 

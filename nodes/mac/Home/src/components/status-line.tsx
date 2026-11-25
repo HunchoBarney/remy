@@ -34,7 +34,7 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
           <AnimatePresence mode="wait" initial={false}>
             <motion.p key={label} initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -2 }} transition={{ duration: 0.14 }} className="truncate text-[12px] font-medium" aria-live="polite">{label}</motion.p>
           </AnimatePresence>
-          <p className="truncate text-[11px] text-muted-foreground">{paused ? "Not hearing anything" : "Say “Hey Remy” · MacBook Pro"}</p>
+          <p className="truncate text-[11px] text-muted-foreground">MacBook Pro</p>
         </div>
         <Button size="icon-xs" variant="ghost" aria-label={paused ? "Resume listening" : "Pause listening"} aria-pressed={paused} title={paused ? "Resume" : "Pause"} onClick={() => client.send({ type: "pause", on: !paused }, "pause")} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.94]">
           {paused ? <Play className="fill-current" /> : <Pause className="fill-current" />}

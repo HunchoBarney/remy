@@ -51,7 +51,7 @@ export function Chat() {
         <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
           {!loaded.history ? (
             connection === "offline" || errors.global ? (
-              <div className="py-24 text-center text-[13px] text-muted-foreground">Chat history is unavailable while Remy is offline.</div>
+              <div className="py-24 text-center text-[13px] text-muted-foreground">Offline</div>
             ) : (
               <div className="space-y-5 py-4">
                 <Skeleton className="ml-auto h-9 w-56 rounded-2xl" />
@@ -63,8 +63,7 @@ export function Chat() {
           ) : turns.length === 0 ? (
             <div className="flex flex-col items-center py-24 text-center">
               <RemyCharacter state={character} level={voice.level} size={52} />
-              <p className="mt-4 text-[15px] font-medium">Say “Hey Remy” or type below</p>
-              <p className="mt-1 max-w-[320px] text-[12.5px] text-muted-foreground">Spoken and typed turns land here together, with what Remy did on your Mac. Kept until you delete it.</p>
+              <p className="mt-4 text-[13px] text-muted-foreground">No messages yet</p>
             </div>
           ) : (
             <>
@@ -148,7 +147,7 @@ export function Chat() {
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this conversation?</AlertDialogTitle>
-            <AlertDialogDescription>Remy deletes these messages and anything it learned from them. Facts you asked it to remember stay in Memory.</AlertDialogDescription>
+            <AlertDialogDescription>Remy also forgets what it learned from it.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

@@ -17,8 +17,8 @@ import { InlineError } from "./inline-error"
 export function Section({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={className} aria-label={title}>
-      <div className="mb-2 flex h-6 items-center justify-between px-1">
-        <h2 className="text-[11.5px] font-semibold tracking-[0.02em] text-muted-foreground">{title}</h2>
+      <div className="mb-1 flex h-7 items-center justify-between gap-2 px-3">
+        <h2 className="text-small font-medium text-muted-foreground">{title}</h2>
         {action}
       </div>
       {children}
@@ -27,7 +27,7 @@ export function Section({ title, action, children, className }: { title: string;
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <p className="rounded-xl border border-dashed px-4 py-5 text-center text-[12.5px] leading-relaxed text-muted-foreground">{children}</p>
+  return <p className="px-3 py-2 text-small text-muted-foreground">{children}</p>
 }
 
 const verbs = { send: "Send", delete: "Delete", pay: "Pay", other: "Allow" } as const

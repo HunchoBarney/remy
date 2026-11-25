@@ -2,12 +2,11 @@ import { useEffect, useState, type ReactNode } from "react"
 import { MapPin, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import type { Place } from "@/bridge/types"
 import { useClient } from "@/state"
 
 type Hit = { id: number; name: string; admin1?: string; country: string; country_code: string; latitude: number; longitude: number; timezone?: string }
 
-export function PlacePicker({ place, children }: { place: Place | null; children: ReactNode }) {
+export function PlacePicker({ children }: { children: ReactNode }) {
   const client = useClient()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
@@ -34,7 +33,7 @@ export function PlacePicker({ place, children }: { place: Place | null; children
       <PopoverContent align="end" className="w-72 p-1.5">
         <label className="flex h-8 items-center gap-2 rounded-md px-2">
           <Search className="size-3.5 text-muted-foreground" />
-          <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={place ? `Not ${place.city}? Type a city` : "Type your city"} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" aria-label="City" />
+          <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="City" className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" aria-label="City" />
         </label>
         {hits.length > 0 && (
           <ul className="mt-1 border-t pt-1">
@@ -48,7 +47,7 @@ export function PlacePicker({ place, children }: { place: Place | null; children
             ))}
           </ul>
         )}
-        <p className="px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground">Remy uses this for weather and travel times. Search by Open-Meteo.</p>
+        <p className="px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground">Open-Meteo</p>
       </PopoverContent>
     </Popover>
   )

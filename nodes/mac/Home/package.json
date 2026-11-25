@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@floating-ui/react-dom": "^2.1.9",
-    "@meteocons/svg": "^0.1.0",
     "@meteocons/svg-static": "^0.1.0",
     "@number-flow/react": "^0.6.2",
     "border-beam": "^1.4.1",

@@ -1,4 +1,6 @@
-import type { Part, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
+import { cacheWeather, cachedWeather } from "@/lib/weather"
+import { clock } from "@/lib/clock"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -8,6 +10,7 @@ export interface RemyState {
   feed: FeedItem[]
   partial: string[]
   place: Place | null
+  weather: Weather | null
   link: { name?: string; error?: ConnectError; url?: string; at: number } | null
   connection: Connection
   voice: { state: VoiceState; level: number; partial: string }
@@ -40,6 +43,7 @@ const initial: RemyState = {
   feed: [],
   partial: [],
   place: null,
+  weather: null,
   link: null,
   connection: "connecting",
   voice: { state: "standby", level: 0, partial: "" },
@@ -86,7 +90,9 @@ export class RemyClient {
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
 
-  constructor(private bridge: Bridge) {}
+  constructor(private bridge: Bridge) {
+    this.state = { ...initial, weather: cachedWeather() }
+  }
 
   start() {
     this.unsubscribe()
@@ -98,6 +104,8 @@ export class RemyClient {
     this.refreshFeed()
     this.send({ type: "suggestions.get" })
     this.send({ type: "tasks.get" })
+    const today = new Date(clock()); today.setHours(0, 0, 0, 0)
+    this.loadCalendar(today.getTime(), today.getTime() + 3 * 86_400_000)
     setTimeout(() => this.set({ loaded: { ...this.state.loaded, history: true, memory: true, apps: true, feed: true, place: true } }), LOAD_MS)
   }
 
@@ -272,6 +280,12 @@ export class RemyClient {
       case "place": {
         const { type: _type, ...place } = message
         return this.set({ place, loaded: { ...s.loaded, place: true } })
+      }
+      case "weather": {
+        const { type: _type, id, ...weather } = message
+        if (id) this.pending.delete(id)
+        cacheWeather(weather)
+        return this.set({ weather })
       }
       case "ok":
         this.pending.delete(message.id)

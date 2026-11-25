@@ -110,7 +110,6 @@ export function Memory() {
 
   return (
     <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-10">
-      <p className="text-[13px] text-muted-foreground">What Remy knows about you. Edit anything, or make it forget.</p>
 
       <div className="mt-5 flex items-start gap-3 rounded-[14px] border bg-card p-3.5">
         <div className="min-w-0 flex-1">
@@ -130,13 +129,13 @@ export function Memory() {
 
       <div className="mt-6">
         {offline ? (
-          <Empty>Memory lives in your Remy home in the cloud and is unavailable while Remy is offline.</Empty>
+          <Empty>Offline</Empty>
         ) : !loaded.memory ? (
           <div className="space-y-2">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-10 rounded-lg" />)}</div>
         ) : facts.length === 0 ? (
-          <Empty>Nothing yet. Tell Remy things like “my partner is Maya” or “I prefer window seats”.</Empty>
+          <Empty>Nothing yet</Empty>
         ) : visible.length === 0 ? (
-          <Empty>No facts match “{query}”.</Empty>
+          <Empty>No matches</Empty>
         ) : (
           <div className="space-y-6">
             {groups.map(({ kind, label }) => {
@@ -164,8 +163,7 @@ export function Memory() {
       </div>
 
       {loaded.memory && facts.length > 0 && (
-        <div className={cn("mt-8 flex items-center justify-between border-t pt-4")}>
-          <p className="text-[12px] text-muted-foreground">Chat history is kept until you delete it.</p>
+        <div className={cn("mt-8 flex items-center justify-end border-t pt-4")}>
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button size="sm" variant="destructive" className="rounded-full px-3">Forget everything</Button>
@@ -173,7 +171,7 @@ export function Memory() {
             <AlertDialogContent size="sm">
               <AlertDialogHeader>
                 <AlertDialogTitle>Forget everything?</AlertDialogTitle>
-                <AlertDialogDescription>Remy will forget all {facts.length} facts and delete your whole chat history. This can't be undone.</AlertDialogDescription>
+                <AlertDialogDescription>Remy will forget all {facts.length} facts and delete your whole chat history.</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>

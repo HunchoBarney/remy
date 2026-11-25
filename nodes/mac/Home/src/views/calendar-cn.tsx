@@ -6,7 +6,6 @@ import { MonthView } from "@/components/month-view"
 import { AgendaView } from "@/components/agenda-view"
 import { YearView } from "@/components/year-view"
 import { MiniCalendar } from "@/components/mini-calendar"
-import { CalendarList } from "@/components/calendar-list"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
@@ -17,10 +16,10 @@ import type { ReactNode } from "react"
 
 const NO_DAYS: Date[] = []
 
-function Sidebar({ hidden, onHidden, footer }: { hidden: string[]; onHidden: (ids: string[]) => void; footer: ReactNode }) {
+function Sidebar({ rail }: { rail: ReactNode }) {
   const { view, currentDate, displayMonth, visibleDays, weekStartsOn, numberOfDays, viewSettings, goToDate } = useCalendar()
   return (
-    <aside className="flex w-[232px] shrink-0 flex-col gap-2 overflow-y-auto border-r pr-2 max-[900px]:hidden" aria-label="Calendars">
+    <aside className="flex w-[232px] shrink-0 flex-col gap-3 overflow-y-auto border-r px-2 max-[900px]:hidden" aria-label="Today">
       <MiniCalendar
         onDateSelect={(date) => goToDate(getPeriodStart(date, view, weekStartsOn, numberOfDays))}
         currentDate={view === "month" && displayMonth ? displayMonth : currentDate}
@@ -28,13 +27,12 @@ function Sidebar({ hidden, onHidden, footer }: { hidden: string[]; onHidden: (id
         weekStartsOn={weekStartsOn}
         showWeekNumber={viewSettings.showWeekNumbers}
       />
-      <CalendarList hiddenCalendarIds={hidden} onHiddenCalendarIdsChange={onHidden} />
-      {footer}
+      {rail}
     </aside>
   )
 }
 
-function Body() {
+function Body({ filter }: { filter: ReactNode }) {
   const { view, monthName, year } = useCalendar()
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -43,6 +41,7 @@ function Body() {
           <span className="font-semibold">{monthName} {year}</span>
           <CalendarPeriodLabel className="ml-2 hidden text-xs text-muted-foreground @lg/header:inline" />
         </h2>
+        {filter}
         <CalendarViewSwitcher />
         <CalendarNavigation buttonClassName="size-8" />
       </header>
@@ -56,12 +55,11 @@ function Body() {
   )
 }
 
-export function CalendarCN({ events, calendars, fallback, footer }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; footer: ReactNode }) {
+export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
   const byId = useMemo(() => new Map(events.map((e) => [e.id, e])), [events])
   const infos: CalendarInfo[] = calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account }))
   const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
-  const hidden = calendars.filter((c) => !c.shown).map((c) => c.id)
   const mapped: DetailedCalendarEvent[] = events.filter((e) => shown.has(e.calendar)).map((e) => ({
     id: e.id,
     title: e.title,
@@ -88,8 +86,8 @@ export function CalendarCN({ events, calendars, fallback, footer }: { events: Ca
         onEventDelete={(e) => client.send({ type: "calendar.delete", event: e.id }, "calendar-edit")}
       >
         <div className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border bg-background">
-          <Sidebar hidden={hidden} footer={footer} onHidden={(ids) => calendars.forEach((c) => { const show = !ids.includes(c.id); if (show !== c.shown) client.send({ type: "calendar.show", calendar: c.id, shown: show }, "calendar") })} />
-          <Body />
+          <Sidebar rail={rail} />
+          <Body filter={filter} />
         </div>
       </CalendarProvider>
     </SidebarProvider>

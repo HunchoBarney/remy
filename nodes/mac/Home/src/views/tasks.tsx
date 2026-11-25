@@ -10,6 +10,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Empty } from "@/components/cards"
 import { SourceIcon } from "@/components/source-icon"
 import { InlineError } from "@/components/inline-error"
+import { PressRow, RowActions } from "@/components/press-row"
+import { openDetail } from "@/lib/detail"
 import type { Task, TaskList } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
@@ -48,18 +50,21 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
   const overdue = !task.done && task.due !== undefined && (task.due_all_day ? startOf(task.due) < startOf(now) : task.due < now)
   const setDue = (date?: Date) => client.send({ type: "tasks.update", task: { ...task, due: date ? date.getTime() : undefined, due_all_day: true } }, `task-${task.id}`)
   return (
-    <div className="group flex items-center gap-3 rounded-lg px-2 py-2 transition-colors duration-150 hover:bg-muted/60">
+    <PressRow label={task.title} onPress={() => openDetail({ kind: "task", id: task.id })} className="items-center">
+      <RowActions>
       <button aria-label={task.done ? `Mark “${task.title}” not done` : `Complete “${task.title}”`} aria-pressed={task.done} onClick={() => client.completeTask(task.id, !task.done)} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", task.done ? "border-lime-600 bg-lime-600 dark:border-lime-500 dark:bg-lime-500" : task.priority === "high" ? "border-coral hover:border-coral" : "border-faint hover:border-lime-600")}>
         <Check className={cn("size-2.5 text-white transition-opacity duration-150", task.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
       </button>
+      </RowActions>
       <div className="min-w-0 flex-1">
-        <p className={cn("truncate text-[13px] transition-colors duration-200", task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</p>
-        <p className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
+        <p className={cn("truncate text-body transition-colors duration-200", task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</p>
+        <p className="flex min-w-0 items-center gap-1.5 text-small text-muted-foreground">
           <SourceIcon source={list?.source ?? "remy"} mac="Reminders" className="size-3.5" />
           <span className="truncate">{list ? (list.source === "mac" || list.source === "remy" ? list.name : `${names[list.source] ?? list.source} · ${list.name}`) : "Tasks"}</span>
         </p>
         {errors[`task-${task.id}`] && <InlineError message={errors[`task-${task.id}`]} onDismiss={() => client.clearError(`task-${task.id}`)} />}
       </div>
+      <RowActions>
       {task.url && (
         <Button size="icon-xs" variant="ghost" aria-label={`Open in ${names[list?.source ?? ""] ?? "app"}`} className="rounded-full text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => client.send({ type: "open", target: task.url! })}><ArrowUpRight /></Button>
       )}
@@ -74,7 +79,8 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
           {task.due && <div className="border-t p-1.5"><Button size="xs" variant="ghost" className="w-full text-muted-foreground" onClick={() => setDue(undefined)}>Remove due date</Button></div>}
         </PopoverContent>
       </Popover>
-    </div>
+      </RowActions>
+    </PressRow>
   )
 }
 
@@ -110,7 +116,7 @@ export function Tasks() {
       <div className="rounded-2xl border bg-card p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
         <div className="flex items-center gap-2">
           <Plus className="ml-1.5 size-4 shrink-0 text-muted-foreground" />
-          <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} placeholder="Add a task, like “Pay rent Friday 5pm”" aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
+          <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
           {writable.length > 1 && (
             <select value={target} onChange={(e) => setListId(e.target.value)} aria-label="List" className="h-7 max-w-[160px] rounded-md bg-muted px-2 text-[12px] text-muted-foreground outline-none">
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${names[l.source] ?? l.source} · ${l.name}`}</option>)}
@@ -126,7 +132,6 @@ export function Tasks() {
           )}
         </AnimatePresence>
       </div>
-      <p className="mt-1.5 px-2 text-[11.5px] text-faint">{target ? <>Or say “Hey Remy, remind me to…”. Tasks land in {byId.get(target)?.name}.</> : "Allow Reminders in Settings or connect a task app to add tasks here."}</p>
       <InlineError message={errors["tasks-add"]} onDismiss={() => client.clearError("tasks-add")} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -147,11 +152,11 @@ export function Tasks() {
         {!data ? (
           <div className="space-y-1.5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-11 rounded-lg" />)}</div>
         ) : groups.length === 0 ? (
-          <Empty>{filter === "today" ? "Nothing due today." : filter === "upcoming" ? "Nothing coming up." : "No tasks yet. Add one above or tell Remy."}</Empty>
+          <Empty>{filter === "today" ? "Nothing due today" : filter === "upcoming" ? "Nothing coming up" : "No tasks"}</Empty>
         ) : (
           groups.map(([g, ts]) => (
             <section key={g} aria-label={g} className="mb-4">
-              <h2 className={cn("mb-0.5 px-2 text-[11.5px] font-semibold", g === "Overdue" ? "text-coral" : "text-muted-foreground")}>{g} <span className="font-normal text-faint tabular">{ts.filter((t) => !t.done).length}</span></h2>
+              <h2 className={cn("mb-0.5 flex h-7 items-center gap-1.5 px-3 text-small font-medium", g === "Overdue" ? "text-coral" : "text-muted-foreground")}>{g} <span className="font-normal text-faint tabular">{ts.filter((t) => !t.done).length}</span></h2>
               <motion.ul layout>
                 <AnimatePresence initial={false}>
                   {ts.map((t) => (
@@ -165,9 +170,6 @@ export function Tasks() {
           ))
         )}
       </div>
-      {data && lists.length > 0 && (
-        <p className="mt-2 px-2 text-[11.5px] text-faint">From {sources.map((s) => names[s] ?? s).join(", ")}. Connect more task apps in Settings.</p>
-      )}
     </div>
   )
 }

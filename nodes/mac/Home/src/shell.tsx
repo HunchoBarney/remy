@@ -17,6 +17,7 @@ import { Chat } from "@/views/chat"
 import { Memory } from "@/views/memory"
 import { Activity } from "@/views/activity"
 import { SettingsView } from "@/views/settings"
+import { DetailHost } from "@/components/details"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 
@@ -53,10 +54,9 @@ function Status({ onApps }: { onApps: () => void }) {
 
 function Sidebar({ view, go, native }: { view: View; go: (view: View) => void; native: boolean }) {
   const client = useClient()
-  const { confirms, facts, runs } = useRemyState()
-  const { tasks, feed } = useRemyState()
+  const { tasks, feed, confirms } = useRemyState()
   const end = new Date(); end.setHours(23, 59, 59, 999)
-  const badge: Partial<Record<View, number>> = { home: confirms.length + runs.filter((r) => r.state === "running").length, tasks: tasks?.tasks.filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).length, inbox: feed.length, memory: facts.length }
+  const badge: Partial<Record<View, number>> = { tasks: tasks?.tasks.filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).length, inbox: feed.length + confirms.length }
   return (
     <aside className="material flex w-[212px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar/85 backdrop-blur-2xl max-[760px]:w-[60px]">
       <div className="flex h-[52px] items-center gap-2 px-4" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
@@ -84,7 +84,7 @@ function Sidebar({ view, go, native }: { view: View; go: (view: View) => void; n
               view === v && "text-sidebar-foreground"
             )}
           >
-            {view === v && <motion.span layoutId="nav-pill" className="absolute inset-0 rounded-lg bg-sidebar-accent" transition={{ type: "spring", duration: 0.35, bounce: 0.12 }} />}
+            {view === v && <span className="absolute inset-0 rounded-lg bg-sidebar-accent" />}
             <Icon className="relative size-4 shrink-0" strokeWidth={1.75} />
             <span className="relative flex-1 text-left max-[760px]:hidden">{label}</span>
             {badge[v] ? <span className="relative text-[11px] text-muted-foreground tabular max-[760px]:hidden"><NumberFlow value={badge[v]!} /></span> : null}
@@ -102,9 +102,10 @@ const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks
 
 export function Shell({ native }: { native: boolean }) {
   const client = useClient()
-  const { learning, connection, loaded, link } = useRemyState()
+  const { learning, connection, loaded, link, quick } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
+  const [root, setRoot] = useState<HTMLElement | null>(null)
   const [palette, setPalette] = useState(false)
   const [query, setQuery] = useState("")
 
@@ -128,25 +129,21 @@ export function Shell({ native }: { native: boolean }) {
   useEffect(() => {
     if (!link) return
     const name = link.name ?? "That app"
-    if (link.error === "no_managed_auth" || link.error === "no_auth") toast(`${name} isn't available yet`, { description: "Remy can't sign in to it yet. Ask again soon." })
-    else if (link.error === "unknown") toast("Remy couldn't find that app", { description: "Try its full name." })
-    else if (link.error === "ambiguous") toast(`More than one app matches ${link.name ?? "that"}`, { description: "Pick it from the list instead." })
-    else if (link.error === "unavailable") toast("Connecting apps isn't available right now", { description: "Remy's home can't reach the app service. Try again later." })
-    else if (link.url) toast("Finish signing in, in your browser", { description: "Remy picks it up as soon as you're done." })
+    if (link.error === "no_managed_auth" || link.error === "no_auth") toast(`${name} isn't available yet`)
+    else if (link.error === "unknown") toast("Remy couldn't find that app")
+    else if (link.error === "ambiguous") toast(`More than one app matches ${link.name ?? "that"}`)
+    else if (link.error === "unavailable") toast("Connecting apps isn't available right now")
+    else if (link.url) toast("Finish signing in, in your browser")
   }, [link])
 
   const run = (fn: () => void) => { setPalette(false); setQuery(""); fn() }
 
   return (
-    <div className="flex h-full min-h-0 bg-background text-foreground">
+    <div ref={setRoot} className="relative flex h-full min-h-0 bg-background text-foreground">
       <Sidebar view={view} go={setView} native={native} />
       <main className="flex min-w-0 flex-1 flex-col">
         <div className="flex h-[52px] shrink-0 items-center justify-between px-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.h1 key={view} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.1 }} className="text-[13px] font-semibold">
-              {view === "home" ? "" : titles[view]}
-            </motion.h1>
-          </AnimatePresence>
+          <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
             <Search className="size-3.5" /> Search <Kbd>⌘K</Kbd>
           </Button>
@@ -156,19 +153,15 @@ export function Shell({ native }: { native: boolean }) {
             <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden">
               <div className="mx-5 mb-2 flex items-center gap-3 rounded-xl bg-muted px-3.5 py-2.5 text-[12.5px]">
                 <WifiOff className="size-4 shrink-0 text-muted-foreground" />
-                <p className="flex-1"><span className="font-medium">Remy can't reach its home.</span> <span className="text-muted-foreground">Chat and memory are paused. Your agenda and today's activity still work.</span></p>
+                <p className="flex-1"><span className="font-medium">Remy can't reach its home.</span></p>
                 <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.start()}>Try again</Button>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
         <div className="relative min-h-0 flex-1">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
+            <div
               key={view}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0, transition: { duration: 0.2, ease: [0.23, 1, 0.32, 1] } }}
-              exit={{ opacity: 0, transition: { duration: 0.08 } }}
               className={cn("absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               {view === "home" && <Home go={setView} />}
@@ -179,10 +172,10 @@ export function Shell({ native }: { native: boolean }) {
               {view === "memory" && <Memory />}
               {view === "activity" && <Activity />}
               {view === "settings" && <SettingsView />}
-            </motion.div>
-          </AnimatePresence>
+            </div>
         </div>
       </main>
+      <DetailHost container={root} go={setView} />
 
       <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Jump to a section or run an action">
         <Command filter={(value, search) => (value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 1 : 0)}>
@@ -196,6 +189,13 @@ export function Shell({ native }: { native: boolean }) {
               </CommandItem>
             ))}
           </CommandGroup>
+          {quick.length > 0 && (
+            <CommandGroup heading="You ask often">
+              {[...quick].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.count - a.count).slice(0, 5).map((q) => (
+                <CommandItem key={q.text} value={q.text} onSelect={() => run(() => { client.ask(q.text); setView("chat") })}>{q.text}</CommandItem>
+              ))}
+            </CommandGroup>
+          )}
           <CommandGroup heading="Actions">
             <CommandItem value="Talk to Remy" onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy <CommandShortcut>⌃⌥Space</CommandShortcut></CommandItem>
             <CommandItem value="Stop everything" onSelect={() => run(() => { client.send({ type: "stop" }, "stop-all"); toast("Stopped everything Remy was doing") })}>Stop everything</CommandItem>
