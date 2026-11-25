@@ -1,4 +1,3 @@
-import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -6,8 +5,8 @@ import Foundation
 /// HID event stream, never from an app-targeted key, so a switch posts
 /// Control-arrow ("Move left/right a space", on by default) there: a key
 /// press, never the pointer. Those arrows do nothing while Mission Control
-/// is open, so then the switch presses its desktop button instead. The
-/// layout is read from SkyLight, read only.
+/// is open, so the switch closes it first. The layout is read from
+/// SkyLight, read only.
 /// Moving a window to another desktop has no API short of disabling SIP or
 /// dragging it with the real pointer, so Remy doesn't offer it.
 enum Desktops {
@@ -39,8 +38,8 @@ enum Desktops {
     }
 
     /// Goes to "next", "previous" or desktop `n` (1-based), and reports where it
-    /// landed. With Mission Control open, or when the arrows don't arrive,
-    /// it presses Mission Control's own button for that desktop.
+    /// landed. Mission Control is closed first, since the arrows do nothing
+    /// while it is open and pressing its desktop buttons only closes it.
     @MainActor
     static func go(to: String) async -> NodeResult {
         guard let (spaces, active) = layout(), let from = spaces.firstIndex(where: { $0.id == active }) else {
@@ -58,37 +57,24 @@ enum Desktops {
             target = desktops[number - 1]
         }
         guard spaces.indices.contains(target) else { return .failed("There's no desktop \(target > from ? "after" : "before") this one.") }
+        let leftMissionControl = MissionControl.isOpen
+        if leftMissionControl, !(await MissionControl.close()) {
+            return .failed("Mission Control is open and didn't close, so I couldn't switch desktops.")
+        }
+        let closed = leftMissionControl ? "Closed Mission Control. " : ""
+        if target == from { return NodeResult(text: closed + "Already on that desktop.") }
+        for _ in 0..<abs(target - from) {
+            press(target > from ? 124 : 123)
+            try? await Task.sleep(for: .milliseconds(120))
+        }
         let wanted = spaces[target].id
-        let number = (desktops.firstIndex(of: target) ?? 0) + 1
-        let landed = spaces[target].desktop ? "On desktop \(number) of \(desktops.count)." : "On the full-screen app's space."
-        if target == from {
-            guard MissionControl.isOpen else { return NodeResult(text: "Already on that desktop.") }
-            return await MissionControl.close() ? NodeResult(text: "Closed Mission Control. " + landed) : .failed("I'm on that desktop, but Mission Control is still open.")
-        }
-        if !MissionControl.isOpen {
-            for _ in 0..<abs(target - from) {
-                press(target > from ? 124 : 123)
-                try? await Task.sleep(for: .milliseconds(120))
-            }
-            if await arrived(at: wanted) { return NodeResult(text: landed) }
-            if !MissionControl.isOpen { _ = await MissionControl.open() }
-        }
-        guard let button = MissionControl.spaceButton(at: target, of: spaces.count) else {
-            return .failed("I couldn't switch desktops" + (MissionControl.isOpen ? ", and Mission Control is still open." : "."))
-        }
-        AXUIElementPerformAction(button, kAXPressAction as CFString)
-        guard await arrived(at: wanted), await MissionControl.settle(open: false) else {
-            return .failed("I pressed desktop \(number) in Mission Control, but the Mac didn't switch" + (MissionControl.isOpen ? " and Mission Control is still open." : "."))
-        }
-        return NodeResult(text: landed)
-    }
-
-    private static func arrived(at space: UInt64) async -> Bool {
         for _ in 0..<20 {
-            if layout()?.active == space { return true }
+            if layout()?.active == wanted { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        return layout()?.active == space
+        guard let now = layout()?.active, now == wanted else { return .failed(closed + "The Mac didn't switch desktops.") }
+        let number = (desktops.firstIndex(of: target) ?? 0) + 1
+        return NodeResult(text: closed + (spaces[target].desktop ? "On desktop \(number) of \(desktops.count)." : "On the full-screen app's space."))
     }
 
     private static func press(_ key: CGKeyCode) {

@@ -85,7 +85,8 @@ final class NodeTools {
 
     func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
         var result = await perform(tool, args)
-        if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool), MissionControl.isOpen {
+        if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
+           result.text?.contains("Mission Control") != true, MissionControl.isOpen {
             result.text = (result.text ?? "Done.") + MissionControl.coveringNote
         }
         return result
@@ -882,12 +883,14 @@ final class NodeTools {
 
     /// The page a browser's front window shows, from its web area's AXURL;
     /// nil when it shows no page or doesn't say.
-    private static func frontTabURL(of app: NSRunningApplication) -> URL? {
+    static func frontTabURL(of app: NSRunningApplication) -> URL? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.5)
         var window: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &window) == .success, let window,
-              CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        if AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &window) != .success {
+            AXUIElementCopyAttributeValue(root, kAXMainWindowAttribute as CFString, &window)
+        }
+        guard let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
         func find(_ element: AXUIElement, _ depth: Int) -> URL? {
             if attribute(element, kAXRoleAttribute) == "AXWebArea" {
                 var value: CFTypeRef?

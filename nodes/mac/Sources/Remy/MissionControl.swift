@@ -10,6 +10,8 @@ import CoreGraphics
 /// desktop or full-screen app, in Mission Control order. Opening goes
 /// through Apple's Mission Control app; closing presses the current
 /// desktop's own button, which leaves Mission Control where he already is.
+/// (On macOS 26.2 pressing another desktop's button also only closes it, so
+/// desktops switch with the arrows once it's closed: see Desktops.)
 @MainActor
 enum MissionControl {
     static var isOpen: Bool {
@@ -52,7 +54,7 @@ enum MissionControl {
     /// Mission Control's button for the space at `index` of the active
     /// display's `count` spaces, or nil when Mission Control is closed or
     /// shows another number of spaces.
-    static func spaceButton(at index: Int, of count: Int) -> AXUIElement? {
+    private static func spaceButton(at index: Int, of count: Int) -> AXUIElement? {
         guard let dock, let mc = children(dock).first(where: { identifier($0) == "mc" }) else { return nil }
         for display in children(mc) where identifier(display) == "mc.display" {
             guard let spaces = children(display).first(where: { identifier($0) == "mc.spaces" }),
