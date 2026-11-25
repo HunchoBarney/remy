@@ -2,13 +2,23 @@
 
 Standby listens for "Hey <name>" with [Vosk](https://github.com/alphacep/vosk-api)
 (Alpha Cephei, Apache-2.0, `LICENSE`) in grammar mode, in two passes
-(`Sources/Jarvis/Voice/WakeWordDetector.swift`):
+(`Sources/Remy/WakeWordDetector.swift`):
 
 1. A listener that knows only the wake phrase runs on all microphone audio.
-2. When it hears the phrase, the 2.5 s before and 1 s after are decoded
-   again by a checker that also knows "Hey <first name>" for each of the
-   1,306 names in macOS's `/usr/share/dict/propernames`. The wake phrase
-   counts when every word of it scores at least 0.6 confidence.
+   It matches almost any "hey <word>", so a match only starts the checker.
+2. 0.3 s after a match, the checker, which also knows "Hey <first name>" for
+   each of the 1,306 names in macOS's `/usr/share/dict/propernames`, takes
+   an early look. If it already hears the phrase, Remy starts the free part
+   of connecting Live (the prewarm).
+3. 1 s after the match, the 2.5 s before and 1 s after are decoded again
+   by the checker. The wake phrase counts when every word of it scores at
+   least 0.6 confidence.
+
+Measured on 7.3 h of TV and meeting audio (VoxConverse dev and AMI test, CC
+BY 4.0) and 336 synthetic "Hey Remy" clips (macOS voices, clean and over
+DEMAND noise at 10 and 5 dB), the early look cut prewarms from 130 to 0.14
+an hour, with the same wakes (295 of 336, against 294), the same confirmed
+false wakes (1 in 7.3 h) and 294 of 295 wakes still prewarmed (KAR-194).
 
 - Library: `libvosk.dylib` (12 MB, universal2, links only Accelerate,
   libc++ and libSystem) from the official `vosk-0.3.44` macOS wheel,
