@@ -234,7 +234,7 @@ export class Home extends DurableObject<Env> {
   /** The Home window's requests: the chat transcript, connected apps, the feed and confirms. */
   private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
-    const home = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home;
+    const { home, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     switch (message.type) {
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });
@@ -262,7 +262,7 @@ export class Home extends DurableObject<Env> {
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get":
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, message.kinds)) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone, message.kinds)) });
       case "feed.act": {
         const item = this.feed.item(String(message.item ?? ""));
         const apps = await this.apps(home);
@@ -273,13 +273,13 @@ export class Home extends DurableObject<Env> {
             this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args), item)
               .catch((error) => console.error(JSON.stringify({ event: "feed_done_failed", app: item.app, error: error instanceof Error ? error.name : "error" }))));
           }
-          return send({ type: "feed", id: message.id, ...(await this.feedNow(home)) });
+          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
         }
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const request = message.action === "rsvp" ? rsvpRequest(item, message.answer ?? "yes") : replyRequest(item);
         await this.answer(ws, message.id, request, [], "typed");
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home)) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
       }
       case "confirm.answer": {
         if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
@@ -307,11 +307,11 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
     const apps = await this.apps(home);
     if (!apps) return { items: [], at: Date.now() };
     const connected = (await apps.connected()).map((app) => app.slug);
-    const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds);
+    const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds, timeZone);
     return { items, at: Date.now(), ...(partial.length ? { partial } : {}) };
   }
 

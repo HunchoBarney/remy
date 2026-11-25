@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
-import { Feed, person } from "../src/feed.ts";
+import { endOfDay, Feed, person } from "../src/feed.ts";
 import { Transcript } from "../src/transcript.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -304,4 +304,18 @@ test("a yes from the window runs the stored app action once; done hides an item 
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("a Linear due date ends at midnight in the home's time zone, not UTC's", async () => {
+  assert.equal(endOfDay("2026-11-26", "America/Los_Angeles"), Date.UTC(2026, 10, 27, 7, 59, 59));
+  assert.equal(endOfDay("2026-03-08", "America/Los_Angeles"), Date.UTC(2026, 2, 9, 6, 59, 59));
+  assert.equal(endOfDay("2026-11-26", "UTC"), Date.UTC(2026, 10, 26, 23, 59, 59));
+  assert.ok(Number.isNaN(endOfDay("soon", "UTC")));
+  const issue = { id: "i9", identifier: "ENG-9", title: "Late", dueDate: "2026-11-26", createdAt: new Date(NOW - 10 * DAY).toISOString() };
+  const run = async () => ({ issues: [issue] });
+  const at = Date.UTC(2026, 10, 25, 7, 30);
+  const pacific = await new Feed(memorySql(), () => {}, () => at).get(["linear"], run, undefined, "America/Los_Angeles");
+  assert.deepEqual(pacific.items, []);
+  const tokyo = await new Feed(memorySql(), () => {}, () => at).get(["linear"], run, undefined, "Asia/Tokyo");
+  assert.deepEqual(tokyo.items.map((item) => [item.kind, item.due_at]), [["due", Date.UTC(2026, 10, 26, 14, 59, 59)]]);
 });
