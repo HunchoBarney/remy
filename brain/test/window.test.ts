@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
-import { keysClient } from "../src/keys.ts";
+import { keysClient, replyCents } from "../src/keys.ts";
+import { type Caps, DEFAULT_CAPS, Spend } from "../src/spend.ts";
 import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
@@ -240,7 +241,20 @@ test("the Home window's app list says which apps work, need a sign-in, or failed
   assert.deepEqual(await apps.execute("GMAIL_FETCH_EMAILS", {}), { messages: [] });
 });
 
+/** The Directory as a home sees it: the day's spend, kept in its own SQLite. */
+function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
+  return {
+    spend,
+    idFromName: (name: string) => name,
+    get: () => ({
+      spendCheck: async (home: string) => spend.check(home, caps),
+      spendCharge: async (home: string, cents: number) => spend.charge(home, cents),
+    }),
+  };
+}
+
 function home(env: Record<string, unknown> = {}) {
+  env = { DIRECTORY: directory(), ...env };
   const stored = new Map<string, unknown>();
   const sql = memorySql();
   const sockets: unknown[] = [];
@@ -1556,4 +1570,60 @@ test("a run's last status lists what it changed, and Undo takes back the event a
   assert.deepEqual(sent.pop(), { type: "error", id: "k3", error: "Remy can't undo that yet." });
   await say({ type: "run.review", id: "k4", run: "other", keep: false });
   assert.deepEqual(sent.pop(), { type: "error", id: "k4", error: "Remy can't undo that yet." });
+});
+
+
+test("a tester's home stops making model calls at Remy's daily limit, and the owner's home never does", async () => {
+  let calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Sure.", annotations: [] }] }],
+      usage: { input_tokens: 400_000, output_tokens: 20_000, total_tokens: 420_000, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const shared = directory();
+  const tester = "acct_" + "1".repeat(20);
+  const { sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
+  ws.serializeAttachment({ home: tester });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r1", text: "Open my notes" });
+  assert.equal(sent.find((message) => message.type === "reply" && message.id === "r1")?.text, "Sure.");
+  assert.equal(calls, 1);
+  assert.equal(shared.spend.usage(DEFAULT_CAPS).homes[0].cents, 100);
+  shared.spend.charge(tester, 100);
+  await say({ type: "request", id: "r2", text: "Open my notes" });
+  assert.deepEqual(sent.filter((message) => message.type === "reply" && message.id === "r2").map((message) => [message.text, message.state]),
+    [["You've reached Remy's daily limit. It resets at midnight UTC.", "error"]]);
+  assert.equal(calls, 1);
+
+  const owner = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
+  shared.spend.charge("owner", 100_000);
+  await owner.say({ type: "hello", device: "mac", tools: [] });
+  await owner.say({ type: "request", id: "r3", text: "Open my notes" });
+  assert.equal(owner.sent.find((message) => message.type === "reply" && message.id === "r3")?.text, "Sure.");
+  assert.equal(calls, 2);
+  assert.deepEqual(shared.spend.usage(DEFAULT_CAPS), { day: new Date().toISOString().slice(0, 10), caps: DEFAULT_CAPS, testers: 200, owner: 100_100, homes: [{ home: "owner", cents: 100_100 }, { home: tester, cents: 200 }] });
+});
+
+test("once every tester together reaches the beta's daily limit, each tester's home is refused, even one that spent nothing", async () => {
+  const shared = directory(undefined, { home: 200, all: 500 });
+  for (const n of [1, 2, 3]) shared.spend.charge("acct_" + String(n).repeat(20), 199);
+  const check = (home: string) => shared.get().spendCheck(home);
+  assert.equal(await check("acct_" + "4".repeat(20)), "beta_service_limit");
+  assert.equal(await check("owner"), undefined);
+  const quiet = directory(undefined, { home: 200, all: 500 });
+  quiet.spend.charge("acct_" + "1".repeat(20), 199);
+  assert.equal(await quiet.get().spendCheck("acct_" + "1".repeat(20)), undefined);
+  quiet.spend.charge("acct_" + "1".repeat(20), 1);
+  assert.equal(await quiet.get().spendCheck("acct_" + "1".repeat(20)), "beta_daily_limit");
+});
+
+test("a reply costs what jarvis-keys bills for it: cached input, the tier it ran on and its web searches", () => {
+  const usage = (input: number, cached: number, output: number) => ({ input_tokens: input, output_tokens: output, input_tokens_details: { cached_tokens: cached } });
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 0) }), 200);
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 1_000_000, 100_000) }), 110);
+  assert.equal(replyCents("gpt-6.1-terra", { usage: usage(1_000_000, 0, 0) }), 100);
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 0), service_tier: "ultrafast" }, Date.parse("2026-12-01")), 600);
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 0), service_tier: "ultrafast" }, Date.parse("2027-03-02")), 1200);
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(0, 0, 0), output: [{ type: "web_search_call" }, { type: "message" }] }), 1);
+  assert.equal(replyCents("gpt-6.2-sol", null), 0);
 });

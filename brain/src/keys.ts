@@ -49,9 +49,44 @@ export function limitReply(error: unknown): string | undefined {
     case "service_daily_limit": return "Remy's service has reached its limit for today, so I can't do that right now.";
     case "revoked": return "This Mac's access to Remy has been turned off.";
     case "rate_limited": return "Too many requests at once. Try again in a moment.";
+    case "beta_daily_limit": return "You've reached Remy's daily limit. It resets at midnight UTC.";
+    case "beta_service_limit": return "Remy's daily limit for the beta has been reached. It resets at midnight UTC.";
     default: return undefined;
   }
 }
+
+/** Standard prices in cents per million tokens, as jarvis-keys bills them (CredentialService/src/config.ts); a model not listed is priced as Sol. */
+const PRICES: Record<string, { input: number; cachedInput: number; output: number }> = {
+  "gpt-6.1-terra": { input: 100, cachedInput: 5, output: 500 },
+  "gpt-6.2-sol": { input: 200, cachedInput: 10, output: 1000 },
+};
+/** What a processing tier multiplies Standard prices by; Ultrafast doubles again from 2027-03-01 (Pacific). */
+const TIER_MULTIPLIERS: Record<string, number> = { default: 1, auto: 1, fast: 2, priority: 2, ultrafast: 3 };
+const ULTRAFAST_RISE = { at: Date.parse("2027-03-01T08:00:00Z"), multiplier: 6 };
+/** OpenAI's fee per web search a call runs. */
+const WEB_SEARCH_CENTS = 1;
+
+/** What one Responses reply cost, in cents, the way jarvis-keys bills it. */
+export function replyCents(model: string, reply: unknown, now = Date.now()): number {
+  const { usage, service_tier: tier, output } = (reply ?? {}) as {
+    usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } }; service_tier?: string; output?: { type?: string }[];
+  };
+  const count = (value: unknown) => (typeof value === "number" && value > 0 ? value : 0);
+  const input = count(usage?.input_tokens);
+  const cached = Math.min(count(usage?.input_tokens_details?.cached_tokens), input);
+  const price = PRICES[model] ?? PRICES["gpt-6.2-sol"];
+  const multiplier = tier === "ultrafast" && now >= ULTRAFAST_RISE.at ? ULTRAFAST_RISE.multiplier : TIER_MULTIPLIERS[tier ?? "default"] ?? 1;
+  const searches = Array.isArray(output) ? output.filter((item) => item?.type === "web_search_call").length : 0;
+  return multiplier * ((input - cached) * price.input + cached * price.cachedInput + count(usage?.output_tokens) * price.output) / 1e6 + searches * WEB_SEARCH_CENTS;
+}
+
+/** A home's daily allowance: asked before each model call (a refusal code when it's used up) and charged with what the call cost. */
+export interface Budget {
+  check(): Promise<string | undefined>;
+  charge(cents: number): void;
+}
+
+const untilMidnightUTC = (now: number) => Math.ceil((86_400_000 - (now % 86_400_000)) / 1000);
 
 /** A request's model calls: how many, their total time, and how many ran on the faster tier. */
 export interface ModelStats { calls: number; ms: number; tiered: number }
@@ -59,12 +94,19 @@ export interface ModelStats { calls: number; ms: number; tiered: number }
 const TOOL_OUTPUTS = new Set(["computer_call_output", "function_call_output"]);
 
 /** An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the brain's own. */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget): OpenAI {
   const send = keysFetch(env);
   const shaped: typeof fetch = async (input, init) => {
+    const refused = await budget?.check();
+    if (refused) {
+      return Response.json({ error: { code: refused, message: limitReply({ code: refused }) } },
+        { status: 429, headers: { "retry-after": String(untilMidnightUTC(Date.now())) } });
+    }
     let body = init?.body;
+    let model = "";
     if (typeof body === "string") {
       const parsed = JSON.parse(body) as Record<string, unknown>;
+      model = String(parsed.model ?? "");
       for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
       parsed.store = false;
       if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
@@ -83,6 +125,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       const wait = Number(reply.headers.get("retry-after")) || 2;
       if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
         if (stats) stats.ms += Date.now() - started;
+        if (budget && reply.ok) budget.charge(replyCents(model, await reply.clone().json().catch(() => null)));
         return reply;
       }
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));

@@ -40,7 +40,9 @@ Testers get in with an invite code from the owner. Each code is that person's si
 
 Nothing stored with feedback or a crash report says who sent it: no install, account or the envelope's `install` id. Feedback text has email addresses, phone numbers and `/Users/<name>` taken out, and crash payloads have `/Users/<name>` rewritten to `~`. Crash reports are kept 30 days. Node request ids are in the `answered` and `run_failed` log lines as `request`, so feedback joins to Workers Logs.
 
-The owner runs `scripts/admin.mjs` with the `ADMIN_TOKEN` secret in `REMY_ADMIN_TOKEN`: `invite [name] [--uses N]`, `accounts`, `revoke <account id>` (turns the code off and signs its Mac out), `feedback`, `crashes` and `crash <id>`. Without the secret there are no admin routes.
+**Beta spending caps** (src/spend.ts). The brain prices each model call from its reply's usage, the way jarvis-keys bills it, and keeps each home's UTC day in the `Directory`. A tester's home is refused before a call once it has spent `BETA_HOME_DAILY_CENTS` (200) today, or once all testers together have spent `BETA_DAILY_CENTS` (2500). Remy then says "You've reached Remy's daily limit. It resets at midnight UTC." (or the beta-wide version). The owner's home is counted but never refused here; jarvis-keys' own caps are his. Live voice runs from the Mac straight to jarvis-keys, so the brain doesn't see its spend: jarvis-keys' tier minutes and global cap bound it. `admin.mjs usage` shows today's counter.
+
+The owner runs `scripts/admin.mjs` with the `ADMIN_TOKEN` secret in `REMY_ADMIN_TOKEN`: `invite [name] [--uses N]`, `accounts`, `usage`, `revoke <account id>` (turns the code off and signs its Mac out), `feedback`, `crashes` and `crash <id>`. Without the secret there are no admin routes.
 
 ## Cloud apps
 
