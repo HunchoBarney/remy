@@ -4,8 +4,8 @@
 // secret in REMY_ADMIN_TOKEN, for example from the Keychain:
 //   REMY_ADMIN_TOKEN=$(security find-generic-password -s remy-brain-admin -w) node scripts/admin.mjs feedback
 //
-//   invite [name] [--macs N]   a new invite code (shown once), good on N Macs (default 3)
-//   accounts                   every account, its Macs and whether it's revoked
+//   invite [name] [--uses N]   a new invite code (shown once), good on N installs (default 5); one Mac at a time
+//   accounts                   every account, its installs, whether a Mac is signed in and whether it's revoked
 //   revoke <account id>        turn a code off and sign out its Macs
 //   feedback [--limit N]       the newest feedback
 //   crashes [--limit N]        the newest crash and hang reports
@@ -39,15 +39,15 @@ if (!token) {
 const limit = flag("limit") ?? "50";
 switch (command) {
   case "invite": {
-    const macs = Number(flag("macs") ?? 3);
+    const uses = Number(flag("uses") ?? 5);
     const name = rest.join(" ").trim() || undefined;
-    const { code, account } = await call("POST", "/admin/invites", { name, macs });
-    console.log(`${code}  (${account.id}${account.name ? `, ${account.name}` : ""}, ${macs} Macs)`);
+    const { code, account } = await call("POST", "/admin/invites", { name, uses });
+    console.log(`${code}  (${account.id}${account.name ? `, ${account.name}` : ""}, ${uses} installs)`);
     break;
   }
   case "accounts":
     for (const row of (await call("GET", "/admin/accounts")).accounts) {
-      console.log([row.id, row.name ?? "-", `${row.used}/${row.macs} Macs`, row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
+      console.log([row.id, row.name ?? "-", `${row.used}/${row.uses} installs`, row.signedIn ? "signed in" : "signed out", row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
     }
     break;
   case "revoke":
@@ -67,6 +67,6 @@ switch (command) {
     console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
     break;
   default:
-    console.error("Usage: admin.mjs invite [name] [--macs N] | accounts | revoke <id> | feedback [--limit N] | crashes [--limit N] | crash <id>");
+    console.error("Usage: admin.mjs invite [name] [--uses N] | accounts | revoke <id> | feedback [--limit N] | crashes [--limit N] | crash <id>");
     process.exit(2);
 }

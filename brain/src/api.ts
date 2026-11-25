@@ -1,4 +1,4 @@
-import { type Accounts, MACS_PER_CODE } from "./accounts.ts";
+import { type Accounts, USES_PER_CODE } from "./accounts.ts";
 import { bearer, INSTALL_TOKEN, sha256 } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 
@@ -95,11 +95,11 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && pathname === "/admin/invites") {
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
-    const { name, macs = MACS_PER_CODE } = body;
-    if ((name !== undefined && (typeof name !== "string" || name.length > 60)) || !Number.isInteger(macs) || (macs as number) < 1 || (macs as number) > 10) {
+    const { name, uses = USES_PER_CODE } = body;
+    if ((name !== undefined && (typeof name !== "string" || name.length > 60)) || !Number.isInteger(uses) || (uses as number) < 1 || (uses as number) > 20) {
       return error(400, "invalid");
     }
-    return json(await deps.accounts.invite({ name: name as string | undefined, macs: macs as number }), 201);
+    return json(await deps.accounts.invite({ name: name as string | undefined, uses: uses as number }), 201);
   }
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);

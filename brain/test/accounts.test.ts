@@ -51,17 +51,34 @@ test("a tester redeems their invite code once and reaches their own home from th
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 200, body: { account: { id: account.id, name: "Sam" } } });
 });
 
-test("the same code signs in again after a reinstall, up to its Macs, and two people never share a home", async () => {
+test("the same code signs in again after a reinstall, up to its installs, and two people never share a home", async () => {
   const { call, invite, connect } = brain();
-  const sam = await invite({ macs: 2 });
+  const sam = await invite({ uses: 2 });
   const kim = await invite();
   assert.notEqual(sam.account.id, kim.account.id);
   assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: sam.code })).status, 200);
   assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: sam.code })).status, 200);
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(3), { code: sam.code }), { status: 410, body: { error: "used_up" } });
-  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code: kim.code }), { status: 409, body: { error: "already_bound" } });
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(2), { code: kim.code }), { status: 409, body: { error: "already_bound" } });
   assert.deepEqual(await connect(install(2)), { home: sam.account.id, install: install(2) });
   assert.deepEqual(await connect(install(3)), { refused: 403, reason: INVITE_REQUIRED });
+});
+
+test("an account is on one Mac at a time: signing in on one signs the other out, and signing it back in uses nothing up", async () => {
+  const { call, invite, connect } = brain();
+  const { code, account } = await invite({ uses: 2 });
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  await call("POST", "/v1/account/redeem", install(2), { code });
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 404, body: { error: "no_account" } });
+  assert.deepEqual(await connect(install(2)), { home: account.id, install: install(2) });
+  for (let n = 0; n < 3; n++) {
+    assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+    assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 200);
+  }
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.deepEqual(await connect(install(2)), { home: account.id, install: install(2) });
+  assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { used: number; uses: number; signedIn: boolean }) => [row.used, row.uses, row.signedIn]), [[2, 2, true]]);
 });
 
 test("the owner's install answers as the owner and can't be moved to another account", async () => {
@@ -91,7 +108,7 @@ test("revoking an account signs out its Macs and turns its code off", async () =
   assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
   assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 404, body: { error: "no_account" } });
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 410, body: { error: "used_up" } });
-  assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { revoked: boolean; used: number }) => [row.revoked, row.used]), [[true, 0]]);
+  assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { revoked: boolean; signedIn: boolean }) => [row.revoked, row.signedIn]), [[true, false]]);
 });
 
 test("codes are stored only as their hash", async () => {
@@ -183,7 +200,7 @@ test("the admin routes need the admin token, and don't exist without one", async
   const { deps, call } = brain();
   assert.equal((await call("GET", "/admin/feedback", "wrong")).status, 401);
   assert.equal((await call("GET", "/admin/feedback", install(1))).status, 401);
-  assert.equal((await call("POST", "/admin/invites", ADMIN, { macs: 0 })).status, 400);
+  assert.equal((await call("POST", "/admin/invites", ADMIN, { uses: 0 })).status, 400);
   assert.equal((await call("POST", "/admin/accounts/acct_nope/revoke", ADMIN)).status, 404);
   deps.adminToken = undefined;
   assert.equal((await call("GET", "/admin/feedback", ADMIN)).status, 404);
