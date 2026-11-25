@@ -31,9 +31,9 @@ export interface KeysEnv {
   /** The brain's own install token, billed for nodes that connect without one (the owner's Mac before its update). */
   KEYS_TOKEN: string;
   /**
-   * The processing tier, such as "ultrafast", for calls that carry a fresh
-   * screenshot or computer-tool output: there it's measurably faster. Every
-   * other call runs on Standard, where it isn't.
+   * The processing tier, such as "ultrafast", for the calls in the middle of
+   * a task: those that carry a tool's output (a screenshot, a window's
+   * outline, an action's result). A request's first call runs on Standard.
    */
   SERVICE_TIER?: string;
 }
@@ -51,8 +51,13 @@ export function limitReply(error: unknown): string | undefined {
   }
 }
 
+/** A request's model calls: how many, their total time, and how many ran on the faster tier. */
+export interface ModelStats { calls: number; ms: number; tiered: number }
+
+const TOOL_OUTPUTS = new Set(["computer_call_output", "function_call_output"]);
+
 /** An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the brain's own. */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats): OpenAI {
   const send = keysFetch(env);
   const shaped: typeof fetch = async (input, init) => {
     let body = init?.body;
@@ -63,14 +68,20 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN): Open
       if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
       delete parsed.service_tier;
       const last = Array.isArray(parsed.input) ? (parsed.input.at(-1) as { type?: string } | undefined) : undefined;
-      if (env.SERVICE_TIER && last?.type === "computer_call_output") parsed.service_tier = env.SERVICE_TIER;
+      if (env.SERVICE_TIER && TOOL_OUTPUTS.has(last?.type ?? "")) parsed.service_tier = env.SERVICE_TIER;
+      if (stats && parsed.service_tier) stats.tiered++;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       body = JSON.stringify(parsed);
     }
+    const started = Date.now();
+    if (stats) stats.calls++;
     for (let attempt = 0; ; attempt++) {
       const reply = await send(new Request(input as RequestInfo, { ...init, body }));
       const wait = Number(reply.headers.get("retry-after")) || 2;
-      if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) return reply;
+      if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
+        if (stats) stats.ms += Date.now() - started;
+        return reply;
+      }
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
     }
   };
