@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
-import { endOfDay, Feed, person } from "../src/feed.ts";
+import { endOfDay, Feed, person, same } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
@@ -866,6 +866,61 @@ test("a send the app refused is a plain failure, not a maybe", async () => {
     await say({ type: "feed.get", id: "f2" });
     assert.equal(sent.pop().items[0].maybe_sent, undefined);
   } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a reply Slack stored with its escapes still counts as the same reply", () => {
+  assert.equal(same("Tom &amp; I can do 3 &lt;- or later &gt;", "Tom & I can do 3 <- or later >"), true);
+  assert.equal(same("Looking at <https://example.com/a?b=1&amp;c=2>", "Looking at https://example.com/a?b=1&c=2"), true);
+  assert.equal(same("Something else", "Tom & I"), false);
+});
+
+test("a send that timed out keeps its item locked until the app answers, so a second Send can't post it again", async () => {
+  const executed: string[] = [];
+  let finish: (() => void) | undefined;
+  let thread: unknown[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      executed.push(body.tool_slug);
+      if (body.tool_slug === "GMAIL_REPLY_TO_THREAD") {
+        if (!finish) await new Promise<void>((resolve) => { finish = resolve; });
+        return Response.json({ result_type: "completed", data: { id: "m9", threadId: "t1", labelIds: ["SENT"] } });
+      }
+      if (body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return Response.json({ result_type: "completed", data: { messages: thread } });
+      return Response.json({ result_type: "completed", data: DATA[body.tool_slug] ?? {} });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    executed.length = 0;
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const first = say({ type: "feed.send", id: "s1", replies: [{ item: "gmail:m1", text: "Yes" }] });
+    while (!finish) await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(20_000);
+    await first;
+    assert.deepEqual(sent.pop().failed, [{ item: "gmail:m1", error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
+
+    await say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:m1", text: "Yes" }] });
+    assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That reply is already being sent." });
+    assert.deepEqual(executed, ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+
+    thread = [{ labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
+    finish!();
+    await new Promise((resolve) => setImmediate(resolve));
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s3", replies: [{ item: "gmail:m1", text: "Yes" }] });
+    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    assert.deepEqual(sent.pop().failed, undefined);
+  } finally {
+    mock.timers.reset();
     globalThis.fetch = original;
   }
 });
