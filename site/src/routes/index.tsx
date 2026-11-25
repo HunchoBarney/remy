@@ -216,19 +216,23 @@ const DEMOS: Demo[] = [
 
 /* Spoken examples with the real logo of the app each one lands in
    (Logoforge, CC0 files). */
-const SAID: [string, string][] = [
-  ["google-gmail", "Reply to Alex that Thursday works"],
-  ["google-calendar", "Move my 3 o’clock to Friday"],
-  ["google-gmail", "Nudge Dana about the lease"],
-  ["spotify", "Play my focus playlist"],
-  ["slack", "Tell the team I’m running late"],
-  ["notion", "Add milk to my grocery list"],
-  ["whatsapp", "Read me my new messages"],
-  ["youtube", "Pause the video"],
-  ["google-drive", "Find the deck Sam sent"],
-  ["zoom", "Join my next meeting"],
-  ["apple", "Make the text bigger"],
-  ["chrome", "What’s on this page?"],
+const SAID: [string, string][][] = [
+  [
+    ["google-gmail", "Reply to Alex that Thursday works"],
+    ["google-calendar", "Move my 3 o’clock to Friday"],
+    ["google-gmail", "Nudge Dana about the lease"],
+    ["spotify", "Play my focus playlist"],
+    ["slack", "Tell the team I’m running late"],
+    ["notion", "Add milk to my grocery list"],
+  ],
+  [
+    ["whatsapp", "Read me my new messages"],
+    ["youtube", "Pause the video"],
+    ["google-drive", "Find the deck Sam sent"],
+    ["zoom", "Join my next meeting"],
+    ["apple", "Make the text bigger"],
+    ["chrome", "What’s on this page?"],
+  ],
 ];
 
 const APPS: [string, string][] = [
@@ -349,19 +353,28 @@ function Home() {
         </section>
 
         <section className="h-said" aria-label="Things you can say">
-          <Marquee
-            pauseOnHover
-            repeat={2}
-            label="Things you can say"
-            className="mq [--duration:70s] [--gap:12px]"
-          >
-            {SAID.map(([logo, line]) => (
-              <span key={line} role="listitem" className="h-chip">
-                <img src={`/logos/${logo}.svg`} alt="" width={24} height={24} />
-                “{line}”
-              </span>
-            ))}
-          </Marquee>
+          {SAID.map((row, r) => (
+            <Marquee
+              key={r}
+              reverse={r === 1}
+              pauseOnHover
+              repeat={2}
+              label={r === 0 ? "Things you can say" : "More things you can say"}
+              className={`mq ${r === 0 ? "[--duration:42s]" : "[--duration:50s]"} [--gap:12px]`}
+            >
+              {row.map(([logo, line]) => (
+                <span key={line} role="listitem" className="h-chip">
+                  <img
+                    src={`/logos/${logo}.svg`}
+                    alt=""
+                    width={24}
+                    height={24}
+                  />
+                  “{line}”
+                </span>
+              ))}
+            </Marquee>
+          ))}
         </section>
 
         <section id="demos" className="h-demos" aria-labelledby="h-demos-title">
