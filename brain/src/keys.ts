@@ -33,7 +33,8 @@ export interface KeysEnv {
   /**
    * The processing tier, such as "ultrafast", for the calls in the middle of
    * a task: those that carry a tool's output (a screenshot, a window's
-   * outline, an action's result). A request's first call runs on Standard.
+   * outline, an action's result), in the owner's home. A request's first call,
+   * and every call in other homes, runs on Standard.
    */
   SERVICE_TIER?: string;
 }
