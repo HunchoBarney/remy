@@ -311,6 +311,8 @@ test("a Linear due date ends at midnight in the home's time zone, not UTC's", as
   assert.equal(endOfDay("2026-11-26", "America/Los_Angeles"), Date.UTC(2026, 10, 27, 7, 59, 59));
   assert.equal(endOfDay("2026-03-08", "America/Los_Angeles"), Date.UTC(2026, 2, 9, 6, 59, 59));
   assert.equal(endOfDay("2026-11-26", "UTC"), Date.UTC(2026, 10, 26, 23, 59, 59));
+  assert.equal(endOfDay("2026-04-04", "America/Santiago"), Date.UTC(2026, 3, 5, 3, 59, 59));
+  assert.equal(endOfDay("2026-11-26", "Pacific/Chatham"), Date.UTC(2026, 10, 26, 10, 14, 59));
   assert.ok(Number.isNaN(endOfDay("soon", "UTC")));
   const issue = { id: "i9", identifier: "ENG-9", title: "Late", dueDate: "2026-11-26", createdAt: new Date(NOW - 10 * DAY).toISOString() };
   const asked: unknown[] = [];
