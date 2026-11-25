@@ -59,7 +59,9 @@ export const SAID: Record<string, (run: Execute, now: number, cache: (key: strin
       const held = last.get(place);
       if (match.channel?.id && (!held || time(match.ts, 0) > time(held.ts, 0))) last.set(place, { ...match, thread });
     }
+    const answered = new Set([...last.values()].filter((match) => match.thread).map((match) => match.channel.id + ":" + match.thread));
     return [...last.values()].flatMap((match): Said[] => {
+      if (!match.thread && answered.has(match.channel.id + ":" + match.ts)) return [];
       const text = String(match.text ?? "").replace(/<@[A-Z0-9]+>/g, "@someone").trim().slice(0, 2000);
       const at = time(match.ts, 0);
       if (!text || !CUE.test(text) || now - at > LOOK_BACK_DAYS * DAY) return [];
@@ -113,7 +115,11 @@ export class Promises {
         n, app: one.app, ...(one.to ? { to: one.to.name } : {}),
         sent: new Intl.DateTimeFormat("en-CA", { timeZone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(one.at),
         text: one.text,
-      })));
+      }))).catch((error) => {
+        console.error(JSON.stringify({ event: "feed_promises_failed", app, error: error instanceof Error ? error.name : "error" }));
+        return undefined;
+      });
+      if (!found) break;
       this.sql.exec("DELETE FROM feed_promises WHERE at < ?", now - 2 * LOOK_BACK_DAYS * DAY);
       for (const [n, one] of batch.entries()) {
         const promise = found[n];

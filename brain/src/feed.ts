@@ -515,7 +515,8 @@ export class Feed {
       console.error(JSON.stringify({ event: "feed_promises_failed", app, error: error instanceof Error ? error.name : "error" }));
       return [] as Kept[];
     }) : Promise.resolve([] as Kept[]);
-    const reading = Promise.all([SOURCES[app].read(run, now, cache, timeZone), promised]).then(([found, promises]) => [...found, ...promises]).then((items) => {
+    const reading = Promise.all([SOURCES[app].read(run, now, cache, timeZone), promised]).then(([found, promises]) => [
+      ...found.filter((item) => !(item.kind === "waiting" && promises.some((one) => one.ref?.message === item.ref?.message))), ...promises]).then((items) => {
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:${app}`, now, JSON.stringify(items));
       this.failed.delete(app);
       console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,

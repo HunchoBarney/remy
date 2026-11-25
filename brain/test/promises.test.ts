@@ -166,3 +166,50 @@ test("a promise stays OVERDUE_DAYS local days past its day across a DST change, 
   const items = await new Promises(memorySql(), () => now).items("gmail", run, extract, TZ, cache);
   assert.deepEqual(items.map((item) => item.id), ["gmail:promise:m2"]);
 });
+
+test("a failed read keeps the promises already found, and reads the new message again next time", async () => {
+  const messages = [sent("m1", "t1", WED - 2 * HOUR, "I'll send the deck Friday.")];
+  const { run } = gmail(messages);
+  const { extract, read } = model();
+  let now = WED;
+  let down = false;
+  const flaky: Extract = async (said) => { if (down) throw new Error("model down"); return extract(said); };
+  const promises = new Promises(memorySql(), () => now);
+  await promises.items("gmail", run, flaky, TZ, cache);
+  messages.push(sent("m2", "t2", WED - HOUR, "I'll review the deck Friday.", "Kim <kim@example.com>"));
+  now = FRI;
+  down = true;
+  const original = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual((await promises.items("gmail", run, flaky, TZ, cache)).map((item) => item.id), ["gmail:promise:m1"]);
+  } finally {
+    console.error = original;
+  }
+  down = false;
+  assert.deepEqual((await promises.items("gmail", run, flaky, TZ, cache)).map((item) => item.id), ["gmail:promise:m2", "gmail:promise:m1"]);
+  assert.deepEqual(read.flat(), ["I'll send the deck Friday.", "I'll review the deck Friday."]);
+});
+
+test("a promise in Gmail replaces the 'no reply yet' item for the same message, so he isn't offered a nudge and a follow-through", async () => {
+  const run = async (tool: string, args: any) => (tool === "GMAIL_FETCH_EMAILS" && /in:sent/.test(String(args.query))
+    ? { messages: [sent("m1", "t1", WED - 2 * DAY, "I'll send the deck Monday.")] } : { messages: [] });
+  const monday: Extract = async (said) => said.map(() => ({ promise: "Send Sam the Q4 deck", due: "2026-11-23" }));
+  const { items: without } = await new Feed(memorySql(), () => {}, () => WED).get(["gmail"], run, undefined, TZ, true);
+  assert.deepEqual(without.map((item) => [item.id, item.kind]), [["gmail:m1", "waiting"]]);
+  const { items } = await new Feed(memorySql(), () => {}, () => WED).get(["gmail"], run, undefined, TZ, true, monday);
+  assert.deepEqual(items.map((item) => [item.id, item.kind]), [["gmail:promise:m1", "promised"]]);
+});
+
+test("a Slack promise he posted in a channel and then answered in its own thread is not owed", async () => {
+  const root = String((WED - 2 * HOUR) / 1000);
+  const run = async (tool: string) => (tool === "SLACK_WHO_AM_I" ? { data: { user_id: "UME" } } : { messages: { matches: [
+    { ts: root, user: "UME", text: "I'll send the deck today", channel: { id: "C1", name: "eng" }, permalink: "https://acme.slack.com/archives/C1/p1" },
+    { ts: String((WED - HOUR) / 1000), user: "UME", text: "Here it is", channel: { id: "C1", name: "eng" }, permalink: "https://acme.slack.com/archives/C1/p2?thread_ts=" + root + "&cid=C1" },
+  ] } });
+  const read: string[] = [];
+  const extract: Extract = async (said) => (read.push(...said.map((one) => one.text)), said.map(() => ({ promise: "Send the deck", due: "2026-11-25" })));
+  assert.deepEqual(await new Promises(memorySql(), () => WED).items("slack", run, extract, TZ, cache), []);
+  assert.deepEqual(read, []);
+});
+
