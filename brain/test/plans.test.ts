@@ -699,3 +699,31 @@ test("a run's undo deletes only the Google event that run made, never one older 
   });
 });
 
+
+test("a Google delete Composio says wasn't successful is put back, and a retry after a partial undo finishes with ok", async () => {
+  const remove = (id: string) => ({ tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: id, send_updates: "none" } });
+  const added = (id: string) => ({ id, at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
+  let refused = true;
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS,
+    GOOGLECALENDAR_DELETE_EVENT: (args: { event_id: string }) => args.event_id === "e2" && refused ? { successful: false, error: "forbidden" } : { successful: true },
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
+    const undos = new Undos(sql);
+    for (const id of ["e1", "e2"]) {
+      undos.keep("a-" + id, remove(id));
+      undos.noted("run6", added("a-" + id));
+    }
+    await say({ type: "run.review", id: "u1", run: "run6", keep: false });
+    assert.deepEqual(sent.filter((message) => message.type === "activity").map((message) => message.item.id), ["a-e1"]);
+    assert.deepEqual(sent.pop(), { type: "error", id: "u1", error: "Undid 1 of 2 changes; the rest didn't go through, so try again in a moment." });
+    refused = false;
+    sent.length = 0;
+    await say({ type: "run.review", id: "u2", run: "run6", keep: false });
+    assert.deepEqual(sent.filter((message) => message.type === "activity").map((message) => message.item.id), ["a-e2"]);
+    assert.deepEqual(sent.pop(), { type: "ok", id: "u2" });
+    assert.deepEqual(fake.executed.filter((call) => call.tool_slug.endsWith("_DELETE_EVENT")).map((call) => call.arguments.event_id), ["e1", "e2", "e2"]);
+  });
+});
+

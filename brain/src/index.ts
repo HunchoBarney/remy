@@ -771,7 +771,8 @@ export class Home extends DurableObject<Env> {
           if (!action) continue;
           const result = action.tool === REMY_DELETE_EVENT ? { ok: this.calendar.deleteOwn(String(action.arguments.id)), unsure: false }
             : action.tool === REMY_DELETE_TASK ? { ok: this.tasks.deleteOwn(String(action.arguments.id)), unsure: false }
-            : apps ? await settle(apps.run(action)) : { ok: false, unsure: false };
+            : apps ? await settle(apps.run(action)).then((ran) => (ran.data as { successful?: unknown } | undefined)?.successful === false ? { ...ran, ok: false } : ran)
+            : { ok: false, unsure: false };
           console.log(JSON.stringify({ event: "run_undo", app: change.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
           if (!result.ok) {
             failed++;
@@ -779,6 +780,7 @@ export class Home extends DurableObject<Env> {
             continue;
           }
           undone++;
+          this.undos.undone(String(message.run), change.activity);
           what.add(action.tool === REMY_DELETE_TASK || TASK_APPS[change.app] ? "tasks" : "calendar");
           if (CALENDAR_APPS[change.app]) this.calendar.invalidate(change.app);
           this.activity(ws, { id: change.activity, at: Date.now(), app: change.app, text: change.text, undoable: false, undone: true });

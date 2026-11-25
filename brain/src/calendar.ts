@@ -57,6 +57,11 @@ export class Undos {
     this.sql.exec("INSERT OR REPLACE INTO run_changes (run, activity, app, text, at) VALUES (?, ?, ?, ?, ?)", run, item.id, item.app, item.text, this.now());
   }
 
+  /** A change `run` made that has been taken back, so a retry counts only what's left. */
+  undone(run: string, activity: string): void {
+    this.sql.exec("DELETE FROM run_changes WHERE run = ? AND activity = ?", run, activity);
+  }
+
   /** What `run` changed, in order. */
   changes(run: string): { activity: string; app: string; text: string }[] {
     return this.sql.exec("SELECT activity, app, text FROM run_changes WHERE run = ? AND at >= ? ORDER BY at, rowid", run, this.now() - 7 * DAY).toArray()
