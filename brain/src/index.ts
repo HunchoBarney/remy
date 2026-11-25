@@ -4,7 +4,7 @@ import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult,
 import { type AppAction, ComposioApps, ComposioError } from "./apps.ts";
 import { Feed, type Kept, SOURCES } from "./feed.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
-import { keysClient, keysFetch, type KeysEnv, limitReply } from "./keys.ts";
+import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
 import { itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { spoken } from "./tools/web-search.ts";
@@ -47,6 +47,8 @@ const HISTORY_ITEMS = 30;
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
 const NODE_TOOLS = "nodeTools";
+/** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
+const HANDOFF = /\bagents?\b|\bin the background\b/i;
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
 const HOME = "x-remy-home";
@@ -370,6 +372,7 @@ export class Home extends DurableObject<Env> {
     ws.send(JSON.stringify({ type: "turn", turn: said }));
     const link = await this.link(ws);
     const turn = new Turn(link, text);
+    turn.agent = HANDOFF.test(text);
     turn.pending = this.pending;
     turn.pendingAction = this.pendingAction;
     this.pending = undefined;
@@ -380,8 +383,11 @@ export class Home extends DurableObject<Env> {
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
     const memory = this.memoryFor(attachment.home);
     const cloud = await this.apps(attachment.home);
-    const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
+    const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
+    const agent = buildAgent(keysClient(this.env, attachment.install, model), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
+    const recalled = Date.now();
     const facts = await memory.context(text);
+    const memoryMs = Date.now() - recalled;
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),
@@ -444,7 +450,10 @@ export class Home extends DurableObject<Env> {
     await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
     await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
     const ms = Date.now() - started;
-    console.log(JSON.stringify({ event: "answered", ms, state, steps: turn.actions.length }));
+    console.log(JSON.stringify({
+      event: "answered", ms, state, steps: turn.actions.length, agent: turn.agent,
+      memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
+    }));
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
   }
 }
