@@ -1,6 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
+import type { NowPlaying, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -36,6 +36,7 @@ export interface RemyState {
   settings: Settings | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
+  nowPlaying: NowPlaying | null
   errors: Record<string, string>
 }
 
@@ -70,6 +71,7 @@ const initial: RemyState = {
   tasks: null,
   settings: null,
   features: [],
+  nowPlaying: null,
   errors: {},
 }
 
@@ -244,6 +246,8 @@ export class RemyClient {
         const parts = [this.taskParts.mac, this.taskParts.brain].filter((p) => p !== undefined)
         return this.set({ tasks: { lists: parts.flatMap((p) => p.lists), tasks: parts.flatMap((p) => p.tasks) } })
       }
+      case "nowplaying":
+        return this.set({ nowPlaying: message.track })
       case "feed.mutes":
         return this.set({ mutes: list(message.senders, s.mutes) })
       case "calendar": {

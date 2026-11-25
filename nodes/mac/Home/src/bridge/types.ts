@@ -19,8 +19,8 @@ export interface Message { from: Person; at: number; text: string; app: string; 
 /** Something nearby: an earlier thread, a meeting, a task. */
 export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string; title: string; at?: number; meta?: string; url?: string }
 export interface Draft { app: string; to: Person[]; subject?: string; text: string }
-export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting" | "promised"
-export interface FeedItem { id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; draft?: string; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
+export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting" | "promised" | "bill" | "renewal" | "delivery"
+export interface FeedItem { id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; draft?: string; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; amount?: { value: number; currency: string }; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
@@ -49,11 +49,13 @@ export interface Weather {
   hours: { at: number; temp: number; code: number; rain: number; rain_chance?: number }[]
   days: { date: string; high: number; low: number; code: number; text: string; rain: number; rain_chance?: number }[]
 }
+/** What the Mac is playing, from the system's Now Playing; artwork is a data URL when the player gives one. */
+export interface NowPlaying { title: string; artist?: string; app: string; playing: boolean; artwork?: string }
 export interface QuickAction { text: string; count: number; pinned?: boolean }
 export interface CatalogApp { slug: string; name: string; logo?: string; description?: string; categories: string[]; auth: "managed" | "none" | "unavailable"; status?: AppStatus }
 export interface CatalogCategory { id: string; name: string; count: number }
 export interface AppPermission { app: string; granted: boolean }
-export interface Settings { hotkey: string; apps: AppPermission[]; liveMinutes?: { used: number; total: number } }
+export interface Settings { hotkey: string; apps: AppPermission[]; liveMinutes?: { used: number; total: number }; day_end?: string }
 
 export type BrainIn =
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
@@ -89,6 +91,7 @@ export type NodeIn =
   | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }
   | { type: "ok"; id: string }
+  | { type: "nowplaying"; track: NowPlaying | null }
 
 export type Inbound = BrainIn | NodeIn
 
@@ -143,6 +146,7 @@ export type NodeOut =
   | { type: "open"; id: string; target: string }
   | { type: "window.close"; id: string }
   | { type: "window.drag"; id: string }
+  | { type: "media"; id: string; action: "toggle" | "next" }
 
 export type Outbound = BrainOut | NodeOut
 

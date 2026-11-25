@@ -1,24 +1,20 @@
 import { AnimatePresence, motion } from "motion/react"
-import { useEffect, useRef } from "react"
-import { ArrowRight, Check } from "lucide-react"
+import { ArrowRight } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
-import { Empty, ReviewCard, RunCard, Section } from "@/components/cards"
-import { NextUp } from "@/components/next-up"
+import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { ConnectApps, NeedsYou } from "@/components/needs-you"
-import { WeatherChip } from "@/components/weather"
-import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
 import { Proactive } from "@/components/proactive"
-import { PressRow, RowActions } from "@/components/press-row"
-import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
-import { clock as timeOf, dayLabel } from "@/lib/format"
+import { PressRow } from "@/components/press-row"
+import { DayColumn } from "@/components/day-column"
+import { DayClose } from "@/components/day-close"
+import type { ActivityItem, AgendaItem } from "@/bridge/types"
+import { dayLabel } from "@/lib/format"
 import { clock as currentTime, daypart } from "@/lib/clock"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
-import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 
 export function useUndo() {
@@ -27,50 +23,6 @@ export function useUndo() {
     client.send({ type: "undo", activity: item.id }, `undo-${item.id}`)
     toast(`Undid “${item.text}”`, { description: item.app })
   }
-}
-
-function TaskRow({ t, source }: { t: Task; source: string }) {
-  const client = useClient()
-  const now = currentTime()
-  const end = new Date(now); end.setHours(23, 59, 59, 999)
-  return (
-    <PressRow label={t.title} detail={{ kind: "task", id: t.id }} className="items-center py-1.5">
-      <RowActions>
-        <button aria-label={`Complete ${t.title}`} aria-pressed={t.done} onClick={() => client.completeTask(t.id, !t.done)} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", t.done ? "border-lime-600 bg-lime-600" : "border-faint hover:border-lime-600")}>
-          <Check className={cn("size-2.5 text-white transition-opacity duration-150", t.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
-        </button>
-      </RowActions>
-      <span className={cn("min-w-0 flex-1 truncate text-body", t.done && "text-muted-foreground line-through decoration-faint")}>{t.title}</span>
-      <SourceIcon source={source} mac="Reminders" className="size-3.5 opacity-70" />
-      <span className={cn("w-[58px] shrink-0 text-right text-small tabular", !t.done && t.due! < now ? "text-coral" : "text-muted-foreground")}>{t.due_all_day ? (t.due! < new Date(end).setHours(0, 0, 0, 0) ? "Overdue" : "Today") : timeOf(t.due!)}</span>
-    </PressRow>
-  )
-}
-
-function ToDo({ go }: { go: (view: View) => void }) {
-  const { tasks } = useRemyState()
-  const end = new Date(currentTime()); end.setHours(23, 59, 59, 999)
-  const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
-  const due = (tasks?.tasks ?? []).filter((t) => t.due !== undefined && t.due <= end.getTime()).sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || a.due! - b.due!)
-  const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("tasks")}>Tasks <ArrowRight /></Button>
-  if (!tasks) return <Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section>
-  return (
-    <Section title="To do" action={more}>
-      {due.length === 0 ? (
-        <Empty>Nothing due today</Empty>
-      ) : (
-        <ul aria-label={`${due.filter((t) => !t.done).length} due today`}>
-          <AnimatePresence initial={false}>
-            {due.slice(0, 6).map((t) => (
-              <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
-                <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} />
-              </motion.li>
-            ))}
-          </AnimatePresence>
-        </ul>
-      )}
-    </Section>
-  )
 }
 
 function AnswerPeek({ go }: { go: (view: View) => void }) {
@@ -94,7 +46,7 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
 }
 
 function useDay() {
-  const { runs, confirms, agenda, loaded, apps, calendar, connection, features } = useRemyState()
+  const { runs, confirms, agenda, loaded, apps, calendar, connection, features, settings } = useRemyState()
   const part = daypart()
   const evening = part === "evening"
   const t = currentTime()
@@ -106,7 +58,9 @@ function useDay() {
   const events = (showTomorrow ? tomorrow : today).slice(0, 5)
   const connected = apps.some((a) => a.status === "connected")
   const full = (e: AgendaItem) => calendar?.events.find((x) => x.id === e.id || (x.title === e.title && Math.abs(x.start - e.at) < 60_000))
-  return { evening, t, live, events, showTomorrow, connected, needsConnect: connection !== "offline" && loaded.apps && !connected && confirms.length === 0, loaded, agenda, runs, full }
+  const [endH, endM] = (settings?.day_end ?? "18:00").split(":").map(Number)
+  const closed = new Date(t).getHours() * 60 + new Date(t).getMinutes() >= endH * 60 + endM
+  return { closed, evening, t, live, events, showTomorrow, connected, needsConnect: connection !== "offline" && loaded.apps && !connected && confirms.length === 0, loaded, agenda, runs, full }
 }
 
 function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
@@ -129,106 +83,17 @@ function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
   )
 }
 
-const HOUR_PX = 44
-
-/** Today's hours: today's hours with each event placed at its time and a line at now. */
-function DayTimeline() {
-  const { calendar, agenda, loaded } = useRemyState()
-  const scroller = useRef<HTMLDivElement>(null)
-  const now = currentTime()
-  const start = new Date(now); start.setHours(0, 0, 0, 0)
-  const end = start.getTime() + 24 * 3_600_000
-  const shown = new Set((calendar?.calendars ?? []).filter((c) => c.shown).map((c) => c.id))
-  const colors = new Map((calendar?.calendars ?? []).map((c) => [c.id, c.color]))
-  const fromCal = (calendar?.events ?? []).filter((e) => (!calendar || shown.has(e.calendar)) && e.start < end && e.end > start.getTime())
-  const events: CalEvent[] = fromCal.length ? fromCal : agenda.filter((a) => a.kind === "event" && a.at < end && a.at >= start.getTime()).map((a) => ({ id: a.id, calendar: "", title: a.title, start: a.at, end: a.end ?? a.at + 1_800_000, place: a.place, link: a.link }))
-  const allDay = events.filter((e) => e.all_day)
-  const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
-  const first = 7, last = 23
-  const y = (ms: number) => ((ms - start.getTime()) / 3_600_000 - first) * HOUR_PX
-  const placed: { e: CalEvent; lane: number; width: number }[] = []
-  for (let i = 0; i < timed.length;) {
-    const cluster = [timed[i]]
-    let clusterEnd = timed[i].end
-    for (i++; i < timed.length && timed[i].start < clusterEnd; i++) { cluster.push(timed[i]); clusterEnd = Math.max(clusterEnd, timed[i].end) }
-    const lanes: number[] = []
-    const inCluster = cluster.map((e) => {
-      let lane = lanes.findIndex((endAt) => endAt <= e.start)
-      if (lane === -1) { lane = lanes.length; lanes.push(e.end) } else lanes[lane] = e.end
-      return { e, lane }
-    })
-    for (const p of inCluster) placed.push({ ...p, width: lanes.length })
-  }
-  useEffect(() => {
-    const el = scroller.current
-    if (el) el.scrollTop = Math.max(0, y(now) - 2 * HOUR_PX)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {allDay.length > 0 && (
-        <div className="mb-2 space-y-1 pl-11">
-          {allDay.map((e) => (
-            <PressRow key={e.id} label={e.title} detail={{ kind: "event", id: e.id }} className="px-2 py-1 text-small font-medium" style={{ background: `color-mix(in oklab, ${colors.get(e.calendar) ?? "#507EEC"} 14%, transparent)` }}>{e.title}</PressRow>
-          ))}
-        </div>
-      )}
-      <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto" aria-label="Today">
-        <div className="relative" style={{ height: (last - first) * HOUR_PX }}>
-          {Array.from({ length: last - first }, (_, i) => (
-            <div key={i} className="absolute inset-x-0 flex items-start" style={{ top: i * HOUR_PX }}>
-              <span className="-mt-[7px] w-11 shrink-0 pr-2 text-right text-[10px] whitespace-nowrap text-faint tabular">{i === 0 ? "" : new Date(start.getTime() + (first + i) * 3_600_000).toLocaleTimeString("en-US", { hour: "numeric" })}</span>
-              <span className="h-px flex-1 bg-border/70" />
-            </div>
-          ))}
-          {!loaded.node && <Skeleton className="absolute right-1 left-11 h-16 rounded-row" style={{ top: y(now) }} />}
-          {placed.map(({ e, lane, width }) => {
-            const color = colors.get(e.calendar) ?? "#507EEC"
-            const top = Math.max(0, y(e.start))
-            const height = Math.max(22, y(e.end) - top - 2)
-            const past = e.end < now
-            return (
-              <PressRow
-                key={e.id}
-                label={`${e.title} at ${timeOf(e.start)}`}
-                detail={{ kind: "event", id: e.id }}
-                className={cn("absolute flex-col gap-0 overflow-hidden border-l-[3px] px-2 py-1 hover:brightness-[0.98]", past && "opacity-55")}
-                style={{ top, height, left: `calc(44px + (100% - 48px) * ${lane / width})`, width: `calc((100% - 48px) / ${width} - 2px)`, background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: 6 }}
-              >
-                <span className="w-full truncate text-small font-medium">{e.title}</span>
-                {height > 34 && <span className="w-full truncate text-meta text-muted-foreground tabular">{timeOf(e.start)}{e.place ? ` · ${e.place}` : ""}</span>}
-              </PressRow>
-            )
-          })}
-          <div className="pointer-events-none absolute right-0 left-9 flex items-center" style={{ top: y(now) }} aria-hidden>
-            <span className="size-2 -translate-x-1 rounded-full bg-coral" />
-            <span className="h-[1.5px] flex-1 bg-coral" />
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 /** Home: the day on the left as a timeline, what needs you on the right as cards. */
 export function Home({ go }: { go: (view: View) => void }) {
   const d = useDay()
   return (
     <div className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">
-      <aside className="flex min-h-0 flex-col border-r px-4 pt-1 pb-4">
-        <header className="mb-3 px-1">
-          <p className="text-small text-muted-foreground">{new Date(d.t).toLocaleDateString("en-US", { weekday: "long" })}</p>
-          <h1 className="text-display font-semibold whitespace-nowrap tracking-[-0.015em]">{new Date(d.t).toLocaleDateString("en-US", { month: "long", day: "numeric" })}</h1>
-          <div className="-ml-1 mt-1.5"><WeatherChip agenda={d.agenda} evening={d.evening} /></div>
-        </header>
-        <NextUp />
-        <DayTimeline />
-        <div className="-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"><ToDo go={go} /></div>
-      </aside>
+      <DayColumn go={go} tomorrow={d.closed} evening={d.evening} />
       <div className="min-h-0 overflow-y-auto px-6 pt-1 pb-12">
         <Composer />
         <AnswerPeek go={go} />
         <div className="mt-5 -mx-3 space-y-4">
+          {d.closed && <DayClose />}
           <Working live={d.live} />
           {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}
           <Proactive cards limit={3} />
@@ -237,4 +102,3 @@ export function Home({ go }: { go: (view: View) => void }) {
     </div>
   )
 }
-

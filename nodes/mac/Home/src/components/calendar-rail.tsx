@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { clock as timeOf, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
+import { openStretches } from "@/lib/free-stretches"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { PressRow, RowActions } from "./press-row"
@@ -37,16 +38,7 @@ export function CalendarRail({ fallback }: { fallback: string }) {
   const shown = new Set((calendar?.calendars ?? []).filter((c) => c.shown).map((c) => c.id))
   const events = (calendar?.events ?? []).filter((e) => shown.has(e.calendar) && !e.all_day).sort((a, b) => a.start - b.start)
   const next = events.find((e) => e.end > now)
-  const dayEnd = new Date(now); dayEnd.setHours(18, 0, 0, 0)
-  const dayStart = new Date(now); dayStart.setHours(9, 0, 0, 0)
-  const free: [number, number][] = []
-  let cursor = Math.max(now, dayStart.getTime())
-  cursor = Math.ceil(cursor / (15 * MIN)) * 15 * MIN
-  for (const e of events.filter((e) => e.end > cursor && e.start < dayEnd.getTime())) {
-    if (e.start - cursor >= 30 * MIN) free.push([cursor, e.start])
-    cursor = Math.max(cursor, Math.ceil(e.end / (15 * MIN)) * 15 * MIN)
-  }
-  if (dayEnd.getTime() - cursor >= 30 * MIN) free.push([cursor, dayEnd.getTime()])
+  const free = openStretches(events, now, now)
   const end = new Date(now); end.setHours(23, 59, 59, 999)
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const due = (tasks?.tasks ?? []).filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).sort((a, b) => a.due! - b.due!)

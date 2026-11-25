@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react"
-import { Pause, Play } from "lucide-react"
+import { Pause, Play, SkipForward } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { RemyCharacter, type CharacterState } from "@/components/remy-character"
@@ -21,7 +21,7 @@ export function useCharacterState(): CharacterState {
 
 export function StatusLine({ onApps }: { onApps: () => void }) {
   const client = useClient()
-  const { voice, connection, paused, apps } = useRemyState()
+  const { voice, connection, paused, apps, nowPlaying } = useRemyState()
   const state = useCharacterState()
   const connected = apps
   const broken = apps.filter((a) => a.status !== "connected")
@@ -40,6 +40,27 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
           {paused ? <Play className="fill-current" /> : <Pause className="fill-current" />}
         </Button>
       </div>
+      <AnimatePresence initial={false}>
+        {nowPlaying && (
+          <motion.div key="playing" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden">
+            <div className="mt-1.5 flex items-center gap-2 pl-1" aria-label={`${nowPlaying.playing ? "Playing" : "Paused"}: ${nowPlaying.title}${nowPlaying.artist ? ` by ${nowPlaying.artist}` : ""}`} role="group">
+              <AppLogo src={nowPlaying.artwork ?? `https://logos.composio.dev/api/${nowPlaying.app.toLowerCase()}`} name={nowPlaying.app} className={cn("size-[22px] rounded-[5px] transition-opacity duration-200 dark:bg-white dark:p-[2px]", !nowPlaying.playing && "opacity-50")} />
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div key={nowPlaying.title} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }} className="min-w-0 flex-1 leading-tight">
+                  <p className="truncate text-[11.5px] font-medium">{nowPlaying.title}</p>
+                  {nowPlaying.artist && <p className="truncate text-[11px] text-muted-foreground">{nowPlaying.artist}</p>}
+                </motion.div>
+              </AnimatePresence>
+              <Button size="icon-xs" variant="ghost" aria-label={nowPlaying.playing ? "Pause music" : "Play music"} onClick={() => client.send({ type: "media", action: "toggle" }, "media")} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.94]">
+                {nowPlaying.playing ? <Pause className="size-3 fill-current" /> : <Play className="size-3 fill-current" />}
+              </Button>
+              <Button size="icon-xs" variant="ghost" aria-label="Next track" onClick={() => client.send({ type: "media", action: "next" }, "media")} className="-ml-1 shrink-0 rounded-full text-muted-foreground active:scale-[0.94]">
+                <SkipForward className="size-3 fill-current" />
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {connected.length > 0 && (
         <Popover>
           <PopoverTrigger asChild>

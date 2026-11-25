@@ -145,6 +145,9 @@ function seed(now: number) {
     { id: "t12", list: "remy", title: "Send tax docs to Lena", due: at(0, 0, 9), due_all_day: true },
     { id: "t13", list: "linear:me", title: "REM-201 Fix wake word false positives", url: "https://linear.app", priority: "low" },
     { id: "t14", list: "mac:reminders", title: "Water the plants", due: at(9, 0), done: true },
+    { id: "t15", list: "asana:remy", title: "Send Priya the permissions copy", due: at(11, 0), url: "https://app.asana.com", done: true },
+    { id: "t16", list: "mac:reminders", title: "Book the cabin for January", due: at(15, 0), done: true },
+    { id: "t17", list: "todoist:inbox", title: "Return the Allbirds", due: at(0, 0, 1), due_all_day: true, url: "https://todoist.com" },
   ]
   const events: CalEvent[] = []
   for (let day = -21; day <= 35; day++) {
@@ -181,6 +184,7 @@ function seed(now: number) {
       { app: "Safari", granted: true },
     ],
     liveMinutes: { used: 212, total: 600 },
+    day_end: "18:00",
   }
 
   const logo = (slug: string) => `https://logos.composio.dev/api/${slug}`
@@ -351,6 +355,17 @@ function seed(now: number) {
     { id: "figma:comments", app: "figma", kind: "mention", from: { name: "Figma" }, title: "3 new comments on Onboarding v3", snippet: "Priya, Sam and Alex commented", at: now - 50 * MIN, url: "https://figma.com", bundle: true, rank: 20 },
     { id: "vercel:deploy", app: "vercel", kind: "assigned", from: { name: "Vercel" }, title: "Preview deployment ready: remy-site", snippet: "Branch home-rev6 · 2 min build", at: now - 70 * MIN, url: "https://vercel.com", bundle: true, rank: 21 },
   )
+  const usd = (value: number) => ({ value, currency: "USD" })
+  const pge: Person = { name: "PG&E", email: "billing@pge.com" }
+  const adobe: Person = { name: "Adobe", email: "mail@mail.adobe.com" }
+  const ups: Person = { name: "UPS", email: "mcinfo@ups.com" }
+  const amazon: Person = { name: "Amazon", email: "shipment-tracking@amazon.com" }
+  feed.push(
+    { id: "gmail:pge-nov", app: "gmail", kind: "bill", from: pge, title: "PG&E", snippet: "Your November statement is ready", at: now - 2 * DAY, due_at: at(0, 0, 2), amount: usd(142.18), url: "https://m.pge.com", thread: [{ from: pge, at: now - 2 * DAY, app: "gmail", text: "Your November energy statement is ready. Amount due: $142.18. Due date: Friday, November 27. Account ending 4471." }] },
+    { id: "gmail:adobe-renew", app: "gmail", kind: "renewal", from: adobe, title: "Creative Cloud", snippet: "Your annual plan renews soon", at: now - 4 * DAY, due_at: at(0, 0, 7), amount: usd(659.88), url: "https://account.adobe.com/plans", thread: [{ from: adobe, at: now - 4 * DAY, app: "gmail", text: "Your Creative Cloud All Apps annual plan renews on December 2 for $659.88 on the Visa ending 0832." }] },
+    { id: "gmail:ups-1z", app: "gmail", kind: "delivery", from: ups, title: "Standing desk frame", snippet: "Out for delivery", at: now - 5 * HOUR, due_at: at(20, 0), url: "https://www.ups.com/track", thread: [{ from: ups, at: now - 5 * HOUR, app: "gmail", text: "Your package is out for delivery. Estimated delivery: today by 8:00 PM. Shipper: FlexiSpot. Tracking 1Z 84V 2E0 03 1187 6623." }] },
+    { id: "gmail:amzn-114", app: "gmail", kind: "delivery", from: amazon, title: "Desk mat and cable tray", snippet: "Arriving tomorrow", at: now - 20 * HOUR, due_at: at(21, 0, 1), url: "https://www.amazon.com/your-orders", thread: [{ from: amazon, at: now - 20 * HOUR, app: "gmail", text: "Your order of “Felt desk mat, charcoal” and 1 more item has shipped. Arriving tomorrow by 9 PM." }] },
+  )
   const ranks: Record<string, Partial<FeedItem>> = {
     "slack:C08:1732": { rank: 1, chip: "due 4 PM" },
     "gmail:18f19": { rank: 3, chip: "$3,150 · due Mon" },
@@ -374,6 +389,8 @@ function seed(now: number) {
 
 const frames = ["desk-1", "desk-2", "desk-3"].map((f) => `${import.meta.env.BASE_URL}frames/${f}.jpg`)
 const deskSteps = ["Reading Wirecutter's pick", "Checking prices on Amazon", "Reading r/StandingDesk", "Writing the note"]
+
+const playlist = [["Weightless", "Marconi Union"], ["Intro", "The xx"], ["Avril 14th", "Aphex Twin"], ["Svefn-g-englar", "Sigur Rós"]] as const
 
 export class MockBrain implements Bridge {
   private listeners = new Set<(message: Inbound) => void>()
@@ -399,6 +416,12 @@ export class MockBrain implements Bridge {
   private paused = false
   private used = 0
   failWrites = false
+  private playing = true
+  private trackAt = 0
+  private track() {
+    const [title, artist] = playlist[this.trackAt % playlist.length]
+    return { title, artist, app: "Spotify", playing: this.playing }
+  }
 
   subscribe(listener: (message: Inbound) => void) {
     this.listeners.add(listener)
@@ -478,6 +501,7 @@ export class MockBrain implements Bridge {
         this.emit({ type: "activity", items: d.activity }, 90)
         this.emit({ type: "quick", items: d.quick }, 120)
         this.emit({ type: "paused", paused: this.paused }, 60)
+        this.emit({ type: "nowplaying", track: this.track() }, 200)
         d.runs.forEach((run) => this.emit({ type: "run", ...run }, 260))
         d.confirms.forEach((confirm) => {
           this.emit({ type: "confirm", ...confirm }, 280)
@@ -571,6 +595,10 @@ export class MockBrain implements Bridge {
         this.muted = this.muted.filter((m) => !(m.app === message.app && m.id === message.sender))
         this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 120)
         return this.emit({ type: "feed", items: this.feedItems() }, 160)
+      case "media":
+        if (message.action === "toggle") this.playing = !this.playing
+        else { this.trackAt++; this.playing = true }
+        return this.emit({ type: "nowplaying", track: this.track() }, 120)
       case "tasks.get":
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 420)
       case "tasks.create": {

@@ -24,7 +24,7 @@ import { openDetail } from "@/lib/detail"
 import { logoOf, PersonAvatar } from "./person"
 import { appName } from "./evidence"
 
-const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite", waiting: "No reply yet", promised: "You said you would" }
+const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite", waiting: "No reply yet", promised: "You said you would", bill: "Bill", renewal: "Renews", delivery: "Arriving" }
 const primary: Partial<Record<FeedItem["kind"], { label: string; action: "reply" | "rsvp" | "open" }>> = {
   reply: { label: "Reply", action: "reply" },
   mention: { label: "Reply", action: "reply" },
@@ -235,6 +235,8 @@ function useTriageKeys(on: boolean) {
   }, [on, client])
 }
 
+/** Kinds that live on the day column (To do rows and day chips) or on the event, never in Needs you. */
+const dated = new Set<FeedItem["kind"]>(["due", "invite", "bill", "renewal", "delivery"])
 const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
 export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; full?: boolean; cards?: boolean }) {
@@ -243,7 +245,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const stale = apps.filter((a) => a.status !== "connected")
   const [tab, setTab] = useState<"you" | "waiting">("you")
-  const ranked = feed.filter((f) => f.kind !== "due" && f.kind !== "invite").sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
+  const ranked = feed.filter((f) => !dated.has(f.kind)).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
   const waiting = ranked.filter(theirs)
   const items = tab === "waiting" && waiting.length ? waiting : ranked.filter((f) => !theirs(f))
   const bundle = items.filter((f) => f.bundle)
