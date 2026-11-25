@@ -29,12 +29,12 @@ Without the key, each request carries the 15 facts most related to what was said
 
 ## Accounts, feedback and crash reports
 
-Testers get in with an invite code from the owner. Each code is that person's sign-in code: it makes their own home (the account id, `acct_…`) and signs in up to 3 Macs, so a reinstall or a second Mac redeems it again. Only the code's SHA-256 is stored. These HTTP routes work before the node connects; each takes `Authorization: Bearer <jarvis-keys install token>`, checked with jarvis-keys first (401 `unknown_install`, 503 `unavailable`):
+Testers get in with an invite code from the owner. Each code is that person's sign-in code: it makes their own home (the account id, `acct_…`) and is good on 5 installs, so a reinstall or another Mac redeems it again. An account is on one Mac at a time, because its home serves one node: signing in on a Mac signs its other Macs out, and they get `invite_required` when they reconnect. Signing one of those back in uses nothing up. Only the code's SHA-256 is stored. These HTTP routes work before the node connects; each takes `Authorization: Bearer <jarvis-keys install token>`, checked with jarvis-keys first (401 `unknown_install`, 503 `unavailable`):
 
 | Route | Answer |
 |---|---|
 | `GET /v1/account` | 200 `{ account: { id, name? } }` (the owner's install is `{ id: "owner" }`), or 404 `no_account` |
-| `POST /v1/account/redeem { code }` | 200 `{ account }`; 400 `invalid`, 409 `already_bound` (signed in to another account), 410 `used_up` (revoked or no Macs left), 429 `rate_limited` (10 wrong codes an hour). Case, spaces, dashes and O/I/L for 0/1 don't matter. |
+| `POST /v1/account/redeem { code }` | 200 `{ account }`; 400 `invalid`, 409 `already_bound` (signed in to another account), 410 `used_up` (revoked, or a new install past its limit), 429 `rate_limited` (10 wrong codes an hour). Case, spaces, dashes and O/I/L for 0/1 don't matter. |
 | `POST /v1/feedback { text, requests, app: { version, build }, os, sentAt }` | 201 `{ id }`; 400, 413 past 16 KB, 415, 429 past 20 a day per install |
 | `POST /v1/crash-reports` (the Mac's schema-1 MetricKit envelope) | 201 `{ id }`; 413 past 512 KB, 415, 422 for a wrong schema, kind or bundle, 429 past 20 a day per install |
 
@@ -42,7 +42,7 @@ Nothing stored with feedback or a crash report says who sent it: no install, acc
 
 **Beta spending caps** (src/spend.ts). The brain prices each model call from its reply's usage, the way jarvis-keys bills it, and keeps each home's UTC day in the `Directory`. A tester's home is refused before a call once it has spent `BETA_HOME_DAILY_CENTS` (200) today, or once all testers together have spent `BETA_DAILY_CENTS` (2500). Remy then says "You've reached Remy's daily limit. It resets at midnight UTC." (or the beta-wide version). The owner's home is counted but never refused here; jarvis-keys' own caps are his. Live voice runs from the Mac straight to jarvis-keys, so the brain doesn't see its spend: jarvis-keys' tier minutes and global cap bound it. `admin.mjs usage` shows today's counter.
 
-The owner runs `scripts/admin.mjs` with the `ADMIN_TOKEN` secret in `REMY_ADMIN_TOKEN`: `invite [name] [--macs N]`, `accounts`, `usage`, `revoke <account id>` (turns the code off and signs out its Macs), `feedback`, `crashes` and `crash <id>`. Without the secret there are no admin routes.
+The owner runs `scripts/admin.mjs` with the `ADMIN_TOKEN` secret in `REMY_ADMIN_TOKEN`: `invite [name] [--uses N]`, `accounts`, `usage`, `revoke <account id>` (turns the code off and signs its Mac out), `feedback`, `crashes` and `crash <id>`. Without the secret there are no admin routes.
 
 ## Cloud apps
 

@@ -19,10 +19,7 @@ export const scrubPaths = (text: string) => text.replace(/\/Users\/[^/\s"'\\]+/g
 export function redact(text: string): string {
   return scrubPaths(text)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "[email]")
-    .replace(/\+?\d[\d\s().-]{6,}\d/g, (run) => {
-      const digits = run.replace(/\D/g, "").length;
-      return digits >= 9 && digits <= 15 ? "[phone]" : run;
-    });
+    .replace(/(?<![\d+])\+?\d(?:[\s().-]{0,2}\d){8,14}(?!\d)/g, "[phone]");
 }
 
 export type Stored = { id: string } | { status: 400 | 422 | 429; error: "invalid" | "rate_limited" };
@@ -73,7 +70,7 @@ export class Inbox {
       || !body.payload || typeof body.payload !== "object") return { status: 422, error: "invalid" };
     if (!this.allow("crash", install, now)) return { status: 429, error: "rate_limited" };
     const id = crypto.randomUUID();
-    this.sql.exec("DELETE FROM crashes WHERE at < ?", now - KEEP_CRASH_DAYS * DAY);
+    this.expireCrashes(now);
     this.sql.exec("INSERT INTO crashes (id, day, app, os, arch, payload, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       id, utcDay(now), JSON.stringify({ bundle: app.bundle, version: short(app.version), build: short(app.build) }),
       short(body.os, 128) ?? null, short(body.arch, 32) ?? null, scrubPaths(JSON.stringify(body.payload)), now);
@@ -86,14 +83,21 @@ export class Inbox {
       .map((row) => ({ id: row.id as string, day: row.day as string, text: row.text as string, requests: JSON.parse(row.requests as string), app: JSON.parse(row.app as string), ...(row.os ? { os: row.os as string } : {}) }));
   }
 
+  /** Drops crash reports past their 30 days, so none is kept or shown longer, even with no new uploads. */
+  private expireCrashes(now: number): void {
+    this.sql.exec("DELETE FROM crashes WHERE at < ?", now - KEEP_CRASH_DAYS * DAY);
+  }
+
   /** The newest crash reports first, without their payloads. */
-  crashList(limit = 50): { id: string; day: string; app: unknown; os?: string; arch?: string; bytes: number }[] {
+  crashList(limit = 50, now = Date.now()): { id: string; day: string; app: unknown; os?: string; arch?: string; bytes: number }[] {
+    this.expireCrashes(now);
     return this.sql.exec("SELECT id, day, app, os, arch, LENGTH(payload) AS bytes FROM crashes ORDER BY at DESC LIMIT ?", limit).toArray()
       .map((row) => ({ id: row.id as string, day: row.day as string, app: JSON.parse(row.app as string), ...(row.os ? { os: row.os as string } : {}), ...(row.arch ? { arch: row.arch as string } : {}), bytes: Number(row.bytes) }));
   }
 
   /** One crash report with its payload. */
-  crashReport(id: string): Record<string, unknown> | null {
+  crashReport(id: string, now = Date.now()): Record<string, unknown> | null {
+    this.expireCrashes(now);
     const row = this.sql.exec("SELECT id, day, app, os, arch, payload FROM crashes WHERE id = ?", id).toArray()[0];
     return row ? { id: row.id, day: row.day, app: JSON.parse(row.app as string), os: row.os, arch: row.arch, payload: JSON.parse(row.payload as string) } : null;
   }

@@ -51,17 +51,34 @@ test("a tester redeems their invite code once and reaches their own home from th
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 200, body: { account: { id: account.id, name: "Sam" } } });
 });
 
-test("the same code signs in again after a reinstall, up to its Macs, and two people never share a home", async () => {
+test("the same code signs in again after a reinstall, up to its installs, and two people never share a home", async () => {
   const { call, invite, connect } = brain();
-  const sam = await invite({ macs: 2 });
+  const sam = await invite({ uses: 2 });
   const kim = await invite();
   assert.notEqual(sam.account.id, kim.account.id);
   assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: sam.code })).status, 200);
   assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: sam.code })).status, 200);
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(3), { code: sam.code }), { status: 410, body: { error: "used_up" } });
-  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code: kim.code }), { status: 409, body: { error: "already_bound" } });
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(2), { code: kim.code }), { status: 409, body: { error: "already_bound" } });
   assert.deepEqual(await connect(install(2)), { home: sam.account.id, install: install(2) });
   assert.deepEqual(await connect(install(3)), { refused: 403, reason: INVITE_REQUIRED });
+});
+
+test("an account is on one Mac at a time: signing in on one signs the other out, and signing it back in uses nothing up", async () => {
+  const { call, invite, connect } = brain();
+  const { code, account } = await invite({ uses: 2 });
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  await call("POST", "/v1/account/redeem", install(2), { code });
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 404, body: { error: "no_account" } });
+  assert.deepEqual(await connect(install(2)), { home: account.id, install: install(2) });
+  for (let n = 0; n < 3; n++) {
+    assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+    assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 200);
+  }
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.deepEqual(await connect(install(2)), { home: account.id, install: install(2) });
+  assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { used: number; uses: number; signedIn: boolean }) => [row.used, row.uses, row.signedIn]), [[2, 2, true]]);
 });
 
 test("the owner's install answers as the owner and can't be moved to another account", async () => {
@@ -91,7 +108,7 @@ test("revoking an account signs out its Macs and turns its code off", async () =
   assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
   assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 404, body: { error: "no_account" } });
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 410, body: { error: "used_up" } });
-  assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { revoked: boolean; used: number }) => [row.revoked, row.used]), [[true, 0]]);
+  assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { revoked: boolean; signedIn: boolean }) => [row.revoked, row.signedIn]), [[true, false]]);
 });
 
 test("codes are stored only as their hash", async () => {
@@ -159,11 +176,31 @@ test("a crash report is kept without its install id or home folder names, and on
   assert.equal((await call("POST", "/v1/crash-reports", install(1), { ...envelope, payload: { blob: "x".repeat(CRASH_BYTES) } })).status, 413);
 });
 
+test("a streamed body with no length is cut off at the limit instead of read to the end", async () => {
+  const { deps } = brain();
+  let pulled = 0;
+  const endless = new ReadableStream<Uint8Array>({ pull: (controller) => { pulled += 1; controller.enqueue(new Uint8Array(64 * 1024).fill(32)); } });
+  const reply = await api(new Request("https://brain/v1/feedback", {
+    method: "POST", body: endless, duplex: "half", headers: { authorization: `Bearer ${install(1)}`, "content-type": "application/json" },
+  } as RequestInit), deps);
+  assert.equal(reply?.status, 413);
+  assert.ok(pulled < 10, `read ${pulled} chunks`);
+});
+
+test("crash reports older than 30 days are gone even when no new report arrives", async () => {
+  const { deps } = brain();
+  const day = 24 * 60 * 60 * 1000;
+  const envelope = { schema: 1, kind: "diagnostic", app: { bundle: "com.karanvirkang.jarvis" }, payload: {} };
+  const old = deps.inbox.crash(install(1), envelope, Date.now() - 31 * day) as { id: string };
+  assert.deepEqual(deps.inbox.crashList(), []);
+  assert.equal(deps.inbox.crashReport(old.id), null);
+});
+
 test("the admin routes need the admin token, and don't exist without one", async () => {
   const { deps, call } = brain();
   assert.equal((await call("GET", "/admin/feedback", "wrong")).status, 401);
   assert.equal((await call("GET", "/admin/feedback", install(1))).status, 401);
-  assert.equal((await call("POST", "/admin/invites", ADMIN, { macs: 0 })).status, 400);
+  assert.equal((await call("POST", "/admin/invites", ADMIN, { uses: 0 })).status, 400);
   assert.equal((await call("POST", "/admin/accounts/acct_nope/revoke", ADMIN)).status, 404);
   deps.adminToken = undefined;
   assert.equal((await call("GET", "/admin/feedback", ADMIN)).status, 404);
@@ -172,4 +209,7 @@ test("the admin routes need the admin token, and don't exist without one", async
 test("redaction keeps dates, versions and short numbers", () => {
   assert.equal(redact("On 2026-11-25 at 10:30, v26.1.0 (25B78) took 1234 ms"), "On 2026-11-25 at 10:30, v26.1.0 (25B78) took 1234 ms");
   assert.equal(redact("text 415.555.0134 or 07700 900123"), "text [phone] or [phone]");
+  assert.equal(redact("Call 4155550134 2125550199"), "Call [phone] [phone]");
+  assert.equal(redact("Call 4155550134 (2026-11-25)").includes("4155550134"), false);
+  assert.equal(redact("order 12345678901234567890"), "order 12345678901234567890");
 });

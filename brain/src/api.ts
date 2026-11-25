@@ -1,4 +1,4 @@
-import { type Accounts, MACS_PER_CODE } from "./accounts.ts";
+import { type Accounts, USES_PER_CODE } from "./accounts.ts";
 import { bearer, INSTALL_TOKEN, sha256 } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 
@@ -26,8 +26,19 @@ const error = (status: number, code: string) => json({ error: code }, status);
 async function readJSON(request: Request, limit: number): Promise<Record<string, unknown> | Response> {
   if (!/^application\/json\b/i.test(request.headers.get("content-type") ?? "")) return error(415, "unsupported_media_type");
   if (Number(request.headers.get("content-length") ?? 0) > limit) return error(413, "too_large");
-  const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > limit) return error(413, "too_large");
+  const reader = request.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let read = await reader?.read(); read && !read.done; read = await reader!.read()) {
+    size += read.value.byteLength;
+    if (size > limit) {
+      await reader!.cancel();
+      return error(413, "too_large");
+    }
+    chunks.push(read.value);
+  }
+  const bytes = new Uint8Array(size);
+  chunks.reduce((at, chunk) => (bytes.set(chunk, at), at + chunk.byteLength), 0);
   try {
     const value = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : error(400, "invalid");
@@ -86,11 +97,11 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && pathname === "/admin/invites") {
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
-    const { name, macs = MACS_PER_CODE } = body;
-    if ((name !== undefined && (typeof name !== "string" || name.length > 60)) || !Number.isInteger(macs) || (macs as number) < 1 || (macs as number) > 10) {
+    const { name, uses = USES_PER_CODE } = body;
+    if ((name !== undefined && (typeof name !== "string" || name.length > 60)) || !Number.isInteger(uses) || (uses as number) < 1 || (uses as number) > 20) {
       return error(400, "invalid");
     }
-    return json(await deps.accounts.invite({ name: name as string | undefined, macs: macs as number }), 201);
+    return json(await deps.accounts.invite({ name: name as string | undefined, uses: uses as number }), 201);
   }
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
   if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
