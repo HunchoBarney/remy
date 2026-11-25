@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { type AppAction, ComposioApps, ComposioError } from "./apps.ts";
+import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { Feed, type Kept, SOURCES } from "./feed.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
@@ -34,6 +35,7 @@ type Inbound =
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
+  | { type: "apps.catalog"; id: string; query?: string; category?: string; cursor?: string; limit?: number; ready?: boolean }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: string[] }
@@ -101,9 +103,10 @@ export default {
   },
 };
 
-/** Which home each install belongs to, by the SHA-256 of its token. */
+/** Which home each install belongs to, by the SHA-256 of its token; and Composio's app catalog, one copy for every home. */
 export class Directory extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
+  private readonly apps = new Catalog(this.sql, this.env.COMPOSIO_API_KEY);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -118,6 +121,10 @@ export class Directory extends DurableObject<Env> {
   bind(install: string, home: string): string {
     this.sql.exec("INSERT OR IGNORE INTO homes (install, home, at) VALUES (?, ?, ?)", install, home, Date.now());
     return this.home(install) ?? home;
+  }
+
+  catalog(request: CatalogRequest, statuses: Record<string, "connected" | "needs_auth" | "error">): Promise<CatalogPage> {
+    return this.apps.page(request, statuses);
   }
 }
 
@@ -227,6 +234,7 @@ export class Home extends DurableObject<Env> {
       case "history.get":
       case "history.delete":
       case "apps.list":
+      case "apps.catalog":
       case "apps.connect":
       case "apps.disconnect":
       case "feed.get":
@@ -260,6 +268,18 @@ export class Home extends DurableObject<Env> {
       case "apps.list": {
         const apps = await this.apps(home);
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+      }
+      case "apps.catalog": {
+        const apps = await this.apps(home);
+        if (!apps) return send({ type: "apps.catalog", id: message.id, apps: [], total: 0 });
+        const listed = await apps.list().catch((error) => {
+          console.error(JSON.stringify({ event: "catalog_statuses_failed", error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+          return [];
+        });
+        const statuses = Object.fromEntries(listed.map((app) => [app.slug, app.status]));
+        const request = { query: message.query, category: message.category, cursor: message.cursor, limit: message.limit, ready: message.ready };
+        const page = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).catalog(request, statuses);
+        return send({ type: "apps.catalog", id: message.id, ...page });
       }
       case "apps.connect": {
         const apps = await this.apps(home);
