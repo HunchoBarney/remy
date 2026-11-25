@@ -30,7 +30,7 @@ export type BrainIn =
   | ({ type: "confirm" } & Confirm)
   | { type: "confirm.cleared"; id: string; outcome: "yes" | "no" | "expired" }
   | ({ type: "run" } & Run)
-  | { type: "error"; id: string; message: string }
+  | { type: "error"; id: string; message?: string; error?: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }

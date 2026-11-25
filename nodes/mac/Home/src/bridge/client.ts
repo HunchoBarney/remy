@@ -189,7 +189,7 @@ export class RemyClient {
       case "error": {
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)
-        return this.set({ errors: { ...s.errors, [target]: message.message }, loadingHistory: false })
+        return this.set({ errors: { ...s.errors, [target]: message.message ?? message.error ?? "That didn't work. Try again in a moment." }, loadingHistory: false })
       }
     }
   }
