@@ -351,3 +351,45 @@ test("a cached read older than an hour is dropped from the home's storage once a
   await cache.read("cal:googlecalendar:events:b", async () => []);
   assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map((row) => row.key), ["cal:googlecalendar:events:b", "me:linear"]);
 });
+
+test("a voice add keeps a whole day across a clock change, refuses when the connected app can't be read, and writes nothing once stopped", async () => {
+  const sql = memorySql();
+  const calendar = new Calendar(sql, () => NOW);
+  const tasks = new Tasks(sql, () => NOW);
+  const fake = composio({ GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_CREATE_EVENT: { response_data: { id: "e9" } } }, []);
+  const failing = async () => { throw new Error("down"); };
+  let cloud: { apps: string[]; run?: (tool: string, args: Record<string, unknown>) => Promise<unknown> } = { apps: [] };
+  const node = { device: "mac", tools: [], screen: false, status() {}, async call() { return { ok: true }; } } as unknown as NodeLink;
+  const turn = new Turn(node, "put it on my calendar");
+  const [addEvent, addTask] = planTools({ calendar, tasks, timeZone: PACIFIC, cloud: async () => cloud, changed: () => {} }, turn);
+  const say = (tool: typeof addEvent, args: unknown) => (tool as any).invoke({}, JSON.stringify(args));
+
+  await say(addEvent, { title: "Hike", start: "2027-03-14" });
+  assert.deepEqual((await calendar.get([], undefined, Date.UTC(2027, 2, 13), Date.UTC(2027, 2, 17), PACIFIC)).events.map((event) => [event.start, event.end]),
+    [[Date.UTC(2027, 2, 14, 8), Date.UTC(2027, 2, 15, 7)]]);
+
+  cloud = { apps: ["googlecalendar", "todoist"], run: failing };
+  assert.equal(await say(addEvent, { title: "Dentist", start: "2026-11-27T15:00:00-08:00" }), "Failed: the app didn't take it.");
+  assert.equal(await say(addTask, { title: "Floss" }), "Failed: the app didn't take it.");
+  assert.equal((await tasks.get([], undefined, PACIFIC)).tasks.length, 0);
+
+  let release = () => {};
+  cloud = { apps: ["googlecalendar"], run: fake.run };
+  const slow = planTools({ calendar, tasks, timeZone: PACIFIC, cloud: () => new Promise((done) => { release = () => done(cloud); }), changed: () => {} }, turn)[0];
+  const pending = say(slow, { title: "Late", start: "2026-11-28T10:00:00-08:00" });
+  await new Promise((done) => setImmediate(done));
+  turn.abort.abort();
+  release();
+  assert.doesNotMatch(String(await pending.catch((error: Error) => error.message)), /Added/);
+  assert.equal(fake.executed.some((call) => call.tool_slug === "GOOGLECALENDAR_CREATE_EVENT"), false);
+});
+
+test("a read that was in flight when a write dropped the cache doesn't put the old answer back", async () => {
+  const cache = new PlanCache(memorySql(), () => NOW);
+  let finish = (_value: string[]) => {};
+  const reading = cache.read("cal:googlecalendar:events:a", () => new Promise<string[]>((done) => { finish = done; }));
+  cache.drop("cal:googlecalendar:events:");
+  finish(["before the write"]);
+  await reading;
+  assert.deepEqual(await cache.read("cal:googlecalendar:events:a", async () => ["after the write"]), ["after the write"]);
+});

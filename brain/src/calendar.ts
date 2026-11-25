@@ -97,6 +97,9 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 
 /** Each read is reused for FEED_CACHE_MS, like the feed's. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
 export class PlanCache {
+  /** Bumped by every drop, so a read that started before it doesn't put back what was dropped. */
+  private generation = 0;
+
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
   }
@@ -104,7 +107,9 @@ export class PlanCache {
   async read<T>(key: string, find: () => Promise<T>, ttl = FEED_CACHE_MS): Promise<T> {
     const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
     if (row && this.now() - Number(row.at) < ttl) return JSON.parse(String(row.value)) as T;
+    const started = this.generation;
     const value = await find();
+    if (started !== this.generation) return value;
     this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", this.now() - FEED_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
     return value;
@@ -116,6 +121,7 @@ export class PlanCache {
   }
 
   drop(prefix: string): void {
+    this.generation++;
     this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix);
   }
 }
@@ -264,10 +270,11 @@ export class Calendar {
     sql.exec("CREATE TABLE IF NOT EXISTS calendar_shown (id TEXT PRIMARY KEY, shown INTEGER NOT NULL)");
   }
 
-  /** Remy's own calendar and every calendar of `apps` (the connected ones), each with whether the window shows it. */
-  async calendars(apps: string[], run?: Execute): Promise<(CalendarSource & { default?: boolean })[]> {
+  /** Remy's own calendar and every calendar of `apps` (the connected ones), each with whether the window shows it. `strict` fails when an app can't be read instead of leaving it out. */
+  async calendars(apps: string[], run?: Execute, strict = false): Promise<(CalendarSource & { default?: boolean })[]> {
     const read = run ? apps.filter((app) => CALENDAR_APPS[app]) : [];
     const found = await Promise.all(read.map((app) => this.cache.read(`cal:${app}:calendars`, () => CALENDAR_APPS[app].calendars(run!)).catch((error) => {
+      if (strict) throw error;
       console.error(JSON.stringify({ event: "calendars_failed", app, error: error instanceof Error ? error.name : "error" }));
       return [] as Listed[];
     })));
@@ -306,7 +313,7 @@ export class Calendar {
   /** Where a spoken "put it on my calendar" goes: the calendar called `name`, else the first connected app's default writable one, else Remy's. */
   async target(apps: string[], run?: Execute, name = ""): Promise<string> {
     const wanted = name.trim().toLowerCase();
-    const calendars = (await this.calendars(apps, run)).filter((calendar) => calendar.writable);
+    const calendars = (await this.calendars(apps, run, true)).filter((calendar) => calendar.writable);
     const named = wanted ? calendars.find((calendar) => calendar.name.toLowerCase() === wanted) ?? calendars.find((calendar) => calendar.name.toLowerCase().includes(wanted)) : undefined;
     if (wanted && !named) throw new Refusal(`There's no calendar called ${name.trim()}.`);
     const cloud = calendars.filter((calendar) => calendar.source !== REMY);

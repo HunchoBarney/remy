@@ -200,9 +200,10 @@ export class Tasks {
   }
 
   /** Remy's own list and every list of `apps` (the connected ones). Exactly one is the default: the first app's own default, else Remy's. */
-  async lists(apps: string[], run?: Execute): Promise<TaskList[]> {
+  async lists(apps: string[], run?: Execute, strict = false): Promise<TaskList[]> {
     const read = run ? Object.keys(TASK_APPS).filter((app) => apps.includes(app)) : [];
     const found = (await Promise.all(read.map((app) => this.cache.read(`tasks:${app}:lists`, () => TASK_APPS[app].lists(run!, this.cache)).catch((error) => {
+      if (strict) throw error;
       console.error(JSON.stringify({ event: "task_lists_failed", app, error: error instanceof Error ? error.name : "error" }));
       return [] as TaskList[];
     })))).flat();
@@ -234,7 +235,7 @@ export class Tasks {
   /** Where a spoken "add it to my tasks" goes: the writable list called `name`, else the default one. */
   async target(apps: string[], run?: Execute, name = ""): Promise<string> {
     const wanted = name.trim().toLowerCase();
-    const lists = await this.lists(apps, run);
+    const lists = await this.lists(apps, run, true);
     if (!wanted) return lists.find((taskList) => taskList.default)?.id ?? REMY;
     const writable = lists.filter((taskList) => taskList.writable);
     const named = writable.find((taskList) => taskList.name.toLowerCase() === wanted) ?? writable.find((taskList) => taskList.name.toLowerCase().includes(wanted));
