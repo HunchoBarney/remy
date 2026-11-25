@@ -46,7 +46,7 @@ export class Undos {
   }
 
   take(activity: string): AppAction | undefined {
-    const row = this.sql.exec("SELECT action FROM undo_actions WHERE activity = ?", activity).toArray()[0];
+    const row = this.sql.exec("SELECT action FROM undo_actions WHERE activity = ? AND at >= ?", activity, this.now() - 7 * DAY).toArray()[0];
     this.sql.exec("DELETE FROM undo_actions WHERE activity = ?", activity);
     return row ? JSON.parse(String(row.action)) : undefined;
   }
@@ -59,7 +59,7 @@ export class Undos {
 
   /** What `run` changed, in order. */
   changes(run: string): { activity: string; app: string; text: string }[] {
-    return this.sql.exec("SELECT activity, app, text FROM run_changes WHERE run = ? ORDER BY at, rowid", run).toArray()
+    return this.sql.exec("SELECT activity, app, text FROM run_changes WHERE run = ? AND at >= ? ORDER BY at, rowid", run, this.now() - 7 * DAY).toArray()
       .map((row) => ({ activity: String(row.activity), app: String(row.app), text: String(row.text) }));
   }
 }

@@ -663,3 +663,39 @@ test("an event Remy adds to Google Calendar keeps the delete that takes it back,
     assert.deepEqual(kept.take("a1")?.tool, "GOOGLECALENDAR_DELETE_EVENT");
   });
 });
+
+test("a run's undo deletes only the Google event that run made, never one older than a week, and never puts back a delete whose outcome is unknown", async () => {
+  const remove = { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } };
+  const fake = composio({ GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS, GOOGLECALENDAR_DELETE_EVENT: {} }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
+    const undos = new Undos(sql);
+    undos.keep("a1", remove);
+    undos.noted("run9", { id: "a1", at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
+    const old = new Undos(sql, () => Date.now() - 8 * DAY);
+    old.keep("b1", { ...remove, arguments: { ...remove.arguments, event_id: "old1" } });
+    old.noted("run8", { id: "b1", at: NOW, app: "googlecalendar", text: 'Added "Lunch" to your calendar', undoable: false });
+
+    await say({ type: "run.review", id: "u1", run: "run9", keep: false });
+    assert.deepEqual(fake.executed.filter((call) => call.tool_slug.endsWith("_DELETE_EVENT")), [{ tool_slug: remove.tool, arguments: remove.arguments }]);
+    assert.deepEqual(sent.find((message) => message.type === "activity")?.item.id, "a1");
+    assert.equal(sent.find((message) => message.type === "activity")?.item.undone, true);
+    assert.deepEqual(sent.pop(), { type: "ok", id: "u1" });
+
+    await say({ type: "run.review", id: "u2", run: "run8", keep: false });
+    assert.deepEqual(sent.pop(), { type: "error", id: "u2", error: "Remy can't undo that yet." });
+    assert.equal(fake.executed.filter((call) => call.tool_slug.endsWith("_DELETE_EVENT")).length, 1);
+  });
+
+  const unsure = composio({ GOOGLECALENDAR_DELETE_EVENT: () => { throw new TypeError("network"); } }, ["googlecalendar"]);
+  await withFetch(unsure.send, async () => {
+    const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
+    const undos = new Undos(sql);
+    undos.keep("c1", remove);
+    undos.noted("run7", { id: "c1", at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
+    await say({ type: "run.review", id: "u3", run: "run7", keep: false });
+    assert.equal(sent.pop().type, "error");
+    assert.equal(undos.take("c1"), undefined);
+  });
+});
+
