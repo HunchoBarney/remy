@@ -46,7 +46,7 @@ enum MessagesTool {
             case .person(let name, let handles)?:
                 if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?") { return stop }
                 confirmed = name
-                if await mayScript() {
+                if mayScript() {
                     switch await send(text, to: handles, script) {
                     case .sent: return NodeResult(text: "Sent “\(text)” to \(name).")
                     case .unknown: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
@@ -116,15 +116,17 @@ enum MessagesTool {
         return .person(name: shown ?? person.display, handles: person.phones + person.emails)
     }
 
-    /// Whether Remy may send Apple Events to Messages, asking macOS once
-    /// (the person answers) when it hasn't been asked yet.
-    private static func mayScript() async -> Bool {
+    /// Whether Remy may send Apple Events to Messages. When macOS hasn't
+    /// asked yet, it asks in the background and this send takes the window:
+    /// waiting on the person's answer would outlast the brain's call.
+    private static func mayScript() -> Bool {
         let status = AEDeterminePermissionToAutomateTarget(NSAppleEventDescriptor(bundleIdentifier: bundle).aeDesc, typeWildCard, typeWildCard, false)
         if status == noErr { return true }
         guard status == OSStatus(errAEEventWouldRequireUserConsent), asksForAutomation else { return false }
-        return await Task.detached {
-            AEDeterminePermissionToAutomateTarget(NSAppleEventDescriptor(bundleIdentifier: "com.apple.MobileSMS").aeDesc, typeWildCard, typeWildCard, true) == noErr
-        }.value
+        Task.detached {
+            _ = AEDeterminePermissionToAutomateTarget(NSAppleEventDescriptor(bundleIdentifier: "com.apple.MobileSMS").aeDesc, typeWildCard, typeWildCard, true)
+        }
+        return false
     }
 
     static let chatIDsScript = """
