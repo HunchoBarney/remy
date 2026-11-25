@@ -41,7 +41,7 @@ enum MessagesTool {
         if tool == "messages_send", text.isEmpty { return .failed("What should the message say?") }
         var confirmed: [String] = []
         if tool == "messages_send", !wantsGroup {
-            switch await recipient(chat, onScreen: onScreen) {
+            switch await recipient(chat, onScreen: onScreen, recent: rows(in: window).filter { !$0.group }.map(\.title)) {
             case .ask(let question)?: return .failed(question)
             case .person(let name, let names, let handles)?:
                 guard mayScript() else { break }
@@ -98,9 +98,10 @@ enum MessagesTool {
     /// The person a send goes to, with the numbers and emails Contacts has
     /// for them: a phone number or email as it is, the chat on screen when
     /// it's the one named, else exactly one contact with that name or
-    /// nickname. Nil leaves it to the window (a group, a chat's own name, a
-    /// close name).
-    private static func recipient(_ chat: String, onScreen: String?) async -> Recipient? {
+    /// nickname, else the contact whose name sounds like it, with Messages'
+    /// recent one-on-one chats (`recent`, newest first) breaking near ties.
+    /// Nil leaves it to the window (a group, a chat's own name).
+    private static func recipient(_ chat: String, onScreen: String?, recent: [String]) async -> Recipient? {
         let shown = onScreen.flatMap { same($0, chat) ? $0 : nil }
         let name = shown ?? chat
         if isHandle(name) {
@@ -108,8 +109,7 @@ enum MessagesTool {
             return .person(name: names.first ?? name, names: names + [name], handles: [name])
         }
         if isGroup(name) { return nil }
-        let people = (await ContactsLookup.people(named: name) ?? [])
-            .filter { person in person.names.contains { ContactsLookup.sameName($0, name) } && !(person.phones + person.emails).isEmpty }
+        let people = (await ContactsLookup.people(named: name, recent: recent) ?? []).filter { !($0.phones + $0.emails).isEmpty }
         if people.count > 1 { return .ask("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
         guard let person = people.first else { return nil }
         return .person(name: shown ?? person.display, names: person.names + (shown.map { [$0] } ?? []), handles: person.phones + person.emails)
@@ -242,7 +242,7 @@ enum MessagesTool {
             if let found = await pick(chat, group: wantsGroup, loosely: false, from: rows, in: window) { return found }
         }
         if !wantsGroup {
-            let people = (await ContactsLookup.people(named: chat) ?? []).filter { !($0.phones + $0.emails).isEmpty }
+            let people = (await ContactsLookup.people(named: chat, recent: rows.filter { !$0.group }.map(\.title)) ?? []).filter { !($0.phones + $0.emails).isEmpty }
             if people.count > 1 { return .ask("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
             if let person = people.first {
                 return await open(handle: (person.phones + person.emails)[0], as: person.names, in: window)
@@ -253,7 +253,7 @@ enum MessagesTool {
         if let group = rows.first(where: { $0.group && contains($0.title, chat) }) {
             return .ask("I can't find a one-on-one chat with \(chat), only the group \(group.title). Message the group, or someone else?")
         }
-        return .ask("I can't find a chat or a contact called \(chat). What's their name in Contacts?")
+        return .ask("Nobody in Contacts or Messages sounds like \(chat).")
     }
 
     /// Exactly one fitting chat opens; several ask which; none returns nil.
@@ -265,8 +265,10 @@ enum MessagesTool {
         let titles = Array(Set(fits.map(\.title)))
         if titles.count > 1 { return .ask("Which \(wantsGroup ? "group" : "one"): \(ContactsLookup.choices(titles))?") }
         guard let row = fits.first else { return nil }
-        AXUIElementPerformAction(row.element, kAXPressAction as CFString)
-        for _ in 0..<20 {
+        // A Messages that has just launched can drop the first press or take
+        // seconds to show the chat, so the press repeats while it waits.
+        for attempt in 0..<50 {
+            if attempt % 15 == 0 { AXUIElementPerformAction(row.element, kAXPressAction as CFString) }
             if let title = openChat(window), same(title, row.title) { return .chat(title: title, group: row.group, new: false) }
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -281,7 +283,7 @@ enum MessagesTool {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         _ = try? await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: configuration)
-        for _ in 0..<20 {
+        for _ in 0..<40 {
             try? await Task.sleep(for: .milliseconds(100))
             if let title = openChat(window), !isGroup(title), (names + [handle]).contains(where: { same(title, $0) }) {
                 var empty = transcript(window).isEmpty

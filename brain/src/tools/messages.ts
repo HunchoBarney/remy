@@ -37,6 +37,7 @@ export function messagesTool(direct: Direct): Tool {
     description: [
       "The person's Messages (iMessage and texts). \"Text\", \"message\" or \"tell\" someone, or \"send them a text\", is send: never web_search for it.",
       "chat is a person's name (their one-on-one chat), a phone number or email, or with group: true a group chat's name or one of its members.",
+      "Pass the name as you heard it, whole, even when it sounds garbled: the Mac matches it to Contacts and recent chats by sound. Never ask the person to spell it.",
       "For \"him\", \"her\", \"them\" or \"this person\", pass the name of the person just discussed; leave chat out when they mean the chat open in Messages or nobody was named.",
       "Set group only when they say group or name a group chat. If the Mac answers with a question (which person, or only a group was found), ask them exactly that.",
       "read: the chat's last messages (count, default 8), oldest first; read aloud only what they asked for.",

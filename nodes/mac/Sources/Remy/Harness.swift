@@ -26,7 +26,8 @@ import UserNotifications
 /// person's own events, mail or chats never reach the output. The step
 /// "permissions" reports Remy's access without asking for any; "mail_me" and
 /// "messages_me" return his own address and iMessage handle, to send a test
-/// to himself; "ax_dump" outlines an app's windows ("bundle", text kept only
+/// to himself; "front_tab" names only the host of a browser's front tab
+/// ("bundle"), as open_url reads it; "ax_dump" outlines an app's windows ("bundle", text kept only
 /// when it contains "keep", "*" for all), optionally after opening Control
 /// Center ("open_control_center", "details_of": a module id, "leave_open").
 @MainActor
@@ -77,6 +78,9 @@ enum Harness {
                     let e = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                     let o = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                     result = NodeResult(text: "exit \(process.terminationStatus); stderr \(e); stdout chars \(o.count)")
+                case "front_tab":
+                    let app = NSRunningApplication.runningApplications(withBundleIdentifier: args["bundle"]?.string ?? "").first
+                    result = NodeResult(text: "front tab host: " + (app.flatMap(NodeTools.frontTabURL(of:))?.host() ?? "none"))
                 case "ax_dump":
                     var item: AXUIElement?
                     if args["open_control_center"]?.bool == true, let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.controlcenter").first?.processIdentifier {

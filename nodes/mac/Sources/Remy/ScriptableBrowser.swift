@@ -6,15 +6,17 @@ import Foundation
 /// URL the ordinary way makes Chromium add a window on the current desktop
 /// whenever its windows are on another one, so Remy works through the
 /// existing window instead: it switches to a tab already showing the page,
-/// or adds one to the front window, then brings that window forward, which
-/// takes the person to its desktop.
+/// goes there in the tab he's on when that tab is on the same site (a video
+/// on the YouTube page he's looking at), or adds a tab to the front window,
+/// then brings that window forward, which takes the person to its desktop.
 enum ScriptableBrowser {
     static let bundles: Set<String> = ["at.studio.AsideBrowser", "com.google.Chrome", "com.brave.Browser", "com.microsoft.edgemac"]
 
-    private struct Tab { let window: Int; let index: Int; let url: String }
+    private struct Tab { let window: Int; let index: Int; let active: Bool; let url: String }
 
     /// Shows `url` in the running browser: its open tab when one already
-    /// shows that page (the same site for a bare address), otherwise a new
+    /// shows that page (the same site for a bare address); in front, the
+    /// front window's own tab when it is on the same site; otherwise a new
     /// tab in the front window. Nil when it has no window or Remy may not
     /// script it, and the caller opens the URL the ordinary way.
     static func show(_ url: URL, in app: NSRunningApplication, front: Bool) async -> NodeResult? {
@@ -24,6 +26,10 @@ enum ScriptableBrowser {
         if let open = tabs.first(where: { samePage(URL(string: $0.url), url) }) {
             guard await select(bundle, window: open.window, tab: open.index, adding: nil, front: front) else { return nil }
             return NodeResult(text: "Switched to the \(url.host() ?? "page") tab already open in \(name)\(await place(front)).")
+        }
+        if front, let current = tabs.first(where: { $0.window == window && $0.active }), sameSite(URL(string: current.url), url) {
+            guard await select(bundle, window: window, tab: current.index, adding: url.absoluteString, front: true) else { return nil }
+            return NodeResult(text: "Opened \(url.absoluteString) in the \(url.host() ?? "same site") tab he was already on in \(name)\(await place(true)).")
         }
         guard await select(bundle, window: window, tab: nil, adding: url.absoluteString, front: front) else { return nil }
         return NodeResult(text: "Opened \(url.absoluteString) in a new tab in \(name)'s window\(await place(front)).")
@@ -46,10 +52,22 @@ enum ScriptableBrowser {
         return "Remy isn't allowed to control \(app.localizedName ?? "the browser")'s tabs, so it may have opened a new window. He can allow it in System Settings, Privacy & Security, Automation."
     }
 
-    static func samePage(_ tab: URL?, _ asked: URL) -> Bool {
-        guard let tab, let tabHost = tab.host()?.lowercased(), let host = asked.host()?.lowercased() else { return false }
+    /// The same site, with or without www.
+    static func sameSite(_ tab: URL?, _ asked: URL) -> Bool {
+        guard let tabHost = tab?.host()?.lowercased(), let host = asked.host()?.lowercased() else { return false }
         func bare(_ host: String) -> String { host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
-        guard bare(tabHost) == bare(host) else { return false }
+        return bare(tabHost) == bare(host)
+    }
+
+    /// A search on a site (Google's q, YouTube's search_query), which asks
+    /// for new results rather than something already on his screen.
+    static func isSearch(_ url: URL) -> Bool {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return items.contains { ["q", "query", "search_query"].contains($0.name) && !($0.value ?? "").isEmpty }
+    }
+
+    static func samePage(_ tab: URL?, _ asked: URL) -> Bool {
+        guard let tab, sameSite(tab, asked) else { return false }
         let path = asked.path()
         if (path.isEmpty || path == "/") && asked.query() == nil && asked.fragment() == nil { return true }
         func trimmed(_ url: URL) -> String {
@@ -76,9 +94,9 @@ enum ScriptableBrowser {
     private static func tabs(of bundle: String) async -> [Tab]? {
         guard let output = await run(listScript, bundle, []) else { return nil }
         let tabs = output.split(separator: "\n").compactMap { line -> Tab? in
-            let fields = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
-            guard fields.count == 3, let window = Int(fields[0]), let index = Int(fields[1]) else { return nil }
-            return Tab(window: window, index: index, url: String(fields[2]))
+            let fields = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
+            guard fields.count == 4, let window = Int(fields[0]), let index = Int(fields[1]) else { return nil }
+            return Tab(window: window, index: index, active: fields[2] == "true", url: String(fields[3]))
         }
         return tabs.isEmpty ? nil : tabs
     }
@@ -97,6 +115,7 @@ enum ScriptableBrowser {
     // The target app is only known at run time, so AppleScript can't load its
     // dictionary when it compiles: the Chromium terms are raw codes (CrTb tab,
     // URL, mode, acTI active tab index, pmnd minimized). Window ids are text.
+    // A tab index with a URL loads the URL in that tab; a URL alone adds a tab.
     private static let listScript = """
         on run argv
             set separator to character id 9
@@ -105,10 +124,11 @@ enum ScriptableBrowser {
                 repeat with theWindow in windows
                     if «property mode» of theWindow is "normal" then
                         set windowID to id of theWindow
+                        set activeIndex to «property acTI» of theWindow
                         set tabIndex to 0
                         repeat with theURL in («property URL » of every «class CrTb» of theWindow)
                             set tabIndex to tabIndex + 1
-                            set out to out & windowID & separator & tabIndex & separator & theURL & linefeed
+                            set out to out & windowID & separator & tabIndex & separator & (tabIndex = activeIndex) & separator & theURL & linefeed
                         end repeat
                     end if
                 end repeat
@@ -125,7 +145,10 @@ enum ScriptableBrowser {
             set toFront to (item 6 of argv) is "front"
             tell application id (item 2 of argv)
                 set theWindow to window id windowID
-                if newURL is not "" then
+                if newURL is not "" and tabIndex is not "" then
+                    set «property URL » of «class CrTb» (tabIndex as integer) of theWindow to newURL
+                    set «property acTI» of theWindow to (tabIndex as integer)
+                else if newURL is not "" then
                     make new «class CrTb» at end of every «class CrTb» of theWindow with properties {«property URL »:newURL}
                     set «property acTI» of theWindow to (count of every «class CrTb» of theWindow)
                 else if tabIndex is not "" then

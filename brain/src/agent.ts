@@ -178,17 +178,22 @@ ${screen
 - Work in the background: the person keeps using the Mac while you act. When an app or page is only a means to the task (looking something up, copying a fact, filling a form), open it with background: true. Bring it to the front only when the point is to show it to them: "open Safari", "show me", "play this video". The computer tool sees and acts on the window of the app you're working in, even behind theirs, and never moves their pointer. Prefer cua-driver's element actions (get_window_state, then click/set_value/type_text by element_token): they work best in the background. Use pixel clicks for what the outline misses.
 - Scrolling: scroll_page goes to the pane the person means. Pass pane: "left" for a sidebar, a conversation or contact list, or a file list on the left; "right" for the content beside it. "Scroll until you find X" is scroll_page with until set to the text of X: it scrolls and checks on the Mac, so don't loop screenshots yourself.
 - Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Quit takes the app's exact name; when the Mac answers with near names, ask which one. Without app it acts on the person's front window. Its desktop action switches desktops (Spaces): the next or previous one, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
+- Mission Control ("screen view", "show my desktops", "show all windows") is the window tool's mission_control; close_mission_control leaves it. Mission Control covers every app, and keys sent to an app never reach it, so never press Escape or click to close it, and never call an app "in front" while a report says Mission Control is still open. Screenshots show the app window you work in, not Mission Control.
+- Stay where he is: when what he names is already on screen (a video, a link, a result, a button in the window or tab he's looking at), click it there: find it with get_window_state and a query of its words (or a screenshot), and press it. Never open a URL, a new tab or a new window for something already on screen, and never guess a URL for a particular video, post or article.
+- App keys first: an app's own keyboard shortcut is the quickest, surest control. press_key with the window's pid and window_id sends it behind him. YouTube (and most web video players): k play or pause, c captions on or off, f full screen, m mute, j and l back or forward 10 seconds, left and right 5 seconds, shift+n next video, t theater mode. Netflix: space, f, m. Prefer these to hunting for buttons, and try one before saying something can't be done. Accessibility labels go stale (YouTube's captions button can read "unavailable" while captions show): when he says he sees something, believe him and act.
 - The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes; Bluetooth off asks first too), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
 - In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through the clipboard tool; read it only when the person asks about it.
 - Typing in apps built on web pages (Capy, Slack, Discord, VS Code, Notion) and in a browser page: type_text with the field's element_token, in its own call. The Mac clicks the field where it sits and types there, and pastes if keys don't land. set_value doesn't reach those apps.
-- media plays and pauses Spotify or Music. A video in a browser tab pauses with its own Pause button.
+- media plays and pauses Spotify or Music. A video in a browser tab pauses with its k key or its own Pause button.
 - App names: each request lists the Mac's open apps by their exact names. Speech often mangles a name ("Cappie" or "Kappy AI" for Capy), so pass the open app it means, spelled as listed. When it could be two of them, ask which. If a tool answers with names to ask about, ask him which one in a short question.
-- Texting: "text", "message" or "tell" someone, or "send him a text", is the messages tool's send, never web_search, the browser or the screen. "Him", "her" or "this person" is whoever you were just talking about; when they point at the chat on screen or nobody was named, leave chat out and the Mac uses the chat open in Messages. The Mac asks before sending, naming who it goes to.
+- Texting: "text", "message" or "tell" someone, or "send him a text", is the messages tool's send, never web_search, the browser or the screen. "Him", "her" or "this person" is whoever you were just talking about; when they point at the chat on screen or nobody was named, leave chat out and the Mac uses the chat open in Messages. The Mac asks before sending, naming who it goes to, so ask nothing yourself first. Pass the name as you heard it, whole, even when it sounds garbled or like two names ("Jascar and Lolly" can be one person): the Mac matches it to Contacts and his recent chats by sound. Never ask him to spell a name or say what it's saved as. If the Mac offers names to pick from, ask which one in one short question; only when it finds nobody for "A and B" are they two people to text one at a time.
 - Reminders and events: ask at most one follow-up, and only when you can't act without it. When the time is vague, choose and say it so they can correct you: "tomorrow" with no time is 9 AM; a bare hour ("at 11") is the next time that hour comes round between 7 AM and 11 PM. Never ask the time and then AM or PM separately.
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.
 
-Be exact: the exact song, page, event, text or setting. A near match is wrong. Every tool reports what it found afterwards; read it before you say something is done. If spotify_play says the song does NOT match, it isn't done: try again (web_search for the right version's open.spotify.com/track page and pass that url). Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
+Be exact: the exact song, page, event, text or setting. A near match is wrong. Every tool reports what it found afterwards; read it before you say something is done.
+
+Verify before you say done: say only what a tool's report or a fresh look confirms. A press or key that reports success only means it was sent; when its effect matters (the chat opened, captions went off, Mission Control closed), check with get_window_state, a screenshot or the window tool's report. If you can't confirm it, say what you did and that you couldn't confirm the result; never claim it worked. When he says it didn't work, believe him: look again and try another way. If spotify_play says the song does NOT match, it isn't done: try again (web_search for the right version's open.spotify.com/track page and pass that url). Corrections ("no, not that one", "I meant the other one", "the live version") refer to what you just did: fix it.
 
 Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that, and even then the Mac asks them first. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If the request is ambiguous, ask one short question instead of guessing. If something fails, say plainly what happened.
 
@@ -224,10 +229,12 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       parameters: object({
         app: { type: "string", description: "An app to open, or the browser for url, such as Safari. \"browser\" opens his default browser (\"open my browser\")." },
         url: { type: "string", description: "A web address; searches use https://www.google.com/search?q=..." },
-        background: { type: "boolean" }, final: FINAL,
+        background: { type: "boolean" },
+        new_tab: { type: "boolean", description: "Only when he asks for a new tab: open url beside the page his browser already shows on that site." },
+        final: FINAL,
       }), strict: false,
       execute: (args: any) => args.url
-        ? direct("open_url", { url: args.url, app: args.app, background: args.background, final: args.final }, "Opening the page")
+        ? direct("open_url", { url: args.url, app: args.app, background: args.background, new_tab: args.new_tab, final: args.final }, "Opening the page")
         : direct("open_app", { name: args.app ?? "", background: args.background, final: args.final }, `Opening ${args.app}`),
     }),
     tool({
@@ -275,9 +282,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     }),
     tool({
       name: "window",
-      description: "Windows and desktops: left, right, top or bottom half, fill, center, move or resize (points from the display's top-left), to another display, full screen on or off, minimize or restore, close; hide, quit or show the app; or desktop, which switches the Mac to the next or previous desktop (Space) or desktop N. Acts on the front window unless app is given. Reports where the window or Mac ended up.",
+      description: "Windows and desktops: left, right, top or bottom half, fill, center, move or resize (points from the display's top-left), to another display, full screen on or off, minimize or restore, close; hide, quit or show the app; desktop, which switches the Mac to the next or previous desktop (Space) or desktop N; mission_control, which opens Mission Control (his desktops along the top); or close_mission_control. Acts on the front window unless app is given. Reports where the window or Mac ended up, and says when Mission Control still covers the screen.",
       parameters: object({
-        action: { type: "string", enum: ["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen", "exit_full_screen", "minimize", "restore", "close", "hide_app", "quit_app", "show_app", "desktop"] },
+        action: { type: "string", enum: ["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen", "exit_full_screen", "minimize", "restore", "close", "hide_app", "quit_app", "show_app", "desktop", "mission_control", "close_mission_control"] },
         app: { type: "string", description: "The app whose window to act on, such as Safari. Leave it off for the front window." },
         display: { type: "string", description: "For display: \"next\" or a number; 2 is the second monitor." },
         to: { type: "string", description: "For desktop: \"next\", \"previous\", or a desktop number such as \"3\"." },
@@ -285,9 +292,12 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         final: FINAL,
       }, ["action"]),
       strict: false,
-      execute: (args: any) => args.action === "desktop"
-        ? direct("switch_desktop", { to: args.to ?? "next", final: args.final }, `Switching to desktop ${args.to ?? "next"}`)
-        : direct("window", args, `Window: ${args.action}`),
+      execute: (args: any) => {
+        if (args.action === "desktop") return direct("switch_desktop", { to: args.to ?? "next", final: args.final }, `Switching to desktop ${args.to ?? "next"}`);
+        if (args.action === "mission_control") return direct("mission_control", { open: true, final: args.final }, "Opening Mission Control");
+        if (args.action === "close_mission_control") return direct("mission_control", { open: false, final: args.final }, "Closing Mission Control");
+        return direct("window", args, `Window: ${args.action}`);
+      },
     }),
     tool({
       name: "system",

@@ -84,6 +84,19 @@ final class NodeTools {
     // MARK: dispatch
 
     func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
+        var result = await perform(tool, args)
+        if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
+           result.text?.contains("Mission Control") != true, MissionControl.isOpen {
+            result.text = (result.text ?? "Done.") + MissionControl.coveringNote
+        }
+        return result
+    }
+
+    /// Tools whose effect he sees on screen, so a report after one says when
+    /// Mission Control covers it.
+    private static let screenTools: Set<String> = ["computer", "open_app", "open_url", "window", "scroll_page", "scroll_until"]
+
+    private func perform(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
         var args = args
         let agent = args.removeValue(forKey: "agent")?.bool ?? false
         if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
@@ -91,7 +104,8 @@ final class NodeTools {
             switch tool {
             case "computer": return try await computer(args["action"] ?? .null, approved: args["approved"]?.string)
             case "open_app": return try await openApp(args["name"]?.string ?? "", background: args["background"]?.bool ?? false)
-            case "open_url": return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false)
+            case "open_url":
+                return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false, newTab: args["new_tab"]?.bool ?? false)
             case "spotify_play":
                 let query = args["query"]?.string ?? ""
                 return await spotifyPlay(uri: args["uri"]?.string, query: query, track: args["track"]?.string ?? query)
@@ -105,6 +119,7 @@ final class NodeTools {
             case "scroll_until":
                 return try await scrollUntil(args["text"]?.string ?? "", direction: args["direction"]?.string ?? "down", pane: args["pane"]?.string)
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
+            case "mission_control": return args["open"]?.bool == false ? await MissionControl.closeReport() : await MissionControl.open()
             case "window": return Windows.run(args) { confirm($0, approved: args["approved"]?.string) }
             case "system": return SystemControls.run(args) { confirm($0, approved: args["approved"]?.string) }
             case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
@@ -253,6 +268,14 @@ final class NodeTools {
         if kind == "wait" {
             try await Task.sleep(for: .seconds(1))
             return NodeResult(text: "waited")
+        }
+        if MissionControl.isOpen {
+            if kind == "keypress", (action["keys"]?.array ?? []).compactMap(\.string).map(Self.keyName) == ["escape"] {
+                return await MissionControl.closeReport()
+            }
+            if ["click", "double_click", "type", "keypress", "scroll", "drag"].contains(kind), !(await MissionControl.close()) {
+                return .failed("Mission Control is open over the screen and didn't close, so I didn't act.")
+            }
         }
         guard let shot else { return .failed("Take a screenshot first: actions go to the window it shows.") }
         let window: [String: JSONValue] = [
@@ -522,10 +545,10 @@ final class NodeTools {
 
     private func passthrough(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let approved = args["approved"]?.string
-        var args = args.filter { $0.key != "approved" }
+        var args = Self.inBackground(args.filter { $0.key != "approved" })
+        if let system = await systemKeys(tool, args) { return system }
         args["session"] = .string(session)
         if tool == "run_steps" {
-            if args["foreground_fallback"]?.bool == true { return .failed("Remy only acts in the background; run the steps without foreground_fallback.") }
             var questions: [NodeResult] = []
             var acted = false
             for step in args["steps"]?.array ?? [] {
@@ -576,17 +599,49 @@ final class NodeTools {
         return NodeResult(text: String(text.prefix(20_000)))
     }
 
-    /// Desktop scope or foreground delivery: either would take the person's
-    /// pointer or front the window. run_steps' own delivery_mode is the
-    /// default for its steps, so it is checked the same way.
+    /// Desktop scope would take the person's own pointer, so it's refused.
     private static func takesThePointer(_ args: [String: JSONValue]) -> NodeResult? {
         if args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" {
-            return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token.")
-        }
-        if args["delivery_mode"]?.string == "foreground" {
-            return .failed("Remy only acts in the background; foreground delivery would take the person's pointer.")
+            return .failed("Remy never uses the person's own pointer: target a window (pid and window_id) or an element_token. Mission Control and desktops go through the window tool.")
         }
         return nil
+    }
+
+    /// Foreground delivery (or run_steps' foreground fallback) would front
+    /// the window and take his keyboard; a key or click sent to the window's
+    /// pid does the same job behind him, so a call that asks for foreground
+    /// runs in the background instead. run_steps' own delivery_mode is the
+    /// default for its steps.
+    static func inBackground(_ args: [String: JSONValue]) -> [String: JSONValue] {
+        var args = args
+        if args["delivery_mode"]?.string == "foreground" { args.removeValue(forKey: "delivery_mode") }
+        args.removeValue(forKey: "foreground_fallback")
+        if case .array(let steps)? = args["steps"] {
+            args["steps"] = .array(steps.map { step in
+                guard case .object(var object) = step else { return step }
+                if case .object(let inner)? = object["args"] { object["args"] = .object(inBackground(inner)) }
+                if object["delivery_mode"]?.string == "foreground" { object.removeValue(forKey: "delivery_mode") }
+                return .object(object)
+            })
+        }
+        return args
+    }
+
+    /// The system's own keys, which no app's pid receives: Escape while
+    /// Mission Control is open closes it, and at desktop scope ⌃↑ opens
+    /// Mission Control and ⌃← or ⌃→ moves a desktop. Nil for any other key.
+    private func systemKeys(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult? {
+        guard tool == "press_key" || tool == "hotkey" else { return nil }
+        let keys = Set(([args["key"]?.string].compactMap { $0 } + (args["keys"]?.array ?? []).compactMap(\.string)
+            + (args["modifiers"]?.array ?? []).compactMap(\.string)).map { Self.keyName($0.lowercased()) })
+        if keys == ["escape"], MissionControl.isOpen { return await MissionControl.closeReport() }
+        guard args["scope"]?.string == "desktop" || args["target"]?["kind"]?.string == "desktop" else { return nil }
+        switch keys {
+        case ["ctrl", "up"]: return await MissionControl.open()
+        case ["ctrl", "left"]: return await Desktops.go(to: "previous")
+        case ["ctrl", "right"]: return await Desktops.go(to: "next")
+        default: return nil
+        }
     }
 
     /// The tools cua-driver 0.38.0 runs inside run_steps.
@@ -743,6 +798,10 @@ final class NodeTools {
             }
         }
         if let why = CuaPolicy.neverReason(text: name) { return .failed(why) }
+        if name.localizedCaseInsensitiveCompare("Mission Control") == .orderedSame { return await MissionControl.open() }
+        if !background, MissionControl.isOpen, !(await MissionControl.close()) {
+            return .failed("Mission Control is open over the screen and didn't close, so \(name) can't come forward.")
+        }
         if !background, let running = AppNames.running.first(where: { $0.localizedName == name }),
            let shown = await ScriptableBrowser.bringForward(running) {
             workingPID = running.processIdentifier
@@ -772,13 +831,16 @@ final class NodeTools {
         ["browser", "my browser", "the browser", "default browser", "web browser"].contains(name.lowercased().trimmingCharacters(in: .whitespaces))
     }
 
-    private func openURL(_ url: String, app asked: String?, background: Bool) async throws -> NodeResult {
+    private func openURL(_ url: String, app asked: String?, background: Bool, newTab: Bool) async throws -> NodeResult {
         let app = asked.flatMap { Self.isBrowser($0) ? nil : $0 }
         guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(),
               ["http", "https", "x-apple.systempreferences"].contains(scheme) else {
             return .failed("Only web addresses and Settings pages open this way.")
         }
         if let stop = check("browser_navigate", ["url": .string(url)], label: app, approved: nil) { return stop }
+        if !background, MissionControl.isOpen, !(await MissionControl.close()) {
+            return .failed("Mission Control is open over the screen and didn't close, so the page can't come forward.")
+        }
         if scheme == "x-apple.systempreferences" {
             guard await open([parsed.absoluteString]) else { return .failed("That Settings page didn't open.") }
             for _ in 0..<20 {
@@ -795,6 +857,14 @@ final class NodeTools {
             workingPID = running.processIdentifier
             return shown
         }
+        if !background, !newTab, !ScriptableBrowser.isSearch(parsed), let running, let shown = Self.frontTabURL(of: running), ScriptableBrowser.sameSite(shown, parsed) {
+            let name = running.localizedName ?? "The browser"
+            if ScriptableBrowser.samePage(shown, parsed) {
+                running.activate()
+                return NodeResult(text: "\(name)'s front tab already shows that page.")
+            }
+            return .failed("\(name)'s front tab is already on \(parsed.host() ?? "that site"), so I didn't open another tab. Click what he means on that page (get_window_state with a query of its words); open a new tab only if he asks for one (new_tab: true).")
+        }
         let refusal = running.flatMap(ScriptableBrowser.refusal)
         if refusal != nil, !background, let running {
             running.activate()
@@ -809,6 +879,32 @@ final class NodeTools {
         if background { return NodeResult(text: "Opened \(url) in \(name) in the background.\(note)") }
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? name
         return NodeResult(text: "Opened \(url); \(front) is in front.\(note)")
+    }
+
+    /// The page a browser's front window shows, from its web area's AXURL;
+    /// nil when it shows no page or doesn't say.
+    static func frontTabURL(of app: NSRunningApplication) -> URL? {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        var window: CFTypeRef?
+        if AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &window) != .success {
+            AXUIElementCopyAttributeValue(root, kAXMainWindowAttribute as CFString, &window)
+        }
+        guard let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        func find(_ element: AXUIElement, _ depth: Int) -> URL? {
+            if attribute(element, kAXRoleAttribute) == "AXWebArea" {
+                var value: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &value) == .success else { return nil }
+                return value as? URL ?? (value as? String).flatMap(URL.init(string:))
+            }
+            var children: CFTypeRef?
+            guard depth < 10, AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success else { return nil }
+            for child in children as? [AXUIElement] ?? [] {
+                if let url = find(child, depth + 1) { return url }
+            }
+            return nil
+        }
+        return find(window as! AXUIElement, 0)
     }
 
     /// The running browser a URL goes to: the asked app when he named one,

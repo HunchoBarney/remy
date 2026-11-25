@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { affirmative, gated, Turn, type NodeLink } from "../src/agent.ts";
+import { affirmative, buildAgent, gated, instructions, Turn, type NodeLink } from "../src/agent.ts";
+import { SqlMemory } from "../src/memory.ts";
+import { memorySql } from "./sqlite.ts";
 
 test("quit and Wi-Fi off spend an approval; Wi-Fi on, close and clipboard don't", () => {
   assert.equal(gated("window", { action: "quit_app", app: "Safari" }), true);
@@ -28,4 +30,23 @@ test("an approval goes with the next quit and is spent once it succeeds", async 
 test("a no is never read as a yes", () => {
   for (const no of ["no", "no don't quit it", "wait", "yes, no, stop", "don't turn it off"]) assert.equal(affirmative(no), false, no);
   assert.equal(affirmative("yes"), true);
+});
+
+test("Mission Control opens and closes through the node's own tool, never a key to an app", async () => {
+  const calls: [string, Record<string, unknown>][] = [];
+  const node = { device: "mac", tools: [], screen: false, status() {}, async call(tool: string, args: Record<string, unknown>) { calls.push([tool, args]); return { ok: true, text: "done" }; } } as unknown as NodeLink;
+  const agent = buildAgent({} as any, "gpt-6.2-sol", new Turn(node, "open screen view"), {} as any, "UTC", new SqlMemory(memorySql()));
+  const window = agent.tools.find((t: any) => t.name === "window") as any;
+  await window.invoke({}, JSON.stringify({ action: "mission_control" }));
+  await window.invoke({}, JSON.stringify({ action: "close_mission_control" }));
+  await window.invoke({}, JSON.stringify({ action: "desktop", to: "1" }));
+  assert.deepEqual(calls, [["mission_control", { open: true }], ["mission_control", { open: false }], ["switch_desktop", { to: "1" }]]);
+});
+
+test("the agent is told to act where he is, use an app's own keys and say only what it checked", () => {
+  const text = instructions(new Date(0), "UTC", true);
+  assert.match(text, /never guess a URL/);
+  assert.match(text, /c captions on or off/);
+  assert.match(text, /Verify before you say done/);
+  assert.match(text, /Never ask him to spell a name/);
 });
