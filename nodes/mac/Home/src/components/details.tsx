@@ -73,7 +73,7 @@ function Thread({ item, container, open }: { item: FeedItem } & CardProps) {
   const client = useClient()
   const { apps, errors } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
-  const replyable = item.kind === "reply" || item.kind === "mention"
+  const replyable = item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const [text, setText] = useState(item.draft ?? "")
   const [drafting, setDrafting] = useState(false)
   useEffect(() => {
@@ -259,7 +259,7 @@ function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
                 {task.priority && <Fact label="Priority"><span className="capitalize">{task.priority}</span></Fact>}
               </div>
             )}
-            {task.links?.length ? <Group title="Links"><RelatedList items={task.links.map((l) => ({ kind: "thread", app: l.app, title: l.title, at: 0, url: l.url, meta: new URL(l.url).hostname.replace(/^www\./, "") }))} /></Group> : null}
+            {task.links?.length ? <Group title="Links"><RelatedList items={task.links.map((l) => ({ kind: "thread", app: l.app, title: l.title, url: l.url, meta: new URL(l.url).hostname.replace(/^www\./, "") }))} /></Group> : null}
           </>
         )
       }
@@ -294,6 +294,8 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
   const cal = calendar?.calendars.find((c) => c.id === e.calendar)
   const virtual = Boolean(e.link)
   const attendees = e.attendees ?? []
+  const pending = attendees.find((p) => p.you)?.status === "pending"
+  const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   return (
     <DetailCard
       open={open}
@@ -304,7 +306,14 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
       title={e.title}
       footer={
         <>
-          {e.link && <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.send({ type: "open", target: href(e.link!) }); close() }}><Video /> Join</Button>}
+          {pending && (
+            <>
+              <Button size="sm" className="rounded-full px-3.5" onClick={() => rsvp("yes")}>Going</Button>
+              <Button size="sm" variant="outline" className="rounded-full px-3" onClick={() => rsvp("maybe")}>Maybe</Button>
+              <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => rsvp("no")}>Decline</Button>
+            </>
+          )}
+          {e.link && !pending && <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.send({ type: "open", target: href(e.link!) }); close() }}><Video /> Join</Button>}
           {!virtual && e.place && <Button size="sm" variant={e.link ? "ghost" : "default"} className="rounded-full px-3.5" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(e.place!)}` })}><Car /> Directions</Button>}
           <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { close(); go("calendar") }}>Open in Calendar</Button>
         </>

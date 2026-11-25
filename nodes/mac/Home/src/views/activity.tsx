@@ -16,8 +16,7 @@ export function Activity() {
   const days = [...new Set(items.map((a) => dayLabel(a.at)))]
   return (
     <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-10">
-      <div className="flex items-center justify-between">
-        <p className="text-[13px] text-muted-foreground">Everything Remy did, with proof where it could check. Undo works for its own changes.</p>
+      <div className="flex items-center justify-end">
         <ToggleGroup type="single" value={filter} onValueChange={(v) => v && setFilter(v)} variant="outline" size="sm">
           <ToggleGroupItem value="all" className="px-3 text-[12px]">All</ToggleGroupItem>
           <ToggleGroupItem value="undo" className="px-3 text-[12px]">Can undo</ToggleGroupItem>

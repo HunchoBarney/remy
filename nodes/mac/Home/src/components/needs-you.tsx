@@ -1,13 +1,16 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
+import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
-import { CloudOff, Paperclip } from "lucide-react"
+import { ChevronRight, CloudOff, Paperclip } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { Switch } from "@/components/ui/switch"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type { ConnectedApp, FeedItem } from "@/bridge/types"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
@@ -18,12 +21,15 @@ import { ConfirmCard, Empty, Section } from "./cards"
 import { InlineError } from "./inline-error"
 import { PressRow, RowActions } from "./press-row"
 import { openDetail } from "@/lib/detail"
-import { PersonAvatar } from "./person"
+import { logoOf, PersonAvatar } from "./person"
+import { appName } from "./evidence"
 
-const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite" }
+const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite", waiting: "No reply yet", promised: "You said you would" }
 const primary: Partial<Record<FeedItem["kind"], { label: string; action: "reply" | "rsvp" | "open" }>> = {
-  reply: { label: "Draft reply", action: "reply" },
-  mention: { label: "Draft reply", action: "reply" },
+  reply: { label: "Reply", action: "reply" },
+  mention: { label: "Reply", action: "reply" },
+  waiting: { label: "Nudge", action: "reply" },
+  promised: { label: "Draft", action: "reply" },
   invite: { label: "Accept", action: "rsvp" },
   review: { label: "Open", action: "open" },
   due: { label: "Open", action: "open" },
@@ -35,6 +41,59 @@ function dueLabel(ms: number) {
   if (hours < 1) return "due now"
   if (hours < 20) return `due in ${hours} h`
   return `due ${new Date(ms).toLocaleDateString("en-US", { weekday: "short" })}`
+}
+
+function when(item: FeedItem) {
+  if (item.chip) return item.chip
+  return item.due_at ? dueLabel(item.due_at) : ago(item.at, clock())
+}
+const urgent = (item: FeedItem) => Boolean(item.due_at && item.due_at - clock() < 24 * 3_600_000)
+
+function act(client: ReturnType<typeof useClient>, item: FeedItem, main: NonNullable<(typeof primary)[FeedItem["kind"]]>) {
+  if (main.action === "reply") return openDetail({ kind: "feed", id: item.id })
+  if (main.action === "open") return client.send({ type: "open", target: item.url ?? item.app })
+  client.send({ type: "feed.act", item: item.id, action: "rsvp", answer: "yes" }, `feed-${item.id}`)
+}
+
+/** One line per item: who, what, and the evidence for its rank. */
+function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
+  const client = useClient()
+  const main = primary[item.kind]
+  const name = app?.name ?? item.app
+  return (
+    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="items-center py-1">
+      {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /></span>}
+      <p className="flex min-w-0 flex-1 items-baseline gap-2 text-body">
+        <span className="max-w-[40%] shrink-0 truncate font-medium">{item.from?.name ?? name}</span>
+        <span className="truncate text-muted-foreground">{item.title}</span>
+      </p>
+      <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{when(item)}</span>
+      {main && (
+        <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
+          <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>
+        </RowActions>
+      )}
+    </PressRow>
+  )
+}
+
+/** Low-value items folded into one row; open it to see them. */
+function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, ConnectedApp> }) {
+  const apps = [...new Set(items.map((i) => i.app))]
+  return (
+    <Collapsible>
+      <CollapsibleTrigger asChild>
+        <button className="group/b flex w-full items-center gap-3 rounded-[10px] px-3 py-1 text-left outline-none transition-colors duration-150 hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+          <span className="flex shrink-0 gap-1">{apps.slice(0, 3).map((a) => <AppLogo key={a} src={byApp.get(a)?.logo ?? logoOf(a)} name={a} className="size-4 rounded-[4px]" />)}</span>
+          <span className="min-w-0 flex-1 truncate text-body text-muted-foreground"><span className="font-medium text-foreground tabular">{items.length} updates</span> · {apps.map((a) => byApp.get(a)?.name ?? appName(a).replace(/^./, (c) => c.toUpperCase())).join(", ")}</span>
+          <ChevronRight className="size-3.5 shrink-0 text-faint transition-transform duration-200 group-data-[state=open]/b:rotate-90" />
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
+        <div className="pl-4">{items.map((i) => <Line key={i.id} item={i} app={byApp.get(i.app)} />)}</div>
+      </CollapsibleContent>
+    </Collapsible>
+  )
 }
 
 function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
@@ -51,7 +110,7 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
           {item.from && <span className="truncate font-medium text-foreground">{item.from.name}</span>}
           <span className="shrink-0">{item.from?.handle ? `in ${item.from.handle}` : verb[item.kind]}</span>
           <span className="text-faint">·</span>
-          <span className={cn("shrink-0 tabular", item.due_at && item.due_at - clock() < 24 * 3_600_000 && "text-coral")}>{item.due_at ? dueLabel(item.due_at) : ago(item.at, clock())}</span>
+          <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>
         <p className="mt-0.5 truncate text-body font-medium">{item.title}</p>
         {item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
@@ -63,13 +122,9 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
             size="xs"
             variant="secondary"
             className="rounded-full px-2.5"
-            onClick={() => {
-              if (main.action === "reply") return openDetail({ kind: "feed", id: item.id })
-              if (main.action === "open") return client.send({ type: "open", target: item.url ?? item.app })
-              client.send({ type: "feed.act", item: item.id, action: "rsvp", answer: "yes" }, target)
-            }}
+            onClick={() => act(client, item, main)}
           >
-            {main.action === "reply" ? "Reply" : main.label}
+            {main.label}
           </Button>
         </RowActions>
       )}
@@ -84,23 +139,19 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const name = app?.name ?? item.app
   const file = item.files?.[0]
   return (
-    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       <div className="flex w-full items-center gap-2">
         {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <AppLogo src={app?.logo} name={name} className="size-5" />}
         <span className="min-w-0 flex-1 truncate text-small font-medium">{item.from?.name ?? name}</span>
-        <span className={cn("shrink-0 text-small tabular", item.due_at && item.due_at - clock() < 24 * 3_600_000 ? "text-coral" : "text-faint")}>{item.due_at ? dueLabel(item.due_at) : ago(item.at, clock())}</span>
+        <span className={cn("shrink-0 text-small tabular", urgent(item) ? "text-coral" : "text-faint")}>{when(item)}</span>
       </div>
       <p className="mt-2 line-clamp-1 w-full text-body font-medium">{item.title}</p>
-      {item.snippet && <p className="mt-0.5 line-clamp-2 w-full text-small text-muted-foreground">{item.snippet}</p>}
-      <div className="mt-auto flex w-full items-center gap-2 pt-2.5">
+      {item.snippet && <p className="mt-0.5 line-clamp-1 w-full text-small text-muted-foreground">{item.snippet}</p>}
+      <div className="mt-auto flex w-full items-center gap-2 pt-2">
         {file && <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-meta text-muted-foreground"><Paperclip className="size-3 shrink-0" /><span className="truncate">{file.name}</span></span>}
         {main && (
           <RowActions className="ml-auto">
-            <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => {
-              if (main.action === "reply") return openDetail({ kind: "feed", id: item.id })
-              if (main.action === "open") return client.send({ type: "open", target: item.url ?? item.app })
-              client.send({ type: "feed.act", item: item.id, action: "rsvp", answer: "yes" }, `feed-${item.id}`)
-            }}>{main.action === "reply" ? "Reply" : main.label}</Button>
+            <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>
           </RowActions>
         )}
       </div>
@@ -145,33 +196,96 @@ function Drafts({ items, open, onOpenChange }: { items: FeedItem[]; open: boolea
   )
 }
 
+/** J and K move, R replies, E marks done, H snoozes until tomorrow. Typing, dialogs and menus keep their keys. */
+function useTriageKeys(on: boolean) {
+  const client = useClient()
+  useEffect(() => {
+    if (!on) return
+    const busy = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement
+      return e.metaKey || e.ctrlKey || e.altKey || t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || Boolean(document.querySelector("[role=dialog],[role=menu]"))
+    }
+    const all = () => [...document.querySelectorAll<HTMLElement>("[data-item]")]
+    const current = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-item]") ?? null
+    const focus = (el?: HTMLElement) => el?.querySelector<HTMLElement>("[role=button]")?.focus()
+    const move = (by: number) => (e: KeyboardEvent) => {
+      if (busy(e)) return
+      e.preventDefault()
+      const rows = all()
+      const i = rows.indexOf(current()!)
+      focus(rows[i < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, i + by))])
+    }
+    const onRow = (run: (id: string) => void, leaves = false) => (e: KeyboardEvent) => {
+      const row = current()
+      if (busy(e) || !row?.dataset.item) return
+      e.preventDefault()
+      const rows = all()
+      const next = rows[rows.indexOf(row) + 1] ?? rows[rows.indexOf(row) - 1]
+      run(row.dataset.item)
+      if (leaves) setTimeout(() => focus(next), 0)
+    }
+    const tomorrow = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
+    return tinykeys(window, {
+      j: move(1),
+      k: move(-1),
+      r: onRow((id) => openDetail({ kind: "feed", id })),
+      e: onRow((id) => { client.send({ type: "feed.act", item: id, action: "done" }, `feed-${id}`); toast("Marked done") }, true),
+      h: onRow((id) => { client.send({ type: "feed.act", item: id, action: "snooze", until: tomorrow() }, `feed-${id}`); toast("Snoozed until tomorrow 9 AM") }, true),
+    })
+  }, [on, client])
+}
+
+const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
+
 export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; full?: boolean; cards?: boolean }) {
   const client = useClient()
   const { feed, apps, confirms, loaded, partial, connection, errors } = useRemyState()
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const stale = apps.filter((a) => a.status !== "connected")
-  const items = feed.filter((f) => f.kind !== "due")
-  const count = items.length + confirms.length
-  const drafts = items.filter((i) => (i.kind === "reply" || i.kind === "mention") && (i.app === "gmail" || i.app === "slack"))
+  const [tab, setTab] = useState<"you" | "waiting">("you")
+  const ranked = feed.filter((f) => f.kind !== "due" && f.kind !== "invite").sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
+  const waiting = ranked.filter(theirs)
+  const items = tab === "waiting" && waiting.length ? waiting : ranked.filter((f) => !theirs(f))
+  const bundle = items.filter((f) => f.bundle)
+  const main = items.filter((f) => !f.bundle)
+  const top = cards ? main.slice(0, 2) : []
+  const rows = main.slice(top.length, limit)
+  const count = ranked.filter((f) => !theirs(f)).length + confirms.length
+  const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && (i.app === "gmail" || i.app === "slack"))
   const [review, setReview] = useState(false)
+  const draftAll = () => { setReview(true); client.send({ type: "feed.draft", items: drafts.map((i) => i.id) }, "drafts") }
+  useTriageKeys(Boolean(cards))
+  useEffect(() => {
+    const open = () => draftAll()
+    window.addEventListener("remy:draft-all", open)
+    return () => window.removeEventListener("remy:draft-all", open)
+  })
+  const enter = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: spring, className: "overflow-hidden" } as const
   return (
     <Section
       title={title}
       action={
         <span className="flex items-center gap-2 text-small text-muted-foreground">
-          {drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { setReview(true); client.send({ type: "feed.draft", items: drafts.map((i) => i.id) }, "drafts") }}>Draft all {drafts.length}</Button>}
-          {loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
+          {tab === "you" && drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>Draft all {drafts.length}</Button>}
+          {loaded.feed && waiting.length > 0 ? (
+            <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} aria-label="Direction">
+              <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="text-faint tabular"><NumberFlow value={count} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="text-faint tabular"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
+            </ToggleGroup>
+          ) : loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
         </span>
       }
     >
       <div className="space-y-2">
-        <AnimatePresence initial={false} mode="popLayout">
-          {confirms.map((c) => (
-            <motion.div layout key={c.id} className="px-3" initial={{ opacity: 0, y: 6, filter: "blur(2px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }} transition={spring}>
-              <ConfirmCard confirm={c} />
-            </motion.div>
-          ))}
-        </AnimatePresence>
+        {tab === "you" && (
+          <AnimatePresence initial={false} mode="popLayout">
+            {confirms.map((c) => (
+              <motion.div layout key={c.id} className="px-3" initial={{ opacity: 0, y: 6, filter: "blur(2px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }} transition={spring}>
+                <ConfirmCard confirm={c} />
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        )}
         {connection === "offline" ? (
           <Empty>Offline</Empty>
         ) : !loaded.feed ? (
@@ -179,20 +293,28 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards
         ) : items.length === 0 && confirms.length === 0 ? (
           <Empty>Nothing is waiting on you</Empty>
         ) : (
-          <motion.div layout className={cn(cards && "grid grid-cols-1 gap-2 px-3 lg:grid-cols-2")}>
+          <div>
+            {top.length > 0 && (
+              <motion.div layout className="mb-1 grid grid-cols-2 gap-2 px-3">
+                <AnimatePresence initial={false} mode="popLayout">
+                  {top.map((item) => (
+                    <motion.div layout key={item.id} data-item={item.id} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+                      <FeedCard item={item} app={byApp.get(item.app)} />
+                    </motion.div>
+                  ))}
+                </AnimatePresence>
+              </motion.div>
+            )}
             <AnimatePresence initial={false}>
-              {items.slice(0, limit).map((item) => cards ? (
-                <motion.div layout key={item.id} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
-                  <FeedCard item={item} app={byApp.get(item.app)} />
-                </motion.div>
-              ) : (
-                <motion.div layout key={item.id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
-                  <FeedRow item={item} app={byApp.get(item.app)} />
+              {rows.map((item) => (
+                <motion.div layout key={item.id} data-item={item.id} {...enter}>
+                  {cards ? <Line item={item} app={byApp.get(item.app)} /> : <FeedRow item={item} app={byApp.get(item.app)} />}
                 </motion.div>
               ))}
             </AnimatePresence>
-            {items.length > limit && onSeeAll && <Button size="xs" variant="ghost" className="ml-1.5 rounded-full text-muted-foreground" onClick={onSeeAll}>{items.length - limit} more in Inbox</Button>}
-          </motion.div>
+            {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
+            {main.length > limit && onSeeAll && <Button size="xs" variant="ghost" className="ml-1.5 rounded-full text-muted-foreground" onClick={onSeeAll}>{main.length - limit} more in Inbox</Button>}
+          </div>
         )}
         {full && (partial.length > 0 || stale.length > 0) && (
           <div className="space-y-1 pt-1">

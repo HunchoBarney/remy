@@ -102,7 +102,7 @@ export class RemyClient {
     this.send({ type: "memory.list" })
     this.send({ type: "apps.list" })
     this.refreshFeed()
-    this.send({ type: "suggestions.get" })
+    this.send({ type: "suggestions.get", shape: 2 })
     this.send({ type: "tasks.get" })
     const today = new Date(clock()); today.setHours(0, 0, 0, 0)
     this.loadCalendar(today.getTime(), today.getTime() + 3 * 86_400_000)

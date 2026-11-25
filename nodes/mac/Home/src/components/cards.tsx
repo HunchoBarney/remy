@@ -4,6 +4,8 @@ import { motion } from "motion/react"
 import { BorderBeam } from "border-beam"
 import { useTheme } from "next-themes"
 import { BadgeCheck, CircleAlert, Square, Undo2 } from "lucide-react"
+import { toast } from "sonner"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
 import { RemyCharacter } from "./remy-character"
@@ -46,15 +48,15 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const late = confirm.expires_at - now < 60_000
   return (
     <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14}>
-      <div className="rounded-[14px] border bg-card p-3.5">
+      <div className="rounded-[14px] border bg-card p-3">
         <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
           <span className="size-1.5 rounded-full bg-coral" />
           <span className="font-medium text-foreground/90">Needs your yes</span>
           {confirm.app && <span>· {confirm.app}</span>}
-          <span className={cn("ml-auto tabular transition-colors", late && "text-coral")} aria-label="Time left">{countdown(confirm.expires_at, now)}</span>
+          <span className={cn("ml-auto tabular transition-colors", late && "text-coral")}>Cancels in {countdown(confirm.expires_at, now)}</span>
         </div>
         <p className="mt-2 text-[13.5px] leading-[19px] text-pretty">{confirm.prompt}</p>
-        <div className="mt-3 flex gap-2">
+        <div className="mt-2.5 flex gap-2">
           <Button size="sm" variant={confirm.kind === "delete" ? "destructive" : "default"} onClick={() => answer(true)} className="rounded-full px-3.5 active:scale-[0.97]">
             {verbs[confirm.kind]}
           </Button>
@@ -74,8 +76,24 @@ export function RunCard({ run, color }: { run: Run; color: string }) {
   const finished = run.state === "done" || run.state === "stopped" || run.state === "failed"
   const stuck = running && run.stuck
   const minutes = run.started_at ? Math.max(1, Math.round((currentTime() - run.started_at) / 60_000)) : undefined
+  const [big, setBig] = useState(false)
   return (
-    <div className={cn("rounded-xl border bg-card px-3 py-2 transition-colors duration-200", stuck && "border-coral/40")}>
+    <div className={cn("flex gap-3 rounded-xl border bg-card px-3 py-2 transition-colors duration-200", run.frame && !finished && "pl-2", stuck && "border-coral/40")}>
+      {run.frame && !finished && (
+        <>
+          <button onClick={() => setBig(true)} aria-label={`Watch ${run.app}`} className="relative h-[44px] w-[70px] shrink-0 overflow-hidden rounded-[7px] border bg-muted outline-none transition-transform duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/50">
+            <img src={run.frame} alt="" className="size-full object-cover object-top" draggable={false} />
+            {running && <span className="absolute top-1 left-1 size-1.5 rounded-full bg-coral shadow-[0_0_0_2px_rgb(255_255_255/0.8)]" aria-hidden />}
+          </button>
+          <Dialog open={big} onOpenChange={setBig}>
+            <DialogContent aria-describedby={undefined} className="gap-2 p-2 sm:max-w-[760px]">
+              <DialogTitle className="px-1.5 pt-1 text-small font-medium">{run.title} <span className="font-normal text-muted-foreground">· {run.app}{run.stage ? ` · ${run.stage.n} of ${run.stage.of}` : ""}</span></DialogTitle>
+              <img src={run.frame} alt={`${run.app}, ${run.step ?? ""}`} className="w-full rounded-[8px] border" />
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
+      <div className="min-w-0 flex-1 self-center">
       <div className="flex items-center gap-2.5">
         <RemyCharacter state={finished ? (run.state === "done" ? "done" : "idle") : stuck ? "error" : running ? "acting" : "confirm"} size={20} className="shrink-0" label={stuck ? "Stuck" : running ? "Working" : run.state} />
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -90,7 +108,7 @@ export function RunCard({ run, color }: { run: Run; color: string }) {
             ) : (
               <span className={cn("truncate", run.state === "waiting" && "text-coral")}>{run.step}</span>
             )}
-            {running && minutes !== undefined && <span className="shrink-0 tabular text-faint">· {minutes} min</span>}
+            {running && run.stage ? <span className="shrink-0 tabular text-faint">· {run.stage.n} of {run.stage.of}</span> : running && minutes !== undefined && <span className="shrink-0 tabular text-faint">· {minutes} min</span>}
           </div>
         </div>
         {!finished && !stuck && (
@@ -112,6 +130,38 @@ export function RunCard({ run, color }: { run: Run; color: string }) {
         </div>
       )}
       <InlineError message={errors[target]} onRetry={() => client.send({ type: "stop", run: run.id }, target)} onDismiss={() => client.clearError(target)} />
+      </div>
+    </div>
+  )
+}
+
+/** A finished run that changed something: what changed, then keep it or undo all of it. */
+export function ReviewCard({ run }: { run: Run }) {
+  const client = useClient()
+  const changes = run.changes ?? []
+  const review = (keep: boolean) => {
+    client.send({ type: "run.review", run: run.id, keep }, `run-${run.id}`)
+    if (!keep) toast(`Undid ${changes.filter((c) => c.activity).length} change${changes.filter((c) => c.activity).length === 1 ? "" : "s"}`, { description: run.title })
+  }
+  return (
+    <div className="rounded-xl border bg-card px-3 py-2.5">
+      <div className="flex items-center gap-2.5">
+        <RemyCharacter state="done" size={20} className="shrink-0" label="Done" />
+        <p className="min-w-0 flex-1 truncate text-[13px] font-medium">{run.title}</p>
+        {run.started_at && <span className="shrink-0 text-small text-faint tabular">{Math.max(1, Math.round((currentTime() - run.started_at) / 60_000))} min</span>}
+      </div>
+      <ul className="mt-2 ml-[30px] space-y-1">
+        {changes.map((c) => (
+          <li key={c.text} className="flex items-center gap-2 text-small">
+            <AppIcon app={c.app} className="size-4" />
+            <span className="min-w-0 flex-1 truncate">{c.text}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-2.5 ml-[30px] flex gap-1.5">
+        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => review(true)}>Keep</Button>
+        <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground active:scale-[0.97]" onClick={() => review(false)}><Undo2 /> Undo</Button>
+      </div>
     </div>
   )
 }

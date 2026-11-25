@@ -1,7 +1,9 @@
 import { useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { toast } from "sonner"
+import { ThumbsDown, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Suggestion } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 import { PersonAvatar } from "./person"
@@ -17,6 +19,28 @@ const accept = (client: ReturnType<typeof useClient>, s: Suggestion) => {
   toast(s.offer!.label)
 }
 
+function Feedback({ s }: { s: Suggestion }) {
+  const client = useClient()
+  const less = () => {
+    client.send({ type: "suggestion.feedback", suggestion: s.id, less: s.rule ? "rule" : "kind" }, `suggestion-${s.id}`)
+    toast("Fewer like this", { description: s.rule?.label ?? suggestionKinds[s.kind].label, action: { label: "Undo", onClick: () => client.send({ type: "suggestion.feedback", suggestion: s.id, less: null }, `suggestion-${s.id}`) } })
+  }
+  const buttons = [
+    { label: "Less like this", Icon: ThumbsDown, run: less },
+    { label: "Dismiss", Icon: X, run: () => client.send({ type: "suggestion.act", suggestion: s.id, action: "dismiss" }, `suggestion-${s.id}`) },
+  ]
+  return (
+    <RowActions className="absolute top-1.5 right-1.5 gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+      {buttons.map(({ label, Icon, run }) => (
+        <Tooltip key={label}>
+          <TooltipTrigger asChild><Button size="icon-xs" variant="ghost" aria-label={label} className="rounded-full text-muted-foreground" onClick={run}><Icon /></Button></TooltipTrigger>
+          <TooltipContent>{label}</TooltipContent>
+        </Tooltip>
+      ))}
+    </RowActions>
+  )
+}
+
 /** Home's From Remy: a card per suggestion, led by the person or file it's about. */
 function Card({ s }: { s: Suggestion }) {
   const client = useClient()
@@ -24,13 +48,13 @@ function Card({ s }: { s: Suggestion }) {
   const face = s.source?.find((m) => !m.from.you) ?? s.source?.[0]
   const thumb = s.files?.find((f) => f.preview)
   return (
-    <PressRow label={`${k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+    <PressRow label={`${k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+      <Feedback s={s} />
       <div className="flex min-w-0 flex-1 flex-col self-stretch">
-        <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />{k.label}</p>
+        <p className="flex items-center gap-1.5 text-meta text-muted-foreground">{face ? <PersonAvatar person={face.from} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>
         <p className="mt-1.5 line-clamp-2 text-body font-medium text-pretty">{s.title}</p>
-        {s.detail && <p className="mt-0.5 line-clamp-1 text-small text-muted-foreground">{s.detail}</p>}
-        <div className="mt-auto flex items-center gap-2 pt-2.5">
-          {face && <PersonAvatar person={face.from} app={face.app} size="sm" />}
+        <div className="mt-auto flex items-center gap-2 pt-1.5">
+          {s.detail && <p className="min-w-0 flex-1 truncate text-small text-muted-foreground">{s.detail}</p>}
           {s.offer && s.kind !== "brief" && (
             <RowActions className="ml-auto">
               <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>
@@ -38,7 +62,7 @@ function Card({ s }: { s: Suggestion }) {
           )}
         </div>
       </div>
-      {thumb && <img src={thumb.preview} alt="" className={cn("shrink-0 rounded-[7px] border bg-white object-cover", thumb.kind === "slides" ? "h-[54px] w-[96px]" : "h-[72px] w-[58px]")} draggable={false} />}
+      {thumb && <img src={thumb.preview} alt="" className="h-[54px] w-[44px] shrink-0 self-end rounded-[6px] border bg-white object-cover" draggable={false} />}
     </PressRow>
   )
 }
@@ -49,6 +73,7 @@ function Row({ s }: { s: Suggestion }) {
   const face = s.source?.find((m) => !m.from.you) ?? s.source?.[0]
   return (
     <PressRow label={`${k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="items-center">
+      <Feedback s={s} />
       {face ? <PersonAvatar person={face.from} app={face.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden /></span>}
       <div className="min-w-0 flex-1">
         <p className="truncate text-body font-medium">{s.title}</p>
@@ -68,13 +93,13 @@ export function Proactive({ limit = 3, cards }: { limit?: number; cards?: boolea
   const { suggestions, proactive } = useRemyState()
   const [all, setAll] = useState(false)
   if ((proactive && !proactive.on) || !suggestions.length) return null
-  const shown = all ? suggestions : suggestions.slice(0, limit)
+  const shown = all && !cards ? suggestions : suggestions.slice(0, limit)
   return (
     <Section
       title="From Remy"
-      action={suggestions.length > limit ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => setAll(!all)}>{all ? "Show fewer" : `All ${suggestions.length}`}</Button> : undefined}
+      action={!cards && suggestions.length > limit ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => setAll(!all)}>{all ? "Show fewer" : `All ${suggestions.length}`}</Button> : undefined}
     >
-      <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 lg:grid-cols-2")}>
+      <ul className={cn(cards && "grid grid-cols-3 gap-2 px-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (
             <motion.li key={s.id} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>

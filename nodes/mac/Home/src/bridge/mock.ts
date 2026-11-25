@@ -86,7 +86,7 @@ function seed(now: number) {
   ]
 
   const runs: Run[] = [
-    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN },
+    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
     { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", app: "Safari", device: "MacBook Pro", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
   ]
 
@@ -342,9 +342,37 @@ function seed(now: number) {
   }
   for (const t of tasks) if (taskMore[t.id]) Object.assign(t, taskMore[t.id])
 
+  const mike: Person = { name: "Mike Alvarez", email: "mike@alvarezbuild.com" }
+  const deck = evidence["s-deck"]
+  feed.push(
+    { id: "promise:sam-deck", app: "slack", kind: "promised", from: sam, title: "Send Sam the Q4 deck", snippet: "You: “Yep, I'll send the deck today.”", at: now - 2 * HOUR - 38 * MIN, sent_at: now - 2 * HOUR - 38 * MIN, url: "https://slack.com", thread: deck.source, files: deck.files, history: deck.related, draft: deck.draft!.text, rank: 2, chip: "said today" },
+    { id: "gmail:waiting-mike", app: "gmail", kind: "waiting", from: mike, title: "Kitchen quote, final numbers?", snippet: "You: “Can you send the final numbers by Wednesday?”", at: now - 3 * DAY, sent_at: now - 3 * DAY, url: "https://mail.google.com", thread: [{ from: you, at: now - 3 * DAY, app: "gmail", text: "Hi Mike, thanks for coming by. Can you send the final numbers for the kitchen by Wednesday? We'd like to start in January." }], draft: "Hi Mike, just checking in on the kitchen quote. Still hoping to lock it in this week.", history: [{ kind: "thread", app: "gmail", title: "Kitchen walkthrough", at: now - 9 * DAY, meta: "5 messages" }], rank: 6, chip: "no reply 3 d" },
+    { id: "slack:waiting-jordan", app: "slack", kind: "waiting", from: jordan, title: "Which weekend works for the cabin?", snippet: "You: “Which weekend in January works for the cabin?”", at: now - 2 * DAY, sent_at: now - 2 * DAY, url: "https://slack.com", thread: [{ from: you, at: now - 2 * DAY, app: "slack", where: "DM", text: "Which weekend in January works for the cabin? I can do the 10th or the 17th." }], draft: "Bumping this: 10th or 17th for the cabin? I'll book once you pick.", rank: 7, chip: "no reply 2 d" },
+    { id: "figma:comments", app: "figma", kind: "mention", from: { name: "Figma" }, title: "3 new comments on Onboarding v3", snippet: "Priya, Sam and Alex commented", at: now - 50 * MIN, url: "https://figma.com", bundle: true, rank: 20 },
+    { id: "vercel:deploy", app: "vercel", kind: "assigned", from: { name: "Vercel" }, title: "Preview deployment ready: remy-site", snippet: "Branch home-rev6 · 2 min build", at: now - 70 * MIN, url: "https://vercel.com", bundle: true, rank: 21 },
+  )
+  const ranks: Record<string, Partial<FeedItem>> = {
+    "slack:C08:1732": { rank: 1, chip: "due 4 PM" },
+    "gmail:18f19": { rank: 3, chip: "$3,150 · due Mon" },
+    "gmail:18f2a": { rank: 4, chip: "waiting 3 h" },
+    "github:remy#41": { rank: 19, bundle: true },
+    "googlecalendar:qp": { rank: 30 },
+  }
+  for (const f of feed) if (ranks[f.id]) Object.assign(f, ranks[f.id])
+  const drop = new Set(["s-leave", "s-join", "s-planning", "s-deck", "s-lease", "s-replies"])
+  const order = ["brief", "s-focus", "s-review", "s-standup", "s-passport", "s-jordan"]
+  const kept = suggestions.filter((s) => !drop.has(s.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+  suggestions.splice(0, suggestions.length, ...kept)
+  for (const e of events) {
+    if (e.id === "design-review") e.prep = [{ kind: "thread", app: "slack", title: "Onboarding v3 notes", at: now - 52 * MIN, meta: "#remy-launch · Priya" }, { kind: "thread", app: "figma", title: "Home rev 6", at: now - 2 * HOUR, meta: "Figma · edited 2 h ago", url: "https://figma.com" }]
+    if (e.id === "dinner") e.prep = [{ kind: "thread", app: "opentable", title: "Nopa, table for 2", at: now - DAY, meta: "Confirmation #4471" }]
+    if (e.id === "boardprep") e.prep = deck.files!.map((f) => ({ kind: "thread" as const, app: f.app, title: f.name, at: f.modified ?? now, meta: "24 slides" }))
+  }
+
   return { facts, older, turns, agenda, activity, runs, confirms, suggestions, proactive, quick, settings, apps, feed, place, calendars, events, lists, tasks }
 }
 
+const frames = ["desk-1", "desk-2", "desk-3"].map((f) => `${import.meta.env.BASE_URL}frames/${f}.jpg`)
 const deskSteps = ["Reading Wirecutter's pick", "Checking prices on Amazon", "Reading r/StandingDesk", "Writing the note"]
 
 export class MockBrain implements Bridge {
@@ -355,11 +383,12 @@ export class MockBrain implements Bridge {
   private prefetched = brainWeather(this.data.place).catch(() => null)
   private learning = true
   private hidden = new Set<string>()
+  private parked = new Map<string, Suggestion>()
   private drafted = new Set<string>()
   private muted: { app: string; id: string; name: string }[] = []
   private calRange = { from: 0, to: 0 }
   private feedItems() {
-    return this.data.feed.filter((f) => !this.hidden.has(f.id) && !this.muted.some((m) => m.app === f.app && m.id === (f.from?.id ?? f.from?.name))).map((f) => (this.drafted.has(f.id) ? f : { ...f, draft: undefined }))
+    return this.data.feed.filter((f) => !this.hidden.has(f.id) && !this.muted.some((m) => m.app === f.app && m.id === (f.from?.id ?? f.from?.name))).map((f) => (this.drafted.has(f.id) || f.kind === "waiting" || f.kind === "promised" ? f : { ...f, draft: undefined }))
   }
   private emitCalendar(id?: string, delay = 260) {
     const { from, to } = this.calRange
@@ -490,6 +519,29 @@ export class MockBrain implements Bridge {
           this.emit({ type: "suggestions.settings", ...d.proactive }, 120)
         }
         return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 160)
+      }
+      case "suggestion.feedback": {
+        if (message.less === null) {
+          const s = this.parked.get(message.suggestion)
+          if (s) d.suggestions = [s, ...d.suggestions]
+        } else {
+          const s = d.suggestions.find((x) => x.id === message.suggestion)
+          if (s) this.parked.set(s.id, s)
+          d.suggestions = d.suggestions.filter((x) => x.id !== message.suggestion)
+        }
+        return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 140)
+      }
+      case "run.review": {
+        const run = d.runs.find((r) => r.id === message.run)
+        if (run && !message.keep) run.changes?.forEach((c) => { if (c.activity) d.activity = d.activity.map((a) => (a.id === c.activity ? { ...a, undone: true } : a)) })
+        this.updateRun(message.run, { changes: [] })
+        this.emit({ type: "activity", items: d.activity }, 200)
+        return this.emit({ type: "ok", id: message.id }, 160)
+      }
+      case "event.rsvp": {
+        d.events = d.events.map((e) => (e.id === message.event ? { ...e, attendees: e.attendees?.map((p) => (p.you ? { ...p, status: message.answer } : p)) } : e))
+        this.emit({ type: "calendar", from: 0, to: 8.64e15, calendars: d.calendars, events: d.events }, 200)
+        return this.emit({ type: "ok", id: message.id }, 200)
       }
       case "suggestions.settings": {
         const { kinds, unmute, on, brief_at } = message
@@ -700,7 +752,7 @@ export class MockBrain implements Bridge {
       const run = this.data.runs.find((r) => r.id === "run-desk")
       if (!run || run.state !== "running") return
       if (step + 1 >= deskSteps.length) return
-      this.updateRun("run-desk", { step: deskSteps[step + 1], progress: Math.min(0.95, (run.progress ?? 0) + 0.18) })
+      this.updateRun("run-desk", { step: deskSteps[step + 1], progress: Math.min(0.95, (run.progress ?? 0) + 0.18), stage: { n: step + 2, of: deskSteps.length }, frame: frames[Math.min(step + 1, frames.length - 1)] })
       this.tickDesk(step + 1)
     }, 7000)
   }
@@ -708,8 +760,9 @@ export class MockBrain implements Bridge {
   finishRun() {
     const run = this.data.runs.find((r) => r.id === "run-desk")
     if (!run || run.state !== "running") return
-    this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1 })
-    this.addActivity({ id: `a-desk-${clock()}`, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: true })
+    const activity = `a-desk-${clock()}`
+    this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1, stage: { n: deskSteps.length, of: deskSteps.length }, changes: [{ app: "Notes", text: "Created “Standing desks under $600” with 3 picks", activity }, { app: "Safari", text: "Opened 4 tabs: Wirecutter, Uplift, Fully, Flexispot" }] })
+    this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: true })
     this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: Uplift V2 ($599), Fully Jarvis ($579) and Flexispot E7 ($449). The Uplift wins on stability.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
   }
 

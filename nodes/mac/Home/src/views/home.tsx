@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
-import { Empty, RunCard, Section } from "@/components/cards"
+import { Empty, ReviewCard, RunCard, Section } from "@/components/cards"
+import { NextUp } from "@/components/next-up"
 import { ConnectApps, NeedsYou } from "@/components/needs-you"
 import { WeatherChip } from "@/components/weather"
 import { SourceIcon } from "@/components/source-icon"
@@ -97,7 +98,7 @@ function useDay() {
   const part = daypart()
   const evening = part === "evening"
   const t = currentTime()
-  const live = runs.filter((r) => r.state === "running" || r.state === "waiting")
+  const live = runs.filter((r) => r.state === "running" || r.state === "waiting" || (r.state === "done" && r.changes?.length))
   const todayLabel = dayLabel(t, t)
   const today = agenda.filter((a) => a.kind === "event" && (a.end ?? a.at) > t && dayLabel(a.at, t) === todayLabel)
   const tomorrow = agenda.filter((a) => a.kind === "event" && dayLabel(a.at, t) === "Tomorrow")
@@ -112,13 +113,14 @@ function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
   const client = useClient()
   const { runs } = useRemyState()
   if (!live.length) return null
+  const running = live.filter((r) => r.state !== "done")
   return (
-    <Section title="Working on" action={live.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => client.send({ type: "stop" }, "stop-all")}>Stop all</Button> : undefined}>
+    <Section title="Working on" action={running.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => client.send({ type: "stop" }, "stop-all")}>Stop all</Button> : undefined}>
       <div className="space-y-2 px-3">
         <AnimatePresence initial={false} mode="popLayout">
           {live.map((run) => (
             <motion.div layout key={run.id} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.15 } }} transition={spring}>
-              <RunCard run={run} color={agentColors[runs.indexOf(run) % agentColors.length]} />
+              {run.state === "done" ? <ReviewCard run={run} /> : <RunCard run={run} color={agentColors[runs.indexOf(run) % agentColors.length]} />}
             </motion.div>
           ))}
         </AnimatePresence>
@@ -219,16 +221,17 @@ export function Home({ go }: { go: (view: View) => void }) {
           <h1 className="text-display font-semibold whitespace-nowrap tracking-[-0.015em]">{new Date(d.t).toLocaleDateString("en-US", { month: "long", day: "numeric" })}</h1>
           <div className="-ml-1 mt-1.5"><WeatherChip agenda={d.agenda} evening={d.evening} /></div>
         </header>
+        <NextUp />
         <DayTimeline />
         <div className="-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"><ToDo go={go} /></div>
       </aside>
       <div className="min-h-0 overflow-y-auto px-6 pt-1 pb-12">
         <Composer />
         <AnswerPeek go={go} />
-        <div className="mt-6 -mx-3 space-y-7">
+        <div className="mt-5 -mx-3 space-y-4">
           <Working live={d.live} />
-          {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={d.evening ? 4 : 6} onSeeAll={() => go("inbox")} />}
-          <Proactive cards limit={4} />
+          {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}
+          <Proactive cards limit={3} />
         </div>
       </div>
     </div>
