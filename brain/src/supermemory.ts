@@ -187,6 +187,7 @@ export class SupermemoryMemory implements Memory {
     this.profile = undefined;
     if (ids === "all") {
       this.local.sql.exec("DELETE FROM supermemory_exchanges");
+      this.local.sql.exec("DELETE FROM supermemory_listed");
       this.delete("");
       return gone;
     }
@@ -207,7 +208,11 @@ export class SupermemoryMemory implements Memory {
         this.delete("/memories/semantic", { query: topic, dryRun: false });
         return { matches: [] };
       });
-    return [...local, ...(remote.matches ?? []).map((match) => match.memory)];
+    const texts = [...local, ...(remote.matches ?? []).map((match) => match.memory)];
+    for (const row of this.local.sql.exec("SELECT id, text FROM supermemory_listed").toArray()) {
+      if (texts.includes(String(row.text)) || mentionsForgotten(String(row.text), [topic])) this.local.sql.exec("DELETE FROM supermemory_listed WHERE id = ?", String(row.id));
+    }
+    return texts;
   }
 
   async context(query: string): Promise<string> {

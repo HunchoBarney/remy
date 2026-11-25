@@ -346,3 +346,19 @@ test("a learned memory Supermemory can't forget right now still takes the exchan
   assert.deepEqual(local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => String(row.text)), ["user: play jazz\nassistant: Playing jazz."]);
   assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed WHERE id = 'm5'").toArray(), []);
 });
+
+test("forgetting everything, or a topic, drops the text the Memory page listed", async () => {
+  const { local, memory, settle } = fake();
+  const store = memory();
+  store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  await settle();
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed WHERE text LIKE '%marathon%'").toArray().length);
+  await store.forgetAbout("marathon");
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed WHERE text LIKE '%marathon%'").toArray(), []);
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  await store.forget("all");
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
+});
