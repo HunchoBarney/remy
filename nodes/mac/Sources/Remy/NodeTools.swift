@@ -645,20 +645,25 @@ final class NodeTools {
 
     /// Types where a field sits when cua-driver won't type into it by element
     /// in the background, as in Electron apps and web pages: its pixel form
-    /// clicks the field and types in one call. When that fails too, the text
-    /// is pasted there and his clipboard put back. Nil when the field's
-    /// position isn't known.
+    /// clicks the field and types in one call, measured on a fresh capture of
+    /// the window. When that fails too, the text is pasted into the field and
+    /// his clipboard put back. Nil when the field's position isn't known.
     private func typeAtField(_ args: [String: JSONValue]) async throws -> NodeResult? {
-        guard let token = args["element_token"]?.string, let field = fields[token],
-              let point = Self.capturePoint(of: field.rect, window: field.window) else { return nil }
+        guard let token = args["element_token"]?.string, let field = fields[token] else { return nil }
         if field.secure { return .failed("Refused: I never type passwords.") }
         let text = args["text"]?.string ?? ""
-        let at: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)),
-                                       "x": .number(point.x), "y": .number(point.y), "session": .string(session)]
-        do {
-            return try await cuaCall("type_text", at.merging(["text": .string(text)]) { $1 })
-        } catch {
-            Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
+        let window: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)), "session": .string(session)]
+        var focus: [String: JSONValue] = ["element_token": .string(token), "session": .string(session)]
+        if CGPreflightScreenCaptureAccess() {
+            let shot = try await cua().callResult("get_window_state", arguments: window.merging(["include_screenshot": .bool(true), "max_elements": .number(1)]) { $1 }).structured
+            guard let left = shot["window_bounds"]?["x"]?.double, let top = shot["window_bounds"]?["y"]?.double,
+                  let scale = shot["screenshot_scale"]?.double else { return nil }
+            focus = window.merging(["x": .number((field.rect.midX - left) * scale), "y": .number((field.rect.midY - top) * scale)]) { $1 }
+            do {
+                return try await cuaCall("type_text", focus.merging(["text": .string(text)]) { $1 })
+            } catch {
+                Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
+            }
         }
         let board = NSPasteboard.general
         let saved = (board.pasteboardItems ?? []).map { item in
@@ -672,23 +677,10 @@ final class NodeTools {
             board.clearContents()
             if !saved.isEmpty { board.writeObjects(saved) }
         }
-        _ = try await cuaCall("click", at)
-        _ = try await cuaCall("hotkey", ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)),
-                                         "keys": .array([.string("cmd"), .string("v")]), "session": .string(session)])
+        _ = try await cuaCall("click", focus)
+        _ = try await cuaCall("hotkey", window.merging(["keys": .array([.string("cmd"), .string("v")])]) { $1 })
         try? await Task.sleep(for: .milliseconds(300))
         return NodeResult(text: "Pasted the text into the field.")
-    }
-
-    /// The centre of a screen rect in its window's capture pixels: the space
-    /// of cua-driver's x and y. Nil when the window is gone.
-    private static func capturePoint(of rect: CGRect, window: Int) -> CGPoint? {
-        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(window)) as? [[String: Any]])?.first,
-              let described = info[kCGWindowBounds as String] as? NSDictionary,
-              let bounds = CGRect(dictionaryRepresentation: described as CFDictionary) else { return nil }
-        let height = NSScreen.screens.first?.frame.height ?? 0
-        let flipped = CGRect(x: bounds.minX, y: height - bounds.maxY, width: bounds.width, height: bounds.height)
-        let scale = NSScreen.screens.first { $0.frame.intersects(flipped) }?.backingScaleFactor ?? 2
-        return CGPoint(x: (rect.midX - bounds.minX) * scale, y: (rect.midY - bounds.minY) * scale)
     }
 
     /// The agent cursor is for agents: a request he hands to one shows it,

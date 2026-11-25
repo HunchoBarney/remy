@@ -15,7 +15,9 @@ import UserNotifications
 ///
 /// steps.json is a list of {"tool", "args", "approve"}. A string argument
 /// "$find:<regex>" becomes the regex's first group in the earlier results,
-/// so a later step can use an id an earlier one returned. "approve": true
+/// so a later step can use an id an earlier one returned; "{find:<regex>}"
+/// does the same inside a longer string, once per placeholder. A found
+/// whole number goes in as a number. "approve": true
 /// repeats a step that asked for consent with its own question approved:
 /// only for things the run itself made. With --keep, every "; "-separated
 /// part of a result that doesn't contain that text is redacted, so the
@@ -141,14 +143,24 @@ enum Harness {
     }
 
     private static func resolve(_ value: JSONValue, _ seen: [String]) -> JSONValue {
-        guard let text = value.string, text.hasPrefix("$find:"),
-              let regex = try? NSRegularExpression(pattern: String(text.dropFirst(6))) else { return value }
+        guard var text = value.string else { return value }
+        if text.hasPrefix("$find:") { text = "{find:\(text.dropFirst(6))}" }
+        while let start = text.range(of: "{find:"), let end = text.range(of: "}", range: start.upperBound..<text.endIndex) {
+            let pattern = String(text[start.upperBound..<end.lowerBound])
+            text.replaceSubrange(start.lowerBound..<end.upperBound, with: find(pattern, in: seen) ?? "")
+        }
+        if text != value.string, let number = Int(text) { return .number(Double(number)) }
+        return .string(text)
+    }
+
+    private static func find(_ pattern: String, in seen: [String]) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         for earlier in seen.reversed() {
             let range = NSRange(earlier.startIndex..., in: earlier)
             if let match = regex.firstMatch(in: earlier, range: range), match.numberOfRanges > 1,
-               let group = Range(match.range(at: 1), in: earlier) { return .string(String(earlier[group])) }
+               let group = Range(match.range(at: 1), in: earlier) { return String(earlier[group]) }
         }
-        return value
+        return nil
     }
 
     private static func redact(_ text: String, keep: String?) -> String {
