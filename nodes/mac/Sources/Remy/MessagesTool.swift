@@ -24,7 +24,7 @@ enum MessagesTool {
 
     private struct Row { let element: AXUIElement; let title: String; let group: Bool }
     private enum Found { case chat(title: String, group: Bool, new: Bool), ask(String) }
-    private enum Recipient { case person(name: String, handles: [String]), ask(String) }
+    private enum Recipient { case person(name: String, names: [String], handles: [String]), ask(String) }
     private enum Scripted { case sent, refused, unknown }
 
     static func run(_ tool: String, _ args: [String: JSONValue], confirm: (String) -> NodeResult?,
@@ -39,19 +39,18 @@ enum MessagesTool {
         let wantsGroup = args["group"]?.bool == true || (asked.isEmpty && isGroup(chat))
         let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if tool == "messages_send", text.isEmpty { return .failed("What should the message say?") }
-        var confirmed: String?
+        var confirmed: [String] = []
         if tool == "messages_send", !wantsGroup {
             switch await recipient(chat, onScreen: onScreen) {
             case .ask(let question)?: return .failed(question)
-            case .person(let name, let handles)?:
+            case .person(let name, let names, let handles)?:
+                guard mayScript() else { break }
                 if let stop = confirm("Send “\(text)” to \(name), one-on-one, in Messages?") { return stop }
-                confirmed = name
-                if mayScript() {
-                    switch await send(text, to: handles, script) {
-                    case .sent: return NodeResult(text: "Sent “\(text)” to \(name).")
-                    case .unknown: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
-                    case .refused: break
-                    }
+                confirmed = names
+                switch await send(text, to: handles, script) {
+                case .sent: return NodeResult(text: "Sent “\(text)” to \(name).")
+                case .unknown: return .failed("Messages didn't say whether “\(text)” went to \(name), so check Messages before sending it again.")
+                case .refused: break
                 }
             case nil: break
             }
@@ -77,7 +76,7 @@ enum MessagesTool {
         guard draft.isEmpty else { return .failed("There's already unsent text in the chat with \(who), so I left it alone.") }
         let question = new ? "Start a new chat with \(title) and send “\(text)”?"
             : person ? "Send “\(text)” to \(title), one-on-one, in Messages?" : "Send “\(text)” to \(who) in Messages?"
-        if !(confirmed.map { same(title, $0) } ?? false), let stop = confirm(question) { return stop }
+        if !confirmed.contains(where: { same(title, $0) }), let stop = confirm(question) { return stop }
         AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFTypeRef)
         guard string(field, kAXValueAttribute) == text else {
             AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFTypeRef)
@@ -106,14 +105,14 @@ enum MessagesTool {
         let name = shown ?? chat
         if isHandle(name) {
             let names = await ContactsLookup.names(reaching: name)
-            return .person(name: names.first ?? name, handles: [name])
+            return .person(name: names.first ?? name, names: names + [name], handles: [name])
         }
         if isGroup(name) { return nil }
         let people = (await ContactsLookup.people(named: name) ?? [])
             .filter { person in person.names.contains { ContactsLookup.sameName($0, name) } && !(person.phones + person.emails).isEmpty }
         if people.count > 1 { return .ask("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
         guard let person = people.first else { return nil }
-        return .person(name: shown ?? person.display, handles: person.phones + person.emails)
+        return .person(name: shown ?? person.display, names: person.names + (shown.map { [$0] } ?? []), handles: person.phones + person.emails)
     }
 
     /// Whether Remy may send Apple Events to Messages. When macOS hasn't
