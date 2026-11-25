@@ -46,6 +46,11 @@ test("voice stops one run by what it's about, the newest by default, or all of t
 
 test("a stop about something no run is doing is a new request", () => {
   assert.equal(control("stop the music", runs), undefined);
+  assert.equal(control("cancel all my meetings tomorrow", runs), undefined);
+  assert.equal(control("stop the music in all rooms", runs), undefined);
+  assert.deepEqual(control("stop all of them", runs), { kind: "stop", runs: ["inbox", "table", "desk"] });
+  assert.deepEqual(control("stop everything you're doing", runs), { kind: "stop", runs: ["inbox", "table", "desk"] });
+  assert.deepEqual(control("cancel both", runs.slice(0, 2)), { kind: "stop", runs: ["table", "desk"] });
   assert.equal(control("stop", []), undefined);
 });
 
@@ -61,6 +66,14 @@ test("other questions and requests start a run of their own", () => {
   assert.equal(control("what time is it", runs), undefined);
   assert.equal(control("play some jazz on Spotify", runs), undefined);
   assert.equal(control("open the desk lamp app", runs), undefined);
+});
+
+test("while Remy waits on a yes or no, a bare stop or a correction answers it instead of steering", () => {
+  assert.equal(control("cancel", runs, true), undefined);
+  assert.equal(control("no, don't send it", runs, true), undefined);
+  assert.equal(control("actually yes, send it", runs, true), undefined);
+  assert.deepEqual(control("stop the desk one", runs, true), { kind: "stop", runs: ["desk"] });
+  assert.deepEqual(control("stop everything", runs, true), { kind: "stop", runs: ["inbox", "table", "desk"] });
 });
 
 test("a correction replaces the newest run", () => {

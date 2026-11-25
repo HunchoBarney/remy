@@ -75,7 +75,8 @@ export type Control =
 const STOP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no)[, ]+)*(?:stop|cancel|kill|end|abort|halt|quit)\b(.*)$|^(?:never ?mind|forget (?:it|that))\b(.*)$/i;
 const QUESTION = /^(?:(?:hey remy|remy|so|and|ok(?:ay)?)[, ]+)*(?:how|what|where|is|are|any|status|update|give me|tell me|check on)\b/i;
 const PROGRESS = /\b(?:going|doing|coming along|progress|status|done|finished|update|news|luck|up to|how far)\b/i;
-const EVERY = /\b(?:all|everything|every|both|them|agents)\b/i;
+const EVERY = /^(?:(?:all|everything|every|both|them|of|the|my|your|you|you're|are|it|that|those|these|agents?|tasks?|runs?|ones?|doing|going|now|right|please)\b[\s,]*)*$/i;
+const EVERY_WORD = /\b(?:all|everything|every|both|them|agents)\b/i;
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
 const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+\S/i;
 const ADDRESS_FILLER = new Set([...FILLER, ...VERBS, "stop", "cancel", "kill", "end", "abort", "halt", "quit", "doing", "going", "go", "how", "what", "where",
@@ -91,17 +92,18 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
 /**
  * Whether `text` steers the runs going now rather than asking for something new: stop one, some or all of them,
  * ask how they're doing, or correct the newest. Undefined for a new request, including "stop the music" when no run
- * is about music.
+ * is about music. While Remy is `answering` a question it asked, "cancel" or "no, don't send it" answers that
+ * question, so only a stop that names runs or all of them steers.
  */
-export function control(text: string, running: Addressable[]): Control | undefined {
+export function control(text: string, running: Addressable[], answering = false): Control | undefined {
   const runs = [...running].sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
   const stop = STOP.exec(said);
   if (stop) {
     const rest = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
-    if (EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
-    if (THIS.test(rest)) return { kind: "stop", runs: [runs[0].id] };
+    if (EVERY_WORD.test(rest) && EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
+    if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
     const named = addressed(rest, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
@@ -110,7 +112,7 @@ export function control(text: string, running: Addressable[]): Control | undefin
     if (named.length) return { kind: "status", runs: named };
     return /\b(?:agents|everything|all|you|it|things|stuff)\b|^(?:status|update)\b|\bthe status\b/i.test(said) ? { kind: "status", runs: runs.map((run) => run.id) } : undefined;
   }
-  if (REDIRECT.test(said)) return { kind: "redirect", run: runs[0].id };
+  if (!answering && REDIRECT.test(said)) return { kind: "redirect", run: runs[0].id };
   return undefined;
 }
 
