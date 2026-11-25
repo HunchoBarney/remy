@@ -17,7 +17,7 @@ enum Feedback {
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
             "sentAt": ISO8601DateFormatter().string(from: Date()),
         ]
-        var request = URLRequest(url: Services.brain.appending(path: "v1/feedback"), timeoutInterval: 15)
+        var request = URLRequest(url: Services.brain.appending(path: "v1/feedback"), timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
