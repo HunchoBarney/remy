@@ -1149,7 +1149,7 @@ export class Home extends DurableObject<Env> {
     let state: "done" | "confirm" | "error" = "done";
     try {
       const notes = [
-        facts, weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text),
+        facts ? untrusted("memory", facts) : "", weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text),
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
       ].filter(Boolean).join("\n\n");
       if (simple) reply = spoken(simple);
