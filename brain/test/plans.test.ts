@@ -448,9 +448,12 @@ test("events list their guests with each one's answer, and today's next meetings
   ])));
   await calendar.get(["googlecalendar", "gmail"], fake.run, NOW, NOW + 2 * DAY, PACIFIC);
   assert.equal(searches().length, 3);
+  calendar.invalidate("gmail");
+  await calendar.get(["googlecalendar", "gmail"], fake.run, NOW, NOW + 2 * DAY, PACIFIC);
+  assert.equal(searches().length, 6);
   const without = await new Calendar(memorySql(), () => NOW).get(["googlecalendar"], fake.run, NOW, NOW + 2 * DAY, PACIFIC);
   assert.ok(without.events.every((event) => !event.prep));
-  assert.equal(searches().length, 3);
+  assert.equal(searches().length, 6);
 
   const outlook = composio({
     OUTLOOK_LIST_CALENDARS: { value: [{ id: "cal1", name: "Calendar", canEdit: true, isDefaultCalendar: true, owner: { address: "me@example.com" } }] },
@@ -471,6 +474,25 @@ test("events list their guests with each one's answer, and today's next meetings
   ]);
 });
 
+test("a failed prep search is tried again after an hour, not on every calendar read", async () => {
+  const at = (hours: number) => new Date(NOW + hours * HOUR).toISOString();
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "e1", summary: "Sync", start: { dateTime: at(4) }, end: { dateTime: at(5) },
+      attendees: [{ email: "me@example.com", self: true }, { email: "lee@example.com", organizer: true }] }] },
+    GMAIL_FETCH_EMAILS: () => { throw new Error("down"); },
+  }, []);
+  let now = NOW;
+  const calendar = new Calendar(memorySql(), () => now);
+  const searches = () => fake.executed.filter((call) => call.tool_slug === "GMAIL_FETCH_EMAILS").length;
+  await calendar.get(["googlecalendar", "gmail"], fake.run, NOW, NOW + DAY, PACIFIC);
+  await calendar.get(["googlecalendar", "gmail"], fake.run, NOW, NOW + DAY, PACIFIC);
+  assert.equal(searches(), 1);
+  now += HOUR + 1;
+  await calendar.get(["googlecalendar", "gmail"], fake.run, NOW, NOW + DAY, PACIFIC);
+  assert.equal(searches(), 2);
+});
+
 test("an RSVP tap answers the invite in Google Calendar or Outlook as the person, refreshes the calendar, and clears the feed's invite", async () => {
   const at = (hours: number) => new Date(NOW + hours * HOUR).toISOString();
   const fake = composio({
@@ -480,6 +502,7 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
         attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }, { email: "lee@example.com", organizer: true, responseStatus: "accepted" }] },
       { id: "e2", summary: "Mine", start: { dateTime: at(6) }, end: { dateTime: at(7) },
         attendees: [{ email: "me@example.com", self: true, organizer: true, responseStatus: "accepted" }, { email: "lee@example.com", responseStatus: "needsAction" }] },
+      { id: "e3", summary: "Focus", start: { dateTime: at(8) }, end: { dateTime: at(9) } },
     ] },
     GOOGLECALENDAR_PATCH_EVENT: { response_data: { id: "e1", htmlLink: "https://calendar.google.com/event?eid=e1", attendees: [{ self: true, responseStatus: "accepted" }] } },
   }, ["googlecalendar"]);
@@ -503,6 +526,8 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
     assert.deepEqual(sent.pop(), { type: "error", id: "v2", error: "That's your own event." });
     await say({ type: "event.rsvp", id: "v3", event: "googlecalendar:e1", answer: "sure" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v3", error: "Answer yes, no or maybe." });
+    await say({ type: "event.rsvp", id: "v5", event: "googlecalendar:e3", answer: "yes" });
+    assert.deepEqual(sent.pop(), { type: "error", id: "v5", error: "That event isn't an invite." });
     assert.equal(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT").length, 1);
     await say({ type: "event.rsvp", id: "v4", event: "googlecalendar:e1", answer: "no" });
     const unconfirmed = sent.pop().item;
@@ -524,6 +549,11 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
     ["OUTLOOK_ACCEPT_EVENT", { user_id: "me", event_id: "o1", response_type: "tentative", send_response: true }],
   ]);
   assert.deepEqual([declined.text, declined.verified], ['Declined "Sync" on Thu 10 am', false]);
+  await calendar.get(["outlook"], outlook.run, NOW, NOW + 2 * DAY, PACIFIC);
+  const both = await Promise.allSettled([calendar.rsvp(["outlook"], outlook.run, "outlook:o1", "yes", PACIFIC), calendar.rsvp(["outlook"], outlook.run, "outlook:o1", "yes", PACIFIC)]);
+  assert.deepEqual(both.map((result) => result.status), ["fulfilled", "rejected"]);
+  assert.match(String((both[1] as PromiseRejectedResult).reason), /already being answered/);
+  assert.equal(outlook.executed.filter((call) => call.tool_slug === "OUTLOOK_ACCEPT_EVENT").length, 2);
   await assert.rejects(calendar.rsvp(["googlecalendar"], outlook.run, "outlook:o1", "yes", PACIFIC), /Connect Outlook first/);
 });
 
