@@ -148,9 +148,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             guard await Account.status() == .signedOut, !askedToSignIn else { return }
             askedToSignIn = true
+            onboarding.finish()
             brain.stop()
             onboarding = Onboarding()
-            onboarding.show([.signIn]) { [weak self] in self?.brain.start() }
+            onboarding.show([.signIn]) { [weak self] in
+                guard let self, !self.paused else { return }
+                self.brain.start()
+            }
         }
     }
 
