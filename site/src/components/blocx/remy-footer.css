@@ -285,32 +285,3 @@
     transition: none;
   }
 }
-
-/* live: the animated Remy, in full colour above the blended wordmark */
-.rf__mark--live {
-  mix-blend-mode: normal;
-}
-.rf__lockup {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(12 * var(--u));
-  color: #1b1e26;
-}
-.rf__lockup-mark {
-  width: calc(67 * var(--u));
-  height: calc(67 * var(--u));
-  flex: none;
-}
-.rf__lockup-word {
-  font: 600 calc(52 * var(--u)) / 1 var(--font);
-  letter-spacing: -0.03em;
-}
-@media (max-width: 1199px) {
-  .rf__lockup-mark {
-    width: clamp(44px, 7vw, 67px);
-    height: clamp(44px, 7vw, 67px);
-  }
-  .rf__lockup-word {
-    font-size: clamp(34px, 5.4vw, 52px);
-  }
-}
