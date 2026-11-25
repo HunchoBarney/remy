@@ -132,4 +132,13 @@ struct AgentRunsTests {
         try table.claimTargets(["observe": .object(["pid": pid]), "window": .string("Untitled"), "pid": pid])
         AppLocks.release("table-batch")
     }
+
+    @Test func aWindowIdOrPidNoAppCanHaveClaimsNothing() throws {
+        #expect(AppLocks.app(ofWindow: -1) == nil)
+        #expect(AppLocks.app(ofWindow: 1 << 40) == nil)
+        let run = NodeTools(run: AgentRun(id: "bad-ids", label: "Desk", slot: 0))
+        try run.claimTargets(["window_id": .number(-1)])
+        try run.claimTargets(["pid": .number(Double(1 << 40))])
+        AppLocks.release("bad-ids")
+    }
 }

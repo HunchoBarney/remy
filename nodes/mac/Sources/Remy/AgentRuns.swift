@@ -91,7 +91,8 @@ enum AppLocks {
 
     /// The app that owns window `id`, from the window server.
     static func app(ofWindow id: Int) -> pid_t? {
-        let windows = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[CFString: Any]] ?? []
+        guard let id = CGWindowID(exactly: id) else { return nil }
+        let windows = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[CFString: Any]] ?? []
         return windows.first?[kCGWindowOwnerPID] as? pid_t
     }
 }

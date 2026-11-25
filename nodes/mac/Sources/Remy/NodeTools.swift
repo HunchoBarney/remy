@@ -254,7 +254,7 @@ final class NodeTools {
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
     /// the way cua-driver matches it (a case-insensitive name or substring of one, or a bundle id).
     private func apps(of args: [String: JSONValue]) -> [Int32] {
-        if let pid = args["pid"]?.integer { return [Int32(pid)] }
+        if let pid = args["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
         if let token = args["element_token"]?.string, let field = fields[token] { return [Int32(field.pid)] }
         if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
         guard let app = args["app"]?.string?.trimmingCharacters(in: .whitespaces), !app.isEmpty else { return [] }
