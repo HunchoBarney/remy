@@ -1,0 +1,87 @@
+import { tool, type Tool } from "@openai/agents";
+import { FINAL, type Turn } from "../agent.ts";
+import { type ActivityItem, type Calendar, instant, nextDay, Refusal, startOfDay } from "../calendar.ts";
+import type { Execute } from "../feed.ts";
+import type { Tasks } from "../tasks.ts";
+
+/** What the voice tools need from the home: its calendar and tasks, its connected apps, and how a change reaches the window. */
+export interface Plans {
+  calendar: Calendar;
+  tasks: Tasks;
+  cloud(): Promise<{ apps: string[]; run?: Execute }>;
+  timeZone: string;
+  changed(item: ActivityItem, what: "calendar" | "tasks"): void;
+}
+
+const HOUR = 60 * 60 * 1000;
+const WHEN = { type: "string", description: "ISO 8601 with offset, or a bare date (YYYY-MM-DD) for a whole day." };
+const BARE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** add_event and add_task: Remy's own calendar and list, or the person's connected calendar and task apps. Neither invites or tells anyone. */
+export function planTools(plans: Plans, turn: Turn): Tool[] {
+  const write = async (step: string, what: "calendar" | "tasks", final: unknown, made: () => Promise<ActivityItem>): Promise<string> => {
+    try {
+      turn.abort.signal.throwIfAborted();
+      const item = await made();
+      plans.changed(item, what);
+      turn.actions.push(`${step}: done`);
+      if (final === true) turn.finalText = `${item.text}.`;
+      return `${item.text}.`;
+    } catch (error) {
+      if (turn.abort.signal.aborted) throw error;
+      console.error(JSON.stringify({ event: "plan_tool_failed", step, error: error instanceof Error ? error.name : "error" }));
+      return error instanceof Refusal ? `Not done: ${error.message}` : "Failed: the app didn't take it.";
+    }
+  };
+  return [
+    tool({
+      name: "add_event",
+      description: "Put an event on the person's calendar: their connected Google or Outlook calendar, or Remy's own calendar when none is connected. Use it for \"put X on my calendar\" unless they name the Mac's Calendar app or an iCloud calendar (then use calendar's add). It never invites or notifies anyone.",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string" }, start: WHEN,
+          end: { type: "string", description: "ISO 8601 with offset; leave it off for an hour. For a whole-day event, the last day (YYYY-MM-DD)." },
+          place: { type: "string" }, notes: { type: "string" },
+          calendar: { type: "string", description: "Only when the person names a calendar, such as \"work\"." },
+          final: FINAL,
+        },
+        required: ["title", "start"],
+        additionalProperties: false,
+      } as any,
+      strict: false,
+      execute: (args: any) => write("add_event", "calendar", args.final, async () => {
+        const allDay = BARE.test(String(args.start ?? ""));
+        const start = instant(args.start, plans.timeZone);
+        const end = allDay ? startOfDay(nextDay(String(args.end || args.start).slice(0, 10)), plans.timeZone) : args.end ? instant(args.end, plans.timeZone) : start + HOUR;
+        const { apps, run } = await plans.cloud();
+        const calendar = await plans.calendar.target(apps, run, String(args.calendar ?? ""));
+        turn.abort.signal.throwIfAborted();
+        const event = { calendar, title: args.title, start, end, ...(allDay ? { all_day: true } : {}), place: args.place, notes: args.notes };
+        return plans.calendar.create(apps, run, event, plans.timeZone, true);
+      }),
+    }),
+    tool({
+      name: "add_task",
+      description: "Add a to-do to the person's task list: their connected Todoist, Google Tasks or Asana, or Remy's own list when none is connected. Use it for \"add X to my to-do list\" or \"put X on my tasks\"; a reminder that should alert them at a time stays with reminders.",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string" }, due: WHEN, notes: { type: "string" },
+          list: { type: "string", description: "Only when the person names a list, such as \"groceries\"." },
+          final: FINAL,
+        },
+        required: ["title"],
+        additionalProperties: false,
+      } as any,
+      strict: false,
+      execute: (args: any) => write("add_task", "tasks", args.final, async () => {
+        const { apps, run } = await plans.cloud();
+        const list = await plans.tasks.target(apps, run, String(args.list ?? ""));
+        turn.abort.signal.throwIfAborted();
+        const due = args.due ? { due: instant(args.due, plans.timeZone), ...(BARE.test(String(args.due)) ? { due_all_day: true } : {}) } : {};
+        return plans.tasks.create(apps, run, { list, title: args.title, notes: args.notes, ...due }, plans.timeZone);
+      }),
+    }),
+  ];
+}
