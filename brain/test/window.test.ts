@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { endOfDay, Feed, person } from "../src/feed.ts";
+import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -323,6 +324,149 @@ test("a Linear due date ends at midnight in the home's time zone, not UTC's", as
   const tokyo = await new Feed(memorySql(), () => {}, () => at).get(["linear"], run, undefined, "Asia/Tokyo");
   assert.deepEqual(tokyo.items.map((item) => [item.kind, item.due_at]), [["due", Date.UTC(2026, 10, 26, 14, 59, 59)]]);
   assert.deepEqual(asked, [{ assignee_id: "LME", first: 50 }, { assignee_id: "LME", first: 50 }]);
+});
+
+test("the Memory page lists, searches, edits and forgets facts, and a forget leaves the chat too", async () => {
+  const { instance, stored, sent, say } = home();
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  const sister = await facts.remember("His sister is Priya.", "person");
+  await facts.remember("He likes jazz.", "preference");
+  const said = transcript.add({ who: "you", text: "my sister Priya is visiting" });
+  transcript.add({ who: "you", text: "play some jazz" });
+  stored.set("history", [{ role: "user", content: "my sister Priya is visiting" }, { role: "user", content: "play some jazz" }]);
+  stored.set("historyAt", Date.now());
+  const jazz = (await facts.recall("jazz", 1))[0];
+  await say({ type: "memory.list", id: "m1" });
+  assert.deepEqual(sent.pop(), { type: "memory", id: "m1", learning: true, facts: [
+    { id: "fact-2", kind: "preference", text: "He likes jazz.", at: jazz.at, source: "saved" },
+    { id: "fact-1", kind: "person", text: "His sister is Priya.", at: sister.at, source: "saved" },
+  ] });
+  await say({ type: "memory.list", id: "m2", query: "sister" });
+  assert.deepEqual(sent.pop().facts.map((fact: { id: string }) => fact.id), ["fact-1"]);
+  await say({ type: "memory.update", id: "m3", fact: "fact-1", text: "His sister is Priya Shah." });
+  assert.deepEqual(sent.pop().facts.map((fact: { kind: string; text: string }) => [fact.kind, fact.text]), [["person", "His sister is Priya Shah."], ["preference", "He likes jazz."]]);
+  await say({ type: "memory.update", id: "m4", fact: "fact-2", text: "His door code is 4512." });
+  assert.deepEqual(sent.pop(), { type: "error", id: "m4", error: "Remy doesn't remember passwords, codes or card numbers." });
+  await say({ type: "memory.update", id: "m5", fact: "fact-99", text: "He likes tea." });
+  assert.equal(sent.pop().type, "error");
+  await say({ type: "memory.forget", id: "m6" });
+  assert.deepEqual(sent.pop(), { type: "error", id: "m6", error: "Choose what to forget." });
+  const sisterNow = (await facts.recall("sister", 1))[0];
+  await say({ type: "memory.forget", id: "m7", ids: [`fact-${sisterNow.id}`] });
+  const answered = sent.pop();
+  assert.deepEqual([answered.type, answered.id, answered.forgotten, answered.facts.map((fact: { text: string }) => fact.text)], ["memory", "m7", 1, ["He likes jazz."]]);
+  assert.deepEqual(sent.pop(), { type: "history.deleted", turns: [said.id] });
+  assert.deepEqual(transcript.page().turns.map((turn) => turn.text), ["play some jazz"]);
+  assert.equal(stored.has("history"), false);
+});
+
+test("forget everything on the Memory page clears the chat; learning off stops conversations from being learned", async () => {
+  const { instance, sent, say } = home();
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  await facts.remember("He likes jazz.", "preference");
+  const turn = transcript.add({ who: "you", text: "hello" });
+  await say({ type: "memory.learning", id: "l1", on: false });
+  assert.deepEqual(sent.pop(), { type: "memory", id: "l1", learning: false, facts: await facts.list("", 200) });
+  await say({ type: "memory.list", id: "l2" });
+  assert.equal(sent.pop().learning, false);
+  await say({ type: "memory.forget", id: "l3", ids: "all" });
+  assert.deepEqual(sent.pop(), { type: "memory", id: "l3", forgotten: 1, learning: false, facts: [] });
+  assert.deepEqual(sent.pop(), { type: "history.deleted", turns: [turn.id] });
+  assert.deepEqual(transcript.page().turns, []);
+});
+
+test("a Memory-page forget while Remy is answering reaches that answer: no reply turn that mentions it, nothing learned", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const KEYS = { fetch: async () => {
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Your sister Priya is visiting.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, stored, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const learned: string[] = [];
+  facts.learn = ((exchange: string) => { learned.push(exchange); return undefined; }) as never;
+  const sister = await facts.remember("His sister is Priya.", "person");
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "who is coming this weekend" }));
+  while (!sent.some((reply) => reply.type === "turn")) await new Promise((resolve) => setTimeout(resolve, 1));
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "memory.forget", id: "f", ids: [`fact-${sister.id}`] }));
+  while (work.length > 1) await work.pop();
+  release();
+  while (work.length) await work.shift();
+  assert.equal(sent.find((reply) => reply.type === "reply")?.text, "Your sister Priya is visiting.");
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  assert.deepEqual(transcript.page().turns.map((turn) => turn.text), ["who is coming this weekend"]);
+  assert.deepEqual(learned, []);
+  assert.deepEqual(stored.get("history"), []);
+});
+
+test("learning switched off while Remy is answering keeps that exchange out of the store", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let asked = false;
+  const KEYS = { fetch: async () => {
+    asked = true;
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Sushi it is.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const learned: string[] = [];
+  facts.learn = ((exchange: string) => { learned.push(exchange); return undefined; }) as never;
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "I love sushi" }));
+  while (!asked) await new Promise((resolve) => setTimeout(resolve, 1));
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "memory.learning", id: "l", on: false }));
+  while (work.length > 1) await work.pop();
+  release();
+  while (work.length) await work.shift();
+  assert.equal(sent.find((reply) => reply.type === "reply")?.text, "Sushi it is.");
+  assert.deepEqual(learned, []);
+});
+
+test("forget everything on the Memory page drops the model's chat even when the chat transcript is empty", async () => {
+  const { stored, sent, say } = home();
+  stored.set("history", [{ role: "user", content: "my sister Priya is visiting" }]);
+  stored.set("historyAt", Date.now());
+  await say({ type: "memory.forget", id: "a", ids: "all" });
+  assert.equal(sent.pop().type, "memory");
+  assert.equal(stored.has("history"), false);
+});
+
+
+test("a learned memory whose text Supermemory couldn't confirm still drops the model's chat, and the answer in flight learns nothing", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let asked = false;
+  const KEYS = { fetch: async () => {
+    asked = true;
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Good luck.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, stored, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const learned: string[] = [];
+  facts.learn = ((exchange: string) => { learned.push(exchange); return undefined; }) as never;
+  facts.forgetLearned = async () => ({ count: 1, texts: [] });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "I have a race on Sunday" }));
+  while (!asked) await new Promise((resolve) => setTimeout(resolve, 1));
+  stored.set("history", [{ role: "user", content: "I'm training for a marathon" }]);
+  stored.set("historyAt", Date.now());
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "memory.forget", id: "f", ids: ["m5"] }));
+  while (work.length > 1) await work.pop();
+  assert.equal(stored.has("history"), false);
+  assert.equal(sent.find((reply) => reply.id === "f")?.forgotten, 1);
+  release();
+  while (work.length) await work.shift();
+  assert.deepEqual(learned, []);
+  assert.deepEqual(stored.get("history"), []);
 });
 
 test("only the owner's home puts a task's tool-output calls on SERVICE_TIER; other homes and every first call stay on Standard", async () => {
