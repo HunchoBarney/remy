@@ -106,7 +106,7 @@ export class SupermemoryMemory implements Memory {
     const { path, body } = JSON.parse(op) as { path: string; body?: unknown };
     this.write(async () => {
       try {
-        const result: { errors?: { id?: string; error?: string }[] } = await this.call<{ errors?: { id?: string; error?: string }[] }>("DELETE", path, body)
+        const result: { errors?: { id?: string; error?: string }[]; matches?: Entry[] } = await this.call<{ errors?: { id?: string; error?: string }[]; matches?: Entry[] }>("DELETE", path, body)
           .catch((error) => {
             if ((error as { status?: number }).status !== 404) throw error;
             return {};
@@ -115,6 +115,7 @@ export class SupermemoryMemory implements Memory {
         if (stuck.length) throw new Error(`Supermemory kept ${stuck.length} of them: ${stuck.map((failed) => failed.error).join("; ")}`);
         this.local.sql.exec("DELETE FROM supermemory_deletes WHERE op = ?", op);
         if (path === "") this.local.sql.exec("DELETE FROM supermemory_facts");
+        if (path === "/memories") this.dropExchanges((result.matches ?? []).map((match) => match.memory ?? "").filter(Boolean));
       } finally {
         this.deleting.delete(op);
       }
@@ -278,6 +279,7 @@ export class SupermemoryMemory implements Memory {
   }
 
   async forgetLearned(ids: string[]): Promise<{ count: number; texts: string[] }> {
+    ids = ids.filter(Boolean);
     if (!ids.length) return { count: 0, texts: [] };
     this.profile = undefined;
     const done = await this.call<{ matches?: Entry[] }>("DELETE", "/memories", { ids }, FORGET_MS).catch((error) => {
