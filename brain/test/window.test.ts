@@ -151,6 +151,19 @@ test("a Gmail thread whose last message is his, a day to two weeks old, waits on
   }]);
 });
 
+test("a closer with Gmail's quoted conversation under it waits on nobody, and a question that opens like a closer still waits", async () => {
+  const at = (ago: number) => new Date(NOW - ago).toISOString();
+  const mine = (id: string, to: string, body: string) =>
+    ({ messageId: id, threadId: `t${id}`, sender: "Me <me@example.com>", to, subject: id, preview: { body }, labelIds: ["SENT"], messageTimestamp: at(3 * DAY) });
+  const outbox = { messages: [
+    mine("s1", "sam@example.com", "Thanks! On Mon, Nov 24, 2026 at 3:00 PM Sam Lee &lt;sam@example.com&gt; wrote: &gt; Here's the signed contract, all done."),
+    mine("s2", "kim@example.com", "Ok, what time works for you tomorrow?"),
+  ] };
+  const feed = new Feed(memorySql(), () => {}, () => NOW);
+  const run = async (tool: string, args: Record<string, unknown>) => (String(args.query).startsWith("in:inbox") ? { messages: [] } : outbox);
+  assert.deepEqual((await feed.get(["gmail"], run, undefined, "America/Los_Angeles")).items.map((item) => item.id), ["gmail:s2"]);
+});
+
 test("rank puts due, invites starting soon, people waiting, money, then the rest; each item has one short chip, and routine updates bundle", () => {
   const item = (id: string, fields: Partial<FeedItem>): FeedItem => ({ id, app: "gmail", kind: "reply", title: id, at: NOW - HOUR, ...fields });
   const priya = { name: "Priya", handle: "priya@example.com", id: "priya@example.com" };
@@ -1387,5 +1400,74 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   } finally {
     globalThis.fetch = original;
   }
+});
+
+
+test("a nudge to a waiting thread goes once, as he wrote it, to the person he's waiting on in the same thread, and feed.get and feed.draft at once pay for one draft", async () => {
+  const executed: any[] = [];
+  const at = (ago: number) => new Date(Date.now() - ago).toISOString();
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (!path.endsWith("/execute")) return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+    executed.push(body);
+    if (body.tool_slug === "GMAIL_REPLY_TO_THREAD") await new Promise((resolve) => setTimeout(resolve, 20));
+    const data = body.tool_slug === "GMAIL_REPLY_TO_THREAD" ? { id: "n1", threadId: "t9", labelIds: ["SENT"] }
+      : String(body.arguments?.query ?? "").startsWith("newer_than:14d") ? { messages: [
+        { messageId: "s9", threadId: "t9", sender: "Me <me@example.com>", to: "Lee <lee@example.com>", subject: "Contract", preview: { body: "Could you sign the contract?" }, labelIds: ["SENT"], messageTimestamp: at(3 * DAY) },
+      ] } : { messages: [] };
+    return Response.json({ result_type: "completed", data });
+  }) as typeof fetch;
+  let models = 0;
+  const KEYS = { fetch: async (request: Request) => {
+    const body = await request.json();
+    models++;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const written = JSON.parse(body.input).map(() => (models === 1 ? "" : "Hi Lee, any news?"));
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ drafts: written }), annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+    await say({ type: "feed.get", id: "f1" });
+    assert.equal(models, 1);
+    await Promise.all([say({ type: "feed.get", id: "f2" }), say({ type: "feed.draft", id: "r1", items: ["gmail:s9"] })]);
+    assert.equal(models, 2);
+    executed.length = 0;
+    await Promise.all([
+      say({ type: "feed.send", id: "s1", replies: [{ item: "gmail:s9", text: "Hi Lee, just checking in on this." }] }),
+      say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:s9", text: "Hi Lee, just checking in on this." }] }),
+    ]);
+    assert.deepEqual(executed.filter((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD").map((call) => call.arguments),
+      [{ thread_id: "t9", recipient_email: "lee@example.com", message_body: "Hi Lee, just checking in on this.", is_html: false, include_signature: false }]);
+    assert.deepEqual(sent.find((message) => message.id === "s2"), { type: "error", id: "s2", error: "That reply is already being sent." });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+
+test("a card's detail is read again when its item changes, and detail older than an hour is pruned", async () => {
+  let now = NOW;
+  const sql = memorySql();
+  const feed = new Feed(sql, () => {}, () => now);
+  let reads = 0;
+  const run = async (tool: string) => {
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") reads++;
+    return { messages: [] };
+  };
+  const item = (id: string, at: number) => ({ id, app: "gmail", kind: "reply" as const, title: id, at, ref: { message: id, thread: `t-${id}` } });
+  await feed.detail(item("gmail:a", NOW - HOUR), run);
+  await feed.detail(item("gmail:a", NOW - HOUR), run);
+  assert.equal(reads, 1);
+  await feed.detail(item("gmail:a", NOW - 10 * 60 * 1000), run);
+  assert.equal(reads, 2);
+  now += 2 * HOUR;
+  await feed.detail(item("gmail:b", NOW), run);
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache WHERE key LIKE '%:detail:%'").toArray().map((row) => row.key), [`gmail:b:detail:${NOW}`]);
 });
 

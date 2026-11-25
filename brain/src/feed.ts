@@ -150,7 +150,8 @@ function unanswered(data: unknown, now: number): Kept[] {
     const at = time(message.messageTimestamp, 0);
     const to = recipient(message.to);
     const text = String(message.preview?.body ?? message.messageText ?? "").trim();
-    if (!labelled(message, "SENT") || !to || now - at < DAY || now - at > 14 * DAY || automated(to) || CLOSER.test(text)
+    const words = text.split(/\s*(?:\bOn\b[\s\S]{1,200}?\bwrote:|-{2,}\s*Original Message)/)[0].trim();
+    if (!labelled(message, "SENT") || !to || now - at < DAY || now - at > 14 * DAY || automated(to) || (CLOSER.test(words) && !words.includes("?"))
       || to.handle.toLowerCase() === person(message.sender)?.handle?.toLowerCase()) return [];
     return [{
       id: `gmail:${message.messageId}`, app: "gmail", kind: "waiting", from: sender(to), title: line(message.subject, 200) ?? "(no subject)",
