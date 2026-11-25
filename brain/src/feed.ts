@@ -133,6 +133,9 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_hidden (id TEXT PRIMARY KEY, until INTEGER NOT NULL)");
   }
 
+  /** Reads still running, so a refresh joins one instead of paying for another. */
+  private readonly reading = new Map<string, Promise<Kept[]>>();
+
   /** The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS; apps still reading are in `partial`. */
   async get(apps: string[], run: Execute, kinds?: string[]): Promise<{ items: FeedItem[]; partial: string[] }> {
     const now = this.now();
@@ -148,13 +151,16 @@ export class Feed {
   private async read(app: string, run: Execute, now: number): Promise<Kept[] | undefined> {
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", `items:${app}`).toArray()[0];
     if (cached && now - Number(cached.at) < FEED_CACHE_MS) return JSON.parse(String(cached.value));
+    const running = this.reading.get(app);
+    if (running) return Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
     const reading = SOURCES[app].read(run, now, (key, find) => this.remembered(key, find)).then((items) => {
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:${app}`, now, JSON.stringify(items));
       return items;
     }, (error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, error: error instanceof Error ? error.name : "error" }));
       return [] as Kept[];
-    });
+    }).finally(() => this.reading.delete(app));
+    this.reading.set(app, reading);
     this.defer(reading);
     return Promise.race([reading, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
   }

@@ -110,6 +110,13 @@ test("an app's read is reused for an hour, a slow app comes back as partial, and
   assert.deepEqual(await feed.get(["gmail", "github"], slow), { items: [], partial: ["gmail", "github"] });
   await Promise.all(pending);
   assert.deepEqual((await feed.get(["gmail", "github"], slow)).items.map((item) => item.id), ["github:7"]);
+  now += HOUR;
+  let reads = 0;
+  const counted = (tool: string) => { reads++; return slow(tool); };
+  await feed.get(["github"], counted);
+  await feed.get(["github"], counted);
+  await Promise.all(pending);
+  assert.equal(reads, 1);
 });
 
 test("a sender becomes a name and a handle", () => {
@@ -194,7 +201,7 @@ function home(env: Record<string, unknown> = {}) {
     await instance.webSocketMessage(ws as never, JSON.stringify(message));
     while (work.length) await work.shift();
   };
-  return { instance, sql, stored, sent, say };
+  return { instance, sql, stored, sent, say, ws, work };
 }
 
 test("after its hello, a node hears the home's place from Cloudflare's IP location", async () => {
@@ -229,6 +236,29 @@ test("without Composio, the app list and feed are empty, and a stale confirm is 
   ]);
 });
 
+test("a turn deleted while Remy is still answering stays deleted: no reply turn, nothing learned, no model chat kept", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const KEYS = { fetch: async () => {
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Sushi it is.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, stored, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "I love sushi" }));
+  while (!sent.some((reply) => reply.type === "turn")) await new Promise((resolve) => setTimeout(resolve, 1));
+  const said = sent.find((reply) => reply.type === "turn").turn;
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "history.delete", id: "d", turns: [said.id] }));
+  release();
+  while (work.length) await work.shift();
+  assert.equal(sent.find((reply) => reply.type === "reply")?.text, "Sushi it is.");
+  assert.deepEqual(sent.filter((reply) => reply.type === "turn").map((reply) => reply.turn.who), ["you"]);
+  assert.deepEqual(stored.get("history"), []);
+  const transcript = (instance as unknown as { transcript: Transcript }).transcript;
+  assert.deepEqual(transcript.page().turns, []);
+});
+
 test("only a literal yes: true approves; an unknown feed action never starts a run", async () => {
   const { instance, sent, say } = home();
   const state = instance as unknown as { pending?: string; pendingAction?: unknown; pendingConfirm?: { id: string; at: number } };
@@ -255,7 +285,7 @@ test("a yes from the window runs the stored app action once; done hides an item 
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   try {
-    const { instance, sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
     const state = instance as unknown as { pending?: string; pendingAction?: unknown; pendingConfirm?: { id: string; at: number } };
     const action = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Yes!" } };
     Object.assign(state, { pending: "Gmail: send email. Should I go ahead?", pendingAction: action, pendingConfirm: { id: "c1", at: Date.now() } });
@@ -264,6 +294,7 @@ test("a yes from the window runs the stored app action once; done hides an item 
     assert.deepEqual(executed, [{ tool_slug: "GMAIL_SEND_EMAIL", arguments: action.arguments }]);
     assert.deepEqual(sent.map((reply) => reply.type === "turn" ? [reply.type, reply.turn.text] : [reply.type, reply.outcome]),
       [["confirm.cleared", "yes"], ["turn", "Done."], ["confirm.cleared", "expired"]]);
+    assert.match(JSON.stringify(stored.get("history")), /approved this in the Home window\. GMAIL_SEND_EMAIL: done/);
     sent.length = 0;
     await say({ type: "feed.get", id: "f1" });
     assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), ["gmail:m1"]);

@@ -257,6 +257,7 @@ export class SupermemoryMemory implements Memory {
 
   unlearn(exchanges: string[]): void {
     const ids = exchanges.filter((id) => this.local.sql.exec("SELECT id FROM supermemory_exchanges WHERE id = ?", id).toArray().length);
+    if (ids.length) this.profile = undefined;
     for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
     for (let i = 0; i < ids.length; i += 100) this.delete("/document", { ids: ids.slice(i, i + 100) });
   }

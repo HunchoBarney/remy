@@ -128,6 +128,8 @@ export class Home extends DurableObject<Env> {
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private memory?: { home: string; store: Memory };
+  /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
+  private deletions = 0;
 
   /** The home's memory: Supermemory over the SQLite facts when there's a key, the facts alone otherwise. */
   private memoryFor(home: string | undefined): Memory {
@@ -295,6 +297,10 @@ export class Home extends DurableObject<Env> {
         const result = apps ? await apps.run(action).catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }))
           : { ok: false, text: "Cloud apps aren't available." };
         const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : "That didn't work.", actions: [`${action.tool}: ${result.ok ? "done" : "failed"}`] });
+        const history = await this.history();
+        history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`), assistant(turn.text));
+        await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
+        await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
         return send({ type: "turn", turn });
       }
     }
@@ -311,8 +317,10 @@ export class Home extends DurableObject<Env> {
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */
   private async forgetTurns(removed: { turns: { at: number }[]; exchanges: string[] }, home: string | undefined): Promise<void> {
+    if (!removed.turns.length) return;
+    this.deletions++;
     if (removed.exchanges.length) this.memoryFor(home).unlearn(removed.exchanges);
-    if (removed.turns.some((turn) => Date.now() - turn.at <= HISTORY_TTL_MS)) await this.ctx.storage.delete(["history", "historyAt"]);
+    await this.ctx.storage.delete(["history", "historyAt"]);
   }
 
   async webSocketClose(): Promise<void> {
@@ -356,6 +364,7 @@ export class Home extends DurableObject<Env> {
       if (expired) this.pending = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
     }
+    const deletions = this.deletions;
     const said = this.transcript.add({ who: "you", via, text });
     ws.send(JSON.stringify({ type: "turn", turn: said }));
     const link = await this.link(ws);
@@ -407,12 +416,15 @@ export class Home extends DurableObject<Env> {
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
     items.push(assistant(reply));
-    const kept = turn.forgotAll ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
-    const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
-    ws.send(JSON.stringify({ type: "turn", turn: answered }));
-    if (state === "done" && !turn.forgotAll && !turn.forgotten.length) {
-      const exchange = memory.learn(`user: ${text}\nassistant: ${reply}`, timeZone, turn.remembered);
-      if (exchange) this.transcript.learned([said.id, answered.id], exchange);
+    const deleted = this.deletions !== deletions;
+    const kept = turn.forgotAll || deleted ? [] : [...history, ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    if (this.transcript.get(said.id)) {
+      const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
+      ws.send(JSON.stringify({ type: "turn", turn: answered }));
+      if (state === "done" && !turn.forgotAll && !turn.forgotten.length) {
+        const exchange = memory.learn(`user: ${text}\nassistant: ${reply}`, timeZone, turn.remembered);
+        if (exchange) this.transcript.learned([said.id, answered.id], exchange);
+      }
     }
     const forgotten = turn.forgotAll ? this.transcript.clear() : this.transcript.removeMentioning(turn.forgotten);
     if (forgotten.turns.length) {
