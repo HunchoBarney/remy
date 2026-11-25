@@ -58,10 +58,10 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         }
         brain.onHome = { [weak self] message in self?.home.fromBrain(message) }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
-        brain.onFrame = { [weak self] png in self?.home.frame(png) }
-        brain.onReply = { [weak self] id, text, state, _ in
+        brain.onFrame = { [weak self] png, run in self?.home.frame(png, run: run) }
+        brain.onReply = { [weak self] id, text, state, _, quiet in
             guard let self, !self.local.contains(id) else { return }
-            if !self.home.isTyped(id) { self.voice.reply(to: id, text: text) }
+            if !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet) }
             self.home.replied(id: id, text: text, state: state)
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
@@ -80,7 +80,10 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         buddy.show()
         home.ask = { [weak self] id, text in self?.route(id: id, text: text) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
-        home.stop = { [weak self] in self?.stopRun() }
+        home.stop = { [weak self] run in
+            self?.brain.stopRun(run)
+            if run == nil { self?.tools.stopScrolling() }
+        }
         home.listen = { [weak self] in self?.voice.listenNow() }
         home.pause = { [weak self] on in
             guard let self, on != self.paused else { return }
@@ -196,7 +199,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             brain.request(id: id, text: text)
             return
         }
-        if sentToBrain.remove(id) != nil { brain.stopRun() }
+        if sentToBrain.remove(id) != nil { brain.stopRun(id) }
         local.insert(id)
         Task { await runLane(command, id: id, text: text) }
     }

@@ -1,0 +1,91 @@
+import Foundation
+
+/// One of several agent runs the brain has going at once on this Mac: the
+/// brain's request id, the label voice and Home call it by, and its colour
+/// slot. Each run works through its own cua-driver session, so each has its
+/// own agent cursor, coloured by slot and badged with its label.
+struct AgentRun: Sendable, Equatable {
+    let id: String
+    let label: String
+    let slot: Int
+    /// The cua-driver session label: the run's label plus trailing whitespace,
+    /// which the badge trims, chosen so the cursor gets the slot's colour.
+    let session: String
+
+    init(id: String, label: String, slot: Int) {
+        self.id = id
+        self.label = label
+        self.slot = slot
+        session = Self.session(label: label, slot: slot)
+    }
+
+    /// cua-driver's session palette (cursor-overlay/src/theme.rs, the same
+    /// in 0.38.0 and 0.62.1) by its index: Remy's colour for slot n is
+    /// `palette[order[n]]`. Slots 0–3 are the logo's blue, lime, pink and red,
+    /// then amber, mint, violet and cyan.
+    static let order = [8, 7, 1, 6, 3, 2, 0, 4]
+    static let paletteSize = 9
+
+    /// The palette index cua-driver picks for a session id: a number or a
+    /// single letter after the last `-`, `_` or `.`, otherwise FNV-1a over
+    /// the id's Unicode scalars.
+    static func paletteIndex(_ id: String) -> Int {
+        let suffix = id.lastIndex { "-_.".contains($0) }.map { String(id[id.index(after: $0)...]) } ?? id
+        if let number = Int(suffix), number > 0 { return (number - 1) % paletteSize }
+        if suffix.unicodeScalars.count == 1, let letter = suffix.unicodeScalars.first, letter.isASCII,
+           CharacterSet.letters.contains(letter) {
+            return (Int(Character(letter).lowercased().unicodeScalars.first!.value) - 97) % paletteSize
+        }
+        var hash: UInt32 = 2_166_136_261
+        for scalar in id.unicodeScalars {
+            hash ^= scalar.value
+            hash = hash &* 16_777_619
+        }
+        return Int(hash % UInt32(paletteSize))
+    }
+
+    /// The label with `-`, `_` and `.` turned to spaces, so the suffix rule
+    /// never applies, then the first run of trailing spaces and no-break
+    /// spaces whose hash lands on the slot's colour. The badge shows the
+    /// label alone, because it trims trailing whitespace.
+    static func session(label: String, slot: Int) -> String {
+        let base = String(label.map { "-_.".contains($0) ? " " : $0 }).trimmingCharacters(in: .whitespaces)
+        let name = base.isEmpty ? "Agent" : base
+        let wanted = order[((slot % order.count) + order.count) % order.count]
+        for length in 0...8 {
+            for mask in 0..<(1 << length) {
+                let tail = String((0..<length).map { (mask >> $0) & 1 == 1 ? "\u{00A0}" : " " })
+                if paletteIndex(name + tail) == wanted { return name + tail }
+            }
+        }
+        return name
+    }
+}
+
+/// Which run is working in which window, so two runs never act on the same
+/// one. A run claims a window when it first looks at or acts on it, and lets
+/// go of every window it holds when it ends.
+@MainActor
+enum WindowLocks {
+    private static var owners: [Int: String] = [:]
+
+    /// Claims `window` for `run`; false when another run holds it.
+    static func claim(_ window: Int, for run: String) -> Bool {
+        if let owner = owners[window], owner != run { return false }
+        owners[window] = run
+        return true
+    }
+
+    static func release(_ run: String) {
+        owners = owners.filter { $0.value != run }
+    }
+
+    static func owner(of window: Int) -> String? { owners[window] }
+}
+
+/// A run tried to work in a window another run holds.
+struct WindowTaken: LocalizedError {
+    var errorDescription: String? {
+        "Another Remy agent is working in that window, so I left it alone. Work in another window, or open a new one."
+    }
+}

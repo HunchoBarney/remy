@@ -9,14 +9,15 @@ final class BrainLink {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
 
     var onStatus: ((RemyState) -> Void)?
-    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int) -> Void)?
+    /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
+    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool) -> Void)?
     var onConnected: ((Bool) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
     /// The brain's progress on a request, for Home's Working on.
     var onRunStatus: ((JSONValue) -> Void)?
-    /// Each screenshot a tool call takes, base64 PNG, for Home's live thumbnail.
-    var onFrame: ((String) -> Void)?
+    /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
+    var onFrame: ((String, String?) -> Void)?
     private(set) var connected = false
 
     private let tools: NodeTools
@@ -29,6 +30,8 @@ final class BrainLink {
     private var sentAt: [String: ContinuousClock.Instant] = [:]
     /// The brain's last "acting" status, shown once its call names the app.
     private var acting: (device: String, step: String)?
+    /// The tools of each agent run the brain has going, by its request id: each has its own cua-driver session and cursor.
+    private var runs: [String: NodeTools] = [:]
 
     init(tools: NodeTools) {
         self.tools = tools
@@ -53,11 +56,12 @@ final class BrainLink {
         RequestLog.shared.write("request", ["id": id, "text": text])
         sentAt[id] = .now
         send(["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]) { [weak self] in
-            self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0)
+            self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false)
         }
     }
 
-    func stopRun() { send(["type": "stop"]) }
+    /// Stops one agent run, or all of them.
+    func stopRun(_ run: String? = nil) { send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 }) }
 
     /// A Home window request for the brain, on this same socket.
     func forward(_ message: [String: Any], failed: @escaping () -> Void) { send(message, failed: failed) }
@@ -75,7 +79,7 @@ final class BrainLink {
                 socket.resume()
                 let tools = await self.tools.describeTools()
                 send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
-                      "screen": CGPreflightScreenCaptureAccess()])
+                      "screen": CGPreflightScreenCaptureAccess(), "runs": true])
                 let ponged = OSAllocatedUnfairLock(initialState: true)
                 let pinger = Task { [weak socket] in
                     while !Task.isCancelled {
@@ -100,6 +104,7 @@ final class BrainLink {
                 Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
             }
             guard generation == self.generation else { return }
+            finishRuns()
             connected = false
             onConnected?(false)
             socket = nil
@@ -133,11 +138,18 @@ final class BrainLink {
         case "call":
             guard let id = message["id"]?.string, let tool = message["tool"]?.string else { return }
             let args = message["args"]?.object ?? [:]
+            let tools = message["run"]?.string.map { run in
+                runs[run] ?? {
+                    let made = NodeTools(run: AgentRun(id: run, label: message["label"]?.string ?? "Agent", slot: message["slot"]?.integer ?? 0))
+                    runs[run] = made
+                    return made
+                }()
+            } ?? self.tools
             if let acting { onStatus?(.acting(device: acting.device, app: tools.targetApp(tool, args) ?? "", step: acting.step)) }
             Task {
                 let started = ContinuousClock.now
                 let result = await tools.run(tool, args)
-                if let image = result.image { self.onFrame?(image) }
+                if let image = result.image { self.onFrame?(image, message["run"]?.string) }
                 let ms = (ContinuousClock.now - started).milliseconds
                 Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
                 let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
@@ -163,10 +175,17 @@ final class BrainLink {
             RequestLog.shared.write("reply", ["id": id, "text": message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
                                               "actions": (message["actions"]?.array ?? []).compactMap(\.string)])
-            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total)
+            if let run = runs.removeValue(forKey: id) { Task { await run.finishRun() } }
+            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false)
         default:
             onHome?(message)
         }
+    }
+
+    /// The link dropped: every run's cursor leaves and its windows are free.
+    private func finishRuns() {
+        for run in runs.values { Task { await run.finishRun() } }
+        runs.removeAll()
     }
 
     private func send(_ object: [String: Any], failed: (() -> Void)? = nil) {

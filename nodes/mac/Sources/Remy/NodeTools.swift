@@ -41,6 +41,13 @@ final class NodeTools {
     ]
     /// cua-driver session label; a new one after each run, since an ended session rejects later calls.
     private var session = "remy"
+    /// The agent run these tools work for when the brain runs several at once; nil for the Mac's own tools.
+    let run: AgentRun?
+
+    init(run: AgentRun? = nil) {
+        self.run = run
+        if let run { session = run.session }
+    }
     /// The long edge of the screenshots the brain sees: small enough to keep a
     /// GPT-6.2 call near a few cents, sharp enough to read a page.
     private static let screenshotEdge = 1280
@@ -57,8 +64,9 @@ final class NodeTools {
     /// Whether the agent cursor shows in the current cua-driver session.
     private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     /// The consent questions this node asked that haven't been approved yet.
-    /// An approval counts once, and only for a question asked here.
-    private var asked: Set<String> = []
+    /// An approval counts once, and only for a question asked here. Shared
+    /// by every run's tools: a yes comes back in the brain's next run.
+    private static var asked: Set<String> = []
 
     // MARK: cua-driver
 
@@ -98,7 +106,7 @@ final class NodeTools {
 
     private func perform(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
         var args = args
-        let agent = args.removeValue(forKey: "agent")?.bool ?? false
+        let agent = (args.removeValue(forKey: "agent")?.bool ?? false) || run != nil
         if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
         do {
             switch tool {
@@ -199,8 +207,8 @@ final class NodeTools {
         case .askFirst(.unnamed): return nil
         case .askFirst(let consequence):
             let question = consequence.question(target: label ?? "")
-            if approved == question, asked.remove(question) != nil { return nil }
-            asked.insert(question)
+            if approved == question, Self.asked.remove(question) != nil { return nil }
+            Self.asked.insert(question)
             return NodeResult(ok: false, consent: question)
         }
     }
@@ -209,9 +217,15 @@ final class NodeTools {
     /// delete: the first call returns the question, and the same call with
     /// that question as `approved` goes ahead, once.
     func confirm(_ question: String, approved: String?) -> NodeResult? {
-        if approved == question, asked.remove(question) != nil { return nil }
-        asked.insert(question)
+        if approved == question, Self.asked.remove(question) != nil { return nil }
+        Self.asked.insert(question)
         return NodeResult(ok: false, consent: question)
+    }
+
+    /// Claims `window` for this run, so no other run acts in it; throws when another run holds it. The Mac's own tools claim nothing.
+    private func claim(_ window: Int?) throws {
+        guard let run, let window else { return }
+        guard WindowLocks.claim(window, for: run.id) else { throw WindowTaken() }
     }
 
     // MARK: computer tool
@@ -249,6 +263,7 @@ final class NodeTools {
                 return .failed("Remy can't see the screen without Screen Recording. Use the accessibility tools instead.")
             }
             guard let front = Self.taskWindow(preferring: workingPID) else { return .failed("No window is open on screen.") }
+            try claim(front.windowID)
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-window-\(UUID().uuidString).png")
             defer { try? FileManager.default.removeItem(at: file) }
             _ = try await cua().callResult("get_window_state", arguments: [
@@ -351,6 +366,7 @@ final class NodeTools {
     /// accessibility shows none.
     private func scrollTarget(pane: String? = nil) async throws -> ScrollTarget? {
         guard let window = Self.taskWindow(preferring: workingPID) else { return nil }
+        try claim(window.windowID)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-scroll-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: file) }
         _ = try await cua().callResult("get_window_state", arguments: [
@@ -423,6 +439,17 @@ final class NodeTools {
         let ended = session
         session = "remy-\(UUID().uuidString.prefix(8).lowercased())"
         _ = try? await cua().callResult("end_session", arguments: ["session": .string(ended)])
+    }
+
+    /// This agent run is over: its windows are free, its cursor leaves the
+    /// screen, and its cua-driver connection closes.
+    func finishRun() async {
+        guard let run else { return }
+        WindowLocks.release(run.id)
+        guard let connection else { return }
+        _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)
+        await connection.close()
+        self.connection = nil
     }
 
     private var scroller: Task<Void, Never>?
@@ -557,6 +584,7 @@ final class NodeTools {
                 }
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
+                try claim(stepArgs["window_id"]?.integer ?? stepArgs["element_token"]?.string.flatMap { fields[$0]?.window })
                 let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] } ?? stepArgs["name"]?.string ?? stepArgs["label"]?.string
                 if CuaPolicy.typingTools.contains(name) {
@@ -574,6 +602,7 @@ final class NodeTools {
             if let question = questions.first { return question }
         }
         if let stop = Self.takesThePointer(args) { return stop }
+        try claim(args["window_id"]?.integer ?? args["element_token"]?.string.flatMap { fields[$0]?.window })
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
         }
