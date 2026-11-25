@@ -1,12 +1,16 @@
 import type { Sql } from "./memory.ts";
+import { type Extract, Promises, SAID } from "./promises.ts";
 
 /** One thing in the person's connected apps that is waiting on them. */
 export interface FeedItem {
   /** "<app>:<native id>". */
   id: string;
   app: string;
-  /** "waiting" is a Gmail thread where his message is the latest, a day or more old; `from` is who owes the reply. */
-  kind: "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting";
+  /**
+   * "waiting" is a Gmail thread where his message is the latest, a day or more old; `from` is who owes the reply.
+   * "promised" is something he said he'd do by a day ("I'll send the deck Friday"), shown on that day: `title` is the promise, `from` who it's for.
+   */
+  kind: "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting" | "promised";
   /** `id` is the sender's stable key, which a mute keys on: an email address, a Slack user id or a GitHub login. */
   from?: { name: string; handle?: string; id?: string };
   title: string;
@@ -20,7 +24,7 @@ export interface FeedItem {
   draft?: string;
   /** A send to it timed out and Remy couldn't yet tell whether it posted; a Send checks the thread first. */
   maybe_sent?: boolean;
-  /** For "waiting": when he sent the message nobody has answered. */
+  /** For "waiting": when he sent the message nobody has answered; for "promised": when he made the promise. */
   sent_at?: number;
   /** Its place in the feed, 0 first: due, invites starting soon, people waiting on him, money, then the rest. */
   rank?: number;
@@ -54,7 +58,8 @@ const DAY = 24 * HOUR;
 /**
  * How long one app's feed is reused before Composio is asked again. Each refresh is one billed tool call per
  * connected feed app ($0.0003 each); an hour keeps a typical user, about 10 opens a day across 4 apps, near
- * 1,200 calls or $0.36 a month, and caps an all-day user at 16 refreshes a day.
+ * 1,200 calls or $0.36 a month (about 1,800 or $0.54 when Gmail and Slack also read his own messages for promises),
+ * and caps an all-day user at 16 refreshes a day.
  */
 export const FEED_CACHE_MS = 60 * 60 * 1000;
 /** How long an item's detail (its thread, files and earlier threads) is reused while the item is unchanged. */
@@ -78,8 +83,8 @@ export const time = (value: unknown, fallback: number) => {
   const parsed = /^\d+(\.\d+)?$/.test(text) ? Number(text) * (Number(text) < 1e12 ? 1000 : 1) : Date.parse(text);
   return Number.isFinite(parsed) ? parsed : fallback;
 };
-const line = (text: unknown, max = 140) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max) || undefined;
-const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
+export const line = (text: unknown, max = 140) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max) || undefined;
+export const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
 
 /** The last second of `day` (YYYY-MM-DD) in `timeZone`, as epoch ms; NaN if `day` isn't a date. */
 export function endOfDay(day: string, timeZone: string): number {
@@ -120,7 +125,7 @@ export function same(copy: unknown, text: string): boolean {
 export interface Proof { verified: boolean; proof?: { label: string; url: string } }
 
 /** A sender keyed by their address when there is one. */
-const sender = (from?: { name: string; handle?: string }) => (from?.handle ? { ...from, id: from.handle.toLowerCase() } : from);
+export const sender = (from?: { name: string; handle?: string }) => (from?.handle ? { ...from, id: from.handle.toLowerCase() } : from);
 
 /** Whether a sender is a machine: a no-reply or notifications address, or a bot account. */
 export function automated(from?: { name: string; handle?: string }): boolean {
@@ -129,7 +134,7 @@ export function automated(from?: { name: string; handle?: string }): boolean {
 }
 
 /** The first address in a To header, as a name and a handle; undefined without an address. */
-function recipient(value: unknown): { name: string; handle: string } | undefined {
+export function recipient(value: unknown): { name: string; handle: string } | undefined {
   const first = /^\s*((?:"[^"]*"|[^,"])*)/.exec(Array.isArray(value) ? String(value[0] ?? "") : String(value ?? ""))?.[1];
   const parsed = person(first);
   const handle = parsed?.handle ?? (/^[^\s@<>]+@[^\s@<>]+$/.test(parsed?.name ?? "") ? parsed?.name : undefined);
@@ -162,7 +167,7 @@ function unanswered(data: unknown, now: number): Kept[] {
 }
 
 /** A message's own words, without the quoted conversation under them. */
-const own = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim().slice(0, 2000);
+export const own = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim().slice(0, 2000);
 
 /** What kind of file a MIME type or a name says it is. */
 export function fileKind(mime: unknown, name: unknown): FileRef["kind"] {
@@ -192,12 +197,13 @@ export function arrange(items: FeedItem[], now: number, timeZone: string): FeedI
     const money = item.kind === "due" || item.kind === "invite" ? undefined : MONEY.exec(`${item.title} ${item.snippet ?? ""}`)?.[0].replace(/\s+/g, "");
     const machine = automated(item.from);
     const soon = item.kind === "invite" && item.due_at !== undefined && item.due_at > now && item.due_at - now <= DAY;
-    const tier = item.kind === "due" ? 0 : soon ? 1 : machine ? (money ? 5 : 6)
+    const tier = item.kind === "due" ? 0 : soon || item.kind === "promised" ? 1 : machine ? (money ? 5 : 6)
       : item.kind === "mention" ? (item.title === "Direct message" ? 2 : 3) : item.kind === "reply" ? 4 : money ? 5 : 6;
     const chip = money ?? (item.kind === "due" && item.due_at !== undefined
       ? (item.due_at < now ? `overdue ${span(now - item.due_at)}` : day(item.due_at) === day(now) ? "due today" : day(item.due_at) === day(now + DAY) ? "due tomorrow" : `due ${weekday(item.due_at)}`)
       : item.kind === "invite" && item.due_at !== undefined ? (soon ? `starts in ${span(item.due_at - now)}` : clock(item.due_at))
       : item.kind === "waiting" ? `no reply ${span(now - (item.sent_at ?? item.at))}`
+      : item.kind === "promised" && item.due_at !== undefined ? (day(item.due_at) === day(now) ? "said today" : `overdue ${span(now - item.due_at)}`)
       : item.kind === "assigned" ? `assigned ${span(now - item.at)}`
       : item.kind === "due" ? undefined : `waiting ${span(now - item.at)}`);
     const bundle = !money && (item.kind === "review" || (item.app === "linear" && item.kind === "assigned") || machine);
@@ -226,6 +232,10 @@ export function why(item: FeedItem, now: number, timeZone: string): string | und
       return day(item.due_at) === day(now) ? "Due today" : day(item.due_at) === day(now + DAY) ? "Due tomorrow" : `Due ${clock(item.due_at).split(",")[0]}`;
     }
     case "invite": return item.due_at === undefined ? "Invite not answered" : `Invite for ${clock(item.due_at)}, not answered`;
+    case "promised": {
+      if (item.due_at === undefined) return "You said you would";
+      return day(item.due_at) === day(now) ? "You said you would today" : `You said you'd do it by ${new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(item.due_at)}`;
+    }
     case "waiting": {
       const days = Math.max(1, Math.floor((now - (item.sent_at ?? item.at)) / DAY));
       return `You wrote ${days} day${days === 1 ? "" : "s"} ago, no reply yet`;
@@ -436,7 +446,11 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_muted (app TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (app, sender))");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
+    this.promises = new Promises(sql, now);
   }
+
+  /** His promises, found in what he sent (src/promises.ts). */
+  private readonly promises: Promises;
 
   /** Reads still running, so a refresh joins one instead of paying for another. */
   private readonly reading = new Map<string, Promise<Kept[]>>();
@@ -445,11 +459,12 @@ export class Feed {
 
   /**
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading are in `partial`.
+   * With `extract`, a fresh read also finds his promises in what he sent.
    */
-  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false): Promise<{ items: FeedItem[]; partial: string[] }> {
+  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract): Promise<{ items: FeedItem[]; partial: string[] }> {
     const now = this.now();
     const fed = apps.filter((app) => SOURCES[app]);
-    const results = await Promise.all(fed.map((app) => this.read(app, run, now, timeZone, patient)));
+    const results = await Promise.all(fed.map((app) => this.read(app, run, now, timeZone, patient, extract)));
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
@@ -491,16 +506,22 @@ export class Feed {
   }
 
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */
-  private async read(app: string, run: Execute, now: number, timeZone: string, patient = false): Promise<Kept[] | undefined> {
+  private async read(app: string, run: Execute, now: number, timeZone: string, patient = false, extract?: Extract): Promise<Kept[] | undefined> {
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", `items:${app}`).toArray()[0];
     if (cached && now - Number(cached.at) < FEED_CACHE_MS) return JSON.parse(String(cached.value));
     const running = this.reading.get(app);
     if (running) return patient ? running : Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
-    const reading = SOURCES[app].read(run, now, (key, find) => this.remembered(key, find), timeZone).then((items) => {
+    const cache = (key: string, find: () => Promise<string>) => this.remembered(key, find);
+    const promised = extract && SAID[app] ? this.promises.items(app, run, extract, timeZone, cache).catch((error) => {
+      console.error(JSON.stringify({ event: "feed_promises_failed", app, error: error instanceof Error ? error.name : "error" }));
+      return [] as Kept[];
+    }) : Promise.resolve([] as Kept[]);
+    const reading = Promise.all([SOURCES[app].read(run, now, cache, timeZone), promised]).then(([found, promises]) => [
+      ...found.filter((item) => !(item.kind === "waiting" && promises.some((one) => one.ref?.message === item.ref?.message))), ...promises]).then((items) => {
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:${app}`, now, JSON.stringify(items));
       this.failed.delete(app);
       console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
-        direct: items.filter((item) => item.title === "Direct message").length }));
+        direct: items.filter((item) => item.title === "Direct message").length, promised: items.filter((item) => item.kind === "promised").length }));
       return items;
     }, (error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, error: error instanceof Error ? error.name : "error" }));
