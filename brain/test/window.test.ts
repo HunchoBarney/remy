@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { keysClient } from "../src/keys.ts";
-import { endOfDay, Feed, person, same } from "../src/feed.ts";
+import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
@@ -86,12 +86,15 @@ test("the feed finds what's waiting on the person in each app, by rules, newest 
     ["linear:ENG-2", "assigned"], ["googlecalendar:e1", "invite"], ["linear:ENG-1", "due"],
   ]);
   assert.deepEqual(items[0], { id: "gmail:m1", app: "gmail", kind: "reply", from: { name: "Priya Shah", handle: "priya@example.com", id: "priya@example.com" }, title: "Dinner Friday?",
-    snippet: "Are we still on?", at: NOW - HOUR, url: "https://mail.google.com/mail/u/0/#inbox/t1", why: "Unread for 1 hour" });
+    snippet: "Are we still on?", at: NOW - HOUR, url: "https://mail.google.com/mail/u/0/#inbox/t1", why: "Unread for 1 hour", chip: "waiting 1 h", rank: 3 });
+  assert.deepEqual(items.map((item) => [item.rank, item.chip, item.bundle ?? false]), [
+    [3, "waiting 1 h", false], [2, "waiting 2 h", false], [4, "waiting 3 h", true], [5, "assigned 1 d", true], [1, "starts in 1 d", false], [0, "due tomorrow", false],
+  ]);
   assert.deepEqual(items.map((item) => item.why), ["Unread for 1 hour", "Mentioned you in #eng", "Asked for your review on o/r", "Assigned to you", "Invite for Thu 6 PM, not answered", "Due tomorrow"]);
   assert.equal(items[1].snippet, "@you can you look?");
   assert.equal(items.find((item) => item.id === "googlecalendar:e1")?.due_at, NOW + DAY);
   assert.ok(items.every((item) => !("ref" in item)));
-  assert.deepEqual(ran.sort(), ["GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", "GMAIL_FETCH_EMAILS", "GOOGLECALENDAR_EVENTS_LIST", "LINEAR_GET_CURRENT_USER", "LINEAR_LIST_LINEAR_ISSUES", "SLACK_SEARCH_MESSAGES", "SLACK_WHO_AM_I"]);
+  assert.deepEqual(ran.sort(), ["GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", "GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS", "GOOGLECALENDAR_EVENTS_LIST", "LINEAR_GET_CURRENT_USER", "LINEAR_LIST_LINEAR_ISSUES", "SLACK_SEARCH_MESSAGES", "SLACK_WHO_AM_I"]);
 });
 
 test("an app's read is reused for an hour, a slow app comes back as partial, and hidden items stay hidden until they're due", async () => {
@@ -102,13 +105,13 @@ test("an app's read is reused for an hour, a slow app comes back as partial, and
   const fast = async (tool: string) => { calls++; return DATA[tool]; };
   await feed.get(["gmail"], fast);
   await feed.get(["gmail"], fast);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   feed.hide("gmail:m1", now + HOUR);
   assert.deepEqual((await feed.get(["gmail"], fast)).items, []);
   now += HOUR;
-  assert.equal(calls, 1);
-  assert.deepEqual((await feed.get(["gmail"], fast)).items.map((item) => item.id), ["gmail:m1"]);
   assert.equal(calls, 2);
+  assert.deepEqual((await feed.get(["gmail"], fast)).items.map((item) => item.id), ["gmail:m1"]);
+  assert.equal(calls, 4);
   feed.hide("gmail:m1");
   now += 10 * DAY;
   const slow = (tool: string) => new Promise((resolve) => setTimeout(() => resolve(DATA[tool]), 60));
@@ -122,6 +125,56 @@ test("an app's read is reused for an hour, a slow app comes back as partial, and
   await feed.get(["github"], counted);
   await Promise.all(pending);
   assert.equal(reads, 1);
+});
+
+test("a Gmail thread whose last message is his, a day to two weeks old, waits on whoever he wrote to; closers, machines and fresh or stale sends don't", async () => {
+  const at = (ago: number) => new Date(NOW - ago).toISOString();
+  const mine = (id: string, thread: string, to: string, body: string, ago: number) =>
+    ({ messageId: id, threadId: thread, sender: "Me <me@example.com>", to, subject: `About ${thread}`, preview: { body }, labelIds: ["SENT"], messageTimestamp: at(ago) });
+  const outbox = { messages: [
+    { messageId: "r2", threadId: "t2", sender: "Lee <lee@example.com>", to: "me@example.com", subject: "About t2", preview: { body: "Here it is" }, labelIds: ["INBOX"], messageTimestamp: at(2 * DAY) },
+    mine("s1", "t1", '"Shah, Priya" <priya@example.com>, bob@example.com', "Can you send the deck?", 3 * DAY),
+    mine("s2", "t2", "lee@example.com", "Could you share the contract?", 4 * DAY),
+    mine("s3", "t3", "sam@example.com", "Thanks!", 3 * DAY),
+    mine("s4", "t4", "no-reply@service.com", "Please cancel my order", 3 * DAY),
+    mine("s5", "t5", "ana@example.com", "Are you free?", 2 * HOUR),
+    mine("s6", "t6", "kim@example.com", "Any news?", 20 * DAY),
+    mine("s7", "t7", "Me <me@example.com>", "Note to self", 3 * DAY),
+  ] };
+  const feed = new Feed(memorySql(), () => {}, () => NOW);
+  const run = async (tool: string, args: Record<string, unknown>) => (String(args.query).startsWith("in:inbox") ? { messages: [] } : outbox);
+  const { items } = await feed.get(["gmail"], run, undefined, "America/Los_Angeles");
+  assert.deepEqual(items, [{
+    id: "gmail:s1", app: "gmail", kind: "waiting", from: { name: "Shah, Priya", handle: "priya@example.com", id: "priya@example.com" }, title: "About t1",
+    snippet: "Can you send the deck?", at: NOW - 3 * DAY, sent_at: NOW - 3 * DAY, url: "https://mail.google.com/mail/u/0/#sent/t1",
+    why: "You wrote 3 days ago, no reply yet", chip: "no reply 3 d", rank: 0,
+  }]);
+});
+
+test("rank puts due, invites starting soon, people waiting, money, then the rest; each item has one short chip, and routine updates bundle", () => {
+  const item = (id: string, fields: Partial<FeedItem>): FeedItem => ({ id, app: "gmail", kind: "reply", title: id, at: NOW - HOUR, ...fields });
+  const priya = { name: "Priya", handle: "priya@example.com", id: "priya@example.com" };
+  const items = [
+    item("a", { from: priya, at: NOW - 30 * 60 * 1000 }),
+    item("b", { from: priya, at: NOW - 3 * HOUR }),
+    item("c", { app: "slack", kind: "mention", title: "Direct message", at: NOW - 10 * 60 * 1000 }),
+    item("d", { app: "slack", kind: "mention", title: "#eng" }),
+    item("e", { app: "linear", kind: "due", due_at: NOW - 2 * DAY, at: NOW - 9 * DAY }),
+    item("f", { app: "googlecalendar", kind: "invite", due_at: NOW + 2 * HOUR }),
+    item("g", { app: "googlecalendar", kind: "invite", due_at: NOW + 3 * DAY, at: NOW - 2 * DAY }),
+    item("h", { from: { name: "Bank", handle: "no-reply@bank.example" }, title: "Your statement", snippet: "A balance of $3,150.00 is due", at: NOW - 6 * HOUR }),
+    item("i", { from: { name: "GitHub", handle: "notifications@github.com" }, at: NOW - 20 * 60 * 1000 }),
+    item("j", { app: "github", kind: "review", at: NOW - 5 * HOUR }),
+    item("k", { kind: "waiting", from: priya, at: NOW - 3 * DAY, sent_at: NOW - 3 * DAY }),
+  ];
+  const arranged = arrange(items, NOW, "America/Los_Angeles");
+  assert.deepEqual(arranged.map((entry) => entry.id), items.map((entry) => entry.id));
+  assert.deepEqual([...arranged].sort((x, y) => x.rank! - y.rank!).map((entry) => entry.id), ["e", "f", "c", "d", "b", "a", "h", "i", "j", "g", "k"]);
+  assert.deepEqual(Object.fromEntries(arranged.map((entry) => [entry.id, [entry.chip, entry.bundle ?? false]])), {
+    a: ["waiting 30 m", false], b: ["waiting 3 h", false], c: ["waiting 10 m", false], d: ["waiting 1 h", false], e: ["overdue 2 d", false],
+    f: ["starts in 2 h", false], g: ["Sat 10 AM", false], h: ["$3,150.00", false], i: ["waiting 20 m", true], j: ["waiting 5 h", true], k: ["no reply 3 d", false],
+  });
+  assert.ok(arranged.every((entry) => entry.chip!.length <= 24));
 });
 
 test("a sender becomes a name and a handle", () => {
@@ -234,7 +287,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 2), [{ type: "ready" }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -1249,3 +1302,90 @@ test("a burst that jarvis-keys refuses with rate_limited is answered as too many
   assert.equal(calls, 1);
   assert.deepEqual(sent.filter((reply) => reply.type === "reply").map((reply) => [reply.text, reply.state]), [["Too many requests at once. Try again in a moment.", "error"]]);
 });
+
+test("the window opens a feed card's detail from one cached read, a waiting thread's nudge is drafted once and pushed, and done never marks his own mail read", async () => {
+  const executed: any[] = [];
+  const models: any[] = [];
+  const at = (ago: number) => new Date(Date.now() - ago).toISOString();
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (!path.endsWith("/execute")) return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+    executed.push(body);
+    const query = String(body.arguments?.query ?? "");
+    const data = body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { messages: [
+      { messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", messageText: "Here's the deck.", messageTimestamp: at(HOUR),
+        attachmentList: [{ filename: "Q3 deck.pdf", mimeType: "application/pdf", size: 2048 }, { mimeType: "image/png" }] },
+      { messageId: "m0", threadId: "t1", sender: "Me <me@example.com>", labelIds: ["SENT"], messageText: "Sounds good\n\nOn Mon, Priya wrote:\n> old", messageTimestamp: at(2 * DAY) },
+    ] }
+      : query.startsWith("in:inbox") ? { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Deck", preview: { body: "Here's the deck." }, messageTimestamp: at(HOUR) }] }
+      : query.startsWith("newer_than:14d") ? { messages: [
+        { messageId: "s9", threadId: "t9", sender: "Me <me@example.com>", to: "Lee <lee@example.com>", subject: "Contract", preview: { body: "Could you sign the contract?" }, labelIds: ["SENT"], messageTimestamp: at(3 * DAY) },
+        { messageId: "s8", threadId: "t8", sender: "Me <me@example.com>", to: "Kim <kim@example.com>", subject: "Invoice", preview: { body: "Did the invoice arrive?" }, labelIds: ["SENT"], messageTimestamp: at(2 * DAY) },
+      ] }
+      : query.startsWith("from:priya@example.com OR to:priya@example.com") ? { messages: [
+        { threadId: "t1", subject: "Deck", messageTimestamp: at(HOUR) }, { threadId: "t7", subject: "Q3 plan", messageTimestamp: at(5 * DAY) },
+        { threadId: "t7", subject: "Q3 plan", messageTimestamp: at(6 * DAY) }, { threadId: "t8", subject: "Lunch", messageTimestamp: at(9 * DAY) },
+      ] }
+      : {};
+    return Response.json({ result_type: "completed", data });
+  }) as typeof fetch;
+  const KEYS = { fetch: async (request: Request) => {
+    const body = await request.json();
+    models.push(body);
+    const written = JSON.parse(body.input).map((entry: { to: string }) => (models.length === 1 && entry.to === "Kim" ? "" : `Hi ${entry.to}, any news?`));
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ drafts: written }), annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+    await say({ type: "hello", device: "mac", tools: [] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail"] });
+    await say({ type: "feed.get", id: "f1" });
+    const pushed = sent.pop();
+    const answered = sent.pop();
+    assert.equal(answered.id, "f1");
+    assert.deepEqual(answered.items.map((item: FeedItem) => [item.id, item.kind, item.draft]), [["gmail:m1", "reply", undefined], ["gmail:s8", "waiting", undefined], ["gmail:s9", "waiting", undefined]]);
+    assert.equal(pushed.id, undefined);
+    assert.deepEqual(pushed.items.map((item: FeedItem) => [item.id, item.draft]), [["gmail:m1", undefined], ["gmail:s8", undefined], ["gmail:s9", "Hi Lee, any news?"]]);
+    assert.deepEqual(JSON.parse(models[0].input), [
+      { n: 0, kind: "follow_up", app: "gmail", to: "Kim", subject: "Invoice", sent_message: "Did the invoice arrive?" },
+      { n: 1, kind: "follow_up", app: "gmail", to: "Lee", subject: "Contract", sent_message: "Could you sign the contract?" },
+    ]);
+    await say({ type: "feed.detail", id: "d1", item: "gmail:m1" });
+    const detail = sent.pop();
+    assert.deepEqual([detail.type, detail.id, detail.item.id, detail.item.why], ["feed.detail", "d1", "gmail:m1", "Unread for 1 hour"]);
+    assert.deepEqual(detail.item.thread.map((message: any) => [message.from, message.text]), [
+      [{ name: "Me", email: "me@example.com", you: true }, "Sounds good"], [{ name: "Priya Shah", email: "priya@example.com" }, "Here's the deck."],
+    ]);
+    assert.deepEqual(detail.item.files, [{ name: "Q3 deck.pdf", kind: "pdf", app: "gmail", where: "Email attachment", size: 2048, url: "https://mail.google.com/mail/u/0/#all/t1" }]);
+    assert.deepEqual(detail.item.history.map((entry: any) => [entry.kind, entry.title, entry.url]), [
+      ["thread", "Q3 plan", "https://mail.google.com/mail/u/0/#all/t7"], ["thread", "Lunch", "https://mail.google.com/mail/u/0/#all/t8"],
+    ]);
+    assert.ok(!("ref" in detail.item));
+    const reads = executed.length;
+    await say({ type: "feed.detail", id: "d2", item: "gmail:m1" });
+    assert.deepEqual(sent.pop().item, detail.item);
+    assert.equal(executed.length, reads);
+    await say({ type: "feed.detail", id: "d3", item: "gmail:gone" });
+    assert.deepEqual(sent.pop(), { type: "error", id: "d3", error: "That item has gone; refresh the feed." });
+
+    await say({ type: "feed.draft", id: "r1", items: ["gmail:s8", "gmail:s9"] });
+    assert.deepEqual(sent.pop().items.map((item: FeedItem) => [item.id, item.draft]), [["gmail:m1", undefined], ["gmail:s8", "Hi Kim, any news?"], ["gmail:s9", "Hi Lee, any news?"]]);
+    assert.deepEqual(JSON.parse(models[1].input).map((entry: { to: string }) => entry.to), ["Kim"]);
+    await say({ type: "feed.get", id: "f2" });
+    assert.equal(sent.pop().id, "f2");
+    assert.equal(models.length, 2);
+
+    await say({ type: "feed.act", id: "a1", item: "gmail:s9", action: "done" });
+    assert.deepEqual(sent.pop().items.map((item: FeedItem) => item.id), ["gmail:m1", "gmail:s8"]);
+    assert.ok(!executed.some((call) => call.tool_slug === "GMAIL_ADD_LABEL_TO_EMAIL"));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+

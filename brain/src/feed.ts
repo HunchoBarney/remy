@@ -5,7 +5,8 @@ export interface FeedItem {
   /** "<app>:<native id>". */
   id: string;
   app: string;
-  kind: "reply" | "mention" | "review" | "assigned" | "due" | "invite";
+  /** "waiting" is a Gmail thread where his message is the latest, a day or more old; `from` is who owes the reply. */
+  kind: "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting";
   /** `id` is the sender's stable key, which a mute keys on: an email address, a Slack user id or a GitHub login. */
   from?: { name: string; handle?: string; id?: string };
   title: string;
@@ -19,7 +20,28 @@ export interface FeedItem {
   draft?: string;
   /** A send to it timed out and Remy couldn't yet tell whether it posted; a Send checks the thread first. */
   maybe_sent?: boolean;
+  /** For "waiting": when he sent the message nobody has answered. */
+  sent_at?: number;
+  /** Its place in the feed, 0 first: due, invites starting soon, people waiting on him, money, then the rest. */
+  rank?: number;
+  /** One short piece of evidence, at most 24 characters, such as "waiting 3 h" or "no reply 3 d". */
+  chip?: string;
+  /** A routine update (a review request, a Linear assignment, an automated sender) the window folds into one row. */
+  bundle?: boolean;
+  /** Filled only by feed.detail: the conversation, its files and earlier threads with the same person. */
+  thread?: Message[];
+  files?: FileRef[];
+  history?: Related[];
 }
+
+/** One message as it was written, where it was written. */
+export interface Message { from: { name: string; handle?: string; email?: string; you?: boolean }; at: number; text: string; app: string; where?: string; url?: string }
+/** A file a message carries. */
+export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; url?: string }
+/** Something nearby: an earlier thread, a meeting, a task. */
+export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string; title: string; at?: number; meta?: string; url?: string }
+/** What feed.detail adds to an item. */
+export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
 
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
 export interface Kept extends FeedItem { ref?: Record<string, string> }
@@ -35,6 +57,18 @@ const DAY = 24 * HOUR;
  * 1,200 calls or $0.36 a month, and caps an all-day user at 16 refreshes a day.
  */
 export const FEED_CACHE_MS = 60 * 60 * 1000;
+/** How long an item's detail (its thread, files and earlier threads) is reused while the item is unchanged. */
+export const DETAIL_CACHE_MS = 60 * 60 * 1000;
+/** His Gmail of the last two weeks, sent and received, read for threads he's still waiting on: one more call per Gmail refresh. */
+const WAITING_QUERY = "newer_than:14d (in:sent OR category:primary) -in:chats";
+const WAITING_MAX = 10;
+const THREAD_MAX = 10;
+const FILES_MAX = 10;
+const HISTORY_MAX = 3;
+/** A last message that closes a conversation, which nobody owes an answer to. */
+const CLOSER = /^(thanks|thank you|thx|ty|great|perfect|sounds good|ok|okay|will do|got it|cheers|appreciate it|awesome|nice)\b[\s\S]{0,40}$/i;
+/** An amount of money in a title or a preview. */
+const MONEY = /[$€£]\s?\d[\d,]*(?:\.\d{1,2})?|\b\d[\d,]*(?:\.\d{2})?\s?(?:USD|EUR|GBP)\b/;
 /** The window waits this long for its feed; slower apps come later and are named in `partial`. */
 export const FEED_WAIT_MS = 2000;
 
@@ -88,6 +122,91 @@ export interface Proof { verified: boolean; proof?: { label: string; url: string
 /** A sender keyed by their address when there is one. */
 const sender = (from?: { name: string; handle?: string }) => (from?.handle ? { ...from, id: from.handle.toLowerCase() } : from);
 
+/** Whether a sender is a machine: a no-reply or notifications address, or a bot account. */
+export function automated(from?: { name: string; handle?: string }): boolean {
+  return /^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|mailer-daemon|bounces?|updates?|automated|bot)([+._-][^@]*)?@/i.test(from?.handle ?? "")
+    || /\[bot\]$/i.test(from?.handle ?? from?.name ?? "");
+}
+
+/** The first address in a To header, as a name and a handle; undefined without an address. */
+function recipient(value: unknown): { name: string; handle: string } | undefined {
+  const first = /^\s*((?:"[^"]*"|[^,"])*)/.exec(Array.isArray(value) ? String(value[0] ?? "") : String(value ?? ""))?.[1];
+  const parsed = person(first);
+  const handle = parsed?.handle ?? (/^[^\s@<>]+@[^\s@<>]+$/.test(parsed?.name ?? "") ? parsed?.name : undefined);
+  return parsed && handle ? { name: parsed.handle ? parsed.name : handle, handle } : undefined;
+}
+
+const labelled = (message: Record<string, any>, label: string) => Array.isArray(message.labelIds) && message.labelIds.includes(label);
+
+/** His Gmail threads whose latest message is his, a day to two weeks old, newest first: who owes him a reply. */
+function unanswered(data: unknown, now: number): Kept[] {
+  const last = new Map<string, Record<string, any>>();
+  for (const message of list((data as any)?.messages)) {
+    const thread = String(message.threadId ?? "");
+    const held = last.get(thread);
+    if (thread && (!held || time(message.messageTimestamp, 0) > time(held.messageTimestamp, 0))) last.set(thread, message);
+  }
+  return [...last.values()].flatMap((message): Kept[] => {
+    const at = time(message.messageTimestamp, 0);
+    const to = recipient(message.to);
+    const text = String(message.preview?.body ?? message.messageText ?? "").trim();
+    if (!labelled(message, "SENT") || !to || now - at < DAY || now - at > 14 * DAY || automated(to) || CLOSER.test(text)
+      || to.handle.toLowerCase() === person(message.sender)?.handle?.toLowerCase()) return [];
+    return [{
+      id: `gmail:${message.messageId}`, app: "gmail", kind: "waiting", from: sender(to), title: line(message.subject, 200) ?? "(no subject)",
+      snippet: line(text), at, sent_at: at, url: `https://mail.google.com/mail/u/0/#sent/${message.threadId}`,
+      ref: { message: String(message.messageId), thread: String(message.threadId) },
+    }];
+  }).sort((a, b) => b.at - a.at).slice(0, WAITING_MAX);
+}
+
+/** A message's own words, without the quoted conversation under them. */
+const own = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim().slice(0, 2000);
+
+/** What kind of file a MIME type or a name says it is. */
+export function fileKind(mime: unknown, name: unknown): FileRef["kind"] {
+  const type = `${String(mime ?? "").toLowerCase()} ${String(name ?? "").toLowerCase()}`;
+  if (/pdf/.test(type)) return "pdf";
+  if (/presentation|powerpoint|keynote|\.pptx?\b|\.key\b/.test(type)) return "slides";
+  if (/spreadsheet|excel|csv|\.xlsx?\b|\.numbers\b/.test(type)) return "sheet";
+  if (/^image\//.test(type) || /\.(png|jpe?g|gif|heic|webp)\b/.test(type)) return "image";
+  if (/document|msword|^text\/|\.docx?\b|\.pages\b|\.txt\b|\.md\b/.test(type)) return "doc";
+  return "file";
+}
+
+/**
+ * Each item with its rank, its evidence chip and whether it bundles, in the order given. Rank runs 0..n: due or overdue,
+ * invites starting within a day, then people waiting on him (direct messages, mentions, then replies, longest waiting first),
+ * then money, then the rest, newest first.
+ */
+export function arrange(items: FeedItem[], now: number, timeZone: string): FeedItem[] {
+  const day = (at: number) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  const weekday = (at: number) => new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(at);
+  const clock = (at: number) => new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "numeric", minute: "2-digit" }).format(at).replace(":00", "");
+  const span = (ms: number) => {
+    const minutes = Math.max(1, Math.floor(ms / 60000));
+    return minutes < 60 ? `${minutes} m` : minutes < 24 * 60 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / (24 * 60))} d`;
+  };
+  const placed = items.map((item) => {
+    const money = item.kind === "due" || item.kind === "invite" ? undefined : MONEY.exec(`${item.title} ${item.snippet ?? ""}`)?.[0].replace(/\s+/g, "");
+    const machine = automated(item.from);
+    const soon = item.kind === "invite" && item.due_at !== undefined && item.due_at > now && item.due_at - now <= DAY;
+    const tier = item.kind === "due" ? 0 : soon ? 1 : machine ? (money ? 5 : 6)
+      : item.kind === "mention" ? (item.title === "Direct message" ? 2 : 3) : item.kind === "reply" ? 4 : money ? 5 : 6;
+    const chip = money ?? (item.kind === "due" && item.due_at !== undefined
+      ? (item.due_at < now ? `overdue ${span(now - item.due_at)}` : day(item.due_at) === day(now) ? "due today" : day(item.due_at) === day(now + DAY) ? "due tomorrow" : `due ${weekday(item.due_at)}`)
+      : item.kind === "invite" && item.due_at !== undefined ? (soon ? `starts in ${span(item.due_at - now)}` : clock(item.due_at))
+      : item.kind === "waiting" ? `no reply ${span(now - (item.sent_at ?? item.at))}`
+      : item.kind === "assigned" ? `assigned ${span(now - item.at)}`
+      : item.kind === "due" ? undefined : `waiting ${span(now - item.at)}`);
+    const bundle = !money && (item.kind === "review" || (item.app === "linear" && item.kind === "assigned") || machine);
+    return { item: { ...item, ...(chip ? { chip: chip.slice(0, 24) } : {}), ...(bundle ? { bundle: true } : {}) }, tier };
+  });
+  const order = [...placed].sort((a, b) => a.tier - b.tier || (a.tier <= 1 ? (a.item.due_at ?? 0) - (b.item.due_at ?? 0) : a.tier <= 4 ? a.item.at - b.item.at : b.item.at - a.item.at));
+  const rank = new Map(order.map((entry, n) => [entry, n]));
+  return placed.map((entry) => ({ ...entry.item, rank: rank.get(entry)! }));
+}
+
 /** The one-line reason an item is in the feed, said from its rule, in the home's time zone. */
 export function why(item: FeedItem, now: number, timeZone: string): string | undefined {
   const day = (at: number) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
@@ -106,6 +225,10 @@ export function why(item: FeedItem, now: number, timeZone: string): string | und
       return day(item.due_at) === day(now) ? "Due today" : day(item.due_at) === day(now + DAY) ? "Due tomorrow" : `Due ${clock(item.due_at).split(",")[0]}`;
     }
     case "invite": return item.due_at === undefined ? "Invite not answered" : `Invite for ${clock(item.due_at)}, not answered`;
+    case "waiting": {
+      const days = Math.max(1, Math.floor((now - (item.sent_at ?? item.at)) / DAY));
+      return `You wrote ${days} day${days === 1 ? "" : "s"} ago, no reply yet`;
+    }
   }
 }
 
@@ -117,16 +240,24 @@ export const SOURCES: Record<string, {
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
   sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
+  /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
+  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail>;
 }> = {
   gmail: {
     async read(run, now) {
-      const data = await run("GMAIL_FETCH_EMAILS", { query: "in:inbox category:primary is:unread newer_than:3d -from:me", max_results: 20, include_payload: false, verbose: false });
-      return list((data as any)?.messages).map((message) => ({
+      const [data, outbox] = await Promise.all([
+        run("GMAIL_FETCH_EMAILS", { query: "in:inbox category:primary is:unread newer_than:3d -from:me", max_results: 20, include_payload: false, verbose: false }),
+        run("GMAIL_FETCH_EMAILS", { query: WAITING_QUERY, max_results: 50, include_payload: false, verbose: false }).catch((error) => {
+          console.error(JSON.stringify({ event: "feed_waiting_failed", error: error instanceof Error ? error.name : "error" }));
+          return undefined;
+        }),
+      ]);
+      return [...list((data as any)?.messages).map((message): Kept => ({
         id: `gmail:${message.messageId}`, app: "gmail", kind: "reply", from: sender(person(message.sender)),
         title: line(message.subject, 200) ?? "(no subject)", snippet: line(message.preview?.body ?? message.messageText),
         at: time(message.messageTimestamp, now), url: `https://mail.google.com/mail/u/0/#inbox/${message.threadId}`,
         ref: { message: String(message.messageId), thread: String(message.threadId) },
-      }));
+      })), ...unanswered(outbox, now)];
     },
     done: (run, item) => run("GMAIL_ADD_LABEL_TO_EMAIL", { message_id: item.ref?.message, remove_label_ids: ["UNREAD"] }),
     async reply(run, item, text) {
@@ -143,6 +274,40 @@ export const SOURCES: Record<string, {
       const found = list(data.messages).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")
         && time(message.messageTimestamp, 0) >= since - SENT_SLACK_MS && same(message.messageText ?? message.preview?.body, text));
       return found ? { verified: true, proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : undefined;
+    },
+    async detail(run, item) {
+      const threadId = item.ref?.thread;
+      if (!threadId) return {};
+      const handle = item.from?.handle?.replace(/[^\w.+@-]/g, "");
+      const [data, past] = await Promise.all([
+        run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: threadId }) as Promise<any>,
+        handle ? (run("GMAIL_FETCH_EMAILS", { query: `from:${handle} OR to:${handle}`, max_results: 10, include_payload: false, verbose: false }) as Promise<any>).catch((error) => {
+          console.error(JSON.stringify({ event: "feed_history_failed", app: "gmail", error: error instanceof Error ? error.name : "error" }));
+          return undefined;
+        }) : undefined,
+      ]);
+      if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
+      const url = `https://mail.google.com/mail/u/0/#all/${threadId}`;
+      const messages = list(data.messages).sort((a, b) => time(a.messageTimestamp, 0) - time(b.messageTimestamp, 0)).slice(-THREAD_MAX);
+      const earlier = new Map<string, Related>();
+      for (const message of list(past?.messages)) {
+        const thread = String(message.threadId ?? "");
+        if (!thread || thread === threadId || earlier.has(thread) || earlier.size >= HISTORY_MAX) continue;
+        const at = time(message.messageTimestamp, 0);
+        earlier.set(thread, { kind: "thread", app: "gmail", title: line(message.subject, 200) ?? "(no subject)", ...(at ? { at } : {}), url: `https://mail.google.com/mail/u/0/#all/${thread}` });
+      }
+      return {
+        thread: messages.map((message): Message => {
+          const from = person(message.sender) ?? { name: "Unknown" };
+          return { from: { name: from.name, ...(from.handle ? { email: from.handle } : {}), ...(labelled(message, "SENT") ? { you: true } : {}) },
+            at: time(message.messageTimestamp, 0), text: own(message.messageText ?? message.preview?.body), app: "gmail", url };
+        }),
+        files: messages.flatMap((message) => list(message.attachmentList).filter((file) => file.filename).map((file): FileRef => ({
+          name: String(file.filename).slice(0, 200), kind: fileKind(file.mimeType, file.filename), app: "gmail", where: "Email attachment",
+          ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), url,
+        }))).slice(0, FILES_MAX),
+        history: [...earlier.values()],
+      };
     },
   },
   slack: {
@@ -187,6 +352,29 @@ export const SOURCES: Record<string, {
       const ts = String(match.ts);
       return { verified: true, ...(origin ? { proof: { label: "Open in Slack",
         url: `${origin}/archives/${channel}/p${ts.replace(".", "")}${thread ? `?thread_ts=${thread}&cid=${channel}` : ""}` } } : {}) };
+    },
+    async detail(run, item, cache) {
+      const channel = item.ref?.channel;
+      if (!channel || !item.ref?.ts) return {};
+      const me = await cache("slack:me", async () => String((await run("SLACK_WHO_AM_I", {}) as any)?.data?.user_id ?? ""));
+      const thread = item.ref.thread ?? (item.ref.im ? undefined : item.ref.ts);
+      const data = await run(thread ? "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION" : "SLACK_FETCH_CONVERSATION_HISTORY",
+        thread ? { channel, ts: thread, limit: THREAD_MAX } : { channel, latest: item.ref.ts, inclusive: true, limit: THREAD_MAX }) as any;
+      if (!Array.isArray(data?.messages)) throw new Error("Slack didn't list the conversation.");
+      const messages = list(data.messages).sort((a, b) => time(a.ts, 0) - time(b.ts, 0)).slice(-THREAD_MAX);
+      return {
+        thread: messages.map((message): Message => {
+          const user = message.user ? String(message.user) : undefined;
+          const name = message.user_profile?.real_name || message.user_profile?.display_name || (user && user === item.from?.id ? item.from.name : undefined)
+            || (user && user === me ? "You" : message.username) || "Someone";
+          return { from: { name: String(name), ...(user ? { handle: user } : {}), ...(user && user === me ? { you: true } : {}) }, at: time(message.ts, 0),
+            text: String(message.text ?? "").replace(/<@([A-Z0-9]+)>/g, (_, id) => (id === me ? "@you" : "@someone")).slice(0, 2000), app: "slack", where: item.title, ...(item.url ? { url: item.url } : {}) };
+        }),
+        files: messages.flatMap((message) => list(message.files).filter((file) => file.name || file.title).map((file): FileRef => ({
+          name: String(file.name || file.title).slice(0, 200), kind: fileKind(file.mimetype, file.name), app: "slack", where: item.title,
+          ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), ...(file.permalink ? { url: String(file.permalink) } : {}),
+        }))).slice(0, FILES_MAX),
+      };
     },
   },
   github: {
@@ -272,7 +460,28 @@ export class Feed {
         const draft = drafts.get(item.id);
         return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(unsure.has(item.id) ? { maybe_sent: true } : {}) };
       });
-    return { items, partial: fed.filter((_, i) => !results[i]) };
+    return { items: arrange(items, now, timeZone), partial: fed.filter((_, i) => !results[i]) };
+  }
+
+  /**
+   * `item` as the feed shows it, with its conversation, files and earlier threads filled from one read of its app,
+   * reused for DETAIL_CACHE_MS while the item is unchanged. An app with no detail read gets the item as it is.
+   */
+  async detail(item: Kept, run: Execute, timeZone = "UTC"): Promise<FeedItem> {
+    const now = this.now();
+    const { ref, ...shown } = item;
+    const reason = why(item, now, timeZone);
+    const draft = this.draft(item);
+    const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) ? { maybe_sent: true } : {}) };
+    const read = SOURCES[item.app]?.detail;
+    if (!read) return base;
+    const key = `${item.id}:detail:${item.at}`;
+    const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
+    if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return { ...base, ...JSON.parse(String(cached.value)) };
+    const found = await read(run, item, (name, find) => this.remembered(name, find));
+    this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
+    this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
+    return { ...base, ...found };
   }
 
   /** Whether `app`'s last read failed, so its empty list says nothing about what's waiting. */
