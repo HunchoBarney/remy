@@ -107,6 +107,9 @@ const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
+/** How long a run waits for another run to finish in the app it needs, and how often it looks. */
+const APP_WAIT_MS = 3 * 60 * 1000;
+const APP_POLL_MS = 1000;
 const NODE_TOOLS = "nodeTools";
 /** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -1059,29 +1062,48 @@ export class Home extends DurableObject<Env> {
         send();
       }, 15_000);
     };
+    const ask = (tool: string, args: Record<string, unknown>) => new Promise<NodeResult>((resolve) => {
+      const call = crypto.randomUUID();
+      const timer = setTimeout(() => {
+        this.calls.delete(call);
+        resolve({ ok: false, error: `${tool} took too long` });
+      }, CALL_TIMEOUT_MS);
+      this.calls.set(call, (result) => { clearTimeout(timer); finished = Date.now(); resolve(result); });
+      ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}) }));
+    });
+    const status = (status: Status) => {
+      last = status;
+      finished = Date.now();
+      const looping = recent.length === 3 && recent.every((key) => key === recent[0]);
+      stuck = looping && what() ? `Repeating ${what()} without getting anywhere` : undefined;
+      send();
+      watching();
+    };
     return {
       device: attachment.device ?? "mac",
       tools: (await this.ctx.storage.get<NodeTool[]>(NODE_TOOLS)) ?? [],
       screen: attachment.screen ?? true,
-      call: (tool, args) => new Promise<NodeResult>((resolve) => {
-        const call = crypto.randomUUID();
+      call: async (tool, args) => {
         recent.push(`${tool} ${JSON.stringify(args)}`);
         if (recent.length > 3) recent.shift();
-        const timer = setTimeout(() => {
-          this.calls.delete(call);
-          resolve({ ok: false, error: `${tool} took too long` });
-        }, CALL_TIMEOUT_MS);
-        this.calls.set(call, (result) => { clearTimeout(timer); finished = Date.now(); resolve(result); });
-        ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}) }));
-      }),
-      status: (status: Status) => {
-        last = status;
-        finished = Date.now();
-        const looping = recent.length === 3 && recent.every((key) => key === recent[0]);
-        stuck = looping && what() ? `Repeating ${what()} without getting anywhere` : undefined;
-        send();
-        watching();
+        let result = await ask(tool, args);
+        const busy = result.busy;
+        const abort = this.runs.get(id)?.turn.abort.signal;
+        if (!busy || !abort) return result;
+        const was = last;
+        status({ state: "acting", device: attachment.device ?? "mac", app: busy.app, step: `Waiting for the other agent in ${busy.app}` });
+        const until = Date.now() + APP_WAIT_MS;
+        while (result.busy && !abort.aborted && Date.now() < until) {
+          await new Promise((resolve) => setTimeout(resolve, APP_POLL_MS));
+          finished = Date.now();
+          if (abort.aborted || this.runs.has(result.busy.run)) continue;
+          result = await ask(tool, args);
+        }
+        if (result.busy) return { ...result, error: `${result.error ?? ""} I waited ${APP_WAIT_MS / 60_000} minutes and it's still busy.`.trim() };
+        status(was);
+        return result;
       },
+      status,
       activity: (item) => this.activity(ws, item),
       finish: (changes) => ws.send(JSON.stringify({ type: "status", ...last, id, started_at: started, ...(run ? { label: run.label, slot: run.slot } : {}), ...(stuck ? { stuck } : {}), changes })),
       close: () => {

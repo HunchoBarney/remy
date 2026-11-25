@@ -216,3 +216,40 @@ test("with a node that runs one at a time, a new request still stops the run in 
     await done();
   }
 });
+
+test("a run that needs the app another run is working in waits, says so once, and carries on when that run ends", async () => {
+  const { home, ws, sent, runs } = setup({ runs: true });
+  const holder = { turn: { abort: new AbortController() } };
+  const waiter = { turn: { abort: new AbortController() } };
+  runs().set("e", holder as never);
+  runs().set("f", waiter as never);
+  const link = await (home as unknown as { link(...args: unknown[]): Promise<any> }).link(ws, "f", Date.now(), { label: "Textedit", slot: 1 });
+  const answer = async (result: Record<string, unknown>) => {
+    const call = sent.filter((message) => message.type === "call").at(-1);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ...result }));
+  };
+  const busy = { ok: false, error: "Another Remy agent is working in TextEdit.", busy: { app: "TextEdit", run: "e" } };
+  try {
+    const typing = link.call("type_text", { pid: 7, text: "one" });
+    await answer(busy);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    assert.equal(sent.filter((message) => message.type === "call").length, 1);
+    runs().delete("e");
+    for (let i = 0; i < 300 && sent.filter((message) => message.type === "call").length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await answer({ ok: true, text: "Typed." });
+    assert.equal((await typing).text, "Typed.");
+    const waiting = sent.filter((message) => message.type === "status" && message.step === "Waiting for the other agent in TextEdit");
+    assert.deepEqual(waiting.map((status) => [status.id, status.app, status.slot]), [["f", "TextEdit", 1]]);
+    assert.equal(sent.filter((message) => message.type === "status").at(-1).state, "thinking");
+
+    const stopped = link.call("type_text", { pid: 7, text: "two" });
+    runs().set("e", holder as never);
+    await answer(busy);
+    waiter.turn.abort.abort();
+    const result = await stopped;
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.busy, busy.busy);
+  } finally {
+    link.close();
+  }
+});

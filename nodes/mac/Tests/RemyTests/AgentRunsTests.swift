@@ -88,12 +88,15 @@ struct AgentRunsTests {
         await #expect(throws: RunEnded.self) { try await tools.cua() }
     }
 
-    @Test func anotherRunsAppIsRefusedByName() throws {
+    @Test func anotherRunsAppIsRefusedNamingTheRunThatHoldsIt() throws {
         let desk = NodeTools(run: AgentRun(id: "desk-app", label: "Desk", slot: 0))
         let table = NodeTools(run: AgentRun(id: "table-app", label: "Table", slot: 1))
         let pid = ProcessInfo.processInfo.processIdentifier
         try desk.claim(pid)
-        #expect(throws: AppTaken.self) { try table.claim(pid) }
+        let taken = #expect(throws: AppTaken.self) { try table.claim(pid) }
+        #expect(taken?.run == "desk-app")
+        let busy = NodeResult(ok: false, error: taken?.errorDescription, busy: (taken?.app ?? "", "desk-app")).json["busy"] as? [String: String]
+        #expect(busy?["run"] == "desk-app")
         try NodeTools().claim(pid)
         AppLocks.release("desk-app")
         try table.claim(pid)

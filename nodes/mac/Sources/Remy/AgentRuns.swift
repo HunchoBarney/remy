@@ -107,11 +107,12 @@ struct WindowWithoutApp: LocalizedError {
     var errorDescription: String? { "A `window` title matches any app's window: name its `app` too, or give pid and window_id." }
 }
 
-/// A run tried to work in an app another run holds.
+/// A run tried to work in an app another run holds: `run` is the run that holds it.
 struct AppTaken: LocalizedError {
     let pid: pid_t
+    let run: String
+    var app: String { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "that app" }
     var errorDescription: String? {
-        let app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "that app"
-        return "Another Remy agent is working in \(app), so I left it alone. Try again when it's done, or work in another app."
+        "Another Remy agent is working in \(app), so I left it alone. Try again when it's done, or work in another app."
     }
 }
