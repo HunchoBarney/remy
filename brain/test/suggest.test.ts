@@ -149,3 +149,39 @@ test("a suggestion whose feed item he snoozed comes back when the snooze ends, a
   off.configure({ on: true });
   assert.equal(off.found(found, NOW, apps).length, 4);
 });
+
+test("a suggestion carries the messages behind it, the event an invite nudge answers, and the pull request a review nudge is for", () => {
+  const [rsvp, due, review, reply] = candidates(ITEMS, NOW, TZ).map(({ suggestion }) => suggestion);
+  assert.equal(rsvp.event, "googlecalendar:e1");
+  assert.deepEqual(rsvp.source, [{ from: { name: "Lee", email: "lee@example.com" }, at: NOW - DAY, text: "Design review", app: "googlecalendar" }]);
+  assert.deepEqual([due.source, due.event, due.related], [undefined, undefined, undefined]);
+  assert.deepEqual(review.related, [{ kind: "pr", app: "github", title: "Add retries", at: at("2026-11-24T09:00:00"), meta: "acme/api" }]);
+  assert.deepEqual(review.source, [{ from: { name: "alex", handle: "alex" }, at: at("2026-11-24T09:00:00"), text: "Add retries", app: "github" }]);
+  assert.deepEqual(reply.source?.map((message) => [message.from, message.text]), [
+    [{ name: "Priya", email: "priya@example.com" }, "Contract"], [{ name: "Priya", email: "priya@example.com" }, "Re: Contract"],
+  ]);
+});
+
+test("less like this ranks a suggestion's rule or kind after everything else until it's taken back", () => {
+  const suggestions = new Suggestions(memorySql());
+  suggestions.found(candidates(ITEMS, NOW, TZ), NOW, ["googlecalendar", "linear", "github", "gmail"]);
+  const order = () => suggestions.open(NOW, () => false).map((suggestion) => suggestion.rule.id);
+  assert.deepEqual(order(), ["calendar.rsvp", "linear.due", "github.review", "gmail.reply"]);
+  suggestions.feedback("calendar.rsvp:googlecalendar:e1", "rule");
+  assert.deepEqual(order(), ["linear.due", "github.review", "gmail.reply", "calendar.rsvp"]);
+  suggestions.feedback("github.review:github:1", "kind");
+  assert.deepEqual(order(), ["gmail.reply", "calendar.rsvp", "linear.due", "github.review"]);
+  assert.deepEqual(suggestions.less(), { rules: ["calendar.rsvp"], kinds: ["nudge"] });
+  suggestions.feedback("calendar.rsvp:googlecalendar:e1", null);
+  assert.deepEqual(suggestions.less(), { rules: [], kinds: [] });
+  assert.deepEqual(order(), ["calendar.rsvp", "linear.due", "github.review", "gmail.reply"]);
+  assert.throws(() => suggestions.feedback("nope", "rule"), /has gone/);
+  assert.throws(() => suggestions.feedback("github.review:github:1", "more"), /this rule or this kind/);
+});
+
+test("a suggestion keeps at most the 5 newest messages behind it", () => {
+  const mail = Array.from({ length: 7 }, (_, n): FeedItem => ({ id: "gmail:p" + n, app: "gmail", kind: "reply", from: { name: "Priya", handle: "priya@example.com", id: "priya@example.com" },
+    title: "Note " + n, at: NOW - 2 * DAY + n * HOUR }));
+  const [reply] = candidates(mail, NOW, TZ);
+  assert.deepEqual(reply.suggestion.source?.map((message) => message.text), ["Note 2", "Note 3", "Note 4", "Note 5", "Note 6"]);
+});

@@ -358,6 +358,11 @@ export class Calendar {
     })));
   }
 
+  /** Whether the event `id` is in a calendar read Remy still holds. */
+  cached(id: string): boolean {
+    return this.cache.entries<CalEvent[]>("cal:" + id.split(":")[0] + ":events:").some(([, events]) => events.some((event) => event.id === id));
+  }
+
   /**
    * Answers an invite on Google Calendar or Outlook as the person, which tells its organizer; the window's tap is the approval.
    * The event must be in the calendar Remy last read.

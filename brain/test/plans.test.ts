@@ -486,7 +486,7 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
   await withFetch(fake.send, async () => {
     const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback"] });
     await say({ type: "event.rsvp", id: "v0", event: "googlecalendar:e1", answer: "yes" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v0", error: "Refresh the calendar first." });
     await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + DAY });
@@ -549,3 +549,22 @@ test("a task lists its subtasks and the links in its notes, and each subtask sta
   assert.equal(tasks.find((task) => task.id === "todoist:t3")!.links, undefined);
 });
 
+
+test("an RSVP from a feed invite or a suggestion reads that day's calendar first, so it works before the calendar was opened", async () => {
+  const start = new Date(NOW + 3 * DAY).toISOString();
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "e1", status: "confirmed", summary: "Offsite", created: new Date(NOW - DAY).toISOString(), start: { dateTime: start },
+      end: { dateTime: new Date(NOW + 3 * DAY + HOUR).toISOString() }, organizer: { email: "lee@example.com" },
+      attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }, { email: "lee@example.com", organizer: true, responseStatus: "accepted" }] }] },
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), ["googlecalendar:e1"]);
+    await say({ type: "event.rsvp", id: "v1", event: "googlecalendar:e1", answer: "maybe" });
+    assert.deepEqual(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT").map((call) => call.arguments),
+      [{ calendar_id: "me@example.com", event_id: "e1", rsvp_response: "tentative" }]);
+    assert.equal(sent.pop().item.text.startsWith('Said maybe to "Offsite"'), true);
+  });
+});

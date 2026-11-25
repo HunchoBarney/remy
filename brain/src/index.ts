@@ -74,6 +74,7 @@ type Inbound =
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
+  | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] };
 
 /** A place as the Home window shows it: from the Mac, a guess from the connection's IP, or one the person set. */
@@ -106,7 +107,7 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp"];
+const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -323,7 +324,8 @@ export class Home extends DurableObject<Env> {
       const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
       const { forecast } = await this.weather.get(await homePlace(this.ctx.storage), timeZone);
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
-      const shown = found.filter(({ suggestion }) => allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now));
+      const less = this.suggestions.less();
+      const shown = found.filter(({ suggestion }) => allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
       briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
     const read = reads ? connected.filter((slug) => !this.feed.readFailed(slug)) : [];
@@ -421,6 +423,7 @@ export class Home extends DurableObject<Env> {
       case "tasks.complete":
       case "suggestions.get":
       case "suggestion.act":
+      case "suggestion.feedback":
       case "suggestions.settings":
         this.ctx.waitUntil(this.window(ws, message).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
@@ -729,6 +732,11 @@ export class Home extends DurableObject<Env> {
       }
       case "event.rsvp": {
         const { apps, run } = await this.cloud(home);
+        const invite = this.feed.item(String(message.event ?? ""));
+        if (invite?.due_at !== undefined && !this.calendar.cached(String(message.event))) {
+          const day = localDay(invite.due_at, timeZone);
+          await this.calendar.get(apps, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
+        }
         const item = await this.calendar.rsvp(apps, run, message.event, message.answer, timeZone);
         this.feed.hide(String(message.event));
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
@@ -768,6 +776,9 @@ export class Home extends DurableObject<Env> {
         } else return send({ type: "error", id: message.id, error: "Unknown action." });
         return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
       }
+      case "suggestion.feedback":
+        this.suggestions.feedback(String(message.suggestion ?? ""), message.less ?? null);
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
       case "suggestions.settings": {
         const settings = this.suggestions.configure(message);
         await this.schedule();
