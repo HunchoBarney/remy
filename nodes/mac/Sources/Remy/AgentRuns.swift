@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -67,17 +68,18 @@ struct AgentRun: Sendable, Equatable {
     }
 }
 
-/// Which run is working in which window, so two runs never act on the same
-/// one. A run claims a window when it first looks at or acts on it, and lets
-/// go of every window it holds when it ends.
+/// Which run is working in which app, so two runs never act in the same app at once. One app's windows
+/// share its key window, and cua-driver moves key between them to type into a document
+/// (platform-macos document_edit.rs), so two runs in two windows of one app race. A run claims an app when
+/// it first looks at or acts on it, and lets go of every app it holds when it ends.
 @MainActor
-enum WindowLocks {
-    private static var owners: [Int: String] = [:]
+enum AppLocks {
+    private static var owners: [pid_t: String] = [:]
 
-    /// Claims `window` for `run`; false when another run holds it.
-    static func claim(_ window: Int, for run: String) -> Bool {
-        if let owner = owners[window], owner != run { return false }
-        owners[window] = run
+    /// Claims the app with `pid` for `run`; false when another run holds it.
+    static func claim(_ pid: pid_t, for run: String) -> Bool {
+        if let owner = owners[pid], owner != run { return false }
+        owners[pid] = run
         return true
     }
 
@@ -85,15 +87,13 @@ enum WindowLocks {
         owners = owners.filter { $0.value != run }
     }
 
-    static func owner(of window: Int) -> String? { owners[window] }
+    static func owner(of pid: pid_t) -> String? { owners[pid] }
 
-    /// Whether a run other than `run` holds a window of the app with `pid`: the window tool acts on an app's
-    /// window, so it stays out of an app another run is working in.
-    static func anotherRunHolds(appOf pid: pid_t, besides run: String) -> Bool {
-        let held = Set(owners.filter { $0.value != run }.keys)
-        guard !held.isEmpty else { return false }
-        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[CFString: Any]] ?? []
-        return windows.contains { ($0[kCGWindowOwnerPID] as? pid_t) == pid && held.contains($0[kCGWindowNumber] as? Int ?? -1) }
+    /// The app that owns window `id`, from the window server.
+    static func app(ofWindow id: Int) -> pid_t? {
+        guard let id = CGWindowID(exactly: id) else { return nil }
+        let windows = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[CFString: Any]] ?? []
+        return windows.first?[kCGWindowOwnerPID] as? pid_t
     }
 }
 
@@ -102,9 +102,16 @@ struct RunEnded: LocalizedError {
     var errorDescription: String? { "That agent run has ended." }
 }
 
-/// A run tried to work in a window another run holds.
-struct WindowTaken: LocalizedError {
+/// A run named a window by its title alone, which cua-driver matches in any app's windows.
+struct WindowWithoutApp: LocalizedError {
+    var errorDescription: String? { "A `window` title matches any app's window: name its `app` too, or give pid and window_id." }
+}
+
+/// A run tried to work in an app another run holds.
+struct AppTaken: LocalizedError {
+    let pid: pid_t
     var errorDescription: String? {
-        "Another Remy agent is working in that window, so I left it alone. Work in another window, or open a new one."
+        let app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "that app"
+        return "Another Remy agent is working in \(app), so I left it alone. Try again when it's done, or work in another app."
     }
 }

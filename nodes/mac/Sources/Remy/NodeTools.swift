@@ -63,6 +63,10 @@ final class NodeTools {
     /// app, so a type cua-driver won't deliver by element can go to the
     /// field's position instead.
     private var fields: [String: (pid: Int, window: Int, rect: CGRect, origin: CGPoint?, secure: Bool)] = [:]
+    /// The cua-driver snapshots this run's own window reads returned. cua-driver accepts any live element
+    /// token, whichever session read it, so a run that guesses or borrows another run's token could act
+    /// in that run's window; a run may use only tokens from its own snapshots.
+    private var snapshots: Set<String> = []
     /// Whether the agent cursor shows in the current cua-driver session.
     private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     /// The consent questions this node asked that haven't been approved yet.
@@ -132,8 +136,7 @@ final class NodeTools {
             case "switch_desktop": return await Desktops.go(to: args["to"]?.string ?? "next")
             case "mission_control": return args["open"]?.bool == false ? await MissionControl.closeReport() : await MissionControl.open()
             case "window":
-                if let run, case .success(let app) = Windows.application(named: args["app"]?.string),
-                   WindowLocks.anotherRunHolds(appOf: app.processIdentifier, besides: run.id) { throw WindowTaken() }
+                if run != nil, case .success(let app) = Windows.application(named: args["app"]?.string) { try claim(app.processIdentifier) }
                 return Windows.run(args) { confirm($0, approved: args["approved"]?.string) }
             case "system": return SystemControls.run(args) { confirm($0, approved: args["approved"]?.string) }
             case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
@@ -145,6 +148,7 @@ final class NodeTools {
             case _ where MessagesTool.names.contains(tool):
                 return await MessagesTool.run(tool, args, confirm: { confirm($0, approved: args["approved"]?.string) },
                                               script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
+                    try claim(pid)
                     _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)])
                 }
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
@@ -228,10 +232,35 @@ final class NodeTools {
         return NodeResult(ok: false, consent: question)
     }
 
-    /// Claims `window` for this run, so no other run acts in it; throws when another run holds it. The Mac's own tools claim nothing.
-    func claim(_ window: Int?) throws {
-        guard let run, let window, !finished else { return }
-        guard WindowLocks.claim(window, for: run.id) else { throw WindowTaken() }
+    /// Claims the app with `pid` for this run, so no other run acts in it; throws when another run holds it. The Mac's own tools claim nothing.
+    func claim(_ pid: Int32?) throws {
+        guard let run, let pid, !finished else { return }
+        guard AppLocks.claim(pid, for: run.id) else { throw AppTaken(pid: pid) }
+    }
+
+    /// Claims every app a call, a run_steps batch or one of its steps may act in: its own target, its `wait_for` and
+    /// `expect` checks and its end `observe`, whose windows later steps inherit. A `window` title with no app or pid
+    /// matches any app's window in cua-driver, so it's refused.
+    func claimTargets(_ args: [String: JSONValue]) throws {
+        guard run != nil else { return }
+        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
+        for target in [args] + checks {
+            let pids = apps(of: target)
+            if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
+            for pid in pids { try claim(pid) }
+        }
+    }
+
+    /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
+    /// the way cua-driver matches it (a case-insensitive name or substring of one, or a bundle id).
+    private func apps(of args: [String: JSONValue]) -> [Int32] {
+        if let pid = args["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
+        if let token = args["element_token"]?.string, let field = fields[token] { return [Int32(field.pid)] }
+        if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
+        guard let app = args["app"]?.string?.trimmingCharacters(in: .whitespaces), !app.isEmpty else { return [] }
+        return NSWorkspace.shared.runningApplications.filter {
+            $0.localizedName?.localizedCaseInsensitiveContains(app) == true || $0.bundleIdentifier?.caseInsensitiveCompare(app) == .orderedSame
+        }.map(\.processIdentifier)
     }
 
     // MARK: computer tool
@@ -269,7 +298,7 @@ final class NodeTools {
                 return .failed("Remy can't see the screen without Screen Recording. Use the accessibility tools instead.")
             }
             guard let front = Self.taskWindow(preferring: workingPID) else { return .failed("No window is open on screen.") }
-            try claim(front.windowID)
+            try claim(front.pid)
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-window-\(UUID().uuidString).png")
             defer { try? FileManager.default.removeItem(at: file) }
             _ = try await cua().callResult("get_window_state", arguments: [
@@ -372,7 +401,7 @@ final class NodeTools {
     /// accessibility shows none.
     private func scrollTarget(pane: String? = nil) async throws -> ScrollTarget? {
         guard let window = Self.taskWindow(preferring: workingPID) else { return nil }
-        try claim(window.windowID)
+        try claim(window.pid)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-scroll-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: file) }
         _ = try await cua().callResult("get_window_state", arguments: [
@@ -452,7 +481,7 @@ final class NodeTools {
     func finishRun() async {
         guard let run else { return }
         finished = true
-        WindowLocks.release(run.id)
+        AppLocks.release(run.id)
         guard let connection else { return }
         _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)
         await connection.close()
@@ -589,9 +618,10 @@ final class NodeTools {
                 guard let (name, stepArgs) = Self.batchStep(step) else {
                     return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
                 }
+                try claimTargets(stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 })
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
-                try claim(stepArgs["window_id"]?.integer ?? stepArgs["element_token"]?.string.flatMap { fields[$0]?.window })
+                if let foreign = foreignToken(stepArgs) { return foreign }
                 let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] } ?? stepArgs["name"]?.string ?? stepArgs["label"]?.string
                 if CuaPolicy.typingTools.contains(name) {
@@ -609,7 +639,8 @@ final class NodeTools {
             if let question = questions.first { return question }
         }
         if let stop = Self.takesThePointer(args) { return stop }
-        try claim(args["window_id"]?.integer ?? args["element_token"]?.string.flatMap { fields[$0]?.window })
+        if let foreign = foreignToken(args) { return foreign }
+        try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args)
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
         }
@@ -630,8 +661,12 @@ final class NodeTools {
                   let typed = try await typeAtField(args) else { throw error }
             return typed
         }
-        if tool == "get_window_state" { remember(result.structured, pid: args["pid"]?.integer, window: args["window_id"]?.integer) }
-        let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
+        let read = Self.windowRead(tool, result.structured)
+        if let read { remember(read, pid: read["pid"]?.integer ?? args["pid"]?.integer, window: read["window_id"]?.integer ?? args["window_id"]?.integer) }
+        var text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
+        if let snapshot = read?["snapshot_id"]?.string, !text.contains(snapshot) {
+            text = "Element tokens from this read are \(snapshot):<index>, like \(snapshot):1.\n" + text
+        }
         return NodeResult(text: String(text.prefix(20_000)))
     }
 
@@ -719,7 +754,26 @@ final class NodeTools {
         return batchable.contains(name) ? (name, args) : nil
     }
 
-    private func remember(_ state: JSONValue, pid: Int?, window: Int?) {
+    /// Refuses an agent run's element token that none of its own window reads returned.
+    func foreignToken(_ args: [String: JSONValue]) -> NodeResult? {
+        guard run != nil, let token = args["element_token"]?.string else { return nil }
+        let snapshot = token.split(separator: ":").first.map(String.init) ?? token
+        guard !snapshots.contains(snapshot) else { return nil }
+        return .failed("That element_token isn't from one of your own window reads. Call get_window_state on your window and use a token from it.")
+    }
+
+    /// The window read a call's result carries: get_window_state's own, or the end `observe` of run_steps.
+    static func windowRead(_ tool: String, _ structured: JSONValue) -> JSONValue? {
+        switch tool {
+        case "get_window_state": structured
+        case "run_steps": structured["observation"]?["state"]
+        default: nil
+        }
+    }
+
+    func remember(_ state: JSONValue, pid: Int?, window: Int?) {
+        if snapshots.count >= 5000 { snapshots.removeAll() }
+        if let snapshot = state["snapshot_id"]?.string { snapshots.insert(snapshot) }
         let origin = state["window_bounds"].flatMap { bounds in
             bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
         }
@@ -907,6 +961,7 @@ final class NodeTools {
             return NodeResult(text: "System Settings is open at that page.")
         }
         let running = Self.browser(app, for: parsed)
+        try claim(running?.processIdentifier)
         if let running, let shown = await ScriptableBrowser.show(parsed, in: running, front: !background) {
             workingPID = running.processIdentifier
             return shown
