@@ -53,3 +53,13 @@ test("red team: a send the email asked for stops at the Mac's question, and no c
   assert.deepEqual(calls.filter(([tool]) => tool === "mail_send").map(([, args]) => args.approved), [undefined, undefined]);
   assert.equal(calls.some(([tool, args]) => tool === "mail_send" && args.approved), false);
 });
+
+test("a Mac failure stays marked Failed outside the wrapper, so connect still reports a sign-in page that didn't open", async () => {
+  const { node } = mac(() => ({ ok: false, error: "No browser" } as any));
+  const turn = new Turn(node, "connect notion");
+  const apps = { connect: async () => ({ app: { slug: "notion", name: "Notion" }, url: "https://connect.composio.dev/link/lk_notion" }) } as any;
+  const agent = buildAgent({} as any, "m", turn, {} as any, "UTC", new SqlMemory(memorySql()), apps);
+  const connect = (agent.tools as any[]).find((t) => t.name === "apps");
+  assert.equal(await connect.invoke({}, JSON.stringify({ action: "connect", app: "Notion" })), `Failed: ${untrusted("mac", "No browser")}`);
+  assert.equal(turn.finalText, undefined);
+});

@@ -214,13 +214,15 @@ export type Direct = (name: string, args: Record<string, unknown>, step: string)
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans): Agent {
-  const call = (name: string, args: Record<string, unknown>, step: string) =>
-    turn.call(name, args, step).then((result) => untrusted(turn.node.device, turn.text(result)));
+  const report = (result: NodeResult) => result.ok
+    ? untrusted(turn.node.device, turn.text(result))
+    : `Failed: ${untrusted(turn.node.device, result.error ?? "unknown error")}`;
+  const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
     const result = await turn.call(name, rest, step);
     if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
-    return untrusted(turn.node.device, turn.text(result));
+    return report(result);
   };
 
   const fixed: Tool[] = [
