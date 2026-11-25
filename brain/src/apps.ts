@@ -19,6 +19,43 @@ export interface AppStatus extends App { logo?: string; status: "connected" | "n
 /** One app tool call, as the model asked for it. */
 export interface AppAction { tool: string; arguments: Record<string, unknown> }
 
+/** One thing Remy did, as the Home window's Activity shows it; a later push with the same id updates it. */
+export interface ActivityItem {
+  id: string;
+  at: number;
+  /** The Composio toolkit slug, or "remy". */
+  app: string;
+  /** Past tense, the way the person would say it. */
+  text: string;
+  undoable: boolean;
+  undone?: boolean;
+  /** It ran after the person said yes. */
+  afterYes?: boolean;
+  /** true: Remy saw the change land; false: it acted but couldn't check. */
+  verified?: boolean;
+  /** A link to the exact result, never an app's home page. */
+  proof?: { label: string; url: string };
+}
+
+/** Where an app's answer links to the thing it made or changed. */
+const LINKS = ["htmlLink", "permalink", "webViewLink", "web_url", "html_url", "url"];
+
+/** The receipt for an approved cloud action: what was done, and proof when the app's answer carries it. */
+export function receipt(action: AppAction, app: App, result: { ok: boolean; data?: unknown }): Omit<ActivityItem, "id" | "at"> {
+  const what = question(action, app).replace(/\. Should I go ahead\?$/, "");
+  const base = { app: app.slug, text: `${result.ok ? "Done" : "Failed"}: ${what}`, undoable: false, afterYes: true };
+  if (!result.ok) return base;
+  const data = (result.data ?? {}) as Record<string, any>;
+  const found = [data, data.data, data.event, data.issue, data.message].filter((value) => value && typeof value === "object");
+  if (app.slug === "gmail" && found.some((value) => Array.isArray(value.labelIds) && value.labelIds.includes("SENT"))) {
+    const thread = found.map((value) => value.threadId).find(Boolean);
+    return { ...base, verified: true, ...(thread ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
+  }
+  const url = found.flatMap((value) => LINKS.map((key) => value[key])).find((value) => typeof value === "string" && /^https:\/\//.test(value));
+  const known = (app.slug === "googlecalendar" && /^https:\/\/www\.google\.com\/calendar\//.test(url ?? "")) || (app.slug === "linear" && /^https:\/\/linear\.app\//.test(url ?? ""));
+  return { ...base, verified: known, ...(url ? { proof: { label: app.slug === "googlecalendar" ? "Open event" : `Open in ${app.name}`, url } } : {}) };
+}
+
 export interface Apps {
   /** The hosted sign-in page that connects the app called `name` to this home. */
   connect(name: string): Promise<Connection>;
@@ -28,7 +65,7 @@ export interface Apps {
   find(task: string): Promise<string>;
   /** The app a tool belongs to, or undefined if there's no such tool. */
   appOf(tool: string): Promise<App | undefined>;
-  run(action: AppAction): Promise<{ ok: boolean; text: string }>;
+  run(action: AppAction): Promise<{ ok: boolean; text: string; data?: unknown }>;
 }
 
 const API = "https://backend.composio.dev/api/v3.1";
@@ -253,10 +290,10 @@ export class ComposioApps implements Apps {
     return { slug, name: toolkit?.name ?? slug };
   }
 
-  async run(action: AppAction): Promise<{ ok: boolean; text: string }> {
+  async run(action: AppAction): Promise<{ ok: boolean; text: string; data?: unknown }> {
     const done = await this.call<{ result_type: string; data?: unknown; error?: string | null; message?: string }>(
       "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments });
-    if (done.result_type === "completed") return { ok: true, text: JSON.stringify(done.data ?? {}).slice(0, MAX_RESULT) };
+    if (done.result_type === "completed") return { ok: true, text: JSON.stringify(done.data ?? {}).slice(0, MAX_RESULT), data: done.data };
     return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
   }
 }

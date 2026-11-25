@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { endOfDay, Feed, person } from "../src/feed.ts";
+import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
 import { memorySql } from "./sqlite.ts";
@@ -83,8 +84,9 @@ test("the feed finds what's waiting on the person in each app, by rules, newest 
     ["gmail:m1", "reply"], ["slack:C1:" + String((NOW - 2 * HOUR) / 1000), "mention"], ["github:7", "review"],
     ["linear:ENG-2", "assigned"], ["googlecalendar:e1", "invite"], ["linear:ENG-1", "due"],
   ]);
-  assert.deepEqual(items[0], { id: "gmail:m1", app: "gmail", kind: "reply", from: { name: "Priya Shah", handle: "priya@example.com" }, title: "Dinner Friday?",
-    snippet: "Are we still on?", at: NOW - HOUR, url: "https://mail.google.com/mail/u/0/#inbox/t1" });
+  assert.deepEqual(items[0], { id: "gmail:m1", app: "gmail", kind: "reply", from: { name: "Priya Shah", handle: "priya@example.com", id: "priya@example.com" }, title: "Dinner Friday?",
+    snippet: "Are we still on?", at: NOW - HOUR, url: "https://mail.google.com/mail/u/0/#inbox/t1", why: "Unread for 1 hour" });
+  assert.deepEqual(items.map((item) => item.why), ["Unread for 1 hour", "Mentioned you in #eng", "Asked for your review on o/r", "Assigned to you", "Invite for Thu 6 PM, not answered", "Due tomorrow"]);
   assert.equal(items[1].snippet, "@you can you look?");
   assert.equal(items.find((item) => item.id === "googlecalendar:e1")?.due_at, NOW + DAY);
   assert.ok(items.every((item) => !("ref" in item)));
@@ -210,7 +212,63 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
   const { stored, sent, say } = home();
   stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
   await say({ type: "hello", device: "mac", tools: [] });
-  assert.deepEqual(sent, [{ type: "ready" }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" }]);
+  assert.deepEqual(sent, [{ type: "ready" }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }, { type: "quick", items: [] }]);
+});
+
+test("a place the person set wins over every IP guess and is never replaced by one", async () => {
+  const { stored, sent, say } = home();
+  stored.set("placeIp", { city: "San Francisco", country: "US", lat: 37.77, lon: -122.42, source: "ip" });
+  await say({ type: "place.set", id: "p1", place: { city: "Oakland" } });
+  assert.deepEqual(sent.pop(), { type: "error", id: "p1", error: "That place is missing its city or coordinates." });
+  await say({ type: "place.set", id: "p2", place: { city: "Oakland", region: "California", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles", source: "ip" } });
+  const set = { city: "Oakland", region: "California", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles", source: "set" };
+  assert.deepEqual(sent.pop(), { type: "place", id: "p2", ...set });
+  stored.set("placeIp", { city: "Denver", country: "US", lat: 39.7, lon: -105, source: "ip" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  assert.deepEqual(sent.filter((message) => message.type === "place").pop(), { type: "place", ...set });
+});
+
+test("quick actions are commands asked three times in thirty days that never needed consent; pins, removals and deletes stick", () => {
+  let now = NOW;
+  const quick = new Quick(memorySql(), () => now);
+  for (const text of ["Play jazz", "play jazz!", "play  JAZZ", "send Sam the deck", "send Sam the deck", "send Sam the deck", "what's the weather"]) {
+    quick.record(text, text.startsWith("send"));
+    now += 1000;
+  }
+  assert.deepEqual(quick.items(), [{ text: "play  JAZZ", count: 3 }]);
+  quick.pin("what's the weather", true);
+  assert.deepEqual(quick.items().map((item) => [item.text, item.pinned]), [["what's the weather", true], ["play  JAZZ", undefined]]);
+  quick.remove("play jazz");
+  for (let i = 0; i < QUICK_RETURN - 1; i++) {
+    now += 1000;
+    quick.record("play jazz", false);
+  }
+  assert.deepEqual(quick.items().map((item) => item.text), ["what's the weather"]);
+  now += 1000;
+  quick.record("play jazz", false);
+  assert.deepEqual(quick.items().map((item) => item.text), ["what's the weather", "play jazz"]);
+  quick.drop(["Play jazz."]);
+  assert.deepEqual(quick.items().map((item) => item.text), ["what's the weather"]);
+  now += QUICK_DAYS * DAY + 1;
+  quick.record("hello there", false);
+  quick.clear();
+  assert.deepEqual(quick.items(), []);
+});
+
+test("a muted sender leaves the feed in that app only, a Linear item can't be muted, and a kept draft shows until the item changes", async () => {
+  const feed = new Feed(memorySql(), () => {}, () => NOW);
+  const run = async (tool: string) => DATA[tool];
+  const { items } = await feed.get(["gmail", "slack", "linear"], run);
+  assert.equal(feed.mute(feed.item("linear:ENG-2")!), false);
+  feed.keepDraft(feed.item("gmail:m1")!, "Yes, still on!");
+  assert.equal((await feed.get(["gmail"], run)).items[0].draft, "Yes, still on!");
+  assert.equal(feed.mute(feed.item("slack:" + items[1].id.split(":").slice(1).join(":"))!), true);
+  assert.deepEqual(feed.mutes(), [{ app: "slack", id: "U2", name: "sam" }]);
+  assert.deepEqual((await feed.get(["gmail", "slack", "linear"], run)).items.map((item) => item.app), ["gmail", "linear", "linear"]);
+  feed.unmute("slack", "U2");
+  assert.equal((await feed.get(["slack"], run)).items.length, 1);
+  feed.hide("gmail:m1", NOW - 1);
+  assert.equal((await feed.get(["gmail"], run)).items[0].draft, undefined);
 });
 
 test("the window pages the transcript and deletes turns, dropping the model's chat when they were in it", async () => {
@@ -303,6 +361,55 @@ test("a yes from the window runs the stored app action once; done hides an item 
     await say({ type: "feed.act", id: "f2", item: "gmail:m1", action: "done" });
     assert.deepEqual(sent.pop().items, []);
     assert.deepEqual(executed.slice(-1), [{ tool_slug: "GMAIL_ADD_LABEL_TO_EMAIL", arguments: { message_id: "m1", remove_label_ids: ["UNREAD"] } }]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("feed.send sends exactly the person's words in each item's own thread, pushes a receipt with proof, and names what failed", async () => {
+  const executed: any[] = [];
+  const ts = String((NOW - 2 * HOUR) / 1000);
+  const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" },
+    permalink: `https://acme.slack.com/archives/C1/p1?thread_ts=111.000&cid=C1` }] } };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }, { slug: "slack", name: "Slack", connected_account: { id: "cb" } }] });
+    }
+    if (path.endsWith("/execute")) {
+      executed.push(body);
+      const data = body.tool_slug === "SLACK_SEARCH_MESSAGES" ? slack : body.tool_slug === "GMAIL_REPLY_TO_THREAD" ? { id: "m9", threadId: "t1", labelIds: ["SENT"] }
+        : body.tool_slug === "SLACK_SEND_MESSAGE" ? { ok: true, channel: "C1", ts: "222.333" } : DATA[body.tool_slug] ?? {};
+      return Response.json({ result_type: "completed", data });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), ["gmail:m1", `slack:C1:${ts}`]);
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s1", replies: [
+      { item: "gmail:m1", text: "  Yes, still on!\nSee you at 7. " }, { item: `slack:C1:${ts}`, text: "Looking now" }, { item: "gmail:gone", text: "hi" },
+    ] });
+    assert.deepEqual(executed, [
+      { tool_slug: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "t1", recipient_email: "priya@example.com", message_body: "Yes, still on!\nSee you at 7.", is_html: false } },
+      { tool_slug: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", markdown_text: "Looking now", thread_ts: "111.000" } },
+    ]);
+    const activity = sent.filter((message) => message.type === "activity").map((message) => message.item);
+    assert.deepEqual(activity.map(({ at, ...item }: { at: number }) => item), [
+      { id: "s1:gmail:m1", app: "gmail", undoable: false, afterYes: true, text: 'Replied to Priya Shah: "Yes, still on! See you at 7."', verified: true,
+        proof: { label: "Open in Gmail", url: "https://mail.google.com/mail/u/0/#all/t1" } },
+      { id: `s1:slack:C1:${ts}`, app: "slack", undoable: false, afterYes: true, text: 'Replied to sam: "Looking now"', verified: true,
+        proof: { label: "Open in Slack", url: "https://acme.slack.com/archives/C1/p222333?thread_ts=111.000&cid=C1" } },
+    ]);
+    const answer = sent.pop();
+    assert.deepEqual([answer.type, answer.items, answer.failed], ["feed", [], [{ item: "gmail:gone", error: "That item can't be answered here." }]]);
+    await say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:m1", text: "again" }] });
+    assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That item can't be answered here." });
   } finally {
     globalThis.fetch = original;
   }

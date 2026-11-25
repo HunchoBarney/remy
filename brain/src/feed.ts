@@ -6,12 +6,17 @@ export interface FeedItem {
   id: string;
   app: string;
   kind: "reply" | "mention" | "review" | "assigned" | "due" | "invite";
-  from?: { name: string; handle?: string };
+  /** `id` is the sender's stable key, which a mute keys on: an email address, a Slack user id or a GitHub login. */
+  from?: { name: string; handle?: string; id?: string };
   title: string;
   snippet?: string;
   at: number;
   due_at?: number;
   url?: string;
+  /** One factual line on why it's here, from the rule that found it. */
+  why?: string;
+  /** Remy's suggested reply, once the window asked for one with feed.draft. */
+  draft?: string;
 }
 
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
@@ -65,42 +70,91 @@ export function person(text: unknown): { name: string; handle?: string } | undef
   return match ? { name: match[1].trim() || match[2], handle: match[2] } : { name: raw };
 }
 
+/** What an app showed after Remy acted: whether the change landed, and a link to the exact result. */
+export interface Proof { verified: boolean; proof?: { label: string; url: string } }
+
+/** A sender keyed by their address when there is one. */
+const sender = (from?: { name: string; handle?: string }) => (from?.handle ? { ...from, id: from.handle.toLowerCase() } : from);
+
+/** The one-line reason an item is in the feed, said from its rule, in the home's time zone. */
+export function why(item: FeedItem, now: number, timeZone: string): string | undefined {
+  const day = (at: number) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  const clock = (at: number) => new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "numeric", minute: "2-digit" }).format(at).replace(":00", "");
+  switch (item.kind) {
+    case "reply": {
+      const hours = Math.max(1, Math.floor((now - item.at) / HOUR));
+      return hours < 24 ? `Unread for ${hours} hour${hours === 1 ? "" : "s"}` : `Unread for ${Math.floor(hours / 24)} day${hours < 48 ? "" : "s"}`;
+    }
+    case "mention": return item.title === "Direct message" ? "Sent you a direct message" : `Mentioned you in ${item.title}`;
+    case "review": return `Asked for your review${item.snippet ? ` on ${item.snippet}` : ""}`;
+    case "assigned": return "Assigned to you";
+    case "due": {
+      if (item.due_at === undefined) return undefined;
+      if (item.due_at < now) return "Overdue";
+      return day(item.due_at) === day(now) ? "Due today" : day(item.due_at) === day(now + DAY) ? "Due tomorrow" : `Due ${clock(item.due_at).split(",")[0]}`;
+    }
+    case "invite": return item.due_at === undefined ? "Invite not answered" : `Invite for ${clock(item.due_at)}, not answered`;
+  }
+}
+
 /** The rules: for each app, the one read that finds what's waiting on the person, and how a "done" is told to the app. */
 export const SOURCES: Record<string, {
   read(run: Execute, now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>, timeZone: string): Promise<Kept[]>;
   done?(run: Execute, item: Kept): Promise<unknown>;
+  /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
+  reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
 }> = {
   gmail: {
     async read(run, now) {
       const data = await run("GMAIL_FETCH_EMAILS", { query: "in:inbox category:primary is:unread newer_than:3d -from:me", max_results: 20, include_payload: false, verbose: false });
       return list((data as any)?.messages).map((message) => ({
-        id: `gmail:${message.messageId}`, app: "gmail", kind: "reply", from: person(message.sender),
+        id: `gmail:${message.messageId}`, app: "gmail", kind: "reply", from: sender(person(message.sender)),
         title: line(message.subject, 200) ?? "(no subject)", snippet: line(message.preview?.body ?? message.messageText),
         at: time(message.messageTimestamp, now), url: `https://mail.google.com/mail/u/0/#inbox/${message.threadId}`,
         ref: { message: String(message.messageId), thread: String(message.threadId) },
       }));
     },
     done: (run, item) => run("GMAIL_ADD_LABEL_TO_EMAIL", { message_id: item.ref?.message, remove_label_ids: ["UNREAD"] }),
+    async reply(run, item, text) {
+      if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
+      const sent = await run("GMAIL_REPLY_TO_THREAD", { thread_id: item.ref.thread, recipient_email: item.from.handle, message_body: text, is_html: false }) as any;
+      const thread = String(sent?.threadId ?? item.ref.thread);
+      return { verified: list([sent]).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")),
+        proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } };
+    },
   },
   slack: {
     async read(run, now, cache) {
       const me = await cache("slack:me", async () => String((await run("SLACK_WHO_AM_I", {}) as any)?.data?.user_id ?? ""));
       if (!me) return [];
       const data = await run("SLACK_SEARCH_MESSAGES", { query: `<@${me}>`, sort: "timestamp", sort_dir: "desc", count: 20 });
-      return list((data as any)?.messages?.matches).filter((match) => match.user !== me && now - time(match.ts, 0) <= 3 * DAY).map((match) => ({
+      return list((data as any)?.messages?.matches).filter((match) => match.user !== me && now - time(match.ts, 0) <= 3 * DAY).map((match) => {
+        const thread = /[?&]thread_ts=([\d.]+)/.exec(String(match.permalink ?? ""))?.[1];
+        return {
         id: `slack:${match.channel?.id}:${match.ts}`, app: "slack", kind: "mention",
-        from: match.username || match.user ? { name: String(match.username || match.user), handle: match.user ? String(match.user) : undefined } : undefined,
+        from: match.username || match.user ? { name: String(match.username || match.user), ...(match.user ? { handle: String(match.user), id: String(match.user) } : {}) } : undefined,
         title: match.channel?.is_im ? "Direct message" : match.channel?.name ? `#${match.channel.name}` : "Slack",
         snippet: line(String(match.text ?? "").replace(/<@[A-Z0-9]+>/g, "@you")), at: time(match.ts, now), url: match.permalink,
-        ref: { channel: String(match.channel?.id), ts: String(match.ts) },
-      }));
+        ref: { channel: String(match.channel?.id), ts: String(match.ts), ...(match.channel?.is_im ? { im: "1" } : {}), ...(thread ? { thread } : {}) },
+        };
+      });
+    },
+    async reply(run, item, text) {
+      const channel = item.ref?.channel;
+      if (!channel) throw new Error("That message can't be answered here.");
+      const thread = item.ref?.im ? undefined : item.ref?.thread ?? item.ref?.ts;
+      const sent = await run("SLACK_SEND_MESSAGE", { channel, markdown_text: text, ...(thread ? { thread_ts: thread } : {}) }) as any;
+      const ts = typeof sent?.ts === "string" ? sent.ts : undefined;
+      const origin = /^https:\/\/[^/]+\.slack\.com/.exec(String(item.url ?? ""))?.[0];
+      return { verified: Boolean(ts), ...(ts && origin ? { proof: { label: "Open in Slack",
+        url: `${origin}/archives/${channel}/p${ts.replace(".", "")}${thread ? `?thread_ts=${thread}&cid=${channel}` : ""}` } } : {}) };
     },
   },
   github: {
     async read(run, now) {
       const data = await run("GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", { q: "is:open is:pr review-requested:@me archived:false", sort: "updated", order: "desc", per_page: 20, response_detail: "full" });
       return list((data as any)?.items).map((pull) => ({
-        id: `github:${pull.id}`, app: "github", kind: "review", from: pull.user?.login ? { name: String(pull.user.login), handle: String(pull.user.login) } : undefined,
+        id: `github:${pull.id}`, app: "github", kind: "review", from: pull.user?.login ? { name: String(pull.user.login), handle: String(pull.user.login), id: String(pull.user.login) } : undefined,
         title: line(pull.title, 200) ?? `#${pull.number}`, snippet: line(String(pull.repository_url ?? "").split("/repos/")[1]),
         at: time(pull.updated_at, now), url: pull.html_url,
       }));
@@ -130,7 +184,7 @@ export const SOURCES: Record<string, {
       return list((data as any)?.items).filter((event) => event.status !== "cancelled" && !event.organizer?.self
         && list(event.attendees).some((attendee) => attendee.self && attendee.responseStatus === "needsAction")).map((event) => ({
         id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
-        from: event.organizer ? { name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email } : undefined,
+        from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
         title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
         url: event.htmlLink, ref: { event: String(event.id) },
       }));
@@ -151,6 +205,8 @@ export class Feed {
   ) {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_hidden (id TEXT PRIMARY KEY, until INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS feed_muted (app TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (app, sender))");
+    sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
   }
 
   /** Reads still running, so a refresh joins one instead of paying for another. */
@@ -162,8 +218,15 @@ export class Feed {
     const fed = apps.filter((app) => SOURCES[app]);
     const results = await Promise.all(fed.map((app) => this.read(app, run, now, timeZone)));
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
-    const items = results.flatMap((result) => result ?? []).filter((item) => !((hidden.get(item.id) ?? 0) > now) && (!kinds?.length || kinds.includes(item.kind)))
-      .sort((a, b) => b.at - a.at).map(({ ref, ...item }) => item);
+    const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
+    const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
+    const items = results.flatMap((result) => result ?? [])
+      .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
+      .sort((a, b) => b.at - a.at).map(({ ref, ...item }): FeedItem => {
+        const reason = why(item, now, timeZone);
+        const draft = drafts.get(item.id);
+        return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}) };
+      });
     return { items, partial: fed.filter((_, i) => !results[i]) };
   }
 
@@ -195,8 +258,9 @@ export class Feed {
     return value;
   }
 
-  /** The kept item behind `id`, with its native ids. */
+  /** The kept item behind `id`, with its native ids, unless it's hidden. */
   item(id: string): Kept | undefined {
+    if (this.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", id, this.now()).toArray().length) return undefined;
     const app = id.split(":")[0];
     const cached = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", `items:${app}`).toArray()[0];
     return cached ? (JSON.parse(String(cached.value)) as Kept[]).find((item) => item.id === id) : undefined;
@@ -206,6 +270,33 @@ export class Feed {
   hide(id: string, until = Number.MAX_SAFE_INTEGER): void {
     this.sql.exec("DELETE FROM feed_hidden WHERE until <= ?", this.now());
     this.sql.exec("INSERT OR REPLACE INTO feed_hidden (id, until) VALUES (?, ?)", id, until);
+    this.sql.exec("DELETE FROM feed_drafts WHERE item = ?", id);
+  }
+
+  /** Stops `item`'s sender from reaching the feed in its app; false when it has no stable sender. */
+  mute(item: Kept): boolean {
+    if (!item.from?.id) return false;
+    this.sql.exec("INSERT OR REPLACE INTO feed_muted (app, sender, name) VALUES (?, ?, ?)", item.app, item.from.id, item.from.name);
+    return true;
+  }
+
+  unmute(app: string, sender: string): void {
+    this.sql.exec("DELETE FROM feed_muted WHERE app = ? AND sender = ?", app, sender);
+  }
+
+  mutes(): { app: string; id: string; name: string }[] {
+    return this.sql.exec("SELECT app, sender, name FROM feed_muted ORDER BY name").toArray().map((row) => ({ app: String(row.app), id: String(row.sender), name: String(row.name) }));
+  }
+
+  /** The draft kept for `item` while the item is unchanged. */
+  draft(item: Kept): string | undefined {
+    const row = this.sql.exec("SELECT at, draft FROM feed_drafts WHERE item = ?", item.id).toArray()[0];
+    return row && Number(row.at) === item.at ? String(row.draft) : undefined;
+  }
+
+  keepDraft(item: Kept, draft: string): void {
+    this.sql.exec("DELETE FROM feed_drafts WHERE at < ?", this.now() - 7 * DAY);
+    this.sql.exec("INSERT OR REPLACE INTO feed_drafts (item, at, draft) VALUES (?, ?, ?)", item.id, item.at, draft);
   }
 
   /** Forgets every cached read, for when an app is connected or disconnected. */

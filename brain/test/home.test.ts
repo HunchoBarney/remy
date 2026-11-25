@@ -40,10 +40,32 @@ test("a hello bigger than a WebSocket attachment keeps its tools and readies the
   const home = new Home(ctx as never, {} as never);
   await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", tools, time_zone: "America/Los_Angeles", screen: true }));
 
-  assert.deepEqual(sent, [JSON.stringify({ type: "ready" })]);
-  const link = await (home as unknown as { link(ws: unknown): Promise<{ device: string; tools: unknown[]; screen: boolean }> }).link(ws);
+  assert.deepEqual(sent, [JSON.stringify({ type: "ready" }), JSON.stringify({ type: "quick", items: [] })]);
+  const link = await (home as unknown as { link(ws: unknown, id: string, started: number): Promise<{ device: string; tools: unknown[]; screen: boolean; close(): void }> }).link(ws, "r1", Date.now());
+  link.close();
   assert.equal(link.device, "mac");
   assert.equal(link.screen, true);
   assert.deepEqual(link.tools, tools);
   assert.equal((attachment as { home?: string }).home, "owner");
+});
+
+test("each status names its request and start, and a step repeated three times with the same arguments reads as stuck", async () => {
+  const stored = new Map<string, unknown>();
+  const ctx = { storage: { sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); } } };
+  const sent: any[] = [];
+  const ws = { serializeAttachment() {}, deserializeAttachment: () => ({ home: "owner" }), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  const home = new Home(ctx as never, {} as never);
+  const link = await (home as unknown as { link(ws: unknown, id: string, started: number): Promise<any> }).link(ws, "r1", 1000);
+  const acting = { state: "acting", device: "mac", app: "Mail", step: "Clicking Send" };
+  link.status(acting);
+  assert.deepEqual(sent.pop(), { type: "status", ...acting, id: "r1", started_at: 1000 });
+  const calls = [1, 2, 3].map(() => link.call("click", { x: 10, y: 20 }));
+  link.status(acting);
+  assert.deepEqual(sent.pop(), { type: "status", ...acting, id: "r1", started_at: 1000, stuck: "Repeating clicking Send without getting anywhere" });
+  link.call("type", { text: "hi" });
+  link.status({ ...acting, step: "Typing" });
+  assert.equal(sent.pop().stuck, undefined);
+  for (const call of sent.filter((message) => message.type === "call")) await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ok: true }));
+  await Promise.all(calls);
+  link.close();
 });
