@@ -14,7 +14,7 @@ INSTALL_APP = $(HOME)/remy-local/Remy.app
 HARDENED_RUNTIME ?= 0
 export HARDENED_RUNTIME
 
-.PHONY: vendor build app dmg publish-update install run clean
+.PHONY: vendor build home app dmg publish-update install run clean
 
 vendor:
 	python3 -I ThirdParty/WebRTC/fetch.py "$(VENDOR)/WebRTC"
@@ -24,11 +24,15 @@ vendor:
 build: vendor
 	swift build -c release
 
+# The Home window's React app (Home/), built to Home/dist for the app to bundle.
+home:
+	cd Home && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run build
+
 # One signed app from source: the release binary, LiveKit's WebRTC, Sparkle,
 # Vosk and its model, and the pinned cua-driver, signed with the local
 # identity (or SIGN_IDENTITY) so macOS keeps Remy's permissions across
 # rebuilds. The dSYM stays in build/ to symbolicate crash reports.
-app: build
+app: build home
 	rm -rf "$(APP)"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle"
 	cp .build/release/Remy "$(APP)/Contents/MacOS/Remy"
@@ -39,6 +43,7 @@ app: build
 	rm -rf "$(APP)/Contents/Frameworks/Sparkle.framework/XPCServices" "$(APP)/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
 	cp "$(VENDOR)/Vosk/libvosk.dylib" "$(APP)/Contents/Resources/Vosk/libvosk.dylib"
 	ditto "$(VENDOR)/Vosk/model" "$(APP)/Contents/Resources/Vosk/model"
+	ditto Home/dist "$(APP)/Contents/Resources/Home"
 	cp "$(VENDOR)/cua-driver" "$(APP)/Contents/Resources/cua-driver"
 	cp scripts/remove-remy.sh "$(APP)/Contents/Resources/remove-remy.sh"
 	cp ThirdParty/Cua/LICENSE.md ThirdParty/Cua/THIRD_PARTY_NOTICES.md "$(APP)/Contents/Resources/ThirdParty/CuaDriver/"

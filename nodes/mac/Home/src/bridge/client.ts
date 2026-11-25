@@ -1,0 +1,197 @@
+import type { ActivityItem, AgendaItem, Bridge, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
+
+type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
+
+export interface RemyState {
+  loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean }
+  apps: ConnectedApp[]
+  feed: FeedItem[]
+  partial: string[]
+  place: Place | null
+  link: { name?: string; error?: ConnectError; url?: string; at: number } | null
+  connection: Connection
+  voice: { state: VoiceState; level: number; partial: string }
+  turns: Turn[]
+  moreHistory: boolean
+  loadingHistory: boolean
+  facts: Fact[]
+  learning: boolean
+  confirms: Confirm[]
+  runs: Run[]
+  agenda: AgendaItem[]
+  activity: ActivityItem[]
+  suggestion: Suggestion | null
+  settings: Settings | null
+  errors: Record<string, string>
+}
+
+const initial: RemyState = {
+  loaded: { history: false, memory: false, node: false, apps: false, feed: false, place: false },
+  apps: [],
+  feed: [],
+  partial: [],
+  place: null,
+  link: null,
+  connection: "connecting",
+  voice: { state: "standby", level: 0, partial: "" },
+  turns: [],
+  moreHistory: false,
+  loadingHistory: false,
+  facts: [],
+  learning: true,
+  confirms: [],
+  runs: [],
+  agenda: [],
+  activity: [],
+  suggestion: null,
+  settings: null,
+  errors: {},
+}
+
+let seq = 0
+const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
+
+/** How long Home waits for the brain before it shows what it has. */
+const LOAD_MS = 3_000
+/** How long an action waits for its answer before it says so. */
+const ANSWER_MS = 15_000
+
+export class RemyClient {
+  state: RemyState = initial
+  private listeners = new Set<() => void>()
+  private pending = new Map<string, string>()
+  private firstHistory?: string
+  private unsubscribe: () => void
+
+  constructor(private bridge: Bridge) {
+    this.unsubscribe = bridge.subscribe((message) => this.receive(message))
+  }
+
+  start() {
+    this.send({ type: "hello" })
+    this.firstHistory = this.send({ type: "history.get", limit: 20 })
+    this.send({ type: "memory.list" })
+    this.send({ type: "apps.list" })
+    this.refreshFeed()
+    setTimeout(() => this.set({ loaded: { ...this.state.loaded, history: true, memory: true, apps: true, feed: true, place: true } }), LOAD_MS)
+  }
+
+  refreshFeed() {
+    this.send({ type: "feed.get" })
+  }
+
+  dispose() {
+    this.unsubscribe()
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private set(patch: Partial<RemyState>) {
+    this.state = { ...this.state, ...patch }
+    this.listeners.forEach((listener) => listener())
+  }
+
+  send(message: Write, target?: string) {
+    const id = message.id ?? nextId()
+    if (target) {
+      this.pending.set(id, target)
+      const { [target]: _cleared, ...errors } = this.state.errors
+      this.set({ errors })
+      if (target !== "composer") {
+        setTimeout(() => {
+          if (!this.pending.delete(id)) return
+          this.set({ errors: { ...this.state.errors, [target]: "Remy didn't answer. Try again in a moment." } })
+        }, ANSWER_MS)
+      }
+    }
+    this.bridge.send({ ...message, id } as Outbound)
+    return id
+  }
+
+  clearError(target: string) {
+    const { [target]: _cleared, ...errors } = this.state.errors
+    this.set({ errors })
+  }
+
+  ask(text: string) {
+    this.send({ type: "request", text, via: "typed" }, "composer")
+  }
+
+  loadEarlier() {
+    if (this.state.loadingHistory || !this.state.moreHistory) return
+    this.set({ loadingHistory: true })
+    this.send({ type: "history.get", before: this.state.turns[0]?.id, limit: 20 })
+  }
+
+  private receive(message: Inbound) {
+    const s = this.state
+    switch (message.type) {
+      case "connection":
+        return this.set({ connection: message.state })
+      case "voice":
+        return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
+      case "history": {
+        const first = message.id === this.firstHistory
+        const known = new Set(message.turns.map((turn) => turn.id))
+        const rest = s.turns.filter((turn) => !known.has(turn.id))
+        const turns = first ? [...message.turns, ...rest].sort((a, b) => a.at - b.at) : [...message.turns, ...rest]
+        return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })
+      }
+      case "turn": {
+        const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
+        return this.set({ turns: [...rest, message.turn] })
+      }
+      case "memory":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ facts: message.facts, learning: message.learning, loaded: { ...s.loaded, memory: true } })
+      case "confirm": {
+        const { type: _type, ...confirm } = message
+        return this.set({ confirms: [...s.confirms.filter((c) => c.id !== confirm.id), confirm] })
+      }
+      case "confirm.cleared":
+        return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
+      case "run": {
+        const { type: _type, ...run } = message
+        const exists = s.runs.some((r) => r.id === run.id)
+        return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
+      }
+      case "agenda":
+        return this.set({ agenda: message.items, loaded: { ...s.loaded, node: true } })
+      case "activity":
+        return this.set({ activity: message.items })
+      case "suggestion":
+        return this.set({ suggestion: message.suggestion })
+      case "settings":
+        return this.set({ settings: message.settings })
+      case "history.deleted":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ turns: s.turns.filter((turn) => !message.turns.includes(turn.id)) })
+      case "apps":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ apps: message.apps, loaded: { ...s.loaded, apps: true } })
+      case "apps.connect":
+        this.pending.delete(message.id)
+        if (message.url) this.send({ type: "open", target: message.url })
+        return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
+      case "feed":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ feed: message.items, partial: message.partial ?? [], loaded: { ...s.loaded, feed: true } })
+      case "place": {
+        const { type: _type, ...place } = message
+        return this.set({ place, loaded: { ...s.loaded, place: true } })
+      }
+      case "ok":
+        this.pending.delete(message.id)
+        return
+      case "error": {
+        const target = this.pending.get(message.id) ?? "global"
+        this.pending.delete(message.id)
+        return this.set({ errors: { ...s.errors, [target]: message.message }, loadingHistory: false })
+      }
+    }
+  }
+}
+

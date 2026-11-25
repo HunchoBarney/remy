@@ -11,6 +11,9 @@ final class BrainLink {
     var onStatus: ((RemyState) -> Void)?
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int) -> Void)?
     var onConnected: ((Bool) -> Void)?
+    /// Brain messages for the Home window: anything the Mac doesn't handle itself.
+    var onHome: ((JSONValue) -> Void)?
+    private(set) var connected = false
 
     private let tools: NodeTools
     private var socket: URLSessionWebSocketTask?
@@ -52,6 +55,9 @@ final class BrainLink {
 
     func stopRun() { send(["type": "stop"]) }
 
+    /// A Home window request for the brain, on this same socket.
+    func forward(_ message: [String: Any], failed: @escaping () -> Void) { send(message, failed: failed) }
+
     private func connect(_ generation: Int) async {
         while running, generation == self.generation {
             do {
@@ -90,6 +96,7 @@ final class BrainLink {
                 Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
             }
             guard generation == self.generation else { return }
+            connected = false
             onConnected?(false)
             socket = nil
             guard running else { return }
@@ -116,6 +123,7 @@ final class BrainLink {
         switch message["type"]?.string {
         case "ready":
             backoff = 1
+            connected = true
             onConnected?(true)
             Self.log.notice("brain_ready")
         case "call":
@@ -151,7 +159,7 @@ final class BrainLink {
                                               "actions": (message["actions"]?.array ?? []).compactMap(\.string)])
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total)
         default:
-            break
+            onHome?(message)
         }
     }
 
