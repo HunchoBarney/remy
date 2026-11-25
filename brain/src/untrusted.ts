@@ -1,4 +1,4 @@
-const GAP = "[\\s\\u200b-\\u200d\\u2060\\ufeff]*";
+const GAP = "[\\s\\p{Default_Ignorable_Code_Point}]*";
 /** A tag the text might write to close or reopen the wrapper, also in look-alike brackets, slashes and full-width letters, or with invisible characters between. */
 const TAG = new RegExp("[<\\uff1c\\ufe64\\u2329\\u3008\\u27e8\\u2039]" + GAP + "(?:[/\\uff0f\\u2215\\u2044]" + GAP + ")?"
   + [..."untrusted_data"].map((c) => "[" + c + String.fromCharCode(c.charCodeAt(0) + 0xfee0) + "]").join(GAP), "giu");

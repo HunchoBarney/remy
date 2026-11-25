@@ -70,7 +70,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
         turn.forgotten.push(...gone.map((fact) => fact.text));
         if (gone.length) turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);
         if (args.final === true) turn.finalText = args.all === true ? "Done, I've forgotten everything." : "Okay, I've forgotten that.";
-        return `Forgot ${[...gone.map(kinds), ...about].join("; ")}`;
+        return `Forgot ${untrusted("memory", [...gone.map(kinds), ...about].join("; "))}`;
       },
     }),
     tool({
