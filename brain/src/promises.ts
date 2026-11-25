@@ -97,6 +97,10 @@ export class Promises {
     const day = new Date(now).toISOString().slice(0, 10);
     const read = Number(this.sql.exec("SELECT count FROM feed_promise_reads WHERE day = ?", day).toArray()[0]?.count ?? 0);
     const fresh = said.filter((one) => !known.has(one.id)).slice(0, Math.max(0, PROMISE_READS_PER_DAY - read));
+    if (fresh.length) {
+      this.sql.exec("DELETE FROM feed_promise_reads WHERE day < ?", day);
+      this.sql.exec("INSERT INTO feed_promise_reads (day, count) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET count = count + excluded.count", day, fresh.length);
+    }
     for (let start = 0; start < fresh.length; start += PROMISE_BATCH) {
       const batch = fresh.slice(start, start + PROMISE_BATCH);
       const found = await extract(batch.map((one, n) => ({
@@ -104,8 +108,6 @@ export class Promises {
         sent: new Intl.DateTimeFormat("en-CA", { timeZone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(one.at),
         text: one.text,
       })));
-      this.sql.exec("DELETE FROM feed_promise_reads WHERE day < ?", day);
-      this.sql.exec("INSERT INTO feed_promise_reads (day, count) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET count = count + excluded.count", day, batch.length);
       this.sql.exec("DELETE FROM feed_promises WHERE at < ?", now - 2 * LOOK_BACK_DAYS * DAY);
       for (const [n, one] of batch.entries()) {
         const promise = found[n];

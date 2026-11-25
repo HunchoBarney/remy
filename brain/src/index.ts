@@ -312,7 +312,7 @@ export class Home extends DurableObject<Env> {
     const ws = this.ctx.getWebSockets()[0];
     if (!ws) return undefined;
     const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-    return promiseReader(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL);
+    return (said) => promiseReader(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL)(said);
   }
 
   /** The home's daily allowance for its model calls, kept by the Directory (src/spend.ts). The owner's is never checked, only counted. */

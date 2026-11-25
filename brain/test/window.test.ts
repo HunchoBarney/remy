@@ -1751,6 +1751,15 @@ test("a promise he made in sent mail shows in Needs you on its day with a drafte
     await say({ type: "feed.get", id: "f2" });
     assert.equal(asked.filter((body) => /Find a promise/.test(body.instructions)).length, 1);
     assert.ok(shared.spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)!.cents > 0);
+    const spent = "acct_" + "8".repeat(20);
+    shared.spend.charge(spent, DEFAULT_CAPS.home);
+    const capped = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", COMPOSIO_API_KEY: "key", DIRECTORY: shared });
+    capped.ws.serializeAttachment({ home: spent });
+    await capped.say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const reads = asked.length;
+    await capped.say({ type: "feed.get", id: "f3" });
+    assert.equal(asked.length, reads);
+    assert.equal(capped.sent.filter((message) => message.type === "feed").at(-1).items.some((item: any) => item.kind === "promised"), false);
   } finally {
     globalThis.fetch = original;
   }

@@ -91,13 +91,16 @@ test("a promise he made in Slack is found in what he posted, one per thread, and
     runs.push({ tool, args });
     if (tool === "SLACK_WHO_AM_I") return { data: { user_id: "UME" } };
     return { messages: { matches: [
-      { ts: String((WED - HOUR) / 1000), user: "UME", text: "<@U2> yep, I'll send the deck today", channel: { id: "C1", name: "eng" }, permalink: "https://acme.slack.com/archives/C1/p1?thread_ts=111.000&cid=C1" },
       { ts: String((WED - 2 * HOUR) / 1000), user: "UME", text: "I'll send the deck today", channel: { id: "C1", name: "eng" }, permalink: "https://acme.slack.com/archives/C1/p2?thread_ts=111.000&cid=C1" },
+      { ts: String((WED - HOUR) / 1000), user: "UME", text: "<@U2> yep, I'll send the deck today", channel: { id: "C1", name: "eng" }, permalink: "https://acme.slack.com/archives/C1/p1?thread_ts=111.000&cid=C1" },
+      { ts: String((WED - HOUR) / 1000), user: "UME", text: "Thanks all, see you at lunch", channel: { id: "C2", name: "random" }, permalink: "https://acme.slack.com/archives/C2/p3" },
     ] } };
   };
-  const extract: Extract = async (said) => said.map(() => ({ promise: "Send the team the deck", due: "2026-11-25" }));
+  const read: string[] = [];
+  const extract: Extract = async (said) => (read.push(...said.map((one) => one.text)), said.map(() => ({ promise: "Send the team the deck", due: "2026-11-25" })));
   const [item, ...rest] = await new Promises(memorySql(), () => WED).items("slack", run, extract, TZ, cache);
   assert.equal(rest.length, 0);
+  assert.deepEqual(read, ["@someone yep, I'll send the deck today"]);
   assert.equal(runs.find((one) => one.tool === "SLACK_SEARCH_MESSAGES").args.query, "from:<@UME> after:2026-11-17");
   assert.deepEqual([item.id, item.kind, item.title, item.snippet, item.ref], ["slack:promise:C1:" + String((WED - HOUR) / 1000), "promised", "Send the team the deck",
     "You: “@someone yep, I'll send the deck today”", { channel: "C1", ts: String((WED - HOUR) / 1000), thread: "111.000" }]);
@@ -126,4 +129,12 @@ test("in the feed a promise due today comes right after what's due and says so; 
   } finally {
     console.error = original;
   }
+});
+
+test("the day's allowance is taken before the model is asked, so reads at the same time can't pass it", async () => {
+  const { run } = gmail(Array.from({ length: PROMISE_READS_PER_DAY }, (_, n) => sent("m" + n, "t" + n, WED - n * 60_000, "I'll look at it " + n)));
+  const { extract, read } = model();
+  const promises = new Promises(memorySql(), () => WED);
+  await Promise.all([promises.items("gmail", run, extract, TZ, cache), promises.items("gmail", run, extract, TZ, cache)]);
+  assert.equal(read.flat().length, PROMISE_READS_PER_DAY);
 });
