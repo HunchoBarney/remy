@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { FeedItem } from "../src/feed.ts";
+import { brief, briefDue, type Candidate, candidates, nextCheck, Suggestions } from "../src/suggest.ts";
+import type { Forecast } from "../src/weather.ts";
+import { memorySql } from "./sqlite.ts";
+
+const TZ = "America/Los_Angeles";
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+/** Wednesday 25 November 2026, 10 am in Los Angeles. */
+const NOW = Date.parse("2026-11-25T10:00:00-08:00");
+const at = (wall: string) => Date.parse(`${wall}-08:00`);
+const settings = { on: true, brief_at: "08:00", kinds: { nudge: true, follow_up: true, offer: true, brief: true }, muted: [] };
+
+const ITEMS: FeedItem[] = [
+  { id: "googlecalendar:e1", app: "googlecalendar", kind: "invite", from: { name: "Lee", handle: "lee@example.com", id: "lee@example.com" }, title: "Design review", at: NOW - DAY, due_at: at("2026-11-25T15:00:00") },
+  { id: "googlecalendar:e2", app: "googlecalendar", kind: "invite", title: "Offsite", at: NOW - DAY, due_at: at("2026-11-27T09:00:00") },
+  { id: "linear:ENG-12", app: "linear", kind: "due", title: "ENG-12 Fix login", at: NOW - 3 * DAY, due_at: at("2026-11-25T23:59:59") },
+  { id: "linear:ENG-13", app: "linear", kind: "due", title: "ENG-13 Ship it", at: NOW - 3 * DAY, due_at: at("2026-11-26T23:59:59") },
+  { id: "github:1", app: "github", kind: "review", from: { name: "alex", handle: "alex", id: "alex" }, title: "Add retries", snippet: "acme/api", at: at("2026-11-24T09:00:00") },
+  { id: "github:2", app: "github", kind: "review", from: { name: "sam", handle: "sam", id: "sam" }, title: "New today", at: NOW - HOUR },
+  { id: "gmail:m1", app: "gmail", kind: "reply", from: { name: "Priya", handle: "priya@example.com", id: "priya@example.com" }, title: "Contract", at: at("2026-11-23T12:00:00") },
+  { id: "gmail:m2", app: "gmail", kind: "reply", from: { name: "Priya", handle: "priya@example.com", id: "priya@example.com" }, title: "Re: Contract", at: NOW - 2 * HOUR },
+  { id: "gmail:m3", app: "gmail", kind: "reply", from: { name: "Dana", handle: "dana@example.com", id: "dana@example.com" }, title: "Lunch?", at: NOW - 3 * DAY },
+];
+
+test("the rules find an invite within a day, an issue due today, a day-old review and two unread emails from one person, each saying why", () => {
+  const found = candidates(ITEMS, NOW, TZ);
+  assert.deepEqual(found.map(({ suggestion }) => [suggestion.id, suggestion.kind, suggestion.why]), [
+    ["calendar.rsvp:googlecalendar:e1", "nudge", "Starts at 3 pm and you haven't answered Lee"],
+    ["linear.due:linear:ENG-12", "nudge", "ENG-12 is due today"],
+    ["github.review:github:1", "nudge", "alex asked for your review yesterday"],
+    ["gmail.reply:priya@example.com:gmail:m2", "offer", "Priya wrote 2 times since Monday"],
+  ]);
+  const [rsvp, , review, reply] = found;
+  assert.equal(rsvp.suggestion.expires_at, at("2026-11-25T15:00:00"));
+  assert.equal(rsvp.deadline, at("2026-11-25T15:00:00"));
+  assert.equal(review.deadline, undefined);
+  assert.equal(review.suggestion.expires_at, at("2026-11-26T00:00:00"));
+  assert.equal(review.suggestion.detail, "acme/api");
+  assert.deepEqual(reply.suggestion.offer, { label: "Draft replies", request: "Draft replies to the 2 unread emails from Priya (priya@example.com), and show me before sending anything." });
+  assert.equal(candidates([{ ...ITEMS[0], due_at: at("2026-11-26T09:00:00") }], NOW, TZ)[0].suggestion.why, "Starts tomorrow at 9 am and you haven't answered Lee");
+});
+
+test("the brief lists today's events still ahead, then the top suggestions, with the day's weather", () => {
+  const events = [
+    { id: "e9", calendar: "googlecalendar:primary", app: "googlecalendar", title: "Standup", start: at("2026-11-25T09:00:00"), end: at("2026-11-25T09:15:00") },
+    { id: "e10", calendar: "remy", app: "remy", title: "Dentist", start: at("2026-11-25T16:30:00"), end: at("2026-11-25T17:00:00"), link: "https://meet.example.com/x" },
+    { id: "e11", calendar: "remy", app: "remy", title: "Holiday", start: at("2026-11-25T00:00:00"), end: at("2026-11-26T00:00:00"), all_day: true },
+  ];
+  const forecast = { units: "f", days: [{ date: "2026-11-25", high: 61.6, low: 47.8, code: 3, text: "partly cloudy", rain: 0 }] } as unknown as Forecast;
+  const { suggestion } = brief(candidates(ITEMS, NOW, TZ), events, forecast, NOW, TZ);
+  assert.equal(suggestion.id, "brief.morning:2026-11-25");
+  assert.equal(suggestion.detail, "Partly cloudy, high 62°F, low 48°F");
+  assert.deepEqual(suggestion.items, [
+    { app: "remy", title: "Dentist", why: "At 4:30 pm", url: "https://meet.example.com/x", due_at: at("2026-11-25T16:30:00") },
+    { app: "googlecalendar", title: "Design review", why: "Starts at 3 pm and you haven't answered Lee" },
+    { app: "linear", title: "ENG-12 Fix login", why: "ENG-12 is due today" },
+    { app: "github", title: "Add retries", why: "alex asked for your review yesterday" },
+    { app: "gmail", title: "Reply to Priya", why: "Priya wrote 2 times since Monday" },
+  ]);
+  assert.equal(brief([], [], undefined, NOW, TZ).suggestion.detail, undefined);
+});
+
+test("checks run every 2 hours from 8 am to 10 pm and at the brief's time, in the home's time zone, and not while off", () => {
+  assert.equal(nextCheck(at("2026-11-25T07:00:00"), TZ, settings), at("2026-11-25T08:00:00"));
+  assert.equal(nextCheck(at("2026-11-25T08:00:00"), TZ, settings), at("2026-11-25T10:00:00"));
+  assert.equal(nextCheck(at("2026-11-25T22:30:00"), TZ, settings), at("2026-11-26T08:00:00"));
+  assert.equal(nextCheck(at("2026-11-25T06:00:00"), TZ, { ...settings, brief_at: "07:15" }), at("2026-11-25T07:15:00"));
+  assert.equal(nextCheck(NOW, "Asia/Tokyo", settings), Date.parse("2026-11-26T08:00:00+09:00"));
+  assert.equal(nextCheck(NOW, TZ, { ...settings, on: false }), undefined);
+  assert.equal(briefDue(at("2026-11-25T07:59:00"), TZ, settings), undefined);
+  assert.equal(briefDue(at("2026-11-25T08:00:00"), TZ, settings), "2026-11-25");
+});
+
+test("a suggestion is made once, ranked by deadline, gone when its app no longer shows it, and kept when the app couldn't be read", () => {
+  const store = new Suggestions(memorySql());
+  const found = candidates(ITEMS, NOW, TZ);
+  assert.deepEqual(store.found(found, NOW, ["googlecalendar", "linear", "github", "gmail"]).map((s) => s.rule.id), ["calendar.rsvp", "linear.due", "github.review", "gmail.reply"]);
+  assert.deepEqual(store.found(found, NOW + HOUR, ["googlecalendar", "linear", "github", "gmail"]), []);
+  const briefed: Candidate = brief(found, [], undefined, NOW, TZ);
+  assert.deepEqual(store.found(found, NOW, [], briefed).map((s) => s.id), ["brief.morning:2026-11-25"]);
+  assert.equal(store.briefed("2026-11-25"), true);
+  assert.deepEqual(store.open(NOW, () => false).map((s) => s.rule.id), ["brief.morning", "calendar.rsvp", "linear.due", "github.review", "gmail.reply"]);
+
+  store.found(found.filter(({ app }) => app !== "github" && app !== "gmail"), NOW + HOUR, ["googlecalendar", "linear", "github"]);
+  assert.deepEqual(store.open(NOW + HOUR, () => false).map((s) => s.rule.id), ["brief.morning", "calendar.rsvp", "linear.due", "gmail.reply"]);
+  assert.deepEqual(store.found(found, NOW + HOUR, ["github"]), []);
+  assert.deepEqual(store.open(NOW + HOUR, (item) => item === "linear:ENG-12").map((s) => s.rule.id), ["brief.morning", "calendar.rsvp", "gmail.reply"]);
+  assert.deepEqual(store.open(at("2026-11-25T15:00:00"), () => false).map((s) => s.rule.id), ["brief.morning", "linear.due", "gmail.reply"]);
+  assert.deepEqual(store.open(at("2026-11-26T00:00:01"), () => false), []);
+});
+
+test("dismissed and accepted suggestions never return, a snoozed one returns at its time, and a stopped rule or kind is skipped until turned back on", () => {
+  const store = new Suggestions(memorySql());
+  const apps = ["googlecalendar", "linear", "github", "gmail"];
+  store.found(candidates(ITEMS, NOW, TZ), NOW, apps);
+  store.act("calendar.rsvp:googlecalendar:e1", "dismiss");
+  store.act("gmail.reply:priya@example.com:gmail:m2", "accept");
+  store.act("linear.due:linear:ENG-12", "snooze", NOW + HOUR);
+  assert.deepEqual(store.open(NOW, () => false).map((s) => s.rule.id), ["github.review"]);
+  assert.deepEqual(store.open(NOW + HOUR, () => false).map((s) => s.rule.id), ["linear.due", "github.review"]);
+  assert.deepEqual(store.found(candidates(ITEMS, NOW, TZ), NOW + 2 * HOUR, apps), []);
+
+  store.mute("github.review");
+  assert.deepEqual(store.settings().muted, [{ id: "github.review", label: "Reviews waiting on you" }]);
+  assert.deepEqual(store.open(NOW + HOUR, () => false).map((s) => s.rule.id), ["linear.due"]);
+  assert.deepEqual(store.found(candidates([{ ...ITEMS[4], id: "github:9" }], NOW, TZ), NOW, apps), []);
+  assert.deepEqual(store.configure({ unmute: ["github.review"], kinds: { nudge: false } }).muted, []);
+  assert.deepEqual(store.open(NOW + HOUR, () => false), []);
+  store.configure({ kinds: { nudge: true }, on: false });
+  assert.deepEqual(store.open(NOW + HOUR, () => false), []);
+  assert.equal(store.configure({ on: true, brief_at: "07:30" }).brief_at, "07:30");
+  assert.throws(() => store.configure({ brief_at: "7:30am" }), /like 08:00/);
+  assert.throws(() => store.mute("nope"), /can't be stopped/);
+});
+
+test("an expired suggestion is forgotten only once its source has gone, so a dismissed one never comes back", () => {
+  const store = new Suggestions(memorySql());
+  const apps = ["googlecalendar", "linear", "github", "gmail"];
+  const found = candidates(ITEMS, NOW, TZ);
+  store.found(found, NOW, apps);
+  store.act("github.review:github:1", "dismiss");
+  const later = NOW + 8 * DAY;
+  assert.deepEqual(store.found(found, later, apps), []);
+  assert.equal(store.dealt("github.review:github:1", later), true);
+  assert.equal(store.dealt("linear.due:linear:ENG-12", later), false);
+  store.found([], later, apps);
+  assert.equal(store.get("github.review:github:1"), undefined);
+});
+
+test("a suggestion whose feed item he snoozed comes back when the snooze ends, and a check finishing after he turned suggestions off makes nothing", () => {
+  const store = new Suggestions(memorySql());
+  const apps = ["googlecalendar", "linear", "github", "gmail"];
+  const found = candidates(ITEMS, NOW, TZ);
+  store.found(found, NOW, apps);
+  store.found(found.filter(({ item }) => item !== "linear:ENG-12"), NOW + HOUR, apps, undefined, (item) => item === "linear:ENG-12");
+  assert.ok(store.open(NOW + 2 * HOUR, () => false).some((s) => s.rule.id === "linear.due"));
+
+  const off = new Suggestions(memorySql());
+  off.configure({ on: false });
+  assert.deepEqual(off.found(found, NOW, apps), []);
+  off.configure({ on: true });
+  assert.equal(off.found(found, NOW, apps).length, 4);
+});

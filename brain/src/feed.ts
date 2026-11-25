@@ -251,12 +251,16 @@ export class Feed {
 
   /** Reads still running, so a refresh joins one instead of paying for another. */
   private readonly reading = new Map<string, Promise<Kept[]>>();
+  /** Apps whose last read failed, so a proactive check doesn't take their empty read for "nothing waiting". */
+  private readonly failed = new Set<string>();
 
-  /** The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS; apps still reading are in `partial`. */
-  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC"): Promise<{ items: FeedItem[]; partial: string[] }> {
+  /**
+   * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading are in `partial`.
+   */
+  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false): Promise<{ items: FeedItem[]; partial: string[] }> {
     const now = this.now();
     const fed = apps.filter((app) => SOURCES[app]);
-    const results = await Promise.all(fed.map((app) => this.read(app, run, now, timeZone)));
+    const results = await Promise.all(fed.map((app) => this.read(app, run, now, timeZone, patient)));
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
@@ -271,23 +275,31 @@ export class Feed {
     return { items, partial: fed.filter((_, i) => !results[i]) };
   }
 
+  /** Whether `app`'s last read failed, so its empty list says nothing about what's waiting. */
+  readFailed(app: string): boolean {
+    return this.failed.has(app);
+  }
+
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */
-  private async read(app: string, run: Execute, now: number, timeZone: string): Promise<Kept[] | undefined> {
+  private async read(app: string, run: Execute, now: number, timeZone: string, patient = false): Promise<Kept[] | undefined> {
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", `items:${app}`).toArray()[0];
     if (cached && now - Number(cached.at) < FEED_CACHE_MS) return JSON.parse(String(cached.value));
     const running = this.reading.get(app);
-    if (running) return Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
+    if (running) return patient ? running : Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
     const reading = SOURCES[app].read(run, now, (key, find) => this.remembered(key, find), timeZone).then((items) => {
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:${app}`, now, JSON.stringify(items));
+      this.failed.delete(app);
       console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
         direct: items.filter((item) => item.title === "Direct message").length }));
       return items;
     }, (error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, error: error instanceof Error ? error.name : "error" }));
+      this.failed.add(app);
       return [] as Kept[];
     }).finally(() => this.reading.delete(app));
     this.reading.set(app, reading);
     this.defer(reading);
+    if (patient) return reading;
     return Promise.race([reading, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
   }
 
@@ -305,6 +317,11 @@ export class Feed {
     const app = id.split(":")[0];
     const cached = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", `items:${app}`).toArray()[0];
     return cached ? (JSON.parse(String(cached.value)) as Kept[]).find((item) => item.id === id) : undefined;
+  }
+
+  /** Whether he marked `id` done or snoozed it. */
+  hidden(id: string): boolean {
+    return this.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", id, this.now()).toArray().length > 0;
   }
 
   /** Hides `id` until `until`, or for good. */
