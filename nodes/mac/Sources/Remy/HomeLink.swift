@@ -23,7 +23,8 @@ final class HomeLink {
     /// Answers the brain's question under the given request id, which Home
     /// marks as its own so the reply is never spoken.
     var answer: ((_ id: String, _ yes: Bool) -> Void)?
-    var stop: (() -> Void)?
+    /// Stops one agent run by its id, or every run when nil.
+    var stop: ((String?) -> Void)?
     var listen: (() -> Void)?
     var pause: ((Bool) -> Void)?
 
@@ -96,7 +97,7 @@ final class HomeLink {
     func status(_ message: JSONValue) {
         guard let object = message.foundation as? [String: Any], let id = object["id"] as? String else { return }
         var patch: [String: Any] = ["stuck": object["stuck"] ?? NSNull()]
-        for key in ["started_at", "stage", "changes"] { if let value = object[key] { patch[key] = value } }
+        for key in ["started_at", "stage", "changes", "label", "slot"] { if let value = object[key] { patch[key] = value } }
         if let step = object["step"] as? String, !step.isEmpty { patch["step"] = step }
         if runs[id] == nil {
             guard object["changes"] != nil else { return }
@@ -108,9 +109,10 @@ final class HomeLink {
     /// The page Remy is driving, as the running run's thumbnail: the Mac's own
     /// latest screenshot, scaled down, at most once a second and only while
     /// Home is open. It never leaves the Mac.
-    func frame(_ png: String) {
+    /// With several runs going, each frame goes to the run that took it.
+    func frame(_ png: String, run: String? = nil) {
         guard window.webView != nil, ContinuousClock.now - lastFrame >= .seconds(1),
-              let id = runOrder.last(where: { runs[$0]?["state"] as? String == "running" }),
+              let id = run.flatMap({ runs[$0] != nil ? $0 : nil }) ?? runOrder.last(where: { runs[$0]?["state"] as? String == "running" }),
               let data = Data(base64Encoded: png), let image = NSImage(data: data), image.size.width > 0 else { return }
         lastFrame = .now
         let size = NSSize(width: 480, height: (480 * image.size.height / image.size.width).rounded())
@@ -196,7 +198,7 @@ final class HomeLink {
             typed.insert(request)
             answer?(request, yes)
         case "stop":
-            stop?()
+            stop?(message["run"] as? String)
             ok(id)
         case "voice.start":
             listen?()
