@@ -621,6 +621,7 @@ function whereIs(item: Kept): string {
   const ref = item.ref ?? {};
   if (item.app === "gmail") return `Gmail message ${token(ref.message)} in thread ${token(ref.thread)}`;
   if (item.app === "slack") return `Slack message ${token(ref.ts)} in channel ${token(ref.channel)}${ref.thread ? ` (thread ${token(ref.thread)})` : ""}`;
+  if (item.app === "linear") return `Linear issue ${token(item.id.replace(/^linear:/, ""))}`;
   let url = "";
   try {
     const parsed = new URL(String(item.url ?? ""));
