@@ -770,6 +770,20 @@ final class NodeTools {
                 }
             }
         }
+        let previous = Self.pasting
+        let paste = Task { () async throws -> NodeResult in
+            await previous?.value
+            return try await self.paste(text, focus: focus, window: window)
+        }
+        Self.pasting = Task { _ = await paste.result }
+        return try await paste.value
+    }
+
+    /// The pasteboard is shared by every run's tools, so pastes go one at a time: a run never pastes another's text,
+    /// and each puts back the clipboard it found.
+    private static var pasting: Task<Void, Never>?
+
+    private func paste(_ text: String, focus: [String: JSONValue], window: [String: JSONValue]) async throws -> NodeResult {
         let board = NSPasteboard.general
         let saved = (board.pasteboardItems ?? []).map { item in
             let copy = NSPasteboardItem()
