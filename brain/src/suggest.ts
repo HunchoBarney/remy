@@ -40,6 +40,8 @@ const DEFAULTS: Settings = { on: true, brief_at: "08:00", kinds: { nudge: true, 
 /** Checks run at these local hours, plus once at the brief's time. */
 const CHECK_HOURS = [8, 10, 12, 14, 16, 18, 20, 22];
 const BRIEF_ITEMS = 5;
+/** A brief that missed its time is dropped at noon, or this long after a brief time set later in the day. */
+const BRIEF_LATE_MS = 4 * HOUR;
 const BRIEF = "brief.morning";
 
 export const RULES: Record<string, { label: string; kind: Kind }> = {
@@ -125,11 +127,17 @@ export function nextCheck(now: number, timeZone: string, settings: Settings): nu
   ]).map((wall) => instant(wall, timeZone)).filter((at) => at > now));
 }
 
-/** Whether today's brief is due: past its time and not yet made. */
+/** The day whose brief is due: past its time, and before noon or 4 hours after it, whichever is later. */
 export function briefDue(now: number, timeZone: string, settings: Settings): string | undefined {
   const day = localDay(now, timeZone);
-  return settings.on && now >= instant(`${day}T${settings.brief_at}:00`, timeZone) ? day : undefined;
+  const at = instant(`${day}T${settings.brief_at}:00`, timeZone);
+  const late = Math.max(instant(`${day}T12:00:00`, timeZone), at + BRIEF_LATE_MS);
+  return settings.on && now >= at && now < late ? day : undefined;
 }
+
+/** Whether any rule that reads the feed can still suggest something, so a check is worth its Composio reads. */
+export const readsFeed = (settings: Settings) =>
+  Object.entries(RULES).some(([id, { kind }]) => kind !== "brief" && settings.kinds[kind] && !settings.muted.some((muted) => muted.id === id));
 
 /** The home's suggestions and their settings, in its SQLite. */
 export class Suggestions {
