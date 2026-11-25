@@ -17,8 +17,11 @@ export interface Task {
   priority?: "high" | "medium" | "low";
 }
 
-/** A new or changed task's fields, as an app's write takes them. */
-type Change = Pick<Task, "title" | "due" | "due_all_day" | "notes">;
+/**
+ * A new or changed task's fields, as an app's write takes them. On an update, a `due` of null clears the due date
+ * and an absent one keeps it; absent `notes` keep the app's own, which may be longer than the copy Remy read.
+ */
+type Change = Pick<Task, "title" | "due_all_day" | "notes"> & { due?: number | null };
 
 const DAY = 24 * 60 * 60 * 1000;
 /** At most this many of an app's lists are read. */
@@ -35,7 +38,7 @@ const linearPriority = (value: unknown): Task["priority"] => (value === 1 || val
 
 /** A due date as one of two fields: the day for an all-day date, the instant otherwise. */
 const dueFields = (task: Change, timeZone: string, day: string, time: string): Record<string, string> =>
-  task.due === undefined ? {} : task.due_all_day ? { [day]: localDay(task.due, timeZone) } : { [time]: new Date(task.due).toISOString() };
+  task.due === undefined || task.due === null ? {} : task.due_all_day ? { [day]: localDay(task.due, timeZone) } : { [time]: new Date(task.due).toISOString() };
 
 const due = (value: unknown, timeZone: string, allDay: boolean): Pick<Task, "due" | "due_all_day"> => {
   const at = instant(value, timeZone);
@@ -79,7 +82,8 @@ export const TASK_APPS: Record<string, {
       return {};
     },
     update: (run, _project, id, task, timeZone) =>
-      run("TODOIST_UPDATE_TASK", { task_id: id, content: task.title, description: task.notes ?? "", ...dueFields(task, timeZone, "due_date", "due_datetime") }),
+      run("TODOIST_UPDATE_TASK", { task_id: id, content: task.title, ...(task.notes === undefined ? {} : { description: task.notes }),
+        ...(task.due === null ? { due_string: "no date" } : dueFields(task, timeZone, "due_date", "due_datetime")) }),
     complete: (run, _project, id, done) => run(done ? "TODOIST_CLOSE_TASK_V1" : "TODOIST_REOPEN_TASK2", { task_id: id }),
   },
   googletasks: {
@@ -104,13 +108,17 @@ export const TASK_APPS: Record<string, {
     },
     async create(run, taskList, task, timeZone) {
       const data = unwrap(await run("GOOGLETASKS_INSERT_TASK", {
-        tasklist_id: taskList, title: task.title, ...optional({ notes: task.notes }), ...(task.due === undefined ? {} : { due: localDay(task.due, timeZone) }),
+        tasklist_id: taskList, title: task.title, ...optional({ notes: task.notes }), ...(task.due === undefined || task.due === null ? {} : { due: localDay(task.due, timeZone) }),
       }));
       return { url: data?.webViewLink };
     },
-    update: (run, taskList, id, task, timeZone) => run("GOOGLETASKS_PATCH_TASK", {
-      tasklist_id: taskList, task_id: id, title: task.title, notes: task.notes ?? "", ...(task.due === undefined ? {} : { due: localDay(task.due, timeZone) }),
-    }),
+    async update(run, taskList, id, task, timeZone) {
+      if (task.due === null) throw new Refusal("Google Tasks can't have its due date cleared from Remy; clear it in Google Tasks.");
+      return run("GOOGLETASKS_PATCH_TASK", {
+        tasklist_id: taskList, task_id: id, title: task.title, ...(task.notes === undefined ? {} : { notes: task.notes }),
+        ...(task.due === undefined ? {} : { due: localDay(task.due, timeZone) }),
+      });
+    },
     complete: (run, taskList, id, done) => run("GOOGLETASKS_PATCH_TASK", { tasklist_id: taskList, task_id: id, status: done ? "completed" : "needsAction" }),
   },
   linear: {
@@ -167,21 +175,23 @@ export const TASK_APPS: Record<string, {
       return { url: data?.permalink_url };
     },
     update: (run, _list, id, task, timeZone) =>
-      run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { name: task.title, notes: task.notes ?? "", ...dueFields(task, timeZone, "due_on", "due_at") } }),
+      run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { name: task.title, ...(task.notes === undefined ? {} : { notes: task.notes }),
+        ...(task.due === null ? { due_on: null, due_at: null } : dueFields(task, timeZone, "due_on", "due_at")) } }),
     complete: (run, _list, id, done) => run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { completed: done } }),
   },
 };
 
-/** The task the window or the voice tool sent, checked; a refusal says what's missing. */
-function checked(task: unknown): Task {
+/** The task the window or the voice tool sent, checked; a refusal says what's missing. A null due clears it; notes given as "" clear them. */
+function checked(task: unknown): Omit<Task, "due"> & Change {
   const given = (task && typeof task === "object" ? task : {}) as Record<string, unknown>;
   const title = text(given.title, 300);
   if (!title) throw new Refusal("A task needs a title.");
   const at = given.due === undefined || given.due === null ? undefined : Number(given.due);
   if (at !== undefined && !Number.isFinite(at)) throw new Refusal("That due date isn't a date.");
   return {
-    id: String(given.id ?? ""), list: String(given.list || REMY), title, ...(at !== undefined ? { due: at, ...(given.due_all_day === true ? { due_all_day: true } : {}) } : {}),
-    ...optional({ notes: text(given.notes, 2000) }),
+    id: String(given.id ?? ""), list: String(given.list || REMY), title,
+    ...(given.due === null ? { due: null } : at !== undefined ? { due: at, ...(given.due_all_day === true ? { due_all_day: true } : {}) } : {}),
+    ...(typeof given.notes === "string" || given.notes === null ? { notes: text(given.notes, 2000) ?? "" } : {}),
   };
 }
 
@@ -245,10 +255,10 @@ export class Tasks {
 
   async create(apps: string[], run: Execute | undefined, task: unknown, timeZone: string): Promise<ActivityItem> {
     const made = checked(task);
-    const said = `Added "${made.title}" to your tasks${made.due === undefined ? "" : ` for ${when(made.due, timeZone, made.due_all_day, this.now())}`}`;
+    const said = `Added "${made.title}" to your tasks${made.due === undefined || made.due === null ? "" : ` for ${when(made.due, timeZone, made.due_all_day, this.now())}`}`;
     if (made.list === REMY) {
       this.sql.exec("INSERT INTO remy_tasks (id, title, due, due_all_day, notes, priority, done_at, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
-        `remy:${crypto.randomUUID()}`, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes ?? null, this.now());
+        `remy:${crypto.randomUUID()}`, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes || null, this.now());
       console.log(JSON.stringify({ event: "task_write", app: REMY, op: "create" }));
       return activity({ app: REMY, text: said, undoable: false, verified: true });
     }
@@ -266,15 +276,18 @@ export class Tasks {
     const said = `Updated "${changed.title}"`;
     if (changed.list === REMY) {
       if (!this.sql.exec("SELECT id FROM remy_tasks WHERE id = ?", changed.id).toArray().length) throw new Refusal("That task has gone; refresh your tasks.");
-      this.sql.exec("UPDATE remy_tasks SET title = ?, due = ?, due_all_day = ?, notes = ? WHERE id = ?",
-        changed.title, changed.due ?? null, changed.due_all_day ? 1 : 0, changed.notes ?? null, changed.id);
+      this.sql.exec("UPDATE remy_tasks SET title = ? WHERE id = ?", changed.title, changed.id);
+      if (changed.due !== undefined) this.sql.exec("UPDATE remy_tasks SET due = ?, due_all_day = ? WHERE id = ?", changed.due, changed.due_all_day ? 1 : 0, changed.id);
+      if (changed.notes !== undefined) this.sql.exec("UPDATE remy_tasks SET notes = ? WHERE id = ?", changed.notes || null, changed.id);
       console.log(JSON.stringify({ event: "task_write", app: REMY, op: "update" }));
       return activity({ app: REMY, text: said, undoable: false, verified: true });
     }
     const app = await this.reachable(changed.list, apps, run, true);
     const update = TASK_APPS[app].update;
     if (!update || !changed.id.startsWith(`${app}:`)) throw new Refusal(`Remy can't change tasks in ${TASK_APPS[app].name}.`);
-    await update(run!, native(changed.list), native(changed.id), changed, timeZone);
+    const before = this.cache.values<Task[]>(`tasks:${app}:tasks:`).flat().find((cached) => cached.id === changed.id);
+    const notes = before && (before.notes ?? "") === (changed.notes ?? "") ? undefined : changed.notes;
+    await update(run!, native(changed.list), native(changed.id), { ...changed, notes }, timeZone);
     this.cache.drop(`tasks:${app}:tasks:`);
     console.log(JSON.stringify({ event: "task_write", app, op: "update" }));
     return activity({ app, text: said, undoable: false, ...receipt(app, (task as Task).url) });

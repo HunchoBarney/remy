@@ -722,3 +722,89 @@ test("the window's app browser asks the shared catalog for a page, with the home
     globalThis.fetch = original;
   }
 });
+
+test("a send whose outcome is unknown never posts twice: Remy checks the thread for the earlier text, and says it may have sent when it can't tell", async () => {
+  const executed: any[] = [];
+  const ts = String((NOW - 2 * HOUR) / 1000);
+  const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" },
+    permalink: "https://acme.slack.com/archives/C1/p1?thread_ts=111.000&cid=C1" }] } };
+  const answers: Record<string, (args: any) => unknown> = {
+    SLACK_SEARCH_MESSAGES: () => slack,
+    SLACK_SEND_MESSAGE: () => 503,
+    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [{ ts: String(Date.now() / 1000), user: "UME", text: "Looking *now*" }] }),
+    GMAIL_REPLY_TO_THREAD: () => 504,
+    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => 503,
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }, { slug: "slack", name: "Slack", connected_account: { id: "cb" } }] });
+    }
+    if (path.endsWith("/execute")) {
+      executed.push(body);
+      const data = answers[body.tool_slug] ? answers[body.tool_slug](body.arguments) : DATA[body.tool_slug] ?? {};
+      return typeof data === "number" ? Response.json({ error: { message: "upstream" } }, { status: data }) : Response.json({ result_type: "completed", data });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s1", replies: [{ item: "gmail:m1", text: "Yes, still on!" }, { item: "slack:C1:" + ts, text: "Looking now" }] });
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
+    assert.deepEqual(executed[3].arguments.channel, "C1");
+    assert.deepEqual(executed[3].arguments.ts, "111.000");
+    const receipts = sent.filter((message) => message.type === "activity").map((message) => message.item);
+    assert.deepEqual(receipts.map((item) => [item.app, item.verified, item.proof?.url]), [["slack", true, receipts[0].proof.url]]);
+    assert.match(receipts[0].proof.url, /^https:\/\/acme\.slack\.com\/archives\/C1\/p\d+\?thread_ts=111\.000&cid=C1$/);
+    let answer = sent.pop();
+    assert.deepEqual(answer.failed, [{ item: "gmail:m1", error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
+    assert.deepEqual(answer.items.map((item: any) => [item.id, item.maybe_sent]), [["gmail:m1", true]]);
+
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:m1", text: "Yes, still on!" }] });
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    answer = sent.pop();
+    assert.deepEqual(answer.failed, [{ item: "gmail:m1", error: "It may already have sent. Check Gmail before sending again.", maybe_sent: true }]);
+
+    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ labelIds: ["INBOX"], messageTimestamp: new Date().toISOString(), messageText: "Yes, still on!" }] });
+    answers.GMAIL_REPLY_TO_THREAD = () => ({ id: "m9", threadId: "t1", labelIds: ["SENT"] });
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s3", replies: [{ item: "gmail:m1", text: "Yes, still on! See you at 7." }] });
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD"]);
+    assert.equal(executed[1].arguments.message_body, "Yes, still on! See you at 7.");
+    answer = sent.pop();
+    assert.deepEqual([answer.type, answer.items, answer.failed], ["feed", [], undefined]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a send the app refused is a plain failure, not a maybe", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      if (body.tool_slug === "GMAIL_REPLY_TO_THREAD") return Response.json({ error: { message: "bad recipient" } }, { status: 400 });
+      return Response.json({ result_type: "completed", data: DATA[body.tool_slug] ?? {} });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    await say({ type: "feed.send", id: "s1", replies: [{ item: "gmail:m1", text: "Yes" }] });
+    assert.deepEqual(sent.pop(), { type: "error", id: "s1", error: "That didn't send: the app refused it." });
+    await say({ type: "feed.get", id: "f2" });
+    assert.equal(sent.pop().items[0].maybe_sent, undefined);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
 import { type Ask, Calendar, PlanCache, REMY_DELETE_EVENT } from "../src/calendar.ts";
-import { Tasks } from "../src/tasks.ts";
+import { TASK_APPS, Tasks } from "../src/tasks.ts";
 import { planTools } from "../src/tools/plans.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -392,4 +392,25 @@ test("a read that was in flight when a write dropped the cache doesn't put the o
   finish(["before the write"]);
   await reading;
   assert.deepEqual(await cache.read("cal:googlecalendar:events:a", async () => ["after the write"]), ["after the write"]);
+});
+
+test("a null due clears it in Todoist and Asana and Remy's own list, an absent one keeps it, and unchanged notes aren't sent back", async () => {
+  const { run, executed } = composio({}, []);
+  await TASK_APPS.todoist.update!(run, "p1", "9", { title: "Ship", due: null }, "America/Los_Angeles");
+  await TASK_APPS.asana.update!(run, "", "7", { title: "Ship", due: null, notes: "" }, "America/Los_Angeles");
+  await TASK_APPS.todoist.update!(run, "p1", "9", { title: "Ship" }, "America/Los_Angeles");
+  assert.deepEqual(executed.map((call) => call.arguments), [
+    { task_id: "9", content: "Ship", due_string: "no date" },
+    { task_gid: "7", data: { name: "Ship", notes: "", due_on: null, due_at: null } },
+    { task_id: "9", content: "Ship" },
+  ]);
+  await assert.rejects(TASK_APPS.googletasks.update!(run, "l1", "5", { title: "Ship", due: null }, "America/Los_Angeles") as Promise<unknown>, /clear it in Google Tasks/);
+
+  const tasks = new Tasks(memorySql());
+  await tasks.create([], undefined, { list: "remy", title: "Water plants", due: FRIDAY, due_all_day: true, notes: "Ferns too" }, "America/Los_Angeles");
+  const [made] = (await tasks.get([], undefined, "America/Los_Angeles")).tasks;
+  await tasks.update([], undefined, { id: made.id, list: "remy", title: "Water the plants" }, "America/Los_Angeles");
+  assert.deepEqual((await tasks.get([], undefined, "America/Los_Angeles")).tasks[0], { ...made, title: "Water the plants" });
+  await tasks.update([], undefined, { id: made.id, list: "remy", title: "Water the plants", due: null, notes: "" }, "America/Los_Angeles");
+  assert.deepEqual((await tasks.get([], undefined, "America/Los_Angeles")).tasks[0], { id: made.id, list: "remy", title: "Water the plants" });
 });
