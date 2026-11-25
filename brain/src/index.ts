@@ -357,6 +357,10 @@ export class Home extends DurableObject<Env> {
           const learned = await memory.forgetLearned(ids.filter((id) => !/^fact-\d+$/.test(id)));
           count = gone.length + learned.count;
           texts = [...gone.map((fact) => fact.text), ...learned.texts];
+          if (learned.count > learned.texts.length) {
+            this.deletions++;
+            await this.ctx.storage.delete(["history", "historyAt"]);
+          }
         }
         await this.forgetInChat(texts, home, ws);
         return send({ type: "memory", id: message.id, forgotten: count, ...(await this.memoryNow(home)) });
@@ -505,7 +509,7 @@ export class Home extends DurableObject<Env> {
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
       ws.send(JSON.stringify({ type: "turn", turn: answered }));
-      if (state === "done" && learning && !turn.forgotAll && !turn.forgotten.length) {
+      if (state === "done" && learning && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${reply}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
       }

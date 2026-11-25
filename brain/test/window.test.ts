@@ -436,3 +436,34 @@ test("forget everything on the Memory page drops the model's chat even when the 
   assert.equal(stored.has("history"), false);
 });
 
+
+test("a learned memory whose text Supermemory couldn't confirm still drops the model's chat, and the answer in flight learns nothing", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let asked = false;
+  const KEYS = { fetch: async () => {
+    asked = true;
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Good luck.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, stored, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const learned: string[] = [];
+  facts.learn = ((exchange: string) => { learned.push(exchange); return undefined; }) as never;
+  facts.forgetLearned = async () => ({ count: 1, texts: [] });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "I have a race on Sunday" }));
+  while (!asked) await new Promise((resolve) => setTimeout(resolve, 1));
+  stored.set("history", [{ role: "user", content: "I'm training for a marathon" }]);
+  stored.set("historyAt", Date.now());
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "memory.forget", id: "f", ids: ["m5"] }));
+  while (work.length > 1) await work.pop();
+  assert.equal(stored.has("history"), false);
+  assert.equal(sent.find((reply) => reply.id === "f")?.forgotten, 1);
+  release();
+  while (work.length) await work.shift();
+  assert.deepEqual(learned, []);
+  assert.deepEqual(stored.get("history"), []);
+});
+
