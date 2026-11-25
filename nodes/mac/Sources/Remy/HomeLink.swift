@@ -32,6 +32,8 @@ final class HomeLink {
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
     private var voiceState = "standby"
+    /// The brain sends its place once, as it connects; Home may open later.
+    private var place: [String: Any]?
 
     init(brain: BrainLink, defaults: UserDefaults = .standard) {
         self.brain = brain
@@ -88,6 +90,7 @@ final class HomeLink {
     func fromBrain(_ message: JSONValue) {
         guard let object = message.foundation as? [String: Any] else { return }
         brainSpeaks = true
+        if object["type"] as? String == "place" { place = object }
         window.send(object)
     }
 
@@ -160,6 +163,7 @@ final class HomeLink {
         window.send(["type": "settings", "settings": settings()])
         window.send(["type": "activity", "items": [Any]()])
         window.send(["type": "suggestion", "suggestion": NSNull()])
+        if let place { window.send(place) }
         Task { window.send(["type": "agenda", "items": await agenda()]) }
     }
 
