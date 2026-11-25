@@ -57,6 +57,9 @@ const weekday = (at: number, timeZone: string) => new Intl.DateTimeFormat("en-US
 /** The first instant of the local day after `at`'s. */
 const midnight = (at: number, timeZone: string) => startOfDay(nextDay(localDay(at, timeZone)), timeZone);
 
+/** Whether `settings` let `suggestion` through: its kind is on and its rule isn't stopped. */
+export const allowed = (settings: Settings, suggestion: Suggestion) => settings.kinds[suggestion.kind] && !settings.muted.some((muted) => muted.id === suggestion.rule.id);
+
 /** What the rules find in the feed right now. */
 export function candidates(items: FeedItem[], now: number, timeZone: string): Candidate[] {
   const today = localDay(now, timeZone);
@@ -172,18 +175,22 @@ export class Suggestions {
 
   /**
    * Keeps what a check found and returns the suggestions it never made before. Open or snoozed ones from an app
-   * in `read` that the check no longer finds are gone: the invite was answered, the review done. A brief is kept the same way.
+   * in `read` that the check no longer finds are gone: the invite was answered, the review done. One whose feed item he
+   * hid is kept, so it returns when a feed snooze ends. A brief is kept the same way. Nothing is made while suggestions are off.
    */
-  found(found: Candidate[], now: number, read: string[], briefed?: Candidate): Suggestion[] {
+  found(found: Candidate[], now: number, read: string[], briefed?: Candidate, hidden: (item: string) => boolean = () => false): Suggestion[] {
     const settings = this.settings();
     const ids = new Set(found.map((candidate) => candidate.suggestion.id));
-    for (const row of this.sql.exec("SELECT id, app FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
-      if (read.includes(String(row.app)) && !ids.has(String(row.id))) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
+    for (const row of this.sql.exec("SELECT id, app, item FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
+      if (read.includes(String(row.app)) && !ids.has(String(row.id)) && !(row.item && hidden(String(row.item)))) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
     }
-    this.sql.exec("DELETE FROM suggestions WHERE expires < ?", now - 7 * DAY);
+    for (const row of this.sql.exec("SELECT id, app, rule FROM suggestions WHERE expires < ?", now - 7 * DAY).toArray()) {
+      if (!ids.has(String(row.id)) && (row.rule === BRIEF || read.includes(String(row.app)))) this.sql.exec("DELETE FROM suggestions WHERE id = ?", String(row.id));
+    }
     const fresh: Suggestion[] = [];
+    if (!settings.on) return fresh;
     for (const { suggestion, app, item, deadline } of [...(briefed ? [briefed] : []), ...ranked(found)]) {
-      if (!settings.kinds[suggestion.kind] || settings.muted.some((muted) => muted.id === suggestion.rule.id)) continue;
+      if (!allowed(settings, suggestion)) continue;
       if (this.sql.exec("SELECT 1 FROM suggestions WHERE id = ?", suggestion.id).toArray().length) continue;
       this.sql.exec("INSERT INTO suggestions (id, app, item, rule, state, deadline, at, expires, value) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)",
         suggestion.id, app, item ?? null, suggestion.rule.id, deadline ?? null, now, suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, JSON.stringify(suggestion));
@@ -205,12 +212,17 @@ export class Suggestions {
       ORDER BY rule = ? DESC, deadline IS NULL, deadline, at`, now, now, BRIEF).toArray()
       .filter((row) => !(row.item && hidden(String(row.item))))
       .map((row) => JSON.parse(String(row.value)) as Suggestion)
-      .filter((suggestion) => settings.kinds[suggestion.kind] && !settings.muted.some((muted) => muted.id === suggestion.rule.id));
+      .filter((suggestion) => allowed(settings, suggestion));
   }
 
   get(id: string): Suggestion | undefined {
     const row = this.sql.exec("SELECT value FROM suggestions WHERE id = ?", id).toArray()[0];
     return row ? JSON.parse(String(row.value)) : undefined;
+  }
+
+  /** Whether he accepted or dismissed `id`, or snoozed it past `now`. */
+  dealt(id: string, now: number): boolean {
+    return this.sql.exec("SELECT 1 FROM suggestions WHERE id = ? AND (state IN ('accepted', 'dismissed') OR (state = 'snoozed' AND until > ?))", id, now).toArray().length > 0;
   }
 
   /** Accepted and dismissed suggestions never come back; a snoozed one returns at `until`. */

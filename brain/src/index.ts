@@ -17,7 +17,7 @@ import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
-import { brief, briefDue, type Candidate, candidates, nextCheck, Suggestions } from "./suggest.ts";
+import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, Suggestions } from "./suggest.ts";
 
 setTracingDisabled(true);
 
@@ -104,6 +104,8 @@ const STUCK_MS = 90_000;
 const DRAFTS_AT_ONCE = 10;
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long one proactive check may take before the alarm gives up on it and schedules the next. */
+const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
@@ -269,7 +271,11 @@ export class Home extends DurableObject<Env> {
     if (Date.now() - at >= HISTORY_TTL_MS) await this.ctx.storage.delete(["history", "historyAt"]);
     const check = await this.ctx.storage.get<number>("checkAt");
     if (check !== undefined && check <= Date.now()) {
-      await this.suggest().catch((error) => console.error(JSON.stringify({ event: "suggest_failed", error: error instanceof Error ? error.name : "error" })));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("check timed out"), { name: "TimeoutError" })), CHECK_TIMEOUT_MS); });
+      await Promise.race([this.suggest(), late])
+        .catch((error) => console.error(JSON.stringify({ event: "suggest_failed", error: error instanceof Error ? error.name : "error" })))
+        .finally(() => clearTimeout(timer));
     }
     await this.schedule();
   }
@@ -280,7 +286,13 @@ export class Home extends DurableObject<Env> {
     const timeZone = await this.ctx.storage.get<string>("timeZone");
     const seenAt = await this.ctx.storage.get<number>("seenAt");
     const now = Date.now();
-    const check = timeZone && seenAt !== undefined && now - seenAt < CHECKS_IDLE_MS ? nextCheck(now, timeZone, this.suggestions.settings()) : undefined;
+    const active = this.ctx.getWebSockets().length > 0 || (seenAt !== undefined && now - seenAt < CHECKS_IDLE_MS);
+    let check: number | undefined;
+    try {
+      check = timeZone && active ? nextCheck(now, timeZone, this.suggestions.settings()) : undefined;
+    } catch {
+      check = undefined;
+    }
     await this.ctx.storage.put("checkAt", check ?? Number.MAX_SAFE_INTEGER);
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
@@ -303,10 +315,11 @@ export class Home extends DurableObject<Env> {
       const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
       const { forecast } = await this.weather.get(await homePlace(this.ctx.storage), timeZone);
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
-      briefed = brief(found, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
+      const shown = found.filter(({ suggestion }) => allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now));
+      briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
     const read = connected.filter((slug) => !this.feed.readFailed(slug));
-    for (const suggestion of this.suggestions.found(found, now, read, briefed)) {
+    for (const suggestion of this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item))) {
       console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
       for (const ws of this.ctx.getWebSockets()) ws.send(JSON.stringify({ type: "suggestion", suggestion }));
     }

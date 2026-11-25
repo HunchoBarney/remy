@@ -703,7 +703,6 @@ test("forget everything on the Memory page drops the model's chat even when the 
   assert.equal(stored.has("history"), false);
 });
 
-
 test("a learned memory whose text Supermemory couldn't confirm still drops the model's chat, and the answer in flight learns nothing", async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -1004,3 +1003,86 @@ test("a proactive check pushes each new suggestion once, ranked, and the window 
   }
 });
 
+test("the alarm outlives an unknown time zone and a check that hangs, and keeps checking while the node stays connected", async () => {
+  const now = Date.now();
+  let hung = false;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "github", name: "GitHub", connected_account: { id: "ca2" } }] });
+    if (path.endsWith("/execute")) {
+      hung = true;
+      return new Promise<Response>(() => {});
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  const errors: string[] = [];
+  const error = console.error;
+  console.error = (line: string) => { errors.push(line); };
+  try {
+    const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
+    stored.set("homeName", "owner");
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "Not/A_Zone" });
+    assert.ok(sent.some((message) => message.type === "ready"));
+    assert.equal(stored.get("checkAt"), Number.MAX_SAFE_INTEGER);
+
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+    stored.set("seenAt", now - 8 * DAY);
+    stored.set("checkAt", now - 1);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const alarm = instance.alarm();
+    while (!hung) await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(2 * 60 * 1000);
+    await alarm;
+    assert.ok(errors.some((line) => line.includes("suggest_failed") && line.includes("TimeoutError")));
+    assert.ok(Number(stored.get("checkAt")) > now && Number(stored.get("checkAt")) < Number.MAX_SAFE_INTEGER);
+  } finally {
+    mock.timers.reset();
+    globalThis.fetch = original;
+    console.error = error;
+  }
+});
+
+test("the morning brief leaves out a stopped rule and a dismissed suggestion", async () => {
+  const now = Date.now();
+  const DATA: Record<string, unknown> = {
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "e1", status: "confirmed", summary: "Design review", created: new Date(now - DAY).toISOString(), start: { dateTime: new Date(now + 3 * HOUR).toISOString() },
+      organizer: { email: "lee@example.com", displayName: "Lee" }, attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }], htmlLink: "https://calendar.google.com/e1" }] },
+    GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS: { items: [{ id: 7, number: 7, title: "Add retries", user: { login: "alex" }, repository_url: "https://api.github.com/repos/acme/api",
+      updated_at: new Date(now - 3 * DAY).toISOString(), html_url: "https://github.com/acme/api/pull/7" }] },
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca1" } }, { slug: "github", name: "GitHub", connected_account: { id: "ca2" } }] });
+    }
+    if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: DATA[JSON.parse(String(init.body)).tool_slug] ?? {} });
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  const log = console.log;
+  console.log = () => {};
+  try {
+    const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
+    stored.set("homeName", "owner");
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+    await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
+    stored.set("checkAt", now - 1);
+    await instance.alarm();
+    await say({ type: "suggestion.act", id: "a1", suggestion: "calendar.rsvp:googlecalendar:e1", action: "dismiss" });
+    await say({ type: "suggestion.act", id: "a2", rule: "github.review", action: "never" });
+    await say({ type: "suggestions.settings", id: "s1", kinds: { brief: true }, brief_at: "00:00" });
+
+    sent.length = 0;
+    stored.set("checkAt", now - 1);
+    await instance.alarm();
+    const briefed = sent.find((message) => message.type === "suggestion" && message.suggestion.kind === "brief")?.suggestion;
+    assert.ok(briefed);
+    assert.deepEqual(briefed.items.filter((item: { title: string; why?: string }) => item.title === "Add retries" || /haven't answered/.test(item.why ?? "")), []);
+  } finally {
+    globalThis.fetch = original;
+    console.log = log;
+  }
+});

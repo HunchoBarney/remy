@@ -22,6 +22,7 @@ test("a hello bigger than a WebSocket attachment keeps its tools and readies the
       get: async (key: string) => structuredClone(stored.get(key)),
       put: async (key: string, value: unknown) => { stored.set(key, structuredClone(value)); },
     },
+    getWebSockets: () => [],
   };
   let attachment: unknown = { home: "owner" };
   const sent: string[] = [];

@@ -115,3 +115,32 @@ test("dismissed and accepted suggestions never return, a snoozed one returns at 
   assert.throws(() => store.configure({ brief_at: "7:30am" }), /like 08:00/);
   assert.throws(() => store.mute("nope"), /can't be stopped/);
 });
+
+test("an expired suggestion is forgotten only once its source has gone, so a dismissed one never comes back", () => {
+  const store = new Suggestions(memorySql());
+  const apps = ["googlecalendar", "linear", "github", "gmail"];
+  const found = candidates(ITEMS, NOW, TZ);
+  store.found(found, NOW, apps);
+  store.act("github.review:github:1", "dismiss");
+  const later = NOW + 8 * DAY;
+  assert.deepEqual(store.found(found, later, apps), []);
+  assert.equal(store.dealt("github.review:github:1", later), true);
+  assert.equal(store.dealt("linear.due:linear:ENG-12", later), false);
+  store.found([], later, apps);
+  assert.equal(store.get("github.review:github:1"), undefined);
+});
+
+test("a suggestion whose feed item he snoozed comes back when the snooze ends, and a check finishing after he turned suggestions off makes nothing", () => {
+  const store = new Suggestions(memorySql());
+  const apps = ["googlecalendar", "linear", "github", "gmail"];
+  const found = candidates(ITEMS, NOW, TZ);
+  store.found(found, NOW, apps);
+  store.found(found.filter(({ item }) => item !== "linear:ENG-12"), NOW + HOUR, apps, undefined, (item) => item === "linear:ENG-12");
+  assert.ok(store.open(NOW + 2 * HOUR, () => false).some((s) => s.rule.id === "linear.due"));
+
+  const off = new Suggestions(memorySql());
+  off.configure({ on: false });
+  assert.deepEqual(off.found(found, NOW, apps), []);
+  off.configure({ on: true });
+  assert.equal(off.found(found, NOW, apps).length, 4);
+});
