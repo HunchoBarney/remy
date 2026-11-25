@@ -10,6 +10,8 @@ struct MessagesToolTests {
         #expect(!MessagesTool.sameHandle("+15035550100", "+15035550101"))
         #expect(!MessagesTool.sameHandle("sam@icloud.com", "+15035550100"))
         #expect(!MessagesTool.sameHandle("12345", "12345"))
+        #expect(!MessagesTool.sameHandle("+442079460958", "+12079460958"))
+        #expect(MessagesTool.sameHandle("020 7946 0958", "+442079460958"))
     }
 
     @Test func theOneOnOneChatIsFoundByTheContactsNumberAndIMessageWins() {
@@ -18,6 +20,7 @@ struct MessagesToolTests {
         #expect(MessagesTool.directChat(for: ["Sam@iCloud.com"], among: ids) == "any;-;sam@icloud.com")
         #expect(MessagesTool.directChat(for: ["503 555 0100"], among: ["SMS;-;+15035550100", " any;+;chat1"]) == "SMS;-;+15035550100")
         #expect(MessagesTool.directChat(for: ["+15035550111"], among: ids) == nil)
+        #expect(MessagesTool.directChat(for: ["+44 20 7946 0958"], among: ["any;-;+12079460958"]) == nil)
     }
 
     @Test func aGroupIsNeverTakenForAPersonsChat() {

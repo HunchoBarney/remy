@@ -179,10 +179,12 @@ enum MessagesTool {
     }
 
     /// The same email ignoring case, or the same phone number however it's written.
+    /// Two numbers that both carry a country code must match exactly.
     static func sameHandle(_ a: String, _ b: String) -> Bool {
         if a.contains("@") || b.contains("@") { return a.lowercased() == b.lowercased() }
-        let x = a.filter(\.isNumber), y = b.filter(\.isNumber)
-        guard x.count >= 7, y.count >= 7 else { return false }
+        let x = participantHandle(a), y = participantHandle(b)
+        guard x.filter(\.isNumber).count >= 7, y.filter(\.isNumber).count >= 7 else { return false }
+        if x.hasPrefix("+"), y.hasPrefix("+") { return x == y }
         return x.count >= 10 && y.count >= 10 ? x.suffix(10) == y.suffix(10) : x == y
     }
 
