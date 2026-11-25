@@ -109,7 +109,7 @@ enum MessagesTool {
             return .person(name: names.first ?? name, names: names + [name], handles: [name])
         }
         if isGroup(name) { return nil }
-        let people = (await ContactsLookup.people(named: name, recent: recent) ?? []).filter { !($0.phones + $0.emails).isEmpty }
+        let people = await ContactsLookup.people(named: name, recent: recent, reachable: textable) ?? []
         if people.count > 1 { return .ask("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
         guard let person = people.first else { return nil }
         return .person(name: shown ?? person.display, names: person.names + (shown.map { [$0] } ?? []), handles: person.phones + person.emails)
@@ -197,6 +197,9 @@ enum MessagesTool {
         return digits.count == 10 ? "+1" + digits : digits
     }
 
+    /// A contact Messages can reach: one with a phone number or an email.
+    private static let textable: @Sendable (ContactsLookup.Person) -> Bool = { !($0.phones + $0.emails).isEmpty }
+
     private static func isHandle(_ text: String) -> Bool {
         let handle = text.replacingOccurrences(of: " ", with: "")
         return handle.contains("@") || handle.range(of: #"^\+?[0-9()\-.]{7,}$"#, options: .regularExpression) != nil
@@ -242,7 +245,7 @@ enum MessagesTool {
             if let found = await pick(chat, group: wantsGroup, loosely: false, from: rows, in: window) { return found }
         }
         if !wantsGroup {
-            let people = (await ContactsLookup.people(named: chat, recent: rows.filter { !$0.group }.map(\.title)) ?? []).filter { !($0.phones + $0.emails).isEmpty }
+            let people = await ContactsLookup.people(named: chat, recent: rows.filter { !$0.group }.map(\.title), reachable: textable) ?? []
             if people.count > 1 { return .ask("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
             if let person = people.first {
                 return await open(handle: (person.phones + person.emails)[0], as: person.names, in: window)

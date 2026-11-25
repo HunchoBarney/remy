@@ -16,6 +16,13 @@ struct ScreenControlTests {
         #expect(ContactsLookup.likely("Mom", among: people, recent: []).isEmpty)
     }
 
+    @Test func aSoundAlikeWithNoNumberOrEmailGivesWayToOneThatHasThem() {
+        let unreachable = ContactsLookup.Person(display: "Eknoor", names: ["Eknoor"], phones: [], emails: [])
+        let people = [unreachable, person("Eknur Gill"), person("Tom Lee")].filter { !($0.phones + $0.emails).isEmpty }
+        #expect(ContactsLookup.match("Iknoor", among: people, recent: []).map(\.display) == ["Eknur Gill"])
+        #expect(ContactsLookup.match("Tom Lee", among: people, recent: []).map(\.display) == ["Tom Lee"])
+    }
+
     @Test func twoNamesTooCloseToCallComeBackAsAChoiceAndARecentChatBreaksATie() {
         let people = ["Harman Gill", "Harmon Sidhu"].map(person)
         #expect(ContactsLookup.likely("Harmin", among: people, recent: []).count == 2)

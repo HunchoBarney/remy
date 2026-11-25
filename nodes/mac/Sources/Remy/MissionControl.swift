@@ -37,8 +37,9 @@ enum MissionControl {
         return NodeResult(text: "Closed Mission Control. \(front()) is in front.")
     }
 
-    /// Leaves Mission Control on the current desktop. True once the Dock's
-    /// tree shows it gone.
+    /// Leaves Mission Control on the current desktop: the desktop's own
+    /// button, then Escape, and only if both fail the Mission Control app,
+    /// which toggles it. True once the Dock's tree shows it gone.
     static func close() async -> Bool {
         guard isOpen else { return true }
         if let layout = Desktops.layout(), let index = layout.spaces.firstIndex(where: { $0.id == layout.active }),
@@ -46,9 +47,12 @@ enum MissionControl {
             AXUIElementPerformAction(button, kAXPressAction as CFString)
             if await settle(open: false) { return true }
         }
-        if isOpen, await launch(), await settle(open: false) { return true }
-        if isOpen { pressEscape() }
-        return await settle(open: false)
+        if isOpen {
+            pressEscape()
+            if await settle(open: false) { return true }
+        }
+        if isOpen, await launch() { return await settle(open: false) }
+        return !isOpen
     }
 
     /// Mission Control's button for the space at `index` of the active

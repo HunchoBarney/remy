@@ -27,7 +27,7 @@ enum MailTool {
             let subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
             guard !to.isEmpty else { return .failed("Who's the email to?") }
             if !to.contains("@") {
-                let people = (await ContactsLookup.people(named: to) ?? []).filter { !$0.emails.isEmpty }
+                let people = await ContactsLookup.people(named: to, reachable: { !$0.emails.isEmpty }) ?? []
                 if people.count > 1 { return .failed("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
                 guard let person = people.first else { return .failed("I can't find an email address for \(to) in Contacts. What's their address?") }
                 to = person.emails[0]
