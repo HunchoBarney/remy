@@ -84,6 +84,15 @@ enum WindowLocks {
     }
 
     static func owner(of window: Int) -> String? { owners[window] }
+
+    /// Whether a run other than `run` holds a window of the app with `pid`: the window tool acts on an app's
+    /// window, so it stays out of an app another run is working in.
+    static func anotherRunHolds(appOf pid: pid_t, besides run: String) -> Bool {
+        let held = Set(owners.filter { $0.value != run }.keys)
+        guard !held.isEmpty else { return false }
+        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        return windows.contains { ($0[kCGWindowOwnerPID] as? pid_t) == pid && held.contains($0[kCGWindowNumber] as? Int ?? -1) }
+    }
 }
 
 /// A call arrived for an agent run that has already ended.
