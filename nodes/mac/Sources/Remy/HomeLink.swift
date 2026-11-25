@@ -34,6 +34,9 @@ final class HomeLink {
     private var voiceState = "standby"
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
+    /// What the Mac has made from the brain's replies, replayed when Home
+    /// opens: a window that was shut, or reopened, would otherwise miss it.
+    private var made: [[String: Any]] = []
 
     init(brain: BrainLink, defaults: UserDefaults = .standard) {
         self.brain = brain
@@ -65,31 +68,32 @@ final class HomeLink {
         guard !brainSpeaks else { return }
         let at = now
         asked[id] = (text, asked[id]?.at ?? at)
-        window.send(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: asked[id]!.at,
-                                                  via: typed.contains(id) ? "typed" : "voice")])
-        window.send(["type": "run", "id": id, "title": text, "app": "", "device": "Mac", "state": "running"])
+        make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: asked[id]!.at,
+                                           via: typed.contains(id) ? "typed" : "voice")])
+        make(["type": "run", "id": id, "title": text, "app": "", "device": "Mac", "state": "running"])
     }
 
     func replied(id: String, text: String, state: String) {
         typed.remove(id)
         let request = asked.removeValue(forKey: id)
         guard !brainSpeaks else { return }
-        window.send(["type": "turn", "turn": turn(id: id + ".remy", who: "remy", text: text, at: now)])
+        make(["type": "turn", "turn": turn(id: id + ".remy", who: "remy", text: text, at: now)])
         let run = request.map { (id, $0.text) } ?? question.map { ($0.run, $0.title) }
         if let run {
-            window.send(["type": "run", "id": run.0, "title": run.1, "app": "", "device": "Mac",
-                         "state": state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"])
+            make(["type": "run", "id": run.0, "title": run.1, "app": "", "device": "Mac",
+                  "state": state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"])
         }
-        if let question { window.send(["type": "confirm.cleared", "id": question.id, "outcome": "expired"]) }
+        if let question { make(["type": "confirm.cleared", "id": question.id, "outcome": "expired"]) }
         question = nil
         guard state == "confirm", let run else { return }
         question = ("confirm-" + id, run.0, run.1)
-        window.send(["type": "confirm", "id": "confirm-" + id, "prompt": text, "kind": "other", "expires_at": now + 300_000])
+        make(["type": "confirm", "id": "confirm-" + id, "prompt": text, "kind": "other", "expires_at": now + 300_000])
     }
 
     func fromBrain(_ message: JSONValue) {
         guard let object = message.foundation as? [String: Any] else { return }
         brainSpeaks = true
+        made = []
         if object["type"] as? String == "place" { place = object }
         window.send(object)
     }
@@ -116,7 +120,7 @@ final class HomeLink {
             ok(id)
         case "confirm.answer":
             let yes = message["yes"] as? Bool ?? false
-            window.send(["type": "confirm.cleared", "id": id, "outcome": yes ? "yes" : "no"])
+            make(["type": "confirm.cleared", "id": id, "outcome": yes ? "yes" : "no"])
             answer?(yes)
         case "stop":
             stop?()
@@ -146,6 +150,7 @@ final class HomeLink {
                 else if app == "Calendar" || app == "Reminders" { _ = await AppIntegrations.store(for: app == "Calendar" ? .event : .reminder) }
                 window.send(["type": "settings", "settings": settings()])
                 ok(id)
+                if app == "Calendar" || app == "Reminders" { window.send(["type": "agenda", "items": await agenda()]) }
             }
         case "reminder.complete":
             Task { await complete(reminder: message["reminder"] as? String ?? "", id: id) }
@@ -164,7 +169,13 @@ final class HomeLink {
         window.send(["type": "activity", "items": [Any]()])
         window.send(["type": "suggestion", "suggestion": NSNull()])
         if let place { window.send(place) }
+        made.forEach(window.send)
         Task { window.send(["type": "agenda", "items": await agenda()]) }
+    }
+
+    private func make(_ message: [String: Any]) {
+        made = made.suffix(199) + [message]
+        window.send(message)
     }
 
     private func ok(_ id: String) {
