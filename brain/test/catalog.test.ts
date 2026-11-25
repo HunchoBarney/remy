@@ -16,7 +16,7 @@ function composio(options: { down?: boolean } = {}) {
   const send = (async (url: string) => {
     urls.push(url);
     if (options.down) return new Response("down", { status: 503 });
-    const page = url.includes("cursor=") ? KITS.slice(3) : KITS.slice(0, 3);
+    const page = url.includes("cursor=") ? KITS.slice(3) : [{ slug: "composio", name: "Composio", no_auth: true, meta: { categories: [] } }, ...KITS.slice(0, 3)];
     return Response.json({ items: page, next_cursor: url.includes("cursor=") ? null : "c2" });
   }) as unknown as typeof fetch;
   return { send, urls };

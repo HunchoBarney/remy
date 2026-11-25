@@ -390,6 +390,7 @@ export class Home extends DurableObject<Env> {
       }
       case "memory.learning":
         await this.ctx.storage.put("learning", message.on === true);
+        if (this.turn && message.on !== true) this.turn.learning = false;
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
     }
   }
@@ -492,6 +493,7 @@ export class Home extends DurableObject<Env> {
     const facts = await memory.context(text);
     const memoryMs = Date.now() - recalled;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
+    turn.learning = learning;
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),

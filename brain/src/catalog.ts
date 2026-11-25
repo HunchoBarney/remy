@@ -35,6 +35,8 @@ export const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 export const CATALOG_PAGE = 60;
 const CATALOG_MAX = 200;
 const API = "https://backend.composio.dev/api/v3.1";
+/** Composio's own toolkit, the meta tools Remy never offers; it isn't an app a person connects. */
+const COMPOSIO_ITSELF = "composio";
 
 interface Kit {
   slug: string;
@@ -116,7 +118,7 @@ export class Catalog {
       const reply = await this.send(`${API}/toolkits?sort_by=usage&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { headers: { "x-api-key": this.apiKey } });
       if (!reply.ok) throw Object.assign(new Error(`Composio answered ${reply.status} to /toolkits`), { status: reply.status });
       const { items = [], next_cursor } = (await reply.json()) as { items?: Kit[]; next_cursor?: string | null };
-      kits.push(...items.filter((kit) => kit?.slug));
+      kits.push(...items.filter((kit) => kit?.slug && kit.slug !== COMPOSIO_ITSELF));
       if (!next_cursor || !items.length) break;
       cursor = next_cursor;
     }
