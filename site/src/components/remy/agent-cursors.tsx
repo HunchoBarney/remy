@@ -189,12 +189,25 @@ export default function AgentCursors() {
     let vw = 0;
     let vh = 0;
     let phone = false;
-    let blocks: Element[] = [];
+    const near = new Set<Element>();
+    const watch = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries)
+          e.isIntersecting ? near.add(e.target) : near.delete(e.target);
+        wake();
+      },
+      { rootMargin: "120px 0px" },
+    );
     const measure = () => {
       vw = window.innerWidth;
       vh = window.innerHeight;
       phone = vw < 761;
-      blocks = [...document.querySelectorAll(phone ? AVOID_PHONE : AVOID)];
+      watch.disconnect();
+      near.clear();
+      if (!reduce)
+        document
+          .querySelectorAll(phone ? AVOID_PHONE : AVOID)
+          .forEach((el) => watch.observe(el));
     };
     measure();
 
@@ -231,21 +244,19 @@ export default function AgentCursors() {
       const e = phone
         ? { l: 48, r: 64, t: 16, b: 44 }
         : { l: 110, r: 120, t: 40, b: 76 };
-      const avoid = reduce
-        ? []
-        : blocks.flatMap((el) => {
-            const r = el.getBoundingClientRect();
-            return r.width && r.bottom > -100 && r.top < vh + 100
-              ? [
-                  {
-                    l: r.left - 12,
-                    r: r.right + 12,
-                    t: r.top - 12,
-                    b: r.bottom + 12,
-                  },
-                ]
-              : [];
-          });
+      const avoid = [...near].flatMap((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width
+          ? [
+              {
+                l: r.left - 12,
+                r: r.right + 12,
+                t: r.top - 12,
+                b: r.bottom + 12,
+              },
+            ]
+          : [];
+      });
       const hits = (x: number, y: number) =>
         avoid.some(
           (r) =>
@@ -347,6 +358,7 @@ export default function AgentCursors() {
     return () => {
       cancelAnimationFrame(raf);
       grown.disconnect();
+      watch.disconnect();
       window.removeEventListener("scroll", wake);
       window.removeEventListener("resize", remeasure);
       document.removeEventListener("visibilitychange", visibility);
