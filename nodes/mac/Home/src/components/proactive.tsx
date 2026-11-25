@@ -17,7 +17,7 @@ const accept = (client: ReturnType<typeof useClient>, s: Suggestion) => {
   toast(s.offer!.label)
 }
 
-/** The Desk direction's From Remy: a card per suggestion, led by the person or file it's about. */
+/** Home's From Remy: a card per suggestion, led by the person or file it's about. */
 function Card({ s }: { s: Suggestion }) {
   const client = useClient()
   const k = suggestionKinds[s.kind]

@@ -77,7 +77,7 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   )
 }
 
-/** The Desk direction's Needs you: a card per item, with the message itself and its attachment. */
+/** Home's Needs you: a card per item, with the message itself and its attachment. */
 function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const client = useClient()
   const main = primary[item.kind]

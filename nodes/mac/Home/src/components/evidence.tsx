@@ -3,7 +3,6 @@ import type { CalEvent, Draft, FileRef, Message, Person, Related } from "@/bridg
 import { Textarea } from "@/components/ui/textarea"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
 import { clock } from "@/lib/clock"
-import { useDirection } from "@/lib/direction"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { AppLogo } from "./app-logo"
@@ -22,11 +21,10 @@ function useOpen() {
 /** Messages exactly as they were written: who, where, when, and a way back to the original. */
 export function Conversation({ messages }: { messages: Message[] }) {
   const open = useOpen()
-  const desk = useDirection() === "desk"
   return (
-    <ol className={cn(desk ? "space-y-2" : "space-y-3.5")}>
+    <ol className="space-y-2">
       {messages.map((m, i) => (
-        <li key={i} className={cn("group/msg flex gap-3", desk && "rounded-card bg-muted/55 px-3 py-2.5")}>
+        <li key={i} className="group/msg flex gap-3 rounded-card bg-muted/55 px-3 py-2.5">
           <PersonAvatar person={m.from} size="sm" app={m.from.you ? undefined : m.app} className="mt-0.5" />
           <div className="min-w-0 flex-1">
             <p className="flex items-baseline gap-1.5 text-small">

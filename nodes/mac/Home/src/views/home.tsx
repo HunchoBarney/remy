@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "motion/react"
 import { useEffect, useRef } from "react"
-import { ArrowRight, Car, Check, Video } from "lucide-react"
+import { ArrowRight, Check } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -14,13 +14,10 @@ import { RemyMark } from "@/components/remy-mark"
 import { Proactive } from "@/components/proactive"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
-import { clock as timeOf, dayLabel, longDay, until } from "@/lib/format"
+import { clock as timeOf, dayLabel } from "@/lib/format"
 import { clock as currentTime, daypart } from "@/lib/clock"
-import { href } from "@/lib/calendar-adapt"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
-import { useDirection } from "@/lib/direction"
-import { People } from "@/components/person"
 import type { View } from "@/shell"
 
 export function useUndo() {
@@ -29,37 +26,6 @@ export function useUndo() {
     client.send({ type: "undo", activity: item.id }, `undo-${item.id}`)
     toast(`Undid “${item.text}”`, { description: item.app })
   }
-}
-
-function EventRow({ e, next }: { e: AgendaItem; next: boolean }) {
-  const client = useClient()
-  const { calendar } = useRemyState()
-  const now = currentTime()
-  const full = calendar?.events.find((x) => x.id === e.id || (x.title === e.title && Math.abs(x.start - e.at) < 60_000))
-  const leave = full?.leave_by
-  return (
-    <PressRow label={`${e.title} at ${timeOf(e.at)}`} detail={{ kind: "event", id: full?.id ?? e.id }} className="items-center">
-      <span className={cn("h-8 w-[3px] shrink-0 rounded-full", next ? "bg-blue" : "bg-[var(--border-strong)]")} />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-body font-medium">{e.title}</p>
-        <p className="flex items-center gap-1 truncate text-small text-muted-foreground">
-          <span className="tabular">{timeOf(e.at)}</span>
-          {next && leave && leave > now ? (
-            <><span className="text-faint">·</span><Car className="size-3 shrink-0 text-blue" /><span className="truncate text-blue">Leave by {timeOf(leave)}</span></>
-          ) : e.place ? (
-            <><span className="text-faint">·</span><span className="truncate">{e.place}</span></>
-          ) : null}
-        </p>
-      </div>
-      {next && e.link ? (
-        <RowActions>
-          <Button size="xs" className="rounded-full px-2.5" onClick={() => client.send({ type: "open", target: href(e.link!) })}><Video /> Join</Button>
-        </RowActions>
-      ) : next ? (
-        <span className="shrink-0 text-small text-blue tabular">{until(e.at, now)}</span>
-      ) : null}
-    </PressRow>
-  )
 }
 
 function TaskRow({ t, source }: { t: Task; source: string }) {
@@ -161,64 +127,9 @@ function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
   )
 }
 
-/** The Ledger direction's lead: the next event, with who's in it and the one action it needs. */
-function NextUp({ e, full }: { e: AgendaItem; full?: CalEvent }) {
-  const client = useClient()
-  const now = currentTime()
-  const leave = full?.leave_by
-  const people = full?.attendees ?? []
-  return (
-    <PressRow label={`Next: ${e.title} at ${timeOf(e.at)}`} detail={{ kind: "event", id: full?.id ?? e.id }} className="items-center gap-4 border bg-card px-4 py-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:bg-card hover:border-[var(--border-strong)]">
-      <div className="w-[80px] shrink-0">
-        <p className="text-lead font-semibold whitespace-nowrap tabular">{timeOf(e.at)}</p>
-        <p className="text-small text-blue tabular">{until(e.at, now)}</p>
-      </div>
-      <span className="h-9 w-px shrink-0 bg-border" />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-body font-medium">{e.title}</p>
-        <p className="flex items-center gap-1 truncate text-small text-muted-foreground">
-          {leave && leave > now ? <><Car className="size-3 shrink-0 text-blue" /><span className="truncate text-blue">Leave by {timeOf(leave)}{full?.travel ? ` · ${full.travel}` : ""}</span></> : <span className="truncate">{e.place}</span>}
-        </p>
-      </div>
-      {people.length > 0 && <People people={people} max={4} />}
-      {e.link && (
-        <RowActions>
-          <Button size="sm" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: href(e.link!) })}><Video /> Join</Button>
-        </RowActions>
-      )}
-    </PressRow>
-  )
-}
-
-/** Ledger: one dense column in priority order, like a mail client's list. */
-function HomeLedger({ go }: { go: (view: View) => void }) {
-  const d = useDay()
-  const [next, ...rest] = d.events
-  return (
-    <div className="mx-auto w-full max-w-[680px] px-8 pt-1 pb-12">
-      <header className="mb-4 flex items-center justify-between gap-4 px-1">
-        <h1 className="text-display font-semibold tracking-[-0.015em]">{longDay(d.t)}</h1>
-        <WeatherChip agenda={d.agenda} evening={d.evening} />
-      </header>
-      <Composer />
-      <AnswerPeek go={go} />
-      <div className="mt-6 -mx-3 space-y-7">
-        {!d.loaded.node ? <div className="px-3"><Skeleton className="h-[62px] rounded-card" /></div> : next && !d.showTomorrow && <div className="px-3"><NextUp e={next} full={d.full(next)} /></div>}
-        <Working live={d.live} />
-        {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou limit={d.evening ? 3 : 4} onSeeAll={() => go("inbox")} />}
-        <Proactive limit={3} />
-        <Section title={d.showTomorrow ? "Tomorrow" : "Later today"} action={<Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("calendar")}>Calendar <ArrowRight /></Button>}>
-          {(d.showTomorrow ? d.events : rest).length === 0 ? <Empty>{d.showTomorrow ? "Nothing tomorrow" : "Nothing else today"}</Empty> : <ol>{(d.showTomorrow ? d.events : rest).map((e) => <li key={e.id}><EventRow e={e} next={false} /></li>)}</ol>}
-        </Section>
-        <ToDo go={go} />
-      </div>
-    </div>
-  )
-}
-
 const HOUR_PX = 44
 
-/** The Desk direction's day: today's hours with each event placed at its time and a line at now. */
+/** Today's hours: today's hours with each event placed at its time and a line at now. */
 function DayTimeline() {
   const { calendar, agenda, loaded } = useRemyState()
   const scroller = useRef<HTMLDivElement>(null)
@@ -297,8 +208,8 @@ function DayTimeline() {
   )
 }
 
-/** Desk: the day on the left as a timeline, what needs you on the right as cards. */
-function HomeDesk({ go }: { go: (view: View) => void }) {
+/** Home: the day on the left as a timeline, what needs you on the right as cards. */
+export function Home({ go }: { go: (view: View) => void }) {
   const d = useDay()
   return (
     <div className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">
@@ -324,6 +235,3 @@ function HomeDesk({ go }: { go: (view: View) => void }) {
   )
 }
 
-export function Home({ go }: { go: (view: View) => void }) {
-  return useDirection() === "desk" ? <HomeDesk go={go} /> : <HomeLedger go={go} />
-}

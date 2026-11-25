@@ -5,7 +5,6 @@ import { Info, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { morphSource } from "@/lib/detail"
-import { useDirection } from "@/lib/direction"
 import { cn } from "@/lib/utils"
 
 const morph = { type: "spring", duration: 0.42, bounce: 0.1 } as const
@@ -24,7 +23,6 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
   aside?: ReactNode
   footer?: ReactNode
 }) {
-  const desk = useDirection() === "desk"
   const reduce = useReducedMotion()
   const card = useRef<HTMLDivElement>(null)
   const from = useRef<DOMRect | null>(null)
@@ -77,14 +75,14 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                   tabIndex={-1}
                   className={cn(
                     "pointer-events-auto flex max-h-full w-full flex-col overflow-hidden border bg-popover text-popover-foreground shadow-[0_24px_80px_-20px_rgb(0_0_0/0.35),0_2px_8px_-2px_rgb(0_0_0/0.08)] outline-none",
-                    desk ? "max-w-[820px]" : "max-w-[600px]"
+                    aside ? "max-w-[820px]" : "max-w-[600px]"
                   )}
                 >
                   <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { ...fade, delay: grows ? 0.08 : 0 } }} exit={{ opacity: 0, transition: { duration: 0.08 } }} className="flex min-h-0 flex-1 flex-col">
-                    <header className={cn("flex items-start gap-3 px-6 pb-2", desk ? "pt-5" : "pt-4")}>
+                    <header className={"flex items-start gap-3 px-6 pt-5 pb-2"}>
                       <div className="min-w-0 flex-1">
                         {eyebrow && <div className="mb-1.5 flex min-w-0 items-center gap-1.5 text-small text-muted-foreground">{eyebrow}</div>}
-                        <Dialog.Title className={cn("font-semibold text-pretty", desk ? "text-[19px] leading-[25px] tracking-[-0.01em]" : "text-lead")}>{title}</Dialog.Title>
+                        <Dialog.Title className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] text-pretty">{title}</Dialog.Title>
                       </div>
                       {info && (
                         <Popover>
@@ -98,7 +96,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                         <Button size="icon-sm" variant="ghost" aria-label="Close" className="-mt-0.5 -mr-2 rounded-full text-muted-foreground"><X /></Button>
                       </Dialog.Close>
                     </header>
-                    {desk && aside ? (
+                    {aside ? (
                       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_248px]">
                         <div className="min-h-0 overflow-y-auto px-6 pt-2 pb-6">{children}</div>
                         <aside className="min-h-0 space-y-5 overflow-y-auto border-l bg-muted/35 px-4 pt-3 pb-6">{aside}</aside>
@@ -106,7 +104,6 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                     ) : (
                       <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-2 pb-6">
                         {children}
-                        {aside && <div className="mt-5 space-y-5 border-t pt-4">{aside}</div>}
                       </div>
                     )}
                     {footer && <footer className="flex flex-wrap items-center gap-2 border-t px-6 py-3">{footer}</footer>}
