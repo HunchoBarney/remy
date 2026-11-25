@@ -139,9 +139,9 @@ final class Vosk: @unchecked Sendable {
 /// list (`/usr/share/dict/propernames`), so "Hey Jack" isn't taken for
 /// "Hey Jake", plus everyday words that sound like the name ("Hey remedy"
 /// for Remy). The phrase counts when each word scores at least 0.6.
-/// What the wake word heard. `hit` is the listener's first match, a second
-/// before the checker confirms it or not; `confirmed` carries where the
-/// phrase ended (seconds before the audio fed so far, from the spotter;
+/// What the wake word heard. `hit` is the checker's early read of a
+/// listener match, 0.7 s before it confirms it or not; `confirmed`
+/// carries where the phrase ended (seconds before the audio fed so far, from the spotter;
 /// an uptime moment, from the detector).
 enum WakeEvent: Sendable, Equatable {
     case hit
@@ -159,8 +159,11 @@ final class WakePhraseSpotter {
     private let checker: Vosk.Recognizer
     private let before = Int(sampleRate * 2.5)
     private let after = Int(sampleRate * 1.0)
+    /// When the checker takes its early look, after the listener's match.
+    private let early = Int(sampleRate * 0.3)
     private var recent: [Int16] = []
     private var awaiting: Int?
+    private var previewing: Int?
 
     /// The listener heard the phrase and the checker is waiting for the
     /// second after it.
@@ -186,6 +189,7 @@ final class WakePhraseSpotter {
     func reset() {
         recent = []
         awaiting = nil
+        previewing = nil
         listener.restart()
     }
 
@@ -224,8 +228,12 @@ final class WakePhraseSpotter {
         recent += samples
         if recent.count > before + after { recent.removeFirst(recent.count - before - after) }
         if let remaining = awaiting {
-            guard remaining <= samples.count else { awaiting = remaining - samples.count; return nil }
+            guard remaining <= samples.count else {
+                awaiting = remaining - samples.count
+                return preview(samples.count)
+            }
             awaiting = nil
+            previewing = nil
             let heard = checker.words(in: recent + [Int16](repeating: 0, count: Int(Self.sampleRate / 2)))
             guard let end = confirmed(heard, window: recent) else { return .unconfirmed(heardNothing: heard.isEmpty) }
             return .confirmed(phraseEndedBefore: max(0, Double(recent.count) / Self.sampleRate - end))
@@ -233,7 +241,21 @@ final class WakePhraseSpotter {
         guard Self.contains(phrase, in: listener.hear(samples).split(separator: " ").map(String.init)) else { return nil }
         listener.restart()
         awaiting = after
-        return .hit
+        previewing = early
+        return nil
+    }
+
+    /// The listener, which knows only the wake phrase, matches any "hey
+    /// <word>": 130 times an hour in 7.3 h of TV and meeting audio. So a
+    /// match alone doesn't prewarm Live; `hit` comes only once the checker
+    /// already hears the phrase 0.3 s in: once in those 7.3 h, while 294 of
+    /// 295 synthetic "Hey Remy" wakes still prewarmed (KAR-194).
+    private func preview(_ count: Int) -> WakeEvent? {
+        guard let remaining = previewing else { return nil }
+        guard remaining <= count else { previewing = remaining - count; return nil }
+        previewing = nil
+        let heard = checker.words(in: recent + [Int16](repeating: 0, count: Int(Self.sampleRate / 2)))
+        return Self.contains(phrase, in: heard.map(\.word)) ? .hit : nil
     }
 
     /// Where in `window` the phrase ended, in seconds, when the checker
