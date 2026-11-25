@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@source "../node_modules/@ilamy/calendar/dist";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -48,6 +49,119 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --text-xxs: 0.625rem;
+  --color-event-red: var(--event-red);
+  --color-event-red-border: var(--event-red-border);
+  --color-event-red-bg: var(--event-red-bg);
+  --color-event-red-strong: var(--event-red-strong);
+  --color-event-red-muted: var(--event-red-muted);
+  --color-event-orange: var(--event-orange);
+  --color-event-orange-border: var(--event-orange-border);
+  --color-event-orange-bg: var(--event-orange-bg);
+  --color-event-orange-strong: var(--event-orange-strong);
+  --color-event-orange-muted: var(--event-orange-muted);
+  --color-event-yellow: var(--event-yellow);
+  --color-event-yellow-border: var(--event-yellow-border);
+  --color-event-yellow-bg: var(--event-yellow-bg);
+  --color-event-yellow-strong: var(--event-yellow-strong);
+  --color-event-yellow-muted: var(--event-yellow-muted);
+  --color-event-green: var(--event-green);
+  --color-event-green-border: var(--event-green-border);
+  --color-event-green-bg: var(--event-green-bg);
+  --color-event-green-strong: var(--event-green-strong);
+  --color-event-green-muted: var(--event-green-muted);
+  --color-event-blue: var(--event-blue);
+  --color-event-blue-border: var(--event-blue-border);
+  --color-event-blue-bg: var(--event-blue-bg);
+  --color-event-blue-strong: var(--event-blue-strong);
+  --color-event-blue-muted: var(--event-blue-muted);
+  --color-event-purple: var(--event-purple);
+  --color-event-purple-border: var(--event-purple-border);
+  --color-event-purple-bg: var(--event-purple-bg);
+  --color-event-purple-strong: var(--event-purple-strong);
+  --color-event-purple-muted: var(--event-purple-muted);
+  --color-event-gray: var(--event-gray);
+  --color-event-gray-border: var(--event-gray-border);
+  --color-event-gray-bg: var(--event-gray-bg);
+  --color-event-gray-strong: var(--event-gray-strong);
+  --color-event-gray-muted: var(--event-gray-muted);
+  --color-event: var(--event);
+  --color-event-border: var(--event-border);
+  --color-event-bg: var(--event-bg);
+  --color-event-strong: var(--event-strong);
+  --color-event-muted: var(--event-muted);
+  --color-event-foreground: var(--event-foreground);
+  --color-calendar-detail-foreground: var(--calendar-detail-foreground);
+  --color-calendar-detail-secondary: var(--calendar-detail-secondary);
+  --color-calendar-detail-muted: var(--calendar-detail-muted);
+  --color-calendar-detail-placeholder: var(--calendar-detail-placeholder);
+  --color-calendar-detail-border: var(--calendar-detail-border);
+  --color-calendar-detail-hover-border: var(--calendar-detail-hover-border);
+  --color-calendar-detail-focus: var(--calendar-detail-focus);
+  --color-calendar-menu: var(--calendar-menu);
+  --color-calendar-menu-border: var(--calendar-menu-border);
+  --color-calendar-menu-foreground: var(--calendar-menu-foreground);
+  --color-calendar-menu-muted-foreground: var(--calendar-menu-muted-foreground);
+  --color-calendar-menu-accent: var(--calendar-menu-accent);
+  --color-calendar-menu-accent-foreground: var(--calendar-menu-accent-foreground);
+  --color-calendar-selection: var(--calendar-selection);
+  --color-calendar-selection-foreground: var(--calendar-selection-foreground);
+  --color-calendar-danger: var(--calendar-danger);
+  --color-calendar-danger-foreground: var(--calendar-danger-foreground);
+  --color-calendar-avatar: var(--calendar-avatar);
+  --color-calendar-avatar-foreground: var(--calendar-avatar-foreground);
+  --color-calendar-highlight: var(--calendar-highlight);
+  --color-calendar-weekend: var(--calendar-weekend);
+  --color-calendar-current-week: var(--calendar-current-week);
+  --color-calendar-day-hover: var(--calendar-day-hover);
+  --color-calendar-day-hover-current-week: var(--calendar-day-hover-current-week);
+  --color-calendar-sidebar-muted-foreground: var(--calendar-sidebar-muted-foreground);
+  --calendar-sidebar-muted-foreground: var(--calendar-sidebar-muted-foreground);
+  --calendar-day-hover-current-week: var(--calendar-day-hover-current-week);
+  --calendar-day-hover: var(--calendar-day-hover);
+  --calendar-current-week: var(--calendar-current-week);
+  --calendar-weekend: var(--calendar-weekend);
+  --calendar-highlight: var(--calendar-highlight);
+  --calendar-avatar-foreground: var(--calendar-avatar-foreground);
+  --calendar-avatar: var(--calendar-avatar);
+  --calendar-danger-foreground: var(--calendar-danger-foreground);
+  --calendar-danger: var(--calendar-danger);
+  --calendar-selection-foreground: var(--calendar-selection-foreground);
+  --calendar-selection: var(--calendar-selection);
+  --calendar-menu-accent-foreground: var(--calendar-menu-accent-foreground);
+  --calendar-menu-accent: var(--calendar-menu-accent);
+  --calendar-menu-muted-foreground: var(--calendar-menu-muted-foreground);
+  --calendar-menu-foreground: var(--calendar-menu-foreground);
+  --calendar-menu-border: var(--calendar-menu-border);
+  --calendar-menu: var(--calendar-menu);
+  --calendar-detail-focus: var(--calendar-detail-focus);
+  --calendar-detail-hover-border: var(--calendar-detail-hover-border);
+  --calendar-detail-border: var(--calendar-detail-border);
+  --calendar-detail-placeholder: var(--calendar-detail-placeholder);
+  --calendar-detail-muted: var(--calendar-detail-muted);
+  --calendar-detail-secondary: var(--calendar-detail-secondary);
+  --calendar-detail-foreground: var(--calendar-detail-foreground);
+  --event-muted: var(--event-muted);
+  --event-strong: var(--event-strong);
+  --event-bg: var(--event-bg);
+  --event-border: var(--event-border);
+  --event: var(--event);
+  @keyframes column-highlight-fade {
+  from {
+    background-color: var(--calendar-highlight);
+    }
+  to {
+    background-color: transparent;
+    }
+  }
+  @keyframes calendar-loading-slide {
+  from {
+    transform: translateX(-100%);
+    }
+  to {
+    transform: translateX(300%);
+    }
+  }
 }
 
 :root {
@@ -81,6 +195,72 @@
   --sidebar-ring: #507eec;
   --desk: #dfe1e6;
   --window-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.18), 0 22px 70px rgb(20 22 30 / 0.28), 0 4px 14px rgb(20 22 30 / 0.1);
+  --event-red: #b23e31;
+  --event-red-border: #ee000e;
+  --event-red-bg: #ffe1d4;
+  --event-red-strong: #5c1a1a;
+  --event-red-muted: #8c3030;
+  --event-orange: #ad4517;
+  --event-orange-border: #fe7132;
+  --event-orange-bg: #ffe3c8;
+  --event-orange-strong: #5c2e14;
+  --event-orange-muted: #8c4420;
+  --event-yellow: #855100;
+  --event-yellow-border: #f2b827;
+  --event-yellow-bg: #fff0be;
+  --event-yellow-strong: #5c4410;
+  --event-yellow-muted: #8c6a1a;
+  --event-green: #027b27;
+  --event-green-border: #49ca81;
+  --event-green-bg: #deffe3;
+  --event-green-strong: #1a4d26;
+  --event-green-muted: #2a6640;
+  --event-blue: #006cbf;
+  --event-blue-border: #32a5e5;
+  --event-blue-bg: #e2f9ff;
+  --event-blue-strong: #1a3a5c;
+  --event-blue-muted: #2a5080;
+  --event-purple: #7733d2;
+  --event-purple-border: #9950ff;
+  --event-purple-bg: #feecff;
+  --event-purple-strong: #3d1f5c;
+  --event-purple-muted: #5a3080;
+  --event-gray: #5f6061;
+  --event-gray-border: #b3b4b4;
+  --event-gray-bg: #f6f4f3;
+  --event-gray-strong: #3a3a3a;
+  --event-gray-muted: #505050;
+  --event: var(--event-blue);
+  --event-border: var(--event-blue-border);
+  --event-bg: var(--event-blue-bg);
+  --event-strong: var(--event-blue-strong);
+  --event-muted: var(--event-blue-muted);
+  --event-foreground: #ffffff;
+  --calendar-detail-foreground: var(--foreground);
+  --calendar-detail-secondary: var(--muted-foreground);
+  --calendar-detail-muted: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
+  --calendar-detail-placeholder: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+  --calendar-detail-border: var(--border);
+  --calendar-detail-hover-border: var(--border);
+  --calendar-detail-focus: var(--accent);
+  --calendar-menu: var(--popover);
+  --calendar-menu-border: var(--border);
+  --calendar-menu-foreground: var(--popover-foreground);
+  --calendar-menu-muted-foreground: var(--muted-foreground);
+  --calendar-menu-accent: var(--accent);
+  --calendar-menu-accent-foreground: var(--accent-foreground);
+  --calendar-selection: var(--primary);
+  --calendar-selection-foreground: var(--primary-foreground);
+  --calendar-danger: var(--destructive);
+  --calendar-danger-foreground: var(--destructive-foreground, #ffffff);
+  --calendar-avatar: var(--muted);
+  --calendar-avatar-foreground: var(--muted-foreground);
+  --calendar-highlight: color-mix(in oklab, var(--primary) 32%, transparent);
+  --calendar-weekend: color-mix(in oklab, var(--muted) 40%, transparent);
+  --calendar-current-week: var(--accent);
+  --calendar-day-hover: var(--accent);
+  --calendar-day-hover-current-week: color-mix(in oklab, var(--foreground) 12%, var(--accent));
+  --calendar-sidebar-muted-foreground: color-mix(in oklab, var(--sidebar-foreground) 50%, transparent);
 }
 
 .dark {
@@ -113,6 +293,72 @@
   --sidebar-ring: #7d9ff2;
   --desk: #0d0e11;
   --window-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.12), 0 22px 70px rgb(0 0 0 / 0.6), 0 4px 14px rgb(0 0 0 / 0.3);
+  --event-red: #d85140;
+  --event-red-border: #d85140;
+  --event-red-bg: #6c2920;
+  --event-red-strong: #f0c4c4;
+  --event-red-muted: #cc8585;
+  --event-orange: #e07040;
+  --event-orange-border: #e07040;
+  --event-orange-bg: #5f3524;
+  --event-orange-strong: #f0d4be;
+  --event-orange-muted: #cc9575;
+  --event-yellow: #d4a83a;
+  --event-yellow-border: #d4a83a;
+  --event-yellow-bg: #4e3f1b;
+  --event-yellow-strong: #f0e0a8;
+  --event-yellow-muted: #ccab65;
+  --event-green: #52b577;
+  --event-green-border: #52b577;
+  --event-green-bg: #2d4935;
+  --event-green-strong: #c4e8d0;
+  --event-green-muted: #75a090;
+  --event-blue: #4895c8;
+  --event-blue-border: #4895c8;
+  --event-blue-bg: #2f4656;
+  --event-blue-strong: #c4daf0;
+  --event-blue-muted: #75a5cc;
+  --event-purple: #8a5ad6;
+  --event-purple-border: #8a5ad6;
+  --event-purple-bg: #483a63;
+  --event-purple-strong: #dcc8f0;
+  --event-purple-muted: #a585cc;
+  --event-gray: #a0a0a0;
+  --event-gray-border: #a0a0a0;
+  --event-gray-bg: #424242;
+  --event-gray-strong: #d8d8d8;
+  --event-gray-muted: #aaaaaa;
+  --event: var(--event-blue);
+  --event-border: var(--event-blue-border);
+  --event-bg: var(--event-blue-bg);
+  --event-strong: var(--event-blue-strong);
+  --event-muted: var(--event-blue-muted);
+  --event-foreground: #ffffff;
+  --calendar-detail-foreground: var(--foreground);
+  --calendar-detail-secondary: var(--muted-foreground);
+  --calendar-detail-muted: color-mix(in oklab, var(--muted-foreground) 50%, transparent);
+  --calendar-detail-placeholder: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+  --calendar-detail-border: var(--border);
+  --calendar-detail-hover-border: var(--border);
+  --calendar-detail-focus: var(--accent);
+  --calendar-menu: var(--popover);
+  --calendar-menu-border: var(--border);
+  --calendar-menu-foreground: var(--popover-foreground);
+  --calendar-menu-muted-foreground: var(--muted-foreground);
+  --calendar-menu-accent: var(--accent);
+  --calendar-menu-accent-foreground: var(--accent-foreground);
+  --calendar-selection: var(--primary);
+  --calendar-selection-foreground: var(--primary-foreground);
+  --calendar-danger: var(--destructive);
+  --calendar-danger-foreground: var(--destructive-foreground, #ffffff);
+  --calendar-avatar: var(--muted);
+  --calendar-avatar-foreground: var(--muted-foreground);
+  --calendar-highlight: color-mix(in oklab, var(--primary) 32%, transparent);
+  --calendar-weekend: color-mix(in oklab, var(--muted) 40%, transparent);
+  --calendar-current-week: var(--accent);
+  --calendar-day-hover: var(--accent);
+  --calendar-day-hover-current-week: color-mix(in oklab, var(--foreground) 12%, var(--accent));
+  --calendar-sidebar-muted-foreground: color-mix(in oklab, var(--sidebar-foreground) 50%, transparent);
 }
 
 @layer base {
@@ -135,6 +381,9 @@
   button, [role="button"], a {
     cursor: default;
   }
+  [data-event-id], [data-event-id] * {
+    cursor: var(--cursor, default);
+  }
 }
 
 @utility tabular {
@@ -148,4 +397,63 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .material { backdrop-filter: none !important; background: var(--sidebar) !important; }
+}
+
+@theme inline {
+  --color-text-primary: var(--foreground);
+  --color-text-secondary: var(--muted-foreground);
+  --color-text-tertiary: var(--muted-foreground);
+  --color-foreground-icon-quaternary: var(--border-strong);
+  --color-status-dot-green-halo: color-mix(in srgb, var(--color-green-500) 18%, transparent);
+  --color-status-dot-yellow-halo: color-mix(in srgb, var(--color-yellow-500) 22%, transparent);
+  --color-status-dot-indigo-halo: color-mix(in srgb, var(--color-indigo-500) 18%, transparent);
+  --text-body-medium: 13px;
+  --text-caption-1-regular: 11.5px;
+}
+
+:root { --border-strong: rgb(27 30 38 / 0.16); }
+.dark { --border-strong: rgb(255 255 255 / 0.16); }
+
+@keyframes ai-chat-text-shimmer {
+  from { background-position: 200% center; }
+  to { background-position: -100% center; }
+}
+
+.agent-progress-loading-text {
+  color: transparent;
+  background-image: linear-gradient(100deg, var(--color-text-secondary) 16%, var(--color-text-secondary) 38%, var(--color-text-primary) 50%, var(--color-text-secondary) 62%, var(--color-text-secondary) 84%);
+  background-position: 200% center;
+  background-size: 300% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  animation: ai-chat-text-shimmer 3.4s linear infinite;
+  will-change: background-position;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-progress-loading-text { color: var(--color-text-secondary); background-image: none; animation: none; }
+  .column-highlight {
+    animation: none;
+    background-color: var(--calendar-highlight);
+  }
+  .calendar-loading-bar {
+    width: 100%;
+    opacity: 0.5;
+    animation: none;
+  }
+}
+
+@utility scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+  .column-highlight {
+    animation: column-highlight-fade 2s ease-out forwards;
+}
+  .calendar-loading-bar {
+    width: 33.333%;
+    animation: calendar-loading-slide 1.2s cubic-bezier(0.65, 0, 0.35, 1) infinite;
 }

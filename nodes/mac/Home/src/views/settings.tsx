@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import NumberFlow from "@number-flow/react"
 import { Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -6,8 +6,10 @@ import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppIcon } from "@/components/app-icon"
 import { AppLogo } from "@/components/app-logo"
-import { CommandDialog, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
-import { catalog } from "@/bridge/mock"
+import { Switch } from "@/components/ui/switch"
+import { AppBrowser } from "@/components/app-browser"
+import { PlacePicker } from "@/components/place-picker"
+import type { SuggestionKind } from "@/bridge/types"
 import { InlineError } from "@/components/inline-error"
 import { useClient, useRemyState } from "@/state"
 
@@ -32,9 +34,17 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   )
 }
 
+const kinds: Record<SuggestionKind, [string, string]> = {
+  brief: ["Morning brief", "Your day in one card: meetings, who's waiting on you, what's due."],
+  nudge: ["Heads-ups", "Leave-by times and meetings about to start."],
+  follow_up: ["Follow-ups", "Things you said you'd do that haven't happened yet."],
+  offer: ["Offers", "Work Remy could do for you, done only after your tap."],
+}
+
 export function SettingsView() {
   const client = useClient()
-  const { settings, errors, apps } = useRemyState()
+  const { settings, errors, apps, proactive, place, mutes } = useRemyState()
+  useEffect(() => { client.send({ type: "feed.mutes" }) }, [client])
   const [adding, setAdding] = useState(false)
   if (!settings) return <div className="mx-auto max-w-[620px] space-y-3 px-8 pt-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 rounded-[14px]" />)}</div>
   const minutes = settings.liveMinutes
@@ -55,7 +65,7 @@ export function SettingsView() {
       </Group>
 
       <Group title="Connected apps">
-        {apps.length === 0 && <Row label="No apps yet" hint="Connect Gmail, Slack, Calendar or any of 1,000+ apps so Remy can see what needs you and act there."><span /></Row>}
+        {apps.length === 0 && <Row label="No apps yet" hint="Connect Gmail, Slack, Calendar or any of hundreds of apps so Remy can see what needs you and act there."><span /></Row>}
         {apps.map((a) => (
           <Row key={a.slug} label={a.name} hint={a.status === "connected" ? a.account : a.error ?? "Needs you to sign in again"}>
             <span className="-order-1"><AppLogo src={a.logo} name={a.name} className="size-6" /></span>
@@ -70,21 +80,51 @@ export function SettingsView() {
           <Button size="sm" variant="outline" className="rounded-full px-3" onClick={() => setAdding(true)}>Add an app…</Button>
         </div>
       </Group>
-      <CommandDialog open={adding} onOpenChange={setAdding} title="Add an app" description="Connect an app to Remy">
-        <Command>
-          <CommandInput placeholder="Search 1,000+ apps…" />
-          <CommandList>
-            <CommandEmpty>No app by that name yet.</CommandEmpty>
-            <CommandGroup heading="Popular">
-              {catalog.filter((c) => !apps.some((a) => a.slug === c.slug)).map((c) => (
-                <CommandItem key={c.slug} value={c.name} onSelect={() => { setAdding(false); client.send({ type: "apps.connect", slug: c.slug }, "settings") }}>
-                  <AppLogo src={`https://logos.composio.dev/api/${c.slug}`} name={c.name} className="size-5" /> {c.name}
-                </CommandItem>
+      <AppBrowser open={adding} onOpenChange={setAdding} />
+
+      {proactive && (
+        <Group title="Proactive">
+          <Row label="Suggestions from Remy" hint="Ranked by how useful they are, each with why it's showing. Remy never acts on one without your tap.">
+            <Switch checked={proactive.on} onCheckedChange={(on) => client.send({ type: "suggestions.settings", on }, "settings")} aria-label="Suggestions from Remy" />
+          </Row>
+          {proactive.on && (
+            <>
+              {(Object.keys(kinds) as SuggestionKind[]).map((k) => (
+                <Row key={k} label={kinds[k][0]} hint={kinds[k][1]}>
+                  <Switch size="sm" checked={proactive.kinds[k]} onCheckedChange={(on) => client.send({ type: "suggestions.settings", kinds: { [k]: on } }, "settings")} aria-label={kinds[k][0]} />
+                </Row>
               ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </CommandDialog>
+              {proactive.kinds.brief && (
+                <Row label="Brief time">
+                  <input type="time" value={proactive.brief_at} onChange={(e) => client.send({ type: "suggestions.settings", brief_at: e.target.value }, "settings")} className="rounded-md border bg-background px-2 py-1 text-[12.5px] tabular" aria-label="Morning brief time" />
+                </Row>
+              )}
+              {proactive.muted.map((m) => (
+                <Row key={m.id} label={`Not suggesting ${m.label}`}>
+                  <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "suggestions.settings", unmute: m.id }, "settings")}>Turn back on</Button>
+                </Row>
+              ))}
+            </>
+          )}
+        </Group>
+      )}
+
+      {mutes.length > 0 && (
+        <Group title="Muted in Needs you">
+          {mutes.map((m) => (
+            <Row key={m.app + m.id} label={m.name} hint={m.id}>
+              <span className="-order-1"><AppLogo src={apps.find((a) => a.slug === m.app)?.logo ?? `https://logos.composio.dev/api/${m.app}`} name={m.app} className="size-6" /></span>
+              <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: m.app, sender: m.id }, "settings")}>Unmute</Button>
+            </Row>
+          ))}
+        </Group>
+      )}
+
+      <Group title="Location">
+        <Row label={place && place.source !== "ip" ? place.city : "Not set"} hint="Used for weather and travel times. Remy never guesses it silently.">
+          <PlacePicker place={place}><Button size="xs" variant="outline" className="rounded-full px-2.5">Change…</Button></PlacePicker>
+        </Row>
+      </Group>
 
       <Group title="On this Mac">
         {settings.apps.map((a) => (

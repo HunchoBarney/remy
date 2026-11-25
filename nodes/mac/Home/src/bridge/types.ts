@@ -11,14 +11,25 @@ export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguou
 export type AppStatus = "connected" | "needs_auth" | "error"
 export interface ConnectedApp { slug: string; name: string; logo?: string; account?: string; status: AppStatus; error?: string }
 export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "invite"
-export interface FeedItem { id: string; app: string; kind: FeedKind; from?: { name: string; handle?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string }
-export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" }
+export interface FeedItem { id: string; app: string; kind: FeedKind; from?: { name: string; handle?: string; id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; draft?: string }
+export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
-export interface Run { id: string; title: string; app: string; device: string; step?: string; state: RunState; progress?: number }
+export interface Run { id: string; title: string; app: string; device: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string }
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; place?: string; link?: string }
-export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean }
-export interface Suggestion { id: string; text: string; reason: string; action: string }
+export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
+export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
+export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; why: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string } }
+export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
+export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
+export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string }
+export interface TaskList { id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
+export interface Task { id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string; priority?: "high" | "medium" | "low" }
+export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "notes">
+export type NewEvent = Omit<CalEvent, "id" | "leave_by" | "travel">
+export interface QuickAction { text: string; count: number; pinned?: boolean }
+export interface CatalogApp { slug: string; name: string; logo?: string; description?: string; categories: string[]; auth: "managed" | "none" | "unavailable"; status?: AppStatus }
+export interface CatalogCategory { id: string; name: string; count: number }
 export interface AppPermission { app: string; granted: boolean }
 export interface Settings { hotkey: string; apps: AppPermission[]; liveMinutes?: { used: number; total: number } }
 
@@ -33,15 +44,24 @@ export type BrainIn =
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[] }
+  | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[]; failed?: { item: string; error: string }[] }
   | ({ type: "place" } & Place)
+  | { type: "apps.catalog"; id: string; apps: CatalogApp[]; total: number; next?: string; categories?: CatalogCategory[] }
+  | { type: "suggestion"; suggestion: Suggestion }
+  | { type: "suggestions"; id?: string; suggestions: Suggestion[]; used: number }
+  | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
 
 export type NodeIn =
   | { type: "connection"; state: Connection }
   | { type: "voice"; state: VoiceState; level?: number; partial?: string }
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }
-  | { type: "suggestion"; suggestion: Suggestion | null }
+  | { type: "activity"; item: ActivityItem }
+  | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[] }
+  | { type: "tasks"; id?: string; lists: TaskList[]; tasks: Task[] }
+  | { type: "calendar"; id?: string; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[] }
+  | { type: "quick"; items: QuickAction[] }
+  | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }
   | { type: "ok"; id: string }
 
@@ -55,7 +75,24 @@ export type BrainOut =
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[] }
-  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp"; until?: number; answer?: "yes" | "no" | "maybe" }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
+  | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
+  | { type: "feed.draft"; id: string; items: string[] }
+  | { type: "feed.mutes"; id: string }
+  | { type: "feed.unmute"; id: string; app: string; sender: string }
+  | { type: "calendar.get"; id: string; from: number; to: number }
+  | { type: "tasks.get"; id: string }
+  | { type: "tasks.create"; id: string; task: NewTask }
+  | { type: "tasks.update"; id: string; task: Task }
+  | { type: "tasks.complete"; id: string; task: string; done: boolean }
+  | { type: "calendar.create"; id: string; event: NewEvent }
+  | { type: "calendar.update"; id: string; event: CalEvent }
+  | { type: "calendar.delete"; id: string; event: string }
+  | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
+  | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
+  | { type: "suggestions.get"; id: string }
+  | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
+  | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Partial<Record<SuggestionKind, boolean>>; unmute?: string }
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
@@ -68,7 +105,10 @@ export type NodeOut =
   | { type: "undo"; id: string; activity: string }
   | { type: "reminder.complete"; id: string; reminder: string }
   | { type: "voice.start"; id: string }
-  | { type: "suggestion.answer"; id: string; suggestion: string; answer: "accept" | "later" | "never" }
+  | { type: "quick.pin"; id: string; text: string; pinned: boolean }
+  | { type: "quick.remove"; id: string; text: string }
+  | { type: "pause"; id: string; on: boolean }
+  | { type: "place.set"; id: string; place: Place }
   | { type: "permission.request"; id: string; app: string }
   | { type: "open"; id: string; target: string }
   | { type: "window.close"; id: string }

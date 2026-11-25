@@ -1,15 +1,18 @@
 import { useEffect, useState } from "react"
-import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
-import { ThinkingOrb } from "thinking-orbs"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
-import { History, House, MessageCircle, NotebookText, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
+import { CalendarDays, Inbox, ListChecks, History, House, MessageCircle, NotebookText, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
+import { StatusLine } from "@/components/status-line"
 import { Home } from "@/views/home"
+import { CalendarView } from "@/views/calendar"
+import { Tasks } from "@/views/tasks"
+import { Inbox as InboxView } from "@/views/inbox"
 import { Chat } from "@/views/chat"
 import { Memory } from "@/views/memory"
 import { Activity } from "@/views/activity"
@@ -17,22 +20,22 @@ import { SettingsView } from "@/views/settings"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 
-export type View = "home" | "chat" | "memory" | "activity" | "settings"
+export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "memory" | "activity" | "settings"
 
 const nav: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "home", label: "Home", icon: House },
+  { view: "calendar", label: "Calendar", icon: CalendarDays },
+  { view: "tasks", label: "Tasks", icon: ListChecks },
+  { view: "inbox", label: "Inbox", icon: Inbox },
   { view: "chat", label: "Chat", icon: MessageCircle },
   { view: "memory", label: "Memory", icon: NotebookText },
   { view: "activity", label: "Activity", icon: History },
   { view: "settings", label: "Settings", icon: Settings2 },
 ]
 
-function Status() {
-  const { voice, connection, runs } = useRemyState()
-  const { resolvedTheme } = useTheme()
-  const reduce = useReducedMotionConfig()
+function Status({ onApps }: { onApps: () => void }) {
+  const { connection } = useRemyState()
   const client = useClient()
-  const working = runs.some((r) => r.state === "running")
   if (connection === "offline") {
     return (
       <div className="flex items-center gap-2.5 rounded-xl px-2.5 py-2">
@@ -45,25 +48,15 @@ function Status() {
       </div>
     )
   }
-  const orb = voice.state === "listening" ? "listening" : voice.state === "thinking" ? "solving" : voice.state === "speaking" ? "composing" : working ? "working" : "breathing"
-  const label = connection === "connecting" ? "Connecting…" : voice.state === "listening" ? "Listening" : voice.state === "thinking" ? "Thinking" : voice.state === "speaking" ? "Speaking" : "Say “Hey Remy”"
-  return (
-    <div className="flex items-center gap-2.5 rounded-xl px-2.5 py-2">
-      <ThinkingOrb state={orb} size={20} theme={resolvedTheme === "dark" ? "dark" : "light"} paused={Boolean(reduce)} />
-      <div className="min-w-0 flex-1">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.p key={label} initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -2 }} transition={{ duration: 0.14 }} className="truncate text-[12px] font-medium">{label}</motion.p>
-        </AnimatePresence>
-        <p className="truncate text-[11px] text-muted-foreground">Live voice · MacBook Pro</p>
-      </div>
-    </div>
-  )
+  return <StatusLine onApps={onApps} />
 }
 
 function Sidebar({ view, go, native }: { view: View; go: (view: View) => void; native: boolean }) {
   const client = useClient()
   const { confirms, facts, runs } = useRemyState()
-  const badge: Partial<Record<View, number>> = { home: confirms.length + runs.filter((r) => r.state === "running").length, memory: facts.length }
+  const { tasks, feed } = useRemyState()
+  const end = new Date(); end.setHours(23, 59, 59, 999)
+  const badge: Partial<Record<View, number>> = { home: confirms.length + runs.filter((r) => r.state === "running").length, tasks: tasks?.tasks.filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).length, inbox: feed.length, memory: facts.length }
   return (
     <aside className="material flex w-[212px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar/85 backdrop-blur-2xl max-[760px]:w-[60px]">
       <div className="flex h-[52px] items-center gap-2 px-4" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
@@ -99,13 +92,13 @@ function Sidebar({ view, go, native }: { view: View; go: (view: View) => void; n
         ))}
       </nav>
       <div className="mt-auto p-2.5 max-[760px]:hidden">
-        <Status />
+        <Status onApps={() => go("settings")} />
       </div>
     </aside>
   )
 }
 
-const titles: Record<View, string> = { home: "Home", chat: "Chat", memory: "Memory", activity: "Activity", settings: "Settings" }
+const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks: "Tasks", inbox: "Inbox", chat: "Chat", memory: "Memory", activity: "Activity", settings: "Settings" }
 
 export function Shell({ native }: { native: boolean }) {
   const client = useClient()
@@ -124,7 +117,7 @@ export function Shell({ native }: { native: boolean }) {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [])
+  }, [nav])
 
   useEffect(() => {
     const onFocus = () => client.refreshFeed()
@@ -176,9 +169,12 @@ export function Shell({ native }: { native: boolean }) {
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0, transition: { duration: 0.2, ease: [0.23, 1, 0.32, 1] } }}
               exit={{ opacity: 0, transition: { duration: 0.08 } }}
-              className={cn("absolute inset-0", view === "chat" ? "flex flex-col" : "overflow-y-auto")}
+              className={cn("absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               {view === "home" && <Home go={setView} />}
+              {view === "calendar" && <CalendarView />}
+              {view === "tasks" && <Tasks />}
+              {view === "inbox" && <InboxView />}
               {view === "chat" && <Chat />}
               {view === "memory" && <Memory />}
               {view === "activity" && <Activity />}

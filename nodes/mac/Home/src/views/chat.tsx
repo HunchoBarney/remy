@@ -4,14 +4,14 @@ import { Ellipsis, Keyboard, Mic } from "lucide-react"
 import { toast } from "sonner"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
-import { ThinkingOrb } from "thinking-orbs"
-import { useTheme } from "next-themes"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
 import { AppIcon } from "@/components/app-icon"
+import { RemyCharacter } from "@/components/remy-character"
 import { RemyMark } from "@/components/remy-mark"
+import { useCharacterState } from "@/components/status-line"
 import { InlineError } from "@/components/inline-error"
 import { clock, dayLabel } from "@/lib/format"
 import { spring, useClient, useRemyState } from "@/state"
@@ -19,7 +19,7 @@ import { spring, useClient, useRemyState } from "@/state"
 export function Chat() {
   const client = useClient()
   const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection } = useRemyState()
-  const { resolvedTheme } = useTheme()
+  const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
   const anchor = useRef<{ top: number; height: number } | null>(null)
   const last = turns[turns.length - 1]?.id
@@ -62,7 +62,7 @@ export function Chat() {
             )
           ) : turns.length === 0 ? (
             <div className="flex flex-col items-center py-24 text-center">
-              <RemyMark size={44} />
+              <RemyCharacter state={character} level={voice.level} size={52} />
               <p className="mt-4 text-[15px] font-medium">Say “Hey Remy” or type below</p>
               <p className="mt-1 max-w-[320px] text-[12.5px] text-muted-foreground">Spoken and typed turns land here together, with what Remy did on your Mac. Kept until you delete it.</p>
             </div>
@@ -130,7 +130,7 @@ export function Chat() {
                 <AnimatePresence initial={false}>
                   {voice.state === "thinking" && (
                     <motion.li key="thinking" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.12 } }} transition={spring} className="flex items-center gap-2.5">
-                      <ThinkingOrb state="composing" size={20} theme={resolvedTheme === "dark" ? "dark" : "light"} />
+                      <RemyCharacter state="thinking" size={22} />
                       <TextShimmer as="span" duration={1.6} className="text-[13px]">Thinking</TextShimmer>
                     </motion.li>
                   )}

@@ -1,26 +1,22 @@
 import { useEffect, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { ArrowUp, Mic } from "lucide-react"
-import { VoiceBeam } from "voice-glow"
-import { useTheme } from "next-themes"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Kbd } from "@/components/ui/kbd"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { InlineError } from "./inline-error"
-
-const brand = ["#E85262", "#B8DC36", "#507EEC", "#F784AA"]
+import { useCharacterState } from "./status-line"
+import { RemyCharacter } from "./remy-character"
 
 export function Composer({ autoFocus, className }: { autoFocus?: boolean; className?: string }) {
   const client = useClient()
   const { voice, errors, connection } = useRemyState()
-  const { resolvedTheme } = useTheme()
   const [text, setText] = useState("")
   const [lastSent, setLastSent] = useState("")
   const area = useRef<HTMLTextAreaElement>(null)
-  const level = useRef(0)
-  level.current = voice.level
+  const character = useCharacterState()
   const listening = voice.state === "listening"
 
   useEffect(() => {
@@ -40,13 +36,7 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
 
   return (
     <div className={className}>
-      <VoiceBeam
-        active={listening || voice.state === "thinking"}
-        level={() => (listening ? level.current : 0.15)}
-        colors={brand}
-        theme={resolvedTheme === "dark" ? "dark" : "light"}
-        className="rounded-2xl"
-      >
+      <div>
         <div
           className={cn(
             "relative rounded-2xl border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_4px_16px_-6px_rgb(0_0_0/0.08)] transition-[border-color,box-shadow] duration-200 ease-out",
@@ -72,7 +62,8 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
             className="block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[14px] leading-[20px] outline-none placeholder:text-faint"
           />
           <div className="flex items-center gap-2 px-2.5 pb-2.5">
-            <span className="min-w-0 flex-1 truncate pl-1.5 text-[11.5px] text-muted-foreground">
+            <RemyCharacter state={character} level={voice.level} size={22} className="ml-1 shrink-0" />
+            <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground">
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={voice.state}
@@ -101,7 +92,7 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
             </Button>
           </div>
         </div>
-      </VoiceBeam>
+      </div>
       <InlineError message={errors.composer} onRetry={lastSent ? () => send(lastSent) : undefined} onDismiss={() => client.clearError("composer")} />
     </div>
   )
