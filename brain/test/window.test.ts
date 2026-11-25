@@ -396,7 +396,7 @@ test("feed.send sends exactly the person's words in each item's own thread, push
       { item: "gmail:m1", text: "  Yes, still on!\nSee you at 7. " }, { item: `slack:C1:${ts}`, text: "Looking now" }, { item: "gmail:gone", text: "hi" },
     ] });
     assert.deepEqual(executed, [
-      { tool_slug: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "t1", recipient_email: "priya@example.com", message_body: "Yes, still on!\nSee you at 7.", is_html: false } },
+      { tool_slug: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "t1", recipient_email: "priya@example.com", message_body: "Yes, still on!\nSee you at 7.", is_html: false, include_signature: false } },
       { tool_slug: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", markdown_text: "Looking now", thread_ts: "111.000" } },
     ]);
     const activity = sent.filter((message) => message.type === "activity").map((message) => message.item);
@@ -410,6 +410,48 @@ test("feed.send sends exactly the person's words in each item's own thread, push
     assert.deepEqual([answer.type, answer.items, answer.failed], ["feed", [], [{ item: "gmail:gone", error: "That item can't be answered here." }]]);
     await say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:m1", text: "again" }] });
     assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That item can't be answered here." });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("feed.send sends one reply once however fast Send is tapped, and a send the app calls unsuccessful is failed, not hidden", async () => {
+  const executed: any[] = [];
+  const ts = String((NOW - 2 * HOUR) / 1000);
+  const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" }, permalink: "https://acme.slack.com/archives/C1/p1" }] } };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }, { slug: "slack", name: "Slack", connected_account: { id: "cb" } }] });
+    }
+    if (path.endsWith("/execute")) {
+      executed.push(body);
+      if (body.tool_slug === "GMAIL_REPLY_TO_THREAD") await new Promise((resolve) => setTimeout(resolve, 20));
+      const data = body.tool_slug === "SLACK_SEARCH_MESSAGES" ? slack : body.tool_slug === "GMAIL_REPLY_TO_THREAD" ? { id: "m9", threadId: "t1", labelIds: ["SENT"] }
+        : body.tool_slug === "SLACK_SEND_MESSAGE" ? { successful: false, data: {}, error: "not_in_channel" } : DATA[body.tool_slug] ?? {};
+      return Response.json({ result_type: "completed", data });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    executed.length = 0;
+    await Promise.all([
+      say({ type: "feed.send", id: "s1", replies: [{ item: "gmail:m1", text: "On my way" }] }),
+      say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:m1", text: "On my way" }] }),
+    ]);
+    assert.equal(executed.filter((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD").length, 1);
+    assert.deepEqual(sent.find((message) => message.id === "s2"), { type: "error", id: "s2", error: "That reply is already being sent." });
+    sent.length = 0;
+    await say({ type: "feed.send", id: "s3", replies: [{ item: `slack:C1:${ts}`, text: "Looking now" }] });
+    assert.equal(sent.filter((message) => message.type === "activity").length, 0);
+    assert.deepEqual(sent.pop(), { type: "error", id: "s3", error: "That didn't send: SLACK_SEND_MESSAGE wasn't successful" });
+    await say({ type: "feed.get", id: "f2" });
+    assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), [`slack:C1:${ts}`]);
   } finally {
     globalThis.fetch = original;
   }

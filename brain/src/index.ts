@@ -151,6 +151,8 @@ export class Directory extends DurableObject<Env> {
  */
 export class Home extends DurableObject<Env> {
   private calls = new Map<string, (result: NodeResult) => void>();
+  /** Feed items whose reply is being sent, so a second tap can't send it again. */
+  private sending = new Set<string>();
   private turn?: Turn;
   private pending?: string;
   private pendingAction?: AppAction;
@@ -373,10 +375,11 @@ export class Home extends DurableObject<Env> {
         for (const reply of replies) {
           const item = this.feed.item(reply.item);
           const answer = item ? SOURCES[item.app]?.reply : undefined;
-          if (!item || !answer || !reply.text) {
-            failed.push({ item: reply.item, error: !reply.text ? "The reply is empty." : "That item can't be answered here." });
+          if (!item || !answer || !reply.text || this.sending.has(item.id)) {
+            failed.push({ item: reply.item, error: !reply.text ? "The reply is empty." : item && this.sending.has(item.id) ? "That reply is already being sent." : "That item can't be answered here." });
             continue;
           }
+          this.sending.add(item.id);
           try {
             const proof = await answer((tool, args) => apps.execute(tool, args), item, reply.text);
             this.feed.hide(item.id);
@@ -389,6 +392,8 @@ export class Home extends DurableObject<Env> {
           } catch (error) {
             console.error(JSON.stringify({ event: "feed_send_failed", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
             failed.push({ item: item.id, error: `That didn't send: ${error instanceof Error && !(error instanceof ComposioError) ? error.message : "the app refused it."}` });
+          } finally {
+            this.sending.delete(item.id);
           }
         }
         console.log(JSON.stringify({ event: "feed_sent", sent, failed: failed.length }));
@@ -573,12 +578,17 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "status", ...status }));
     };
     const what = () => (last.state === "acting" ? last.step.charAt(0).toLowerCase() + last.step.slice(1) : "");
-    const watch = setInterval(() => {
-      if (stuck || Date.now() - finished < STUCK_MS) return;
-      const minutes = Math.max(1, Math.round((Date.now() - finished) / 60_000));
-      stuck = what() ? `Stuck on ${what()} for ${minutes} min` : `No progress for ${minutes} min`;
-      send();
-    }, 15_000);
+    let watch: ReturnType<typeof setInterval> | undefined;
+    let closed = false;
+    const watching = () => {
+      if (watch || closed) return;
+      watch = setInterval(() => {
+        if (stuck || Date.now() - finished < STUCK_MS) return;
+        const minutes = Math.max(1, Math.round((Date.now() - finished) / 60_000));
+        stuck = what() ? `Stuck on ${what()} for ${minutes} min` : `No progress for ${minutes} min`;
+        send();
+      }, 15_000);
+    };
     return {
       device: attachment.device ?? "mac",
       tools: (await this.ctx.storage.get<NodeTool[]>(NODE_TOOLS)) ?? [],
@@ -600,9 +610,13 @@ export class Home extends DurableObject<Env> {
         const looping = recent.length === 3 && recent.every((key) => key === recent[0]);
         stuck = looping && what() ? `Repeating ${what()} without getting anywhere` : undefined;
         send();
+        watching();
       },
       activity: (item) => this.activity(ws, item),
-      close: () => clearInterval(watch),
+      close: () => {
+        closed = true;
+        clearInterval(watch);
+      },
     };
   }
 

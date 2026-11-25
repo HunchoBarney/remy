@@ -117,7 +117,7 @@ export const SOURCES: Record<string, {
     done: (run, item) => run("GMAIL_ADD_LABEL_TO_EMAIL", { message_id: item.ref?.message, remove_label_ids: ["UNREAD"] }),
     async reply(run, item, text) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
-      const sent = await run("GMAIL_REPLY_TO_THREAD", { thread_id: item.ref.thread, recipient_email: item.from.handle, message_body: text, is_html: false }) as any;
+      const sent = await run("GMAIL_REPLY_TO_THREAD", { thread_id: item.ref.thread, recipient_email: item.from.handle, message_body: text, is_html: false, include_signature: false }) as any;
       const thread = String(sent?.threadId ?? item.ref.thread);
       return { verified: list([sent]).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")),
         proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } };
@@ -142,7 +142,7 @@ export const SOURCES: Record<string, {
     async reply(run, item, text) {
       const channel = item.ref?.channel;
       if (!channel) throw new Error("That message can't be answered here.");
-      const thread = item.ref?.im ? undefined : item.ref?.thread ?? item.ref?.ts;
+      const thread = item.ref?.thread ?? (item.ref?.im ? undefined : item.ref?.ts);
       const sent = await run("SLACK_SEND_MESSAGE", { channel, markdown_text: text, ...(thread ? { thread_ts: thread } : {}) }) as any;
       const ts = typeof sent?.ts === "string" ? sent.ts : undefined;
       const origin = /^https:\/\/[^/]+\.slack\.com/.exec(String(item.url ?? ""))?.[0];
