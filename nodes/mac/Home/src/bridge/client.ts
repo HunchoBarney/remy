@@ -1,4 +1,4 @@
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
+import type { Part, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -81,6 +81,9 @@ export class RemyClient {
   private firstHistory?: string
   private search?: { id: string; query: string }
   private browsing?: string
+  /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
+  private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
+  private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
 
   constructor(private bridge: Bridge) {}
@@ -218,12 +221,20 @@ export class RemyClient {
       case "activity":
         if ("item" in message) return this.set({ activity: [message.item, ...s.activity.filter((a) => a.id !== message.item.id)].sort((a, b) => b.at - a.at) })
         return this.set({ activity: message.items })
-      case "tasks":
-        return this.set({ tasks: { lists: message.lists, tasks: message.tasks } })
+      case "tasks": {
+        if (message.id) this.pending.delete(message.id)
+        this.taskParts[message.part ?? "brain"] = { lists: message.lists, tasks: message.tasks }
+        const parts = [this.taskParts.mac, this.taskParts.brain].filter((p) => p !== undefined)
+        return this.set({ tasks: { lists: parts.flatMap((p) => p.lists), tasks: parts.flatMap((p) => p.tasks) } })
+      }
       case "feed.mutes":
         return this.set({ mutes: message.senders })
-      case "calendar":
-        return this.set({ calendar: { from: message.from, to: message.to, calendars: message.calendars, events: message.events, loading: false } })
+      case "calendar": {
+        if (message.id) this.pending.delete(message.id)
+        this.calParts[message.part ?? "brain"] = { calendars: message.calendars, events: message.events }
+        const parts = [this.calParts.mac, this.calParts.brain].filter((p) => p !== undefined)
+        return this.set({ calendar: { from: message.from, to: message.to, calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events), loading: false } })
+      }
       case "suggestion":
         return this.set({ suggestions: [...s.suggestions.filter((x) => x.id !== message.suggestion.id), message.suggestion], suggestionsUsed: s.suggestionsUsed + (message.suggestion.kind === "brief" || s.suggestions.some((x) => x.id === message.suggestion.id) ? 0 : 1) })
       case "suggestions":

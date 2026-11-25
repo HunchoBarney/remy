@@ -192,7 +192,7 @@ export function EventDetailPopover({
       offset(POPOVER_SIDE_OFFSET),
       shift({
         mainAxis: true,
-        crossAxis: false,
+        crossAxis: true,
         limiter: limitShift(),
         ...detectOverflowOptions,
       }),
@@ -332,7 +332,7 @@ export function EventDetailPopover({
         transformOrigin: TRANSFORM_ORIGIN_BY_PLACEMENT[placedAt],
       }}
       className={cn(
-        "z-50 w-[320px] max-h-[80vh] overflow-y-auto rounded-lg border bg-popover/60 text-popover-foreground shadow-lg outline-hidden backdrop-blur-xl",
+        "z-50 w-[320px] max-h-[80vh] overflow-y-auto rounded-lg border bg-popover/95 text-popover-foreground shadow-lg outline-hidden backdrop-blur-xl",
         "animate-in fade-in-0 zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
       )}
     >

@@ -555,6 +555,9 @@ export interface DetailedCalendarEvent extends CalendarEvent {
   reminders?: EventReminder[];
   /** Busy/Free status */
   status?: "busy" | "free";
+  /** When to set off for the event's place, and how (Remy's travel note) */
+  leaveBy?: Date;
+  travel?: string;
   /** Visibility setting */
   visibility?: "default" | "public" | "private";
 }

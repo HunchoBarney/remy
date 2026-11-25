@@ -11,7 +11,7 @@ import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
-import { colorName, conferenceProvider, draftEvent, href, travelNote } from "@/lib/calendar-adapt"
+import { colorName, conferenceProvider, draftEvent, href } from "@/lib/calendar-adapt"
 import { useClient } from "@/state"
 import type { ReactNode } from "react"
 
@@ -71,7 +71,9 @@ export function CalendarCN({ events, calendars, fallback, footer }: { events: Ca
     calendarId: e.calendar,
     location: e.link ? undefined : e.place,
     conference: e.link ? { provider: conferenceProvider(e.link), url: href(e.link), label: e.place } : undefined,
-    description: [travelNote(e), e.notes].filter(Boolean).join("\n") || undefined,
+    description: e.notes,
+    leaveBy: e.leave_by ? new Date(e.leave_by) : undefined,
+    travel: e.travel,
   }))
   const toNew = (e: DetailedCalendarEvent) => draftEvent(e.calendarId ?? fallback, e.title, e.start, e.end, e.isAllDay, e.location, e.conference?.url, byId.get(e.id)?.notes)
   return (

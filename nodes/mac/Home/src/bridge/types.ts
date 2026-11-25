@@ -26,6 +26,8 @@ export interface CalEvent { id: string; calendar: string; title: string; start: 
 export interface TaskList { id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
 export interface Task { id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string; priority?: "high" | "medium" | "low" }
 export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "notes">
+/** Which half of a calendar or tasks answer: the Mac's EventKit, or the brain's apps and Remy's own. */
+export type Part = "mac" | "brain"
 export type NewEvent = Omit<CalEvent, "id" | "leave_by" | "travel">
 export interface QuickAction { text: string; count: number; pinned?: boolean }
 export interface CatalogApp { slug: string; name: string; logo?: string; description?: string; categories: string[]; auth: "managed" | "none" | "unavailable"; status?: AppStatus }
@@ -58,8 +60,8 @@ export type NodeIn =
   | { type: "activity"; items: ActivityItem[] }
   | { type: "activity"; item: ActivityItem }
   | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[] }
-  | { type: "tasks"; id?: string; lists: TaskList[]; tasks: Task[] }
-  | { type: "calendar"; id?: string; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[] }
+  | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[] }
+  | { type: "calendar"; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[] }
   | { type: "quick"; items: QuickAction[] }
   | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }

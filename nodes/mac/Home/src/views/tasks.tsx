@@ -116,7 +116,7 @@ export function Tasks() {
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${names[l.source] ?? l.source} · ${l.name}`}</option>)}
             </select>
           )}
-          <Button size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={!text.trim()} onClick={add}>Add</Button>
+          <Button size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={!text.trim() || !target} onClick={add}>Add</Button>
         </div>
         <AnimatePresence initial={false}>
           {parsed && (
@@ -126,7 +126,7 @@ export function Tasks() {
           )}
         </AnimatePresence>
       </div>
-      <p className="mt-1.5 px-2 text-[11.5px] text-faint">Or say “Hey Remy, remind me to…”. Tasks land in {byId.get(target ?? "")?.name ?? "your default list"}.</p>
+      <p className="mt-1.5 px-2 text-[11.5px] text-faint">{target ? <>Or say “Hey Remy, remind me to…”. Tasks land in {byId.get(target)?.name}.</> : "Allow Reminders in Settings or connect a task app to add tasks here."}</p>
       <InlineError message={errors["tasks-add"]} onDismiss={() => client.clearError("tasks-add")} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">

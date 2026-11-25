@@ -2,7 +2,9 @@
 
 import * as React from "react";
 import * as ReactDOM from "react-dom";
+import { format } from "date-fns";
 import {
+  Car,
   Check,
   ChevronDown,
   CircleHelp,
@@ -25,7 +27,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useCalendarConfig } from "./calendar-provider";
-import { EventDetailAiNotes } from "./event-detail-ai-notes";
 import { EventDetailAvailability } from "./event-detail-availability";
 import { EventDetailCalendar } from "./event-detail-calendar";
 import { EventDetailConferencing } from "./event-detail-conferencing";
@@ -397,13 +398,6 @@ export function EventDetailPanel<
       onEventChange={onEventChange}
     />
   );
-  const aiNotesSection = (
-    <EventDetailAiNotes
-      key="ai-notes"
-      event={event}
-      onEventChange={onEventChange}
-    />
-  );
 
   return (
     <div
@@ -646,12 +640,17 @@ export function EventDetailPanel<
       {/* Who and where */}
       <EventDetailGroup name="who">
         <EventDetailParticipants event={event} onEventChange={onEventChange} />
-        {/* With a call, Notion moves the meeting-note button above it; the
-            keys keep both mounted (and focused) when they swap */}
-        {event.conference
-          ? [aiNotesSection, conferencingSection]
-          : [conferencingSection, aiNotesSection]}
+        {conferencingSection}
         <EventDetailLocation event={event} onEventChange={onEventChange} />
+        {event.leaveBy && (
+          <div className="mx-3 mt-1 flex items-center gap-2 rounded-lg bg-event-blue-bg px-2.5 py-1.5 text-sm text-event-blue-strong" role="note">
+            <Car className="size-4 shrink-0" aria-hidden />
+            <span className="tabular-nums">
+              Leave by {format(event.leaveBy, "h:mm a")}
+              {event.travel ? ` · ${event.travel}` : ""}
+            </span>
+          </div>
+        )}
       </EventDetailGroup>
 
       <EventDetailDivider />

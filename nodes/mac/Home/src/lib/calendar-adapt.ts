@@ -1,6 +1,6 @@
-import type { CalEvent, NewEvent } from "@/bridge/types"
+import type { NewEvent } from "@/bridge/types"
 
-export type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
+type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
 
 export function colorName(hex: string): ColorName {
   const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)
@@ -26,9 +26,6 @@ export function conferenceProvider(url: string) {
 }
 
 export const href = (link: string) => (/^https?:/.test(link) ? link : `https://${link}`)
-
-export const travelNote = (e: CalEvent) =>
-  e.leave_by ? `Leave by ${new Date(e.leave_by).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}${e.travel ? ` · ${e.travel}` : ""}` : undefined
 
 export function draftEvent(calendar: string, title: string, start: Date, end: Date, all_day?: boolean, place?: string, link?: string, notes?: string): NewEvent {
   return { calendar, title: title.trim() || "New event", start: start.getTime(), end: end.getTime(), all_day: all_day || undefined, place: place || undefined, link: link || undefined, notes: notes || undefined }
