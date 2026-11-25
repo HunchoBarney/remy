@@ -269,7 +269,11 @@ export class Home extends DurableObject<Env> {
       case "apps.catalog": {
         const apps = await this.apps(home);
         if (!apps) return send({ type: "apps.catalog", id: message.id, apps: [], total: 0 });
-        const statuses = Object.fromEntries((await apps.list()).map((app) => [app.slug, app.status]));
+        const listed = await apps.list().catch((error) => {
+          console.error(JSON.stringify({ event: "catalog_statuses_failed", error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+          return [];
+        });
+        const statuses = Object.fromEntries(listed.map((app) => [app.slug, app.status]));
         const request = { query: message.query, category: message.category, cursor: message.cursor, limit: message.limit, ready: message.ready };
         const page = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).catalog(request, statuses);
         return send({ type: "apps.catalog", id: message.id, ...page });
