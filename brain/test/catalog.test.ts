@@ -70,3 +70,9 @@ test("the catalog is fetched once a day; a failed refresh keeps the old one, and
   await assert.rejects(new Catalog(memorySql(), "key", down.send).page({}, {}));
   await assert.rejects(new Catalog(memorySql(), undefined, up.send).page({}, {}));
 });
+
+test("a toolkit without a slug is skipped, so it can't break a refresh halfway and leave the old copy half-deleted", async () => {
+  const send = (async () => Response.json({ items: [...KITS.slice(0, 2), { name: "Broken" }, null], next_cursor: null })) as unknown as typeof fetch;
+  const page = await new Catalog(memorySql(), "key", send).page({}, {});
+  assert.deepEqual(page.apps.map((app) => app.slug), ["gmail", "slack"]);
+});

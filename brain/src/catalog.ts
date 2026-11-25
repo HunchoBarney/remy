@@ -116,7 +116,7 @@ export class Catalog {
       const reply = await this.send(`${API}/toolkits?sort_by=usage&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { headers: { "x-api-key": this.apiKey } });
       if (!reply.ok) throw Object.assign(new Error(`Composio answered ${reply.status} to /toolkits`), { status: reply.status });
       const { items = [], next_cursor } = (await reply.json()) as { items?: Kit[]; next_cursor?: string | null };
-      kits.push(...items);
+      kits.push(...items.filter((kit) => kit?.slug));
       if (!next_cursor || !items.length) break;
       cursor = next_cursor;
     }
