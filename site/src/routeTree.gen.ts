@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as SiteRouteImport } from './routes/_site'
+import { Route as DirectionsRouteImport } from './routes/directions'
 import { Route as SiteAcceptableUseRouteImport } from './routes/_site/acceptable-use'
 import { Route as SiteDownloadRouteImport } from './routes/_site/download'
 import { Route as SiteFaqRouteImport } from './routes/_site/faq'
@@ -27,6 +28,11 @@ const IndexRoute = IndexRouteImport.update({
 } as any)
 const SiteRoute = SiteRouteImport.update({
   id: '/_site',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DirectionsRoute = DirectionsRouteImport.update({
+  id: '/directions',
+  path: '/directions',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SiteAcceptableUseRoute = SiteAcceptableUseRouteImport.update({
@@ -72,6 +78,7 @@ const ApiWaitlistRoute = ApiWaitlistRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/directions': typeof DirectionsRoute
   '/acceptable-use': typeof SiteAcceptableUseRoute
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
@@ -83,6 +90,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/directions': typeof DirectionsRoute
   '/acceptable-use': typeof SiteAcceptableUseRoute
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
@@ -96,6 +104,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_site': typeof SiteRouteWithChildren
+  '/directions': typeof DirectionsRoute
   '/_site/acceptable-use': typeof SiteAcceptableUseRoute
   '/_site/download': typeof SiteDownloadRoute
   '/_site/faq': typeof SiteFaqRoute
@@ -109,6 +118,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/directions'
     | '/acceptable-use'
     | '/download'
     | '/faq'
@@ -120,6 +130,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/directions'
     | '/acceptable-use'
     | '/download'
     | '/faq'
@@ -132,6 +143,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/_site'
+    | '/directions'
     | '/_site/acceptable-use'
     | '/_site/download'
     | '/_site/faq'
@@ -145,6 +157,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   SiteRoute: typeof SiteRouteWithChildren
+  DirectionsRoute: typeof DirectionsRoute
   ApiWaitlistRoute: typeof ApiWaitlistRoute
 }
 
@@ -162,6 +175,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof SiteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/directions': {
+      id: '/directions'
+      path: '/directions'
+      fullPath: '/directions'
+      preLoaderRoute: typeof DirectionsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_site/acceptable-use': {
@@ -248,6 +268,7 @@ const SiteRouteWithChildren = SiteRoute._addFileChildren(SiteRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SiteRoute: SiteRouteWithChildren,
+  DirectionsRoute: DirectionsRoute,
   ApiWaitlistRoute: ApiWaitlistRoute,
 }
 export const routeTree = rootRouteImport
