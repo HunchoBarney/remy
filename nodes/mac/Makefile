@@ -14,7 +14,7 @@ INSTALL_APP = $(HOME)/remy-local/Remy.app
 HARDENED_RUNTIME ?= 0
 export HARDENED_RUNTIME
 
-.PHONY: vendor build home app dmg publish-update install run clean
+.PHONY: vendor build home test app dmg publish-update install run clean
 
 vendor:
 	python3 -I ThirdParty/WebRTC/fetch.py "$(VENDOR)/WebRTC"
@@ -27,6 +27,11 @@ build: vendor
 # The Home window's React app (Home/), built to Home/dist for the app to bundle.
 home:
 	cd Home && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run build
+
+# The Swift unit tests, then the Home window's Vitest.
+test: vendor
+	swift test
+	cd Home && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm test
 
 # One signed app from source: the release binary, LiveKit's WebRTC, Sparkle,
 # Vosk and its model, and the pinned cua-driver, signed with the local
