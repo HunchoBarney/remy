@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type RunStatus, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, Refusal, REMY_DELETE_EVENT, startOfDay } from "./calendar.ts";
+import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type Kept, type Proof, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -17,6 +17,7 @@ import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
+import { brief, briefDue, type Candidate, candidates, nextCheck, Suggestions } from "./suggest.ts";
 
 setTracingDisabled(true);
 
@@ -68,7 +69,10 @@ type Inbound =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
-  | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean };
+  | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
+  | { type: "suggestions.get"; id: string }
+  | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
+  | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] };
 
 /** A place as the Home window shows it: from the Mac, a guess from the connection's IP, or one the person set. */
 interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
@@ -98,6 +102,8 @@ const CALENDAR_DAYS = 7;
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
+/** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
+const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
@@ -187,6 +193,7 @@ export class Home extends DurableObject<Env> {
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
   private readonly weather = new Weather(this.ctx.storage);
   private readonly quick = new Quick(this.ctx.storage.sql);
+  private readonly suggestions = new Suggestions(this.ctx.storage.sql);
   private memory?: { home: string; store: Memory };
   /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
   private deletions = 0;
@@ -244,6 +251,8 @@ export class Home extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined } satisfies Partial<Attachment>);
+    const home = request.headers.get(HOME);
+    if (home) await this.ctx.storage.put("homeName", home);
     const place = request.headers.get(PLACE);
     if (place) await this.ctx.storage.put("placeIp", { ...JSON.parse(place), source: "ip" });
     return new Response(null, { status: 101, webSocket: client });
@@ -258,6 +267,49 @@ export class Home extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const at = (await this.ctx.storage.get<number>("historyAt")) ?? 0;
     if (Date.now() - at >= HISTORY_TTL_MS) await this.ctx.storage.delete(["history", "historyAt"]);
+    const check = await this.ctx.storage.get<number>("checkAt");
+    if (check !== undefined && check <= Date.now()) {
+      await this.suggest().catch((error) => console.error(JSON.stringify({ event: "suggest_failed", error: error instanceof Error ? error.name : "error" })));
+    }
+    await this.schedule();
+  }
+
+  /** One alarm serves both the chat's expiry and the next proactive check, whichever comes first. */
+  private async schedule(): Promise<void> {
+    const historyAt = await this.ctx.storage.get<number>("historyAt");
+    const timeZone = await this.ctx.storage.get<string>("timeZone");
+    const seenAt = await this.ctx.storage.get<number>("seenAt");
+    const now = Date.now();
+    const check = timeZone && seenAt !== undefined && now - seenAt < CHECKS_IDLE_MS ? nextCheck(now, timeZone, this.suggestions.settings()) : undefined;
+    await this.ctx.storage.put("checkAt", check ?? Number.MAX_SAFE_INTEGER);
+    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity);
+    if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
+  }
+
+  /** One proactive check: the rules over the feed, and the morning brief once its time has come. New suggestions go to the connected node. */
+  private async suggest(): Promise<void> {
+    const settings = this.suggestions.settings();
+    if (!settings.on) return;
+    const now = Date.now();
+    const home = await this.ctx.storage.get<string>("homeName");
+    const timeZone = (await this.ctx.storage.get<string>("timeZone")) ?? "America/Los_Angeles";
+    const apps = await this.apps(home);
+    const connected = apps ? (await apps.connected()).map((app) => app.slug) : [];
+    const run: Execute | undefined = apps ? (tool, args) => apps.execute(tool, args) : undefined;
+    const found = candidates(run ? (await this.feed.get(connected, run, undefined, timeZone, true)).items : [], now, timeZone);
+    const day = briefDue(now, timeZone, settings);
+    let briefed: Candidate | undefined;
+    if (day && settings.kinds.brief && !settings.muted.some((muted) => muted.id === "brief.morning") && !this.suggestions.briefed(day)) {
+      const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
+      const { forecast } = await this.weather.get(await homePlace(this.ctx.storage), timeZone);
+      const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
+      briefed = brief(found, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
+    }
+    const read = connected.filter((slug) => !this.feed.readFailed(slug));
+    for (const suggestion of this.suggestions.found(found, now, read, briefed)) {
+      console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
+      for (const ws of this.ctx.getWebSockets()) ws.send(JSON.stringify({ type: "suggestion", suggestion }));
+    }
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
@@ -271,6 +323,8 @@ export class Home extends DurableObject<Env> {
           device: message.device, timeZone: message.time_zone ?? "America/Los_Angeles",
           screen: message.screen !== false,
         } satisfies Attachment);
+        await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
+        await this.schedule();
         ws.send(JSON.stringify({ type: "ready" }));
         const place = await homePlace(this.ctx.storage);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -339,6 +393,9 @@ export class Home extends DurableObject<Env> {
       case "tasks.create":
       case "tasks.update":
       case "tasks.complete":
+      case "suggestions.get":
+      case "suggestion.act":
+      case "suggestions.settings":
         this.ctx.waitUntil(this.window(ws, message).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
           console.error(JSON.stringify({ event: "window_failed", type: message.type, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error", ...(typeof status === "number" ? { status } : {}) }));
@@ -549,7 +606,7 @@ export class Home extends DurableObject<Env> {
         const history = await this.history();
         history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
-        await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
+        await this.schedule();
         send({ type: "turn", turn });
         return this.approved(ws, home, timeZone, actions, action);
       }
@@ -645,7 +702,36 @@ export class Home extends DurableObject<Env> {
         send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)) });
         return send({ type: "activity", item });
       }
+      case "suggestions.get":
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+      case "suggestion.act": {
+        const suggestion = message.suggestion === undefined ? undefined : this.suggestions.get(String(message.suggestion));
+        if (message.action === "never") {
+          this.suggestions.mute(String(message.rule ?? suggestion?.rule.id ?? ""));
+          return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+        }
+        if (!suggestion) return send({ type: "error", id: message.id, error: "That suggestion has gone." });
+        if (message.action === "snooze") {
+          const until = Number(message.until);
+          if (!Number.isFinite(until) || until <= Date.now()) throw new Refusal("Choose when it should come back.");
+          this.suggestions.act(suggestion.id, "snooze", until);
+        } else if (message.action === "accept" || message.action === "dismiss") {
+          this.suggestions.act(suggestion.id, message.action);
+          if (message.action === "accept" && suggestion.offer) await this.answer(ws, message.id, suggestion.offer.request, [], "typed");
+        } else return send({ type: "error", id: message.id, error: "Unknown action." });
+        return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
+      }
+      case "suggestions.settings": {
+        const settings = this.suggestions.configure(message);
+        await this.schedule();
+        return send({ type: "suggestions.settings", id: message.id, ...settings });
+      }
     }
+  }
+
+  /** Every live suggestion, best first, leaving out any whose feed item he has already dealt with. */
+  private openSuggestions() {
+    return this.suggestions.open(Date.now(), (item) => this.feed.hidden(item));
   }
 
   /** The connected apps, and a runner for the calendar's and tasks' own reads and writes; none without Composio. */
@@ -947,7 +1033,7 @@ export class Home extends DurableObject<Env> {
       }));
     }
     await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
-    await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
+    await this.schedule();
     const ms = Date.now() - started;
     console.log(JSON.stringify({
       event: "answered", ms, state, steps: turn.actions.length, agent: turn.agent, ...(lane ? { lane, handed_off: !simple } : {}),

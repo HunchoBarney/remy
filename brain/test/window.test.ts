@@ -926,3 +926,81 @@ test("a send that timed out keeps its item locked until the app answers, so a se
     globalThis.fetch = original;
   }
 });
+
+test("a proactive check pushes each new suggestion once, ranked, and the window lists, dismisses, stops and snoozes them", async () => {
+  const now = Date.now();
+  const start = new Date(now + 3 * HOUR).toISOString();
+  const DATA: Record<string, unknown> = {
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "e1", status: "confirmed", summary: "Design review", created: new Date(now - DAY).toISOString(), start: { dateTime: start },
+      organizer: { email: "lee@example.com", displayName: "Lee" }, attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }], htmlLink: "https://calendar.google.com/e1" }] },
+    GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS: { items: [{ id: 7, number: 7, title: "Add retries", user: { login: "alex" }, repository_url: "https://api.github.com/repos/acme/api",
+      updated_at: new Date(now - 3 * DAY).toISOString(), html_url: "https://github.com/acme/api/pull/7" }] },
+  };
+  const executed: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca1" } }, { slug: "github", name: "GitHub", connected_account: { id: "ca2" } }] });
+    }
+    if (path.endsWith("/execute")) {
+      const body = JSON.parse(String(init.body));
+      executed.push(body.tool_slug);
+      return Response.json({ result_type: "completed", data: DATA[body.tool_slug] ?? {} });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  const logged: string[] = [];
+  const log = console.log;
+  console.log = (line: string) => { logged.push(line); };
+  try {
+    const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
+    stored.set("homeName", "owner");
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+    assert.ok(Number(stored.get("checkAt")) > now);
+    await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
+    assert.deepEqual(sent.pop(), { type: "suggestions.settings", id: "s0", on: true, brief_at: "08:00", kinds: { nudge: true, follow_up: true, offer: true, brief: false }, muted: [] });
+
+    sent.length = 0;
+    stored.set("checkAt", now - 1);
+    await instance.alarm();
+    const pushed = sent.filter((message) => message.type === "suggestion").map((message) => message.suggestion);
+    assert.deepEqual(pushed.map((suggestion) => [suggestion.id, suggestion.kind, suggestion.title]), [
+      ["calendar.rsvp:googlecalendar:e1", "nudge", "Design review"], ["github.review:github:7", "nudge", "Add retries"],
+    ]);
+    assert.match(pushed[0].why, /^Starts (tomorrow )?at .+ and you haven't answered Lee$/);
+    assert.ok(Number(stored.get("checkAt")) > now);
+    assert.deepEqual(logged.filter((line) => line.includes("suggested")).map((line) => JSON.parse(line)),
+      [{ event: "suggested", rule: "calendar.rsvp", kind: "nudge" }, { event: "suggested", rule: "github.review", kind: "nudge" }]);
+
+    sent.length = 0;
+    stored.set("checkAt", now - 1);
+    await instance.alarm();
+    assert.deepEqual(sent, []);
+    assert.equal(executed.filter((tool) => tool === "GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS").length, 1);
+
+    const list = async (message: Record<string, unknown>) => {
+      await say(message);
+      return sent.pop().suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id);
+    };
+    assert.deepEqual(await list({ type: "suggestions.get", id: "g1" }), ["calendar.rsvp", "github.review"]);
+    assert.deepEqual(await list({ type: "suggestion.act", id: "a1", suggestion: "calendar.rsvp:googlecalendar:e1", action: "dismiss" }), ["github.review"]);
+    assert.deepEqual(await list({ type: "suggestion.act", id: "a2", rule: "github.review", action: "never" }), []);
+    await say({ type: "suggestions.settings", id: "s1", unmute: "github.review" });
+    assert.deepEqual(sent.pop().muted, []);
+    assert.deepEqual(await list({ type: "suggestions.get", id: "g2" }), ["github.review"]);
+    assert.deepEqual(await list({ type: "suggestion.act", id: "a3", suggestion: "github.review:github:7", action: "snooze", until: now + HOUR }), []);
+    await say({ type: "suggestion.act", id: "a4", suggestion: "github.review:github:7", action: "snooze" });
+    assert.deepEqual(sent.pop(), { type: "error", id: "a4", error: "Choose when it should come back." });
+    await say({ type: "suggestion.act", id: "a5", suggestion: "nope", action: "dismiss" });
+    assert.deepEqual(sent.pop(), { type: "error", id: "a5", error: "That suggestion has gone." });
+
+    await say({ type: "suggestions.settings", id: "s2", on: false });
+    assert.equal(stored.get("checkAt"), Number.MAX_SAFE_INTEGER);
+  } finally {
+    globalThis.fetch = original;
+    console.log = log;
+  }
+});
+

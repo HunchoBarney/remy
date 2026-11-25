@@ -1,0 +1,221 @@
+import { type CalEvent, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
+import type { FeedItem } from "./feed.ts";
+import type { Sql } from "./memory.ts";
+import type { Forecast } from "./weather.ts";
+
+/**
+ * Proactive suggestions: rules over data the home already has (the feed's cache, the calendar, the forecast),
+ * with no model call. Every live suggestion is sent, ranked closest deadline first, and none is made twice.
+ */
+
+export type Kind = "nudge" | "follow_up" | "offer" | "brief";
+
+export interface Suggestion {
+  /** "<rule>:<source>", so one source is suggested at most once. */
+  id: string;
+  kind: Kind;
+  rule: { id: string; label: string };
+  title: string;
+  /** The one line of context under the title. */
+  detail?: string;
+  /** Why the rule fired, behind the window's info button. */
+  why?: string;
+  at: number;
+  expires_at?: number;
+  /** Accepting runs `request` as a typed turn, so a send still asks first. */
+  offer?: { label: string; request: string };
+  /** Only a brief has items. */
+  items?: { app: string; title: string; why?: string; url?: string; due_at?: number }[];
+}
+
+export interface Settings { on: boolean; brief_at: string; kinds: Record<Kind, boolean>; muted: { id: string; label: string }[] }
+
+/** A suggestion a rule found, its app, the feed item behind it if any, and the deadline it's ranked by. */
+export interface Candidate { suggestion: Suggestion; app: string; item?: string; deadline?: number }
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const KINDS: Kind[] = ["nudge", "follow_up", "offer", "brief"];
+const DEFAULTS: Settings = { on: true, brief_at: "08:00", kinds: { nudge: true, follow_up: true, offer: true, brief: true }, muted: [] };
+/** Checks run at these local hours, plus once at the brief's time. */
+const CHECK_HOURS = [8, 10, 12, 14, 16, 18, 20, 22];
+const BRIEF_ITEMS = 5;
+const BRIEF = "brief.morning";
+
+export const RULES: Record<string, { label: string; kind: Kind }> = {
+  "calendar.rsvp": { label: "Invites you haven't answered", kind: "nudge" },
+  "linear.due": { label: "Issues due today", kind: "nudge" },
+  "github.review": { label: "Reviews waiting on you", kind: "nudge" },
+  "gmail.reply": { label: "People waiting on a reply", kind: "offer" },
+  [BRIEF]: { label: "Morning brief", kind: "brief" },
+};
+
+const rule = (id: string) => ({ id, label: RULES[id].label });
+const clock = (at: number, timeZone: string) =>
+  new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(at).replace(":00", "").replace(/\s([AP])M$/, (_, half: string) => ` ${half.toLowerCase()}m`);
+const weekday = (at: number, timeZone: string) => new Intl.DateTimeFormat("en-US", { timeZone, weekday: "long" }).format(at);
+/** The first instant of the local day after `at`'s. */
+const midnight = (at: number, timeZone: string) => startOfDay(nextDay(localDay(at, timeZone)), timeZone);
+
+/** What the rules find in the feed right now. */
+export function candidates(items: FeedItem[], now: number, timeZone: string): Candidate[] {
+  const today = localDay(now, timeZone);
+  const found: Candidate[] = [];
+  const add = (id: string, app: string, source: string, fields: Omit<Suggestion, "id" | "kind" | "rule" | "at">, item?: string, deadline?: number) => found.push({
+    suggestion: { id: `${id}:${source}`, kind: RULES[id].kind, rule: rule(id), at: now, expires_at: Math.min(deadline ?? Infinity, midnight(now, timeZone)), ...fields },
+    app, ...(item ? { item } : {}), ...(deadline !== undefined ? { deadline } : {}),
+  });
+  for (const item of items) {
+    if (item.kind === "invite" && item.due_at !== undefined && item.due_at > now && item.due_at - now <= DAY) {
+      const starts = `Starts${localDay(item.due_at, timeZone) === today ? "" : " tomorrow"} at ${clock(item.due_at, timeZone)}`;
+      add("calendar.rsvp", item.app, item.id, { title: item.title, detail: starts, why: `${starts} and you haven't answered${item.from ? ` ${item.from.name}` : ""}` }, item.id, item.due_at);
+    } else if (item.app === "linear" && item.kind === "due" && item.due_at !== undefined && localDay(item.due_at, timeZone) === today) {
+      add("linear.due", item.app, item.id, { title: item.title, why: `${item.title.split(" ")[0]} is due today` }, item.id, item.due_at);
+    } else if (item.kind === "review" && now - item.at > DAY) {
+      const ago = localDay(item.at, timeZone) === localDay(now - DAY, timeZone) ? "yesterday" : `on ${weekday(item.at, timeZone)}`;
+      add("github.review", item.app, item.id, { title: item.title, ...(item.snippet ? { detail: item.snippet } : {}), why: `${item.from?.name ?? "Someone"} asked for your review ${ago}` }, item.id);
+    }
+  }
+  const unread = new Map<string, FeedItem[]>();
+  for (const item of items) if (item.app === "gmail" && item.kind === "reply" && item.from?.id) unread.set(item.from.id, [...(unread.get(item.from.id) ?? []), item]);
+  for (const [sender, mail] of unread) {
+    const oldest = Math.min(...mail.map((item) => item.at));
+    if (mail.length < 2 || now - oldest <= DAY) continue;
+    const newest = mail.reduce((a, b) => (b.at > a.at ? b : a));
+    const name = newest.from!.name;
+    add("gmail.reply", "gmail", `${sender}:${newest.id}`, {
+      title: `Reply to ${name}`, detail: `${mail.length} unread emails`, why: `${name} wrote ${mail.length} times since ${weekday(oldest, timeZone)}`,
+      offer: { label: "Draft replies", request: `Draft replies to the ${mail.length} unread emails from ${name} (${sender}), and show me before sending anything.` },
+    });
+  }
+  return found;
+}
+
+/** The morning brief: today's events still ahead, the top suggestions, and the day's weather. */
+export function brief(found: Candidate[], events: (CalEvent & { app: string })[], forecast: Forecast | undefined, now: number, timeZone: string): Candidate {
+  const day = localDay(now, timeZone);
+  const items = [
+    ...events.filter((event) => !event.all_day && event.start > now && localDay(event.start, timeZone) === day)
+      .map((event) => ({ app: event.app, title: event.title, why: `At ${clock(event.start, timeZone)}`, ...(event.link ? { url: event.link } : {}), due_at: event.start })),
+    ...ranked(found).map(({ suggestion, app }) => ({ app, title: suggestion.title, ...(suggestion.why ? { why: suggestion.why } : {}) })),
+  ].slice(0, BRIEF_ITEMS);
+  const unit = forecast?.units === "c" ? "°C" : "°F";
+  const today = forecast?.days.find((entry) => entry.date === day);
+  const weather = today ? `${today.text[0].toUpperCase()}${today.text.slice(1)}, high ${Math.round(today.high)}${unit}, low ${Math.round(today.low)}${unit}` : undefined;
+  return {
+    suggestion: { id: `${BRIEF}:${day}`, kind: "brief", rule: rule(BRIEF), title: "Your morning", ...(weather ? { detail: weather } : {}), at: now, expires_at: midnight(now, timeZone), items },
+    app: "remy",
+  };
+}
+
+/** Closest deadline first, then the rest oldest first. */
+function ranked(found: Candidate[]): Candidate[] {
+  return [...found].sort((a, b) => (a.deadline ?? Infinity) - (b.deadline ?? Infinity) || a.suggestion.at - b.suggestion.at);
+}
+
+/** The next check in `timeZone`: every 2 hours from 8 am to 10 pm, and at the brief's time; undefined while suggestions are off. */
+export function nextCheck(now: number, timeZone: string, settings: Settings): number | undefined {
+  if (!settings.on) return undefined;
+  const today = localDay(now, timeZone);
+  return Math.min(...[today, nextDay(today)].flatMap((day) => [
+    ...CHECK_HOURS.map((hour) => `${day}T${String(hour).padStart(2, "0")}:00:00`), `${day}T${settings.brief_at}:00`,
+  ]).map((wall) => instant(wall, timeZone)).filter((at) => at > now));
+}
+
+/** Whether today's brief is due: past its time and not yet made. */
+export function briefDue(now: number, timeZone: string, settings: Settings): string | undefined {
+  const day = localDay(now, timeZone);
+  return settings.on && now >= instant(`${day}T${settings.brief_at}:00`, timeZone) ? day : undefined;
+}
+
+/** The home's suggestions and their settings, in its SQLite. */
+export class Suggestions {
+  constructor(private readonly sql: Sql) {
+    sql.exec(`CREATE TABLE IF NOT EXISTS suggestions (id TEXT PRIMARY KEY, app TEXT NOT NULL, item TEXT, rule TEXT NOT NULL, state TEXT NOT NULL, until INTEGER,
+      deadline INTEGER, at INTEGER NOT NULL, expires INTEGER NOT NULL, value TEXT NOT NULL)`);
+    sql.exec("CREATE TABLE IF NOT EXISTS suggestion_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  }
+
+  settings(): Settings {
+    const row = this.sql.exec("SELECT value FROM suggestion_settings WHERE key = 'settings'").toArray()[0];
+    return row ? { ...structuredClone(DEFAULTS), ...JSON.parse(String(row.value)) } : structuredClone(DEFAULTS);
+  }
+
+  /** Applies the window's change; `unmute` takes rule ids off the muted list. */
+  configure(change: { on?: unknown; brief_at?: unknown; kinds?: unknown; unmute?: unknown }): Settings {
+    const settings = this.settings();
+    if (change.on !== undefined) settings.on = change.on === true;
+    if (change.brief_at !== undefined) {
+      const at = String(change.brief_at);
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) throw new Refusal("Choose a time like 08:00 for the brief.");
+      settings.brief_at = at;
+    }
+    const kinds = (change.kinds && typeof change.kinds === "object" ? change.kinds : {}) as Record<string, unknown>;
+    for (const kind of KINDS) if (typeof kinds[kind] === "boolean") settings.kinds[kind] = kinds[kind];
+    const unmute = new Set([change.unmute ?? []].flat().map(String));
+    settings.muted = settings.muted.filter((muted) => !unmute.has(muted.id));
+    this.save(settings);
+    return settings;
+  }
+
+  /** Stops a rule suggesting anything. */
+  mute(id: string): void {
+    if (!RULES[id]) throw new Refusal("That suggestion can't be stopped.");
+    const settings = this.settings();
+    if (!settings.muted.some((muted) => muted.id === id)) settings.muted.push(rule(id));
+    this.save(settings);
+  }
+
+  private save(settings: Settings): void {
+    this.sql.exec("INSERT OR REPLACE INTO suggestion_settings (key, value) VALUES ('settings', ?)", JSON.stringify(settings));
+  }
+
+  /**
+   * Keeps what a check found and returns the suggestions it never made before. Open or snoozed ones from an app
+   * in `read` that the check no longer finds are gone: the invite was answered, the review done. A brief is kept the same way.
+   */
+  found(found: Candidate[], now: number, read: string[], briefed?: Candidate): Suggestion[] {
+    const settings = this.settings();
+    const ids = new Set(found.map((candidate) => candidate.suggestion.id));
+    for (const row of this.sql.exec("SELECT id, app FROM suggestions WHERE state IN ('open', 'snoozed') AND rule != ?", BRIEF).toArray()) {
+      if (read.includes(String(row.app)) && !ids.has(String(row.id))) this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE id = ?", String(row.id));
+    }
+    this.sql.exec("DELETE FROM suggestions WHERE expires < ?", now - 7 * DAY);
+    const fresh: Suggestion[] = [];
+    for (const { suggestion, app, item, deadline } of [...(briefed ? [briefed] : []), ...ranked(found)]) {
+      if (!settings.kinds[suggestion.kind] || settings.muted.some((muted) => muted.id === suggestion.rule.id)) continue;
+      if (this.sql.exec("SELECT 1 FROM suggestions WHERE id = ?", suggestion.id).toArray().length) continue;
+      this.sql.exec("INSERT INTO suggestions (id, app, item, rule, state, deadline, at, expires, value) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)",
+        suggestion.id, app, item ?? null, suggestion.rule.id, deadline ?? null, now, suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, JSON.stringify(suggestion));
+      fresh.push(suggestion);
+    }
+    return fresh;
+  }
+
+  /** Whether `day`'s brief has been made. */
+  briefed(day: string): boolean {
+    return this.sql.exec("SELECT 1 FROM suggestions WHERE id = ?", `${BRIEF}:${day}`).toArray().length > 0;
+  }
+
+  /** Every live suggestion, the brief first, then closest deadline first; `hidden` drops any whose feed item he has dealt with. */
+  open(now: number, hidden: (item: string) => boolean): Suggestion[] {
+    const settings = this.settings();
+    if (!settings.on) return [];
+    return this.sql.exec(`SELECT item, value FROM suggestions WHERE expires > ? AND (state = 'open' OR (state = 'snoozed' AND until <= ?))
+      ORDER BY rule = ? DESC, deadline IS NULL, deadline, at`, now, now, BRIEF).toArray()
+      .filter((row) => !(row.item && hidden(String(row.item))))
+      .map((row) => JSON.parse(String(row.value)) as Suggestion)
+      .filter((suggestion) => settings.kinds[suggestion.kind] && !settings.muted.some((muted) => muted.id === suggestion.rule.id));
+  }
+
+  get(id: string): Suggestion | undefined {
+    const row = this.sql.exec("SELECT value FROM suggestions WHERE id = ?", id).toArray()[0];
+    return row ? JSON.parse(String(row.value)) : undefined;
+  }
+
+  /** Accepted and dismissed suggestions never come back; a snoozed one returns at `until`. */
+  act(id: string, action: "accept" | "dismiss" | "snooze", until?: number): void {
+    if (action === "snooze") this.sql.exec("UPDATE suggestions SET state = 'snoozed', until = ? WHERE id = ?", until ?? null, id);
+    else this.sql.exec("UPDATE suggestions SET state = ? WHERE id = ?", action === "accept" ? "accepted" : "dismissed", id);
+  }
+}
