@@ -1,7 +1,8 @@
 // knot-ui · Navbar · https://knot-ui.trupal.me/r/navbar.json (shadcn registry;
 // no licence published). Installed with the shadcn CLI. Changed for Remy: a
 // plain <a> in place of next/link, the panel in Remy's glass colours, and
-// optional page links that fade out while the bar is collapsed.
+// optional page links that fade out while the bar is collapsed, and no width
+// animation on first paint.
 "use client";
 
 import { motion } from "motion/react";
@@ -79,6 +80,7 @@ export const Navbar = ({
       className={`fixed top-0 left-1/2 -translate-x-1/2 mt-5 z-50 ${className}`}
     >
       <motion.nav
+        initial={false}
         animate={{
           width: isCollapsed ? collapsedWidth : expandedWidth,
         }}

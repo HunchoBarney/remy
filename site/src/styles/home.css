@@ -92,7 +92,8 @@
   text-underline-offset: 4px;
 }
 .h-btn,
-.nav-cta {
+.nav-cta,
+.h-final-form button[type="submit"] {
   background: linear-gradient(180deg, #3a3a40, #141416 60%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
@@ -674,10 +675,13 @@
 .h-final-form button {
   height: 48px;
   border-radius: 999px;
-  background: var(--ink);
-  color: #fff;
   font-size: 17px;
   font-weight: 600;
+}
+@media (max-width: 639px) {
+  .h-final-form input {
+    flex: none;
+  }
 }
 .h-footer-wait {
   min-height: 100svh;
