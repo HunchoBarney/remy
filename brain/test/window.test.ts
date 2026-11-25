@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { keysClient } from "../src/keys.ts";
-import { endOfDay, Feed, person } from "../src/feed.ts";
+import { endOfDay, Feed, person, same } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
@@ -849,12 +849,13 @@ test("the window's app browser asks the shared catalog for a page, with the home
 test("a send whose outcome is unknown never posts twice: Remy checks the thread for the earlier text, and says it may have sent when it can't tell", async () => {
   const executed: any[] = [];
   const ts = String((NOW - 2 * HOUR) / 1000);
+  const other = `${Math.floor(Date.now() / 1000) + 60}.000100`;
   const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" },
     permalink: "https://acme.slack.com/archives/C1/p1?thread_ts=111.000&cid=C1" }] } };
   const answers: Record<string, (args: any) => unknown> = {
     SLACK_SEARCH_MESSAGES: () => slack,
     SLACK_SEND_MESSAGE: () => 503,
-    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [{ ts: String(Date.now() / 1000), user: "UME", text: "Looking *now*" }] }),
+    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [{ ts: other, user: "U2", text: "Looking now" }, { ts: String(Date.now() / 1000), user: "UME", text: "Looking *now*" }] }),
     GMAIL_REPLY_TO_THREAD: () => 504,
     GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => 503,
   };
@@ -878,12 +879,13 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
     await say({ type: "feed.send", id: "s1", replies: [{ item: "gmail:m1", text: "Yes, still on!" }, { item: "slack:C1:" + ts, text: "Looking now" }] });
-    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
-    assert.deepEqual(executed[3].arguments.channel, "C1");
-    assert.deepEqual(executed[3].arguments.ts, "111.000");
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
+    assert.deepEqual(executed[4].arguments.channel, "C1");
+    assert.deepEqual(executed[4].arguments.ts, "111.000");
     const receipts = sent.filter((message) => message.type === "activity").map((message) => message.item);
     assert.deepEqual(receipts.map((item) => [item.app, item.verified, item.proof?.url]), [["slack", true, receipts[0].proof.url]]);
     assert.match(receipts[0].proof.url, /^https:\/\/acme\.slack\.com\/archives\/C1\/p\d+\?thread_ts=111\.000&cid=C1$/);
+    assert.ok(!receipts[0].proof.url.includes(`p${other.replace(".", "")}`));
     let answer = sent.pop();
     assert.deepEqual(answer.failed, [{ item: "gmail:m1", error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
     assert.deepEqual(answer.items.map((item: any) => [item.id, item.maybe_sent]), [["gmail:m1", true]]);
@@ -928,6 +930,61 @@ test("a send the app refused is a plain failure, not a maybe", async () => {
     await say({ type: "feed.get", id: "f2" });
     assert.equal(sent.pop().items[0].maybe_sent, undefined);
   } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a reply Slack stored with its escapes still counts as the same reply", () => {
+  assert.equal(same("Tom &amp; I can do 3 &lt;- or later &gt;", "Tom & I can do 3 <- or later >"), true);
+  assert.equal(same("Looking at <https://example.com/a?b=1&amp;c=2>", "Looking at https://example.com/a?b=1&c=2"), true);
+  assert.equal(same("Something else", "Tom & I"), false);
+});
+
+test("a send that timed out keeps its item locked until the app answers, so a second Send can't post it again", async () => {
+  const executed: string[] = [];
+  let finish: (() => void) | undefined;
+  let thread: unknown[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      executed.push(body.tool_slug);
+      if (body.tool_slug === "GMAIL_REPLY_TO_THREAD") {
+        if (!finish) await new Promise<void>((resolve) => { finish = resolve; });
+        return Response.json({ result_type: "completed", data: { id: "m9", threadId: "t1", labelIds: ["SENT"] } });
+      }
+      if (body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return Response.json({ result_type: "completed", data: { messages: thread } });
+      return Response.json({ result_type: "completed", data: DATA[body.tool_slug] ?? {} });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    executed.length = 0;
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const first = say({ type: "feed.send", id: "s1", replies: [{ item: "gmail:m1", text: "Yes" }] });
+    while (!finish) await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(20_000);
+    await first;
+    assert.deepEqual(sent.pop().failed, [{ item: "gmail:m1", error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
+
+    await say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:m1", text: "Yes" }] });
+    assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That reply is already being sent." });
+    assert.deepEqual(executed, ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+
+    thread = [{ labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
+    finish!();
+    await new Promise((resolve) => setImmediate(resolve));
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s3", replies: [{ item: "gmail:m1", text: "Yes" }] });
+    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    assert.deepEqual(sent.pop().failed, undefined);
+  } finally {
+    mock.timers.reset();
     globalThis.fetch = original;
   }
 });

@@ -457,6 +457,7 @@ export class Home extends DurableObject<Env> {
               text: `Replied to ${item.from?.name ?? "them"}: "${quoted.length > 60 ? `${quoted.slice(0, 60)}…` : quoted}"`, ...proof,
             });
           };
+          let work: Promise<Proof> | undefined;
           this.sending.add(item.id);
           try {
             const earlier = this.feed.unsent(item.id);
@@ -473,24 +474,28 @@ export class Home extends DurableObject<Env> {
               this.feed.sure(item.id);
             }
             const started = Date.now();
+            work = source.reply(run, item, reply.text);
+            let proof: Proof | undefined;
             try {
-              answered(await within(source.reply(run, item, reply.text), SEND_TIMEOUT_MS), reply.text);
+              proof = await within(work, SEND_TIMEOUT_MS);
             } catch (error) {
               if (!unknownOutcome(error) || !source.sent) throw error;
               this.feed.unsure(item.id, reply.text, started);
-              const proof = await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
-              if (proof) {
-                answered(proof, reply.text);
+              proof = await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
+              if (!proof) {
+                console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+                failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
-              console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
-              failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
             }
+            answered(proof, reply.text);
           } catch (error) {
             console.error(JSON.stringify({ event: "feed_send_failed", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
             failed.push({ item: item.id, error: `That didn't send: ${error instanceof Error && !(error instanceof ComposioError) ? error.message : "the app refused it."}` });
           } finally {
-            this.sending.delete(item.id);
+            const release = () => this.sending.delete(item.id);
+            if (work) work.then(release, release);
+            else release();
           }
         }
         console.log(JSON.stringify({ event: "feed_sent", sent, failed: failed.length, unsure: failed.filter((failure) => failure.maybe_sent).length }));
