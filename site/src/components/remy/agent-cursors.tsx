@@ -158,7 +158,7 @@ const PHONE = [0, 2, 5, 7];
    the headings, buttons, form and demos count; on phones text fills the width,
    so a cursor keeps to the gaps between blocks and fades out when there is none. */
 const AVOID =
-  "main h1, main h2, .h-ctas a, .h-final-form input, .h-final-form button, .h-faq-icon, .h-presence, .h-said, .sd-said, .sd-copy h3, .sd-steps";
+  "main h1, main h2, .h-ctas a, .h-final-form input, .h-final-form button, .h-faq-icon, .h-presence, .h-said, .sd-said, .sd-copy h3, .sd-steps, footer a";
 const AVOID_PHONE =
   "main h1, main h2, main h3, main p, .h-ctas, .h-final-form, .h-said, .h-presence, .h-cards li, .h-logos li, .h-faq-q, .sd-steps li";
 
