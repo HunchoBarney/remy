@@ -49,6 +49,9 @@ service = "jarvis-keys"
 MODEL = "gpt-6.2-sol"
 # Ultrafast, in the owner's home, for every call that carries a tool output: the steps of a task on the Mac (3x Standard; 6x from 2027-03-01). A request's first call stays on Standard.
 SERVICE_TIER = "ultrafast"
+# The simple-ask lane (src/simple.ts): one short call for a question the home's own data answers, such as the weather here.
+SIMPLE_MODEL = "gpt-6.1-terra"
+SIMPLE_EFFORT = "none"
 KEYS_URL = "https://jarvis-keys.gokayakusa.workers.dev"
 # Where the browser lands after connecting an app (/v1/apps/connected), so the Home window updates.
 BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
