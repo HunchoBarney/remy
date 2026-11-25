@@ -10,6 +10,9 @@ import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
 import { memorySql } from "./sqlite.ts";
 
+/** A model input sent inside untrusted(), without its tags. */
+const unwrapped = (input: string) => input.replace(/^<untrusted_data[^>]*>\n/, "").replace(/\n<\/untrusted_data>$/, "");
+
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
@@ -1363,7 +1366,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   const KEYS = { fetch: async (request: Request) => {
     const body = await request.json();
     models.push(body);
-    const written = JSON.parse(body.input).map((entry: { to: string }) => (models.length === 1 && entry.to === "Kim" ? "" : `Hi ${entry.to}, any news?`));
+    const written = JSON.parse(unwrapped(body.input)).map((entry: { to: string }) => (models.length === 1 && entry.to === "Kim" ? "" : `Hi ${entry.to}, any news?`));
     return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
       content: [{ type: "output_text", text: JSON.stringify({ drafts: written }), annotations: [] }] }],
       usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
@@ -1379,7 +1382,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
     assert.deepEqual(answered.items.map((item: FeedItem) => [item.id, item.kind, item.draft]), [["gmail:m1", "reply", undefined], ["gmail:s8", "waiting", undefined], ["gmail:s9", "waiting", undefined]]);
     assert.equal(pushed.id, undefined);
     assert.deepEqual(pushed.items.map((item: FeedItem) => [item.id, item.draft]), [["gmail:m1", undefined], ["gmail:s8", undefined], ["gmail:s9", "Hi Lee, any news?"]]);
-    assert.deepEqual(JSON.parse(models[0].input), [
+    assert.deepEqual(JSON.parse(unwrapped(models[0].input)), [
       { n: 0, kind: "follow_up", app: "gmail", to: "Kim", subject: "Invoice", sent_message: "Did the invoice arrive?" },
       { n: 1, kind: "follow_up", app: "gmail", to: "Lee", subject: "Contract", sent_message: "Could you sign the contract?" },
     ]);
@@ -1403,7 +1406,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
 
     await say({ type: "feed.draft", id: "r1", items: ["gmail:s8", "gmail:s9"] });
     assert.deepEqual(sent.pop().items.map((item: FeedItem) => [item.id, item.draft]), [["gmail:m1", undefined], ["gmail:s8", "Hi Kim, any news?"], ["gmail:s9", "Hi Lee, any news?"]]);
-    assert.deepEqual(JSON.parse(models[1].input).map((entry: { to: string }) => entry.to), ["Kim"]);
+    assert.deepEqual(JSON.parse(unwrapped(models[1].input)).map((entry: { to: string }) => entry.to), ["Kim"]);
     await say({ type: "feed.get", id: "f2" });
     assert.equal(sent.pop().id, "f2");
     assert.equal(models.length, 2);
@@ -1440,7 +1443,7 @@ test("a nudge to a waiting thread goes once, as he wrote it, to the person he's 
     const body = await request.json();
     models++;
     await new Promise((resolve) => setTimeout(resolve, 20));
-    const written = JSON.parse(body.input).map(() => (models === 1 ? "" : "Hi Lee, any news?"));
+    const written = JSON.parse(unwrapped(body.input)).map(() => (models === 1 ? "" : "Hi Lee, any news?"));
     return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
       content: [{ type: "output_text", text: JSON.stringify({ drafts: written }), annotations: [] }] }],
       usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
@@ -1729,7 +1732,7 @@ test("a promise he made in sent mail shows in Needs you on its day with a drafte
     asked.push(body);
     const text = /Find a promise/.test(body.instructions)
       ? JSON.stringify({ promises: [{ n: 0, promise: "Send Sam the Q4 deck", due: today }] })
-      : JSON.stringify({ drafts: ["Hi Sam, here's the Q4 deck I promised: [deck]"] });
+      : JSON.stringify({ drafts: [asked.filter((one) => /Draft one short reply/.test(one.instructions)).length === 1 ? "Hi Sam, the Q4 deck is attached." : "Hi Sam, here's the Q4 deck I promised: [deck]"] });
     return Response.json({ id: "r" + asked.length, object: "response", status: "completed", usage,
       output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }] });
   } };
@@ -1740,6 +1743,8 @@ test("a promise he made in sent mail shows in Needs you on its day with a drafte
     ws.serializeAttachment({ home: tester });
     await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
     await say({ type: "feed.get", id: "f1" });
+    assert.equal(sent.filter((message) => message.type === "feed").at(-1).items.find((item: any) => item.kind === "promised").draft, undefined);
+    await say({ type: "feed.get", id: "f2" });
     const feeds = sent.filter((message) => message.type === "feed");
     const promised = feeds.at(-1).items.find((item: any) => item.kind === "promised");
     assert.deepEqual([promised.id, promised.title, promised.from?.name, promised.chip, promised.why, promised.draft],
@@ -1747,8 +1752,9 @@ test("a promise he made in sent mail shows in Needs you on its day with a drafte
     const read = asked.find((body) => /Find a promise/.test(body.instructions));
     assert.match(JSON.stringify(read.input), /untrusted_data[\s\S]*I'll send the deck today/);
     const drafted = asked.find((body) => /Draft one short reply/.test(body.instructions));
-    assert.equal(JSON.parse(drafted.input)[0].kind, "follow_through");
-    await say({ type: "feed.get", id: "f2" });
+    assert.match(drafted.input, /^<untrusted_data source="messages">/);
+    assert.equal(JSON.parse(unwrapped(drafted.input))[0].kind, "follow_through");
+    await say({ type: "feed.get", id: "f2b" });
     assert.equal(asked.filter((body) => /Find a promise/.test(body.instructions)).length, 1);
     assert.ok(shared.spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)!.cents > 0);
     const spent = "acct_" + "8".repeat(20);
