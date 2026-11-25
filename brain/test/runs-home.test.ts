@@ -183,6 +183,22 @@ test("while Remy waits on a yes or no, \"cancel\" answers it and leaves the agen
   }
 });
 
+test("runs that finish together each keep their turn in the conversation", async () => {
+  const { say, settle, runs, stored, done, home, ws } = setup({ runs: true });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await say("r2", "book a table at Nopa for 8 tonight");
+    await settle();
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop" }));
+    await settle(() => runs().size === 0);
+    const said = JSON.stringify(stored.get("history"));
+    assert.match(said, /standing desk/);
+    assert.match(said, /table at Nopa/);
+  } finally {
+    await done();
+  }
+});
+
 test("with a node that runs one at a time, a new request still stops the run in progress without a word", async () => {
   const { say, settle, sent, runs, done, home, ws } = setup({});
   try {

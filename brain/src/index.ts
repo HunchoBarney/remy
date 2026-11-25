@@ -237,6 +237,8 @@ export class Home extends DurableObject<Env> {
   private sending = new Set<string>();
   /** The runs going now, by request id. */
   private runs = new Map<string, Run>();
+  /** The last history append, which the next one waits for. */
+  private historyWrites: Promise<void> = Promise.resolve();
   private pending?: string;
   /** The run that stopped to ask `pending`, whose label and colour its approval carries on. */
   private pendingRun?: { label: string; slot: number };
@@ -1102,11 +1104,20 @@ export class Home extends DurableObject<Env> {
     return { label: run.label, slot: run.slot };
   }
 
+  /** Appends to the conversation one write at a time, so runs that finish together keep each other's turns. */
+  private appendHistory(items: AgentInputItem[], keep: (item: AgentInputItem) => boolean = () => true): Promise<void> {
+    const write = this.historyWrites.then(async () => {
+      await this.ctx.storage.put({ history: [...(await this.history()), ...items].filter(keep).slice(-HISTORY_ITEMS), historyAt: Date.now() });
+    });
+    this.historyWrites = write.catch(() => {});
+    return write;
+  }
+
   /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. */
   private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string): Promise<void> {
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
-    await this.ctx.storage.put({ history: [...(await this.history()), user(text), assistant(reply)].slice(-HISTORY_ITEMS), historyAt: Date.now() });
+    await this.appendHistory([user(text), assistant(reply)]);
     await this.schedule();
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [] }));
   }
@@ -1248,8 +1259,6 @@ export class Home extends DurableObject<Env> {
       if (turn.consent) {
         reply = turn.consent;
         state = "confirm";
-        this.pending = turn.consent;
-        this.pendingAction = turn.consentAction;
       } else if (turn.abort.signal.aborted) {
         if (run.replaced) return;
         reply = "Okay, I stopped.";
@@ -1274,7 +1283,6 @@ export class Home extends DurableObject<Env> {
     const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, reply)}` : reply;
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
-    const kept = turn.forgotAll || deleted ? [] : [...(await this.history()), ...items].filter((item) => !mentionsForgotten(itemText(item), turn.forgotten));
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
       ws.send(JSON.stringify({ type: "turn", turn: answered }));
@@ -1291,6 +1299,8 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
     if (state === "confirm") {
+      this.pending = turn.consent;
+      this.pendingAction = turn.consentAction;
       this.pendingRun = tag;
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
       const tool = this.pendingAction?.tool ?? "";
@@ -1300,7 +1310,8 @@ export class Home extends DurableObject<Env> {
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
       }));
     }
-    await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
+    if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
+    else await this.appendHistory(items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     await this.schedule();
     const ms = Date.now() - started;
     console.log(JSON.stringify({
