@@ -103,8 +103,10 @@ export const SOURCES: Record<string, {
     },
   },
   linear: {
-    async read(run, now, _cache, timeZone) {
-      const data = await run("LINEAR_LIST_LINEAR_ISSUES", { assignee_id: "me", first: 50 });
+    async read(run, now, cache, timeZone) {
+      const me = await cache("linear:me", async () => String((await run("LINEAR_GET_CURRENT_USER", {}) as any)?.user?.id ?? ""));
+      if (!me) return [];
+      const data = await run("LINEAR_LIST_LINEAR_ISSUES", { assignee_id: me, first: 50 });
       return list((data as any)?.issues).filter((issue) => !issue.completedAt && !issue.canceledAt).flatMap((issue): Kept[] => {
         const due = issue.dueDate ? endOfDay(String(issue.dueDate), timeZone) : NaN;
         const kind = Number.isFinite(due) && due - now <= 2 * DAY ? "due" : now - time(issue.createdAt, 0) <= 2 * DAY ? "assigned" : undefined;
@@ -169,6 +171,8 @@ export class Feed {
     if (running) return Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
     const reading = SOURCES[app].read(run, now, (key, find) => this.remembered(key, find), timeZone).then((items) => {
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:${app}`, now, JSON.stringify(items));
+      console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
+        direct: items.filter((item) => item.title === "Direct message").length }));
       return items;
     }, (error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, error: error instanceof Error ? error.name : "error" }));

@@ -155,6 +155,7 @@ export class Home extends DurableObject<Env> {
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
   async appsConnected(key: string): Promise<void> {
     if (!key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
+    console.log(JSON.stringify({ event: "apps_connected" }));
     this.feed.invalidate();
     for (const ws of this.ctx.getWebSockets()) {
       const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
