@@ -53,7 +53,7 @@ final class NodeTools {
     /// Where those elements sit (screen points), in which window of which
     /// app, so a type cua-driver won't deliver by element can go to the
     /// field's position instead.
-    private var fields: [String: (pid: Int, window: Int, rect: CGRect, secure: Bool)] = [:]
+    private var fields: [String: (pid: Int, window: Int, rect: CGRect, origin: CGPoint?, secure: Bool)] = [:]
     /// Whether the agent cursor shows in the current cua-driver session.
     private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     /// The consent questions this node asked that haven't been approved yet.
@@ -628,6 +628,9 @@ final class NodeTools {
     }
 
     private func remember(_ state: JSONValue, pid: Int?, window: Int?) {
+        let origin = state["window_bounds"].flatMap { bounds in
+            bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
+        }
         for element in state["elements"]?.array ?? [] {
             guard let token = element["element_token"]?.string else { continue }
             let label = [element["title"], element["label"], element["description"], element["name"]]
@@ -636,7 +639,7 @@ final class NodeTools {
             if let pid, let window, let frame = element["frame"], let x = frame["x"]?.double, let y = frame["y"]?.double,
                let w = frame["w"]?.double, let h = frame["h"]?.double {
                 let secure = DriveCandidates.isSecure(role: element["role"]?.string ?? "", label: label ?? "")
-                fields[token] = (pid, window, CGRect(x: x, y: y, width: w, height: h), secure)
+                fields[token] = (pid, window, CGRect(x: x, y: y, width: w, height: h), origin, secure)
             }
         }
         if labels.count > 5000 { labels.removeAll() }
@@ -650,25 +653,29 @@ final class NodeTools {
     /// his clipboard put back. Nil when the field's position isn't known.
     private func typeAtField(_ args: [String: JSONValue]) async throws -> NodeResult? {
         guard let token = args["element_token"]?.string, let field = fields[token] else { return nil }
-        if field.secure || Self.secureField(pid: field.pid, at: CGPoint(x: field.rect.midX, y: field.rect.midY)) {
-            return .failed("Refused: I never type passwords.")
-        }
         let text = args["text"]?.string ?? ""
         let window: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)), "session": .string(session)]
         var focus: [String: JSONValue] = ["element_token": .string(token), "session": .string(session)]
-        if CGPreflightScreenCaptureAccess() {
+        var center = CGPoint(x: field.rect.midX, y: field.rect.midY)
+        let pixels = CGPreflightScreenCaptureAccess()
+        if pixels {
             let shot = try await cua().callResult("get_window_state", arguments: window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 }).structured
             guard let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
                   let width = bounds["width"]?.double, let height = bounds["height"]?.double, width > 0, height > 0,
                   let pixelsWide = shot["screenshot_width"]?.double, let pixelsHigh = shot["screenshot_height"]?.double else { return nil }
-            focus = window.merging(["x": .number((field.rect.midX - left) * pixelsWide / width),
-                                    "y": .number((field.rect.midY - top) * pixelsHigh / height)]) { $1 }
+            if let origin = field.origin { center = CGPoint(x: left + center.x - origin.x, y: top + center.y - origin.y) }
+            focus = window.merging(["x": .number((center.x - left) * pixelsWide / width),
+                                    "y": .number((center.y - top) * pixelsHigh / height)]) { $1 }
+        }
+        if field.secure || Self.secureField(pid: field.pid, at: center) { return .failed("Refused: I never type passwords.") }
+        if pixels {
             do {
                 return try await cuaCall("type_text", focus.merging(["text": .string(text)]) { $1 })
-            } catch let error as CuaUncertainOutcome {
-                throw error
-            } catch {
-                Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
+            } catch let error as DriverConnectionError {
+                switch error {
+                case .toolRefused, .refused: Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
+                default: throw error
+                }
             }
         }
         let board = NSPasteboard.general
