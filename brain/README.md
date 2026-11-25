@@ -6,7 +6,7 @@ Live at `https://remy-brain.gokayakusa.workers.dev`.
 
 ## Devices
 
-A device node dials out to `GET /v1/node` (WebSocket, `Authorization: Bearer <jarvis-keys install token>`). There's no pairing: the Worker checks the token with jarvis-keys (`/v1/usage`, through the service binding) and sends the connection to that install's home, which bills every model call to the same token, so jarvis-keys' caps, tiers and revocation apply per install. The `Directory` Durable Object maps each install (by its token's SHA-256) to its home, made empty on first connect. The owner's Mac, paired before homes, also sends its old node token in `X-Remy-Node`; the first time, that binds its install to the original `owner` home. A node that still sends only the old node token reaches `owner` and bills the brain's own `KEYS_TOKEN`.
+A device node dials out to `GET /v1/node` (WebSocket, `Authorization: Bearer <jarvis-keys install token>`). There's no pairing: the Worker checks the token with jarvis-keys (`/v1/usage`, through the service binding) and sends the connection to that install's home, which bills every model call to the same token, so jarvis-keys' caps, tiers and revocation apply per install. The `Directory` Durable Object maps each install (by its token's SHA-256) to its home. An install that isn't signed in to a home is refused with 403 `invite_required`, and the Mac shows its sign-in step (see Accounts). The owner's Mac, paired before homes, also sends its old node token in `X-Remy-Node`; the first time, that binds its install to the original `owner` home. A node that still sends only the old node token reaches `owner` and bills the brain's own `KEYS_TOKEN`.
 
 The conversation history is deleted an hour after the last request (a Durable Object alarm). "Forget everything" drops every fact and the history.
 
@@ -26,6 +26,21 @@ Memory lives in the home's SQLite (`facts` table) behind the small `Memory` inte
 - **Forget.** Forgetting a fact deletes its document, forgets by meaning what Supermemory learned of it, and deletes every stored exchange that mentions it, together with what was learned from those exchanges. "Forget everything about X" does the same for X, and waits at most 1.5 s before queueing the rest. "Forget everything" deletes the namespace. A delete that fails, or that Supermemory reports as still processing, is retried on the next request.
 
 Without the key, each request carries the 15 facts most related to what was said.
+
+## Accounts, feedback and crash reports
+
+Testers get in with an invite code from the owner. Each code is that person's sign-in code: it makes their own home (the account id, `acct_…`) and is good on 5 installs, so a reinstall or another Mac redeems it again. An account is on one Mac at a time, because its home serves one node: signing in on a Mac signs its other Macs out, and they get `invite_required` when they reconnect. Signing one of those back in uses nothing up. Only the code's SHA-256 is stored. These HTTP routes work before the node connects; each takes `Authorization: Bearer <jarvis-keys install token>`, checked with jarvis-keys first (401 `unknown_install`, 503 `unavailable`):
+
+| Route | Answer |
+|---|---|
+| `GET /v1/account` | 200 `{ account: { id, name? } }` (the owner's install is `{ id: "owner" }`), or 404 `no_account` |
+| `POST /v1/account/redeem { code }` | 200 `{ account }`; 400 `invalid`, 409 `already_bound` (signed in to another account), 410 `used_up` (revoked, or a new install past its limit), 429 `rate_limited` (10 wrong codes an hour). Case, spaces, dashes and O/I/L for 0/1 don't matter. |
+| `POST /v1/feedback { text, requests, app: { version, build }, os, sentAt }` | 201 `{ id }`; 400, 413 past 16 KB, 415, 429 past 20 a day per install |
+| `POST /v1/crash-reports` (the Mac's schema-1 MetricKit envelope) | 201 `{ id }`; 413 past 512 KB, 415, 422 for a wrong schema, kind or bundle, 429 past 20 a day per install |
+
+Nothing stored with feedback or a crash report says who sent it: no install, account or the envelope's `install` id. Feedback text has email addresses, phone numbers and `/Users/<name>` taken out, and crash payloads have `/Users/<name>` rewritten to `~`. Crash reports are kept 30 days. Node request ids are in the `answered` and `run_failed` log lines as `request`, so feedback joins to Workers Logs.
+
+The owner runs `scripts/admin.mjs` with the `ADMIN_TOKEN` secret in `REMY_ADMIN_TOKEN`: `invite [name] [--uses N]`, `accounts`, `revoke <account id>` (turns the code off and signs its Mac out), `feedback`, `crashes` and `crash <id>`. Without the secret there are no admin routes.
 
 ## Cloud apps
 
@@ -89,6 +104,7 @@ corepack pnpm install
 corepack pnpm exec tsc --noEmit
 npx wrangler deploy
 npx wrangler secret put KEYS_TOKEN   # the brain's own jarvis-keys install token, piped from a file
+npx wrangler secret put ADMIN_TOKEN  # the owner's admin command (scripts/admin.mjs), piped from a file
 # Optional, for Supermemory (profile, search, learning from conversations):
 npx wrangler secret put SUPERMEMORY_API_KEY
 # Optional, for Gmail, Google Calendar, Slack and Notion (a Composio project API key):
