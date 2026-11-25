@@ -101,6 +101,11 @@ struct RunEnded: LocalizedError {
     var errorDescription: String? { "That agent run has ended." }
 }
 
+/// A run named a window by its title alone, which cua-driver matches in any app's windows.
+struct WindowWithoutApp: LocalizedError {
+    var errorDescription: String? { "A `window` title matches any app's window: name its `app` too, or give pid and window_id." }
+}
+
 /// A run tried to work in an app another run holds.
 struct AppTaken: LocalizedError {
     let pid: pid_t

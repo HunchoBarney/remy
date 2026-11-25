@@ -148,6 +148,7 @@ final class NodeTools {
             case _ where MessagesTool.names.contains(tool):
                 return await MessagesTool.run(tool, args, confirm: { confirm($0, approved: args["approved"]?.string) },
                                               script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
+                    try claim(pid)
                     _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)])
                 }
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
@@ -237,13 +238,29 @@ final class NodeTools {
         guard AppLocks.claim(pid, for: run.id) else { throw AppTaken(pid: pid) }
     }
 
-    /// The app a call acts in: its pid, its element token's app, its window's owner, or the app it names.
-    private func app(of args: [String: JSONValue]) -> Int32? {
-        if let pid = args["pid"]?.integer { return Int32(pid) }
-        if let token = args["element_token"]?.string, let field = fields[token] { return Int32(field.pid) }
-        if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return window }
-        guard args["app"]?.string != nil, case .success(let app) = Windows.application(named: args["app"]?.string) else { return nil }
-        return app.processIdentifier
+    /// Claims every app a call, a run_steps batch or one of its steps may act in: its own target, its `wait_for` and
+    /// `expect` checks and its end `observe`, whose windows later steps inherit. A `window` title with no app or pid
+    /// matches any app's window in cua-driver, so it's refused.
+    func claimTargets(_ args: [String: JSONValue]) throws {
+        guard run != nil else { return }
+        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
+        for target in [args] + checks {
+            let pids = apps(of: target)
+            if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
+            for pid in pids { try claim(pid) }
+        }
+    }
+
+    /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
+    /// the way cua-driver matches it (a case-insensitive name or substring of one, or a bundle id).
+    private func apps(of args: [String: JSONValue]) -> [Int32] {
+        if let pid = args["pid"]?.integer { return [Int32(pid)] }
+        if let token = args["element_token"]?.string, let field = fields[token] { return [Int32(field.pid)] }
+        if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
+        guard let app = args["app"]?.string?.trimmingCharacters(in: .whitespaces), !app.isEmpty else { return [] }
+        return NSWorkspace.shared.runningApplications.filter {
+            $0.localizedName?.localizedCaseInsensitiveContains(app) == true || $0.bundleIdentifier?.caseInsensitiveCompare(app) == .orderedSame
+        }.map(\.processIdentifier)
     }
 
     // MARK: computer tool
@@ -601,10 +618,10 @@ final class NodeTools {
                 guard let (name, stepArgs) = Self.batchStep(step) else {
                     return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
                 }
+                try claimTargets(stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 })
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
                 if let foreign = foreignToken(stepArgs) { return foreign }
-                try claim(app(of: stepArgs) ?? app(of: args))
                 let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] } ?? stepArgs["name"]?.string ?? stepArgs["label"]?.string
                 if CuaPolicy.typingTools.contains(name) {
@@ -623,7 +640,7 @@ final class NodeTools {
         }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
-        try claim(app(of: args))
+        try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args)
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
         }
@@ -944,6 +961,7 @@ final class NodeTools {
             return NodeResult(text: "System Settings is open at that page.")
         }
         let running = Self.browser(app, for: parsed)
+        try claim(running?.processIdentifier)
         if let running, let shown = await ScriptableBrowser.show(parsed, in: running, front: !background) {
             workingPID = running.processIdentifier
             return shown

@@ -117,4 +117,19 @@ struct AgentRunsTests {
         #expect(run.foreignToken(["element_token": .string("r5000:1")]) == nil)
     }
 
+    @Test func aBatchReachesNoOtherRunsAppThroughItsChecksObserveOrAWindowTitle() throws {
+        let desk = NodeTools(run: AgentRun(id: "desk-batch", label: "Desk", slot: 0))
+        let table = NodeTools(run: AgentRun(id: "table-batch", label: "Table", slot: 1))
+        let pid = JSONValue.number(Double(ProcessInfo.processInfo.processIdentifier))
+        try desk.claimTargets(["pid": pid])
+        #expect(throws: AppTaken.self) { try table.claimTargets(["wait_for": .object(["pid": pid])]) }
+        #expect(throws: AppTaken.self) { try table.claimTargets(["expect": .array([.object(["pid": pid])])]) }
+        #expect(throws: AppTaken.self) { try table.claimTargets(["observe": .object(["pid": pid])]) }
+        #expect(throws: WindowWithoutApp.self) { try table.claimTargets(["window": .string("Untitled")]) }
+        #expect(throws: WindowWithoutApp.self) { try table.claimTargets(["wait_for": .object(["window": .string("Untitled")])]) }
+        try NodeTools().claimTargets(["window": .string("Untitled"), "pid": pid])
+        AppLocks.release("desk-batch")
+        try table.claimTargets(["observe": .object(["pid": pid]), "window": .string("Untitled"), "pid": pid])
+        AppLocks.release("table-batch")
+    }
 }
