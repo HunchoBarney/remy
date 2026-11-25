@@ -7,8 +7,11 @@ enum ContactsLookup {
     struct Person: Sendable { let display: String; let names: [String]; let phones: [String]; let emails: [String] }
 
     /// The contacts whose name or nickname is the one asked for; failing
-    /// that, the ones close to it. Nil when Remy may not read Contacts.
-    static func people(named name: String) async -> [Person]? {
+    /// that, the ones close to it; failing that, the ones whose name sounds
+    /// like what speech recognition heard (`likely`), with the chats in
+    /// `recent` (Messages' list, newest first) breaking ties. Nil when
+    /// Remy may not read Contacts.
+    static func people(named name: String, recent: [String] = []) async -> [Person]? {
         await Task.detached { () -> [Person]? in
             guard let store = await Self.store() else { return nil }
             let keys: [CNKeyDescriptor] = nameKeys + [CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
@@ -20,8 +23,85 @@ enum ContactsLookup {
                                   emails: contact.emailAddresses.map { String($0.value) }))
             }
             let exact = all.filter { $0.names.contains { sameName($0, name) } }
-            return exact.isEmpty ? all.filter { $0.names.contains { closeName($0, name) } } : exact
+            if !exact.isEmpty { return exact }
+            let close = all.filter { $0.names.contains { closeName($0, name) } }
+            return close.isEmpty ? likely(name, among: all, recent: recent) : close
         }.value
+    }
+
+    /// The contacts a misheard name most likely means: one when it clearly
+    /// wins, the best two or three when they're too close to call, none when
+    /// nothing sounds like it. "Jascar and Lolly" is Jaskarn Lally, "Iknoor"
+    /// is Eknoor.
+    static func likely(_ spoken: String, among people: [Person], recent: [String]) -> [Person] {
+        let scored = people.map { person -> (person: Person, score: Double) in
+            var score = person.names.map { likeness(spoken, $0) }.max() ?? 0
+            if let index = recent.prefix(20).firstIndex(where: { title in person.names.contains { sameName($0, title) } }) {
+                score += 0.08 * (1 - Double(index) / 20)
+            }
+            return (person, score)
+        }.filter { $0.score >= 0.8 }.sorted { $0.score > $1.score }
+        guard let top = scored.first else { return [] }
+        if top.score >= 0.88, scored.count == 1 || top.score - scored[1].score >= 0.06 { return [top.person] }
+        return scored.prefix(3).map(\.person)
+    }
+
+    /// How alike a heard name and a contact's name sound, 0 to 1: the best of
+    /// their letters and their sounds (`sound`) by Jaro-Winkler, less for
+    /// names of different lengths ("Jason" isn't "Jaskarn"), over the
+    /// whole name with its spaces gone ("Ek Noor" is "Eknoor") and over its
+    /// first words alone when he said fewer words than the name has.
+    static func likeness(_ spoken: String, _ name: String) -> Double {
+        let said = words(spoken).filter { $0 != "and" }, named = words(name)
+        guard !said.isEmpty, !named.isEmpty else { return 0 }
+        func score(_ a: String, _ b: String) -> Double {
+            let lengths = Double(min(a.count, b.count)) / Double(max(a.count, b.count))
+            return max(jaroWinkler(a, b), jaroWinkler(sound(a), sound(b))) * pow(lengths, 0.25)
+        }
+        let heard = said.joined()
+        var best = score(heard, named.joined())
+        if said.count < named.count { best = max(best, score(heard, named.prefix(said.count).joined())) }
+        return best
+    }
+
+    /// A rough sound of a word: letters that sound alike written one way,
+    /// every run of vowels as one "a", no silent h and no doubled letters.
+    static func sound(_ word: String) -> String {
+        var text = word.lowercased()
+        for (from, to) in [("ph", "f"), ("ck", "k"), ("qu", "kw"), ("q", "k"), ("x", "ks"), ("c", "k"), ("z", "s"), ("w", "v"), ("y", "i"), ("h", "")] {
+            text = text.replacingOccurrences(of: from, with: to)
+        }
+        var out = ""
+        for character in text {
+            let letter: Character = "aeiou".contains(character) ? "a" : character
+            if out.last != letter { out.append(letter) }
+        }
+        return out
+    }
+
+    static func jaroWinkler(_ a: String, _ b: String) -> Double {
+        let x = Array(a), y = Array(b)
+        guard !x.isEmpty, !y.isEmpty else { return x.isEmpty && y.isEmpty ? 1 : 0 }
+        let reach = max(0, max(x.count, y.count) / 2 - 1)
+        var xMatched = [Bool](repeating: false, count: x.count), yMatched = [Bool](repeating: false, count: y.count)
+        var matches = 0
+        for i in x.indices {
+            let low = max(0, i - reach), high = min(y.count, i + reach + 1)
+            guard low < high else { break }
+            for j in low..<high where !yMatched[j] && x[i] == y[j] {
+                xMatched[i] = true
+                yMatched[j] = true
+                matches += 1
+                break
+            }
+        }
+        guard matches > 0 else { return 0 }
+        let xs = x.indices.filter { xMatched[$0] }.map { x[$0] }, ys = y.indices.filter { yMatched[$0] }.map { y[$0] }
+        let transpositions = Double(zip(xs, ys).filter { $0 != $1 }.count) / 2
+        let m = Double(matches)
+        let jaro = (m / Double(x.count) + m / Double(y.count) + (m - transpositions) / m) / 3
+        let prefix = Double(zip(x, y).prefix(4).prefix { $0 == $1 }.count)
+        return jaro + prefix * 0.1 * (1 - jaro)
     }
 
     /// The names of the contact with this phone number or email, for a chat
