@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -106,7 +106,7 @@ function seed(now: number) {
     evening
       ? { id: "s-leave", kind: "nudge", title: `Leave by ${time(now + 25 * MIN)} for Nopa`, detail: "Dinner with Maya at 7 · 18 min drive", at: now, expires_at: now + 25 * MIN, offer: { label: "Directions", request: "Open directions to Nopa in Maps" }, rule: { id: "calendar.leave", label: "leave-by times" } }
       : { id: "s-join", kind: "nudge", title: "Design review in 9 min", detail: "Zoom · with Priya, Sam and 3 others", at: now, expires_at: now + 9 * MIN, offer: { label: "Join", request: "Join the Remy design review on Zoom" }, rule: { id: "calendar.join", label: "meeting reminders" } },
-    { id: "s-deck", kind: "follow_up", title: "Send Sam the Q4 deck", detail: "You said you would today", why: "You told Sam in Slack at 10:12", at: now - 40 * MIN, offer: { label: "Draft it", request: "Draft a message to Sam with the Q4 deck attached" }, rule: { id: "followup.promises", label: "follow-ups you promised" } },
+    { id: "s-deck", kind: "follow_up", title: "Send Sam the Q4 deck", detail: "You said you would today", at: now - 40 * MIN, offer: { label: "Draft it", request: "Draft a message to Sam with the Q4 deck attached" }, rule: { id: "followup.promises", label: "follow-ups you promised" } },
     { id: "s-replies", kind: "offer", title: "Draft replies to Priya and Alex", detail: "Both asked you something today", why: "You usually answer within a day", at: now - 10 * MIN, offer: { label: "Draft 2", request: "Draft replies to Priya and Alex" }, rule: { id: "offer.drafts", label: "draft offers" } },
     { id: "s-lease", kind: "follow_up", title: "Sign Dana's lease renewal", detail: "Due Monday · PDF in Gmail", at: now - 26 * HOUR, offer: { label: "Open PDF", request: "Open the lease renewal from Dana" }, rule: { id: "followup.deadlines", label: "deadline reminders" } },
     { id: "s-planning", kind: "nudge", title: "Answer the planning invite", detail: "Quarterly planning · Thu 10:00", at: now - 5 * HOUR, offer: { label: "Accept", request: "Accept the Quarterly planning invite" }, rule: { id: "calendar.rsvp", label: "invite reminders" } },
@@ -203,6 +203,144 @@ function seed(now: number) {
   ]
 
   const place: Place = { city: "San Francisco", region: "California", country: "US", lat: 37.7749, lon: -122.4194, tz: "America/Los_Angeles", source: "ip" }
+
+  const you: Person = { name: "Karan Kang", you: true }
+  const sam: Person = { name: "Sam Lee", handle: "@sam", email: "sam@northwind.co" }
+  const priya: Person = { name: "Priya Raman", handle: "@priya", email: "priya@northwind.co" }
+  const alex: Person = { name: "Alex Chen", email: "alex@studio-chen.com" }
+  const dana: Person = { name: "Dana Whitfield", email: "dana@whitfieldproperty.com" }
+  const jordan: Person = { name: "Jordan Park", email: "jordan.park@gmail.com" }
+  const mayaDev: Person = { name: "Maya Ortiz", handle: "maya-dev" }
+  const DAY = 24 * HOUR
+  const svg = (body: string, w: number, h: number) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="#fff"/>${body}</svg>`)}`
+  const deckThumb = svg('<rect x="0" y="0" width="320" height="6" fill="#507EEC"/><text x="22" y="60" font-family="Helvetica,Arial" font-size="26" font-weight="700" fill="#111">Q4 Review</text><text x="22" y="84" font-family="Helvetica,Arial" font-size="12" fill="#666">Northwind · Board, December 2026</text><g fill="#507EEC"><rect x="22" y="136" width="26" height="30"/><rect x="58" y="122" width="26" height="44"/><rect x="94" y="112" width="26" height="54"/><rect x="130" y="96" width="26" height="70"/></g><rect x="22" y="166" width="276" height="1" fill="#ddd"/>', 320, 180)
+  const leaseThumb = svg('<text x="20" y="34" font-family="Georgia,serif" font-size="13" font-weight="700" fill="#111">Residential Lease Renewal</text><g fill="#d9d9d9"><rect x="20" y="50" width="150" height="4"/><rect x="20" y="60" width="160" height="4"/><rect x="20" y="70" width="140" height="4"/><rect x="20" y="88" width="160" height="4"/><rect x="20" y="98" width="120" height="4"/><rect x="20" y="108" width="155" height="4"/><rect x="20" y="126" width="160" height="4"/><rect x="20" y="136" width="90" height="4"/></g><rect x="20" y="196" width="80" height="1" fill="#999"/><text x="20" y="208" font-family="Helvetica" font-size="7" fill="#999">Tenant signature</text>', 200, 240)
+  const lunch = events.find((e) => e.id.startsWith("lunch-") && e.start > now - 7 * DAY && e.start < now + 7 * DAY)
+  events.push(
+    { id: "qplan", calendar: "google:karan@hey.com", title: "Quarterly planning", start: at(10, 0, 2), end: at(11, 30, 2), place: "Office · Room 4B", notes: "1. Q4 retro (Sam)\n2. Q1 roadmap: Remy launch, billing\n3. Hiring plan", attendees: [{ ...sam, organizer: true, status: "yes" }, { ...priya, status: "yes" }, { ...alex, status: "maybe" }, { ...you, status: "pending" }] },
+    { id: "boardprep", calendar: "google:karan@hey.com", title: "Board prep with Sam", start: at(14, 0, 2), end: at(14, 30, 2), link: "https://zoom.us/j/4410", place: "Zoom", attendees: [{ ...sam, organizer: true, status: "yes" }, { ...you, status: "yes" }] },
+  )
+  const geo: Record<string, { lat: number; lon: number }> = { dinner: { lat: 37.77493, lon: -122.43745 }, passport: { lat: 37.77953, lon: -122.43822 } }
+  const people: Record<string, CalEvent["attendees"]> = {
+    "design-review": [{ ...priya, organizer: true, status: "yes" }, { ...sam, status: "yes" }, { ...alex, status: "yes" }, { ...mayaDev, status: "maybe" }, { name: "Lena Park", status: "pending" }, { ...you, status: "yes" }],
+    dinner: [{ name: "Maya", status: "yes" }, { ...you, status: "yes" }],
+  }
+  for (const e of events) {
+    if (geo[e.id]) Object.assign(e, geo[e.id])
+    if (people[e.id]) e.attendees = people[e.id]
+    if (e.id === "design-review") e.notes = "Walk through Home rev 6: detail cards, the day timeline, and what From Remy shows."
+    if (e.id.startsWith("lunch-")) Object.assign(e, { lat: 37.77656, lon: -122.42415, attendees: [{ ...jordan, organizer: true, status: "yes" }, { ...you, status: "yes" }] })
+    if (e.id.startsWith("gym-")) Object.assign(e, { lat: 37.76118, lon: -122.41207 })
+    if (e.id.startsWith("brunch-")) Object.assign(e, { lat: 37.76545, lon: -122.44977 })
+  }
+  const evidence: Record<string, Partial<Suggestion>> = {
+    "s-deck": {
+      source: [
+        { from: sam, at: now - 3 * HOUR, app: "slack", where: "DM", text: "Can you send me the Q4 deck before board prep on Friday? Want to go through the revenue slides first.", url: "https://slack.com" },
+        { from: you, at: now - 2 * HOUR - 38 * MIN, app: "slack", where: "DM", text: "Yep, I'll send the deck today.", url: "https://slack.com" },
+      ],
+      files: [{ name: "Q4 Review — Northwind", kind: "slides", app: "googledrive", where: "Drive › Northwind › Board", pages: 24, size: 8_400_000, modified: now - 20 * HOUR, url: "https://drive.google.com", preview: deckThumb }],
+      draft: { app: "slack", to: [sam], text: "Here's the Q4 deck. Revenue is on slides 6–9, happy to walk through it before Friday." },
+      related: [
+        { kind: "event", app: "googlecalendar", title: "Board prep with Sam", at: at(14, 0, 2), meta: "30 min · Zoom" },
+        { kind: "thread", app: "slack", title: "Q3 numbers", at: now - 27 * DAY, meta: "DM · 12 messages" },
+      ],
+      offer: { label: "Send", request: "Send Sam the Q4 deck in Slack" },
+    },
+    "s-replies": {
+      source: [
+        { from: priya, at: now - 38 * MIN, app: "slack", where: "#remy-launch", text: "Can you look at the onboarding copy before 4? I left comments on the second screen, mostly the permissions step.", url: "https://slack.com" },
+        { from: alex, at: now - 3 * HOUR, app: "gmail", where: "Re: Friday design sync", text: "Does 3 pm work for you? I can book the big room.", url: "https://mail.google.com" },
+      ],
+    },
+    "s-lease": {
+      source: [{ from: dana, at: now - 26 * HOUR, app: "gmail", where: "Lease renewal for 2026", text: "Hi Karan, attached is the renewal for 2026. Rent stays at $3,150. Please sign by Monday so I can file it.", url: "https://mail.google.com" }],
+      files: [{ name: "Lease renewal 2026.pdf", kind: "pdf", app: "gmail", where: "Attachment from Dana Whitfield", pages: 6, size: 412_000, url: "https://mail.google.com", preview: leaseThumb }],
+      related: [{ kind: "thread", app: "gmail", title: "Lease renewal for 2025", at: now - 378 * DAY, meta: "You signed it in 2 days" }],
+    },
+    "s-review": {
+      why: undefined,
+      source: [{ from: mayaDev, at: now - 2 * HOUR, app: "github", where: "remy#41", text: "Adds per-user homes and moves billing to Stripe metered usage. Would love a second pair of eyes on the webhook retries.", url: "https://github.com" }],
+      related: [
+        { kind: "pr", app: "github", title: "billing/stripe.ts", at: now - 2 * HOUR, meta: "+212 −40" },
+        { kind: "pr", app: "github", title: "billing/webhooks.ts", at: now - 2 * HOUR, meta: "+148 −31" },
+        { kind: "pr", app: "github", title: "homes/provision.ts", at: now - 2 * HOUR, meta: "+96 −12" },
+        { kind: "pr", app: "github", title: "20 more files", at: now - 2 * HOUR, meta: "+311 −64" },
+      ],
+    },
+    "s-jordan": {
+      why: undefined,
+      source: [{ from: jordan, at: now - HOUR, app: "googlecalendar", where: "Lunch with Jordan", text: "Moved lunch from Tartine Manufactory to Souvla on Hayes St." }],
+      event: lunch?.id,
+      place: { name: "Souvla, Hayes St", lat: 37.77656, lon: -122.42415 },
+    },
+    "s-passport": {
+      why: undefined,
+      source: [{ from: you, at: now - 3 * HOUR, app: "remy", where: "Said to Remy", text: "Remind me to get passport photos on Saturday." }],
+      place: { name: "CVS Pharmacy, Divisadero St", lat: 37.77953, lon: -122.43822 },
+      related: [{ kind: "event", app: "googlemaps", title: "CVS Pharmacy, Divisadero St", at: at(9, 30, 4), meta: "Open slots Sat 9:30, 10:15, 11:00 · 6 min walk" }],
+    },
+    "s-focus": {
+      event: "design-review",
+      related: [{ kind: "task", app: "linear", title: "REM-212 Ship the Home window prototype", at: now + 6 * HOUR, meta: "Due tonight · High" }],
+    },
+    "s-planning": {
+      source: [{ from: sam, at: now - 5 * HOUR, app: "googlecalendar", where: "Invitation", text: "Quarterly planning, Thu 10:00–11:30 AM in Room 4B. Agenda in the invite." }],
+      event: "qplan",
+    },
+    "s-standup": {
+      why: undefined,
+      related: [
+        { kind: "pr", app: "github", title: "#38 Wake word: fewer false positives", at: now - 5 * HOUR, meta: "Merged" },
+        { kind: "pr", app: "github", title: "#39 Calendar: EventKit half on the node", at: now - 3 * HOUR, meta: "Merged" },
+        { kind: "pr", app: "github", title: "#40 Weather from the brain cache", at: now - 70 * MIN, meta: "Merged" },
+      ],
+      draft: { app: "slack", to: [{ name: "#standup" }], text: "Yesterday: merged #38 (wake word false positives), #39 (EventKit calendar on the node) and #40 (weather cache).\nToday: REM-212, the Home window prototype." },
+      offer: { label: "Post", request: "Post my standup notes in #standup" },
+    },
+    "s-join": { event: "design-review" },
+    "s-leave": { event: "dinner", place: { name: "Nopa, Divisadero St", lat: 37.77493, lon: -122.43745 } },
+  }
+  for (const s of suggestions) if (evidence[s.id]) Object.assign(s, evidence[s.id])
+  const threads: Record<string, Partial<FeedItem>> = {
+    "slack:C08:1732": {
+      thread: [
+        { from: priya, at: now - 52 * MIN, app: "slack", where: "#remy-launch", text: "Pushed onboarding v3 to the Figma file, second screen is the permissions step." },
+        { from: priya, at: now - 38 * MIN, app: "slack", where: "#remy-launch", text: "@karan can you look at the onboarding copy before 4? I left comments on the second screen, mostly the permissions step." },
+      ],
+      history: [{ kind: "thread", app: "slack", title: "Onboarding v2 feedback", at: now - DAY, meta: "#remy-launch · 9 replies" }, { kind: "task", app: "asana", title: "Review onboarding copy with Priya", at: at(16, 0), meta: "Asana · due 4:00 PM" }],
+    },
+    "gmail:18f2a": {
+      thread: [
+        { from: you, at: now - 2 * DAY, app: "gmail", text: "Could we move the design sync to Friday? Thursday is planning all morning." },
+        { from: alex, at: now - 3 * HOUR, app: "gmail", text: "Sure. Does 3 pm work for you? I can book the big room." },
+      ],
+      history: [{ kind: "thread", app: "gmail", title: "Design crit notes", at: now - 6 * DAY, meta: "4 messages" }, { kind: "event", app: "googlecalendar", title: "Design sync", at: now - 7 * DAY, meta: "Last Thursday" }],
+    },
+    "gmail:18f19": {
+      thread: [{ from: dana, at: now - 26 * HOUR, app: "gmail", text: "Hi Karan, attached is the renewal for 2026. Rent stays at $3,150. Please sign by Monday so I can file it." }],
+      files: [{ name: "Lease renewal 2026.pdf", kind: "pdf", app: "gmail", where: "Attachment", pages: 6, size: 412_000, url: "https://mail.google.com", preview: leaseThumb }],
+      history: [{ kind: "thread", app: "gmail", title: "Lease renewal for 2025", at: now - 378 * DAY, meta: "You signed it in 2 days" }, { kind: "thread", app: "gmail", title: "Dishwasher repair", at: now - 41 * DAY, meta: "3 messages" }],
+    },
+    "github:remy#41": {
+      thread: [{ from: mayaDev, at: now - 2 * HOUR, app: "github", where: "remy#41", text: "Adds per-user homes and moves billing to Stripe metered usage. Would love a second pair of eyes on the webhook retries." }],
+      history: [{ kind: "pr", app: "github", title: "#37 Home provisioning", at: now - 9 * DAY, meta: "You approved" }],
+    },
+    "googlecalendar:qp": {
+      thread: [{ from: sam, at: now - 5 * HOUR, app: "googlecalendar", text: "Quarterly planning, Thu 10:00–11:30 AM in Room 4B. Agenda in the invite." }],
+    },
+    "linear:REM-212": {
+      thread: [{ from: priya, at: now - 20 * HOUR, app: "linear", text: "Moved to In progress. Owner wants the rev 6 preview before the PR." }],
+    },
+  }
+  for (const f of feed) if (threads[f.id]) Object.assign(f, threads[f.id])
+  const taskMore: Record<string, Partial<Task>> = {
+    t3: { subtasks: [{ title: "Detail card", done: true }, { title: "Two Home directions", done: true }, { title: "Deploy rev 6 preview" }, { title: "Owner review" }], links: [{ title: "REM-212 in Linear", url: "https://linear.app", app: "linear" }, { title: "Home rev 6 in Figma", url: "https://figma.com", app: "figma" }], notes: "Ship the Home window prototype behind the preview URL first." },
+    t7: { source: { from: priya, at: now - 38 * MIN, app: "slack", where: "#remy-launch", text: "Can you look at the onboarding copy before 4?" }, links: [{ title: "Onboarding v3", url: "https://figma.com", app: "figma" }] },
+    t11: { source: { from: you, at: now - 3 * HOUR, app: "remy", where: "Said to Remy", text: "Remind me to get passport photos on Saturday." }, notes: undefined },
+    t5: { links: [{ title: "DMV renewal", url: "https://www.dmv.ca.gov", app: "safari" }] },
+  }
+  for (const t of tasks) if (taskMore[t.id]) Object.assign(t, taskMore[t.id])
 
   return { facts, older, turns, agenda, activity, runs, confirms, suggestions, proactive, quick, settings, apps, feed, place, calendars, events, lists, tasks }
 }

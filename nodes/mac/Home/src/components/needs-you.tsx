@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
-import { CloudOff } from "lucide-react"
+import { CloudOff, Paperclip } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -18,6 +18,7 @@ import { ConfirmCard, Empty, Section } from "./cards"
 import { InlineError } from "./inline-error"
 import { PressRow, RowActions } from "./press-row"
 import { openDetail } from "@/lib/detail"
+import { PersonAvatar } from "./person"
 
 const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite" }
 const primary: Partial<Record<FeedItem["kind"], { label: string; action: "reply" | "rsvp" | "open" }>> = {
@@ -43,8 +44,8 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const main = primary[item.kind]
   const name = app?.name ?? item.app
   return (
-    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} onPress={() => openDetail({ kind: "feed", id: item.id })}>
-      <AppLogo src={app?.logo} name={name} className="mt-0.5" />
+    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }}>
+      {item.from ? <PersonAvatar person={item.from} app={item.app} className="mt-0.5" /> : <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-muted"><AppLogo src={app?.logo} name={name} className="size-4" /></span>}
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-1.5 text-small text-muted-foreground">
           {item.from && <span className="truncate font-medium text-foreground">{item.from.name}</span>}
@@ -72,6 +73,37 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
           </Button>
         </RowActions>
       )}
+    </PressRow>
+  )
+}
+
+/** The Desk direction's Needs you: a card per item, with the message itself and its attachment. */
+function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
+  const client = useClient()
+  const main = primary[item.kind]
+  const name = app?.name ?? item.app
+  const file = item.files?.[0]
+  return (
+    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+      <div className="flex w-full items-center gap-2">
+        {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <AppLogo src={app?.logo} name={name} className="size-5" />}
+        <span className="min-w-0 flex-1 truncate text-small font-medium">{item.from?.name ?? name}</span>
+        <span className={cn("shrink-0 text-small tabular", item.due_at && item.due_at - clock() < 24 * 3_600_000 ? "text-coral" : "text-faint")}>{item.due_at ? dueLabel(item.due_at) : ago(item.at, clock())}</span>
+      </div>
+      <p className="mt-2 line-clamp-1 w-full text-body font-medium">{item.title}</p>
+      {item.snippet && <p className="mt-0.5 line-clamp-2 w-full text-small text-muted-foreground">{item.snippet}</p>}
+      <div className="mt-auto flex w-full items-center gap-2 pt-2.5">
+        {file && <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-meta text-muted-foreground"><Paperclip className="size-3 shrink-0" /><span className="truncate">{file.name}</span></span>}
+        {main && (
+          <RowActions className="ml-auto">
+            <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => {
+              if (main.action === "reply") return openDetail({ kind: "feed", id: item.id })
+              if (main.action === "open") return client.send({ type: "open", target: item.url ?? item.app })
+              client.send({ type: "feed.act", item: item.id, action: "rsvp", answer: "yes" }, `feed-${item.id}`)
+            }}>{main.action === "reply" ? "Reply" : main.label}</Button>
+          </RowActions>
+        )}
+      </div>
     </PressRow>
   )
 }
@@ -113,7 +145,7 @@ function Drafts({ items, open, onOpenChange }: { items: FeedItem[]; open: boolea
   )
 }
 
-export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full }: { title?: string; limit?: number; onSeeAll?: () => void; full?: boolean }) {
+export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; full?: boolean; cards?: boolean }) {
   const client = useClient()
   const { feed, apps, confirms, loaded, partial, connection, errors } = useRemyState()
   const byApp = new Map(apps.map((a) => [a.slug, a]))
@@ -147,9 +179,13 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full }: { t
         ) : items.length === 0 && confirms.length === 0 ? (
           <Empty>Nothing is waiting on you</Empty>
         ) : (
-          <motion.div layout>
+          <motion.div layout className={cn(cards && "grid grid-cols-1 gap-2 px-3 lg:grid-cols-2")}>
             <AnimatePresence initial={false}>
-              {items.slice(0, limit).map((item) => (
+              {items.slice(0, limit).map((item) => cards ? (
+                <motion.div layout key={item.id} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+                  <FeedCard item={item} app={byApp.get(item.app)} />
+                </motion.div>
+              ) : (
                 <motion.div layout key={item.id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
                   <FeedRow item={item} app={byApp.get(item.app)} />
                 </motion.div>
@@ -195,7 +231,6 @@ export function ConnectApps({ compact, onBrowse }: { compact?: boolean; onBrowse
   return (
     <div className={cn("rounded-[14px] border bg-card", compact ? "p-3" : "p-4")}>
       <p className="text-[13.5px] font-medium">{compact ? "Connect more apps" : "Connect your apps"}</p>
-      {!compact && <p className="mt-1 text-[12.5px] leading-[18px] text-muted-foreground">Mail you owe a reply, Slack mentions, reviews and invites show up here, and Remy can draft the reply. Nothing is sent without your yes.</p>}
       <div className="mt-3 flex flex-wrap gap-1.5">
         {left.map((slug) => (
           <Button key={slug} size="sm" variant="outline" className="h-8 gap-2 rounded-full pr-3 pl-1.5 active:scale-[0.97]" onClick={() => client.send({ type: "apps.connect", slug }, `connect-${slug}`)}>

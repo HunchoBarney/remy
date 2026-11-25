@@ -12,3 +12,14 @@ export function openDetail(next: Detail) {
 }
 
 export const useDetail = () => useSyncExternalStore(subscribe, () => current)
+
+/** The mark a row and its detail card share, so the card grows out of the row and shrinks back into it. */
+export const morphId = (d: NonNullable<Detail>) => `detail-${d.kind}-${d.id}`
+
+/** Where the row that opens a card sits on screen right now, if it's on screen. */
+export function morphSource(id: string) {
+  const el = document.querySelector(`[data-morph="${CSS.escape(id)}"]`)
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  return r.width && r.bottom > 0 && r.top < innerHeight ? r : null
+}

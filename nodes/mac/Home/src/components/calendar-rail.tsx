@@ -8,7 +8,6 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { clock as timeOf, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
-import { openDetail } from "@/lib/detail"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { PressRow, RowActions } from "./press-row"
@@ -66,7 +65,7 @@ export function CalendarRail({ fallback }: { fallback: string }) {
       <section aria-label="Next">
         <Heading>Next</Heading>
         {next ? (
-          <PressRow label={`${next.title} at ${timeOf(next.start)}`} onPress={() => openDetail({ kind: "event", id: next.id })} className="flex-col gap-0.5">
+          <PressRow label={`${next.title} at ${timeOf(next.start)}`} detail={{ kind: "event", id: next.id }} className="flex-col gap-0.5">
             <p className="w-full truncate text-body font-medium">{next.title}</p>
             <p className="w-full truncate text-small text-muted-foreground tabular">{next.start <= now ? "Now" : until(next.start, now).replace(/^./, (c) => c.toUpperCase())} · {timeOf(next.start)}{next.place && !next.link ? ` · ${next.place}` : ""}</p>
             {next.leave_by && next.leave_by > now && <p className="mt-1 flex items-center gap-1.5 text-small text-blue"><Car className="size-3.5" />Leave by {timeOf(next.leave_by)}{next.travel && <span className="text-muted-foreground">· {next.travel}</span>}</p>}
@@ -106,7 +105,7 @@ export function CalendarRail({ fallback }: { fallback: string }) {
           <ul>
             {due.slice(0, 5).map((t) => (
               <li key={t.id}>
-                <PressRow label={t.title} onPress={() => openDetail({ kind: "task", id: t.id })} className="items-center gap-2.5 py-1.5">
+                <PressRow label={t.title} detail={{ kind: "task", id: t.id }} className="items-center gap-2.5 py-1.5">
                   <RowActions>
                     <button aria-label={`Complete ${t.title}`} onClick={() => client.completeTask(t.id, true)} className="grid size-4 place-items-center rounded-full border-[1.5px] border-faint transition-[border-color,transform] duration-150 hover:border-lime-600 active:scale-90">
                       <Check className="size-2 text-transparent" strokeWidth={3} />

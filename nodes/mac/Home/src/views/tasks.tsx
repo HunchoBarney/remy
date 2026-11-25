@@ -11,7 +11,6 @@ import { Empty } from "@/components/cards"
 import { SourceIcon } from "@/components/source-icon"
 import { InlineError } from "@/components/inline-error"
 import { PressRow, RowActions } from "@/components/press-row"
-import { openDetail } from "@/lib/detail"
 import type { Task, TaskList } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
@@ -50,7 +49,7 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
   const overdue = !task.done && task.due !== undefined && (task.due_all_day ? startOf(task.due) < startOf(now) : task.due < now)
   const setDue = (date?: Date) => client.send({ type: "tasks.update", task: { ...task, due: date ? date.getTime() : undefined, due_all_day: true } }, `task-${task.id}`)
   return (
-    <PressRow label={task.title} onPress={() => openDetail({ kind: "task", id: task.id })} className="items-center">
+    <PressRow label={task.title} detail={{ kind: "task", id: task.id }} className="items-center">
       <RowActions>
       <button aria-label={task.done ? `Mark “${task.title}” not done` : `Complete “${task.title}”`} aria-pressed={task.done} onClick={() => client.completeTask(task.id, !task.done)} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", task.done ? "border-lime-600 bg-lime-600 dark:border-lime-500 dark:bg-lime-500" : task.priority === "high" ? "border-coral hover:border-coral" : "border-faint hover:border-lime-600")}>
         <Check className={cn("size-2.5 text-white transition-opacity duration-150", task.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />

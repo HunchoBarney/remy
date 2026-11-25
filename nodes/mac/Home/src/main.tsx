@@ -10,6 +10,7 @@ import { isNative, nativeBridge } from "@/bridge/native"
 import { RemyProvider } from "@/state"
 import { Shell } from "@/shell"
 import { PreviewBar } from "@/preview"
+import { ProtoPicker } from "@/proto-picker"
 import { setHour as setClockHour } from "@/lib/clock"
 import "./index.css"
 
@@ -61,6 +62,7 @@ function PreviewApp() {
           <div className="h-[min(720px,calc(100dvh-120px))] min-h-[560px] w-full max-w-[1080px] overflow-hidden rounded-[12px] shadow-[var(--window-shadow)]" key={epoch}>
             <Shell native={false} />
           </div>
+          <ProtoPicker />
         </div>
       </RemyProvider>
     </MotionConfig>
