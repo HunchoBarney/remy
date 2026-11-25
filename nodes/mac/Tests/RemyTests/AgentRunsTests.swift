@@ -38,25 +38,25 @@ struct AgentRunsTests {
         #expect(AgentRun(id: "r", label: "Book the 7.30 train to Edinburgh", slot: 3).session == "Book the 7 30 train-7")
     }
 
-    @Test func aWindowBelongsToOneRunUntilThatRunEnds() {
-        WindowLocks.release("desk")
-        WindowLocks.release("table")
-        #expect(WindowLocks.claim(41, for: "desk"))
-        #expect(WindowLocks.claim(41, for: "desk"))
-        #expect(!WindowLocks.claim(41, for: "table"))
-        #expect(WindowLocks.claim(42, for: "table"))
-        WindowLocks.release("desk")
-        #expect(WindowLocks.owner(of: 41) == nil)
-        #expect(WindowLocks.claim(41, for: "table"))
-        WindowLocks.release("table")
-        #expect(WindowLocks.owner(of: 42) == nil)
+    @Test func anAppBelongsToOneRunUntilThatRunEnds() {
+        AppLocks.release("desk")
+        AppLocks.release("table")
+        #expect(AppLocks.claim(41, for: "desk"))
+        #expect(AppLocks.claim(41, for: "desk"))
+        #expect(!AppLocks.claim(41, for: "table"))
+        #expect(AppLocks.claim(42, for: "table"))
+        AppLocks.release("desk")
+        #expect(AppLocks.owner(of: 41) == nil)
+        #expect(AppLocks.claim(41, for: "table"))
+        AppLocks.release("table")
+        #expect(AppLocks.owner(of: 42) == nil)
     }
 
     private func status(of run: String, slot: Int) -> JSONValue {
         .object(["type": .string("status"), "id": .string(run), "state": .string("thinking"), "label": .string("Desk"), "slot": .number(Double(slot))])
     }
 
-    @Test func aRunReplacedOnItsSlotFreesItsWindowsForTheRunThatTookIt() async throws {
+    @Test func aRunReplacedOnItsSlotFreesItsAppsForTheRunThatTookIt() async throws {
         let link = BrainLink(tools: NodeTools())
         let old = NodeTools(run: AgentRun(id: "replaced", label: "Desk", slot: 2))
         link.runs["replaced"] = old
@@ -64,7 +64,7 @@ struct AgentRunsTests {
         link.handle(status(of: "redirect", slot: 2))
         #expect(link.runs["replaced"] == nil)
         await link.ending?.value
-        #expect(WindowLocks.owner(of: 51) == nil)
+        #expect(AppLocks.owner(of: 51) == nil)
 
         link.runs["redirect"] = NodeTools(run: AgentRun(id: "redirect", label: "Desk", slot: 2))
         link.handle(status(of: "replaced", slot: 2))
@@ -80,11 +80,30 @@ struct AgentRunsTests {
         #expect(yes.session == "Desk-16")
     }
 
-    @Test func aCallStillInFlightWhenItsRunEndsClaimsNoWindow() async throws {
+    @Test func aCallStillInFlightWhenItsRunEndsClaimsNoApp() async throws {
         let tools = NodeTools(run: AgentRun(id: "ended", label: "Inbox", slot: 1))
         await tools.finishRun()
         try tools.claim(52)
-        #expect(WindowLocks.owner(of: 52) == nil)
+        #expect(AppLocks.owner(of: 52) == nil)
         await #expect(throws: RunEnded.self) { try await tools.cua() }
+    }
+
+    @Test func anotherRunsAppIsRefusedByName() throws {
+        let desk = NodeTools(run: AgentRun(id: "desk-app", label: "Desk", slot: 0))
+        let table = NodeTools(run: AgentRun(id: "table-app", label: "Table", slot: 1))
+        let pid = ProcessInfo.processInfo.processIdentifier
+        try desk.claim(pid)
+        #expect(throws: AppTaken.self) { try table.claim(pid) }
+        try NodeTools().claim(pid)
+        AppLocks.release("desk-app")
+        try table.claim(pid)
+        AppLocks.release("table-app")
+    }
+
+    @Test func aRunMayUseOnlyElementTokensFromItsOwnWindowReads() {
+        let run = NodeTools(run: AgentRun(id: "c", label: "Notes", slot: 0))
+        #expect(run.foreignToken(["element_token": .string("s00000002:1")])?.ok == false)
+        #expect(run.foreignToken(["window_id": .number(45)]) == nil)
+        #expect(NodeTools().foreignToken(["element_token": .string("s00000002:1")]) == nil)
     }
 }
