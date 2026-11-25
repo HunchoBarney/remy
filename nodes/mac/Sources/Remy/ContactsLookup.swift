@@ -9,9 +9,11 @@ enum ContactsLookup {
     /// The contacts whose name or nickname is the one asked for; failing
     /// that, the ones close to it; failing that, the ones whose name sounds
     /// like what speech recognition heard (`likely`), with the chats in
-    /// `recent` (Messages' list, newest first) breaking ties. Nil when
-    /// Remy may not read Contacts.
-    static func people(named name: String, recent: [String] = []) async -> [Person]? {
+    /// `recent` (Messages' list, newest first) breaking ties. Only contacts
+    /// `reachable` keeps are considered, so a better-sounding contact with no
+    /// number or email never hides one that has them. Nil when Remy may not
+    /// read Contacts.
+    static func people(named name: String, recent: [String] = [], reachable: @escaping @Sendable (Person) -> Bool = { _ in true }) async -> [Person]? {
         await Task.detached { () -> [Person]? in
             guard let store = await Self.store() else { return nil }
             let keys: [CNKeyDescriptor] = nameKeys + [CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
@@ -22,11 +24,19 @@ enum ContactsLookup {
                 all.append(Person(display: display, names: names, phones: contact.phoneNumbers.map { $0.value.stringValue },
                                   emails: contact.emailAddresses.map { String($0.value) }))
             }
-            let exact = all.filter { $0.names.contains { sameName($0, name) } }
-            if !exact.isEmpty { return exact }
-            let close = all.filter { $0.names.contains { closeName($0, name) } }
-            return close.isEmpty ? likely(name, among: all, recent: recent) : close
+            return match(name, among: all, recent: recent, reachable: reachable)
         }.value
+    }
+
+    /// Of the contacts `reachable` keeps, the ones with exactly that name or
+    /// nickname; failing that, the close ones; failing that, the likely ones
+    /// by sound.
+    static func match(_ name: String, among all: [Person], recent: [String], reachable: (Person) -> Bool = { _ in true }) -> [Person] {
+        let people = all.filter(reachable)
+        let exact = people.filter { $0.names.contains { sameName($0, name) } }
+        if !exact.isEmpty { return exact }
+        let close = people.filter { $0.names.contains { closeName($0, name) } }
+        return close.isEmpty ? likely(name, among: people, recent: recent) : close
     }
 
     /// The contacts a misheard name most likely means: one when it clearly
