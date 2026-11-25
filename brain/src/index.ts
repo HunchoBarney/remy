@@ -851,7 +851,8 @@ export class Home extends DurableObject<Env> {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
       changed: (item: ActivityItem, what: "calendar" | "tasks") => this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what])),
     };
-    const client = keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined);
+    const tier = attachment.home === OWNER ? this.env.SERVICE_TIER : undefined;
+    const client = keysClient(this.env, attachment.install, model, tier);
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans);
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
     const lane = !turn.pending && !turn.agent && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
@@ -859,14 +860,14 @@ export class Home extends DurableObject<Env> {
     if (lane === "weather") {
       const weather = await forecast;
       link.status({ state: "thinking" });
-      simple = weather && await simpleAnswer(client, this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, timeZone, false), text, turn.abort.signal)
+      simple = weather && await simpleAnswer(client, this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, timeZone, false), text, turn.abort.signal, tier)
         .catch((error) => {
-          console.error(JSON.stringify({ event: "simple_failed", lane, error: error instanceof Error ? error.name : "error" }));
+          if (!turn.abort.signal.aborted) console.error(JSON.stringify({ event: "simple_failed", lane, error: error instanceof Error ? error.name : "error" }));
           return undefined;
         });
     }
     const recalled = Date.now();
-    const facts = simple ? "" : await memory.context(text);
+    const facts = simple || turn.abort.signal.aborted ? "" : await memory.context(text);
     const memoryMs = Date.now() - recalled;
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
@@ -885,6 +886,7 @@ export class Home extends DurableObject<Env> {
       ].filter(Boolean).join("\n\n");
       if (simple) reply = spoken(simple);
       else {
+        turn.abort.signal.throwIfAborted();
         const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
         reply = spoken(String(result.finalOutput ?? "")) || "Done.";
       }

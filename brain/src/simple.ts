@@ -52,9 +52,9 @@ const INSTRUCTIONS: Record<Lane, string> = {
 };
 
 /** The lane's answer to the person's words, or undefined to hand off to the full agent. */
-export async function simpleAnswer(client: OpenAI, model: string, effort: string, lane: Lane, context: string, text: string, signal?: AbortSignal): Promise<string | undefined> {
+export async function simpleAnswer(client: OpenAI, model: string, effort: string, lane: Lane, context: string, text: string, signal?: AbortSignal, tier?: string): Promise<string | undefined> {
   const reply = await client.responses.create({
-    model, reasoning: { effort: effort as "low" }, max_output_tokens: 200, store: false,
+    model, reasoning: { effort: effort as "low" }, max_output_tokens: 200, store: false, ...(tier ? { service_tier: tier as "priority" } : {}),
     instructions: INSTRUCTIONS[lane], input: context + "\n\nThe person asked: " + text,
   }, { signal });
   const answer = String(reply.output_text ?? "").trim();
