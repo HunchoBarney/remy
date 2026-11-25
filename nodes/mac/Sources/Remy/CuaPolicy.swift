@@ -324,6 +324,6 @@ enum CuaPolicy {
                         scopedGrants: readPolicyState().scopedGrants)
     }
 
-    static let log = Logger(subsystem: "com.karanvirkang.jarvis",
+    static let log = Logger(subsystem: "com.karanvirkang.remy",
                             category: "CuaPolicy")
 }

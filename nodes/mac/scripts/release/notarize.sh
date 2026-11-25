@@ -1,8 +1,9 @@
 #!/bin/bash
 # Notarizes and staples a Developer ID-signed DMG. A no-op until the owner
-# has a Developer ID: without both of these it says so and exits 0.
+# has a Developer ID: until REMY_TEAM_ID is set it says so and exits 0. Both
+# come from config.sh and can be overridden from the environment.
 #   REMY_TEAM_ID          the 10-character Apple team id
-#   REMY_NOTARY_PROFILE   a notarytool Keychain profile, made once (owner step):
+#   REMY_NOTARY_PROFILE   a notarytool Keychain profile (default remy-notary), made once (owner step):
 #       xcrun notarytool store-credentials remy-notary --apple-id <id> --team-id <team>
 #
 # It refuses a DMG (or the app inside) that isn't signed by that team with a
@@ -14,8 +15,9 @@
 set -euo pipefail
 
 DMG="$1"
-if [ -z "${REMY_TEAM_ID:-}" ] || [ -z "${REMY_NOTARY_PROFILE:-}" ]; then
-    echo "notarize: skipped (set REMY_TEAM_ID and REMY_NOTARY_PROFILE once Remy has a Developer ID)"
+source "$(cd "$(dirname "$0")" && pwd)/config.sh"
+if [ -z "$REMY_TEAM_ID" ]; then
+    echo "notarize: skipped (set REMY_TEAM_ID in scripts/release/config.sh once Remy has a Developer ID)"
     exit 0
 fi
 

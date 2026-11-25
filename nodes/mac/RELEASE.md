@@ -1,7 +1,8 @@
 # Releasing Remy for Mac
 
 Everything here works today on the self-signed local identity. The Developer
-ID steps switch on through configuration once the owner has a Team ID.
+ID switch-over is one line in `scripts/release/config.sh` (`REMY_TEAM_ID`)
+once the owner has a Team ID, a Developer ID certificate and a notary profile.
 
 ```mermaid
 flowchart LR
@@ -9,7 +10,8 @@ flowchart LR
     dmg --> notarize["notarize.sh<br/>no-op without a Team ID"]
     notarize --> publish["make publish-update<br/>EdDSA-sign DMG and appcast"]
     publish --> r2[("R2 remy-updates<br/>appcast.xml + Remy-&lt;version&gt;-&lt;build&gt;.dmg")]
-    r2 --> app["Remy: Sparkle checks daily<br/>and on Check for Updates…"]
+    r2 --> pages["Pages remy-updates<br/>remy-updates.pages.dev"]
+    pages --> app["Remy: Sparkle checks daily<br/>and on Check for Updates…"]
 ```
 
 ## Each release
@@ -23,10 +25,13 @@ flowchart LR
    pinned in `scripts/release/dmg`), signs, mounts and verifies it, then runs
    `scripts/release/notarize.sh`. The dSYM stays at
    `build/Remy-<version>-<build>.dSYM` to symbolicate crash reports; keep it.
-3. `make publish-update` (owner only, it reads two Keychain secrets) signs
-   the DMG and the appcast with the EdDSA key, uploads the DMG to R2, checks
+3. `make publish-update`, on the Mac whose login Keychain holds the EdDSA
+   key, signs the DMG and the appcast with it, uploads the DMG to R2, checks
    the public URL serves every byte, uploads the signed appcast, and deletes
-   archives the appcast no longer lists (it keeps 5).
+   archives the appcast no longer lists (it keeps 5). Only `generate_keys`
+   reads the key (it created the item), so nothing asks to use the Keychain.
+   The upload uses the R2 API token when it's in the Keychain, otherwise
+   wrangler's own login (up to 300 MiB).
 
 Before installing a hardened build, run its self-check. It never asks for a
 permission and prints counts only:
@@ -41,34 +46,43 @@ entitlement (`scripts/release/entitlements/` says why each one is there).
 
 ## Hosting and the custom domain
 
-The appcast and the DMGs both live in the R2 bucket `remy-updates`, served
-from one base URL (`REMY_UPDATES_BASE` in `scripts/release/config.sh`).
-Today that's the bucket's public r2.dev URL, which Cloudflare rate-limits:
-fine for the owner, not for testers at scale.
+Everything is on Cloudflare's free tier. The R2 bucket `remy-updates` holds
+`appcast.xml` and the `Remy-<version>-<build>.dmg` archives. The Pages
+project `remy-updates` serves them at `https://remy-updates.pages.dev`
+through `site/functions/[[path]].js`, next to a bare download page
+(`site/public`). `/Remy.dmg` redirects to the newest archive the appcast
+lists, so download links never change. `scripts/release/deploy-site.sh`
+deploys `site/` when it changes; releases only touch the bucket.
 
-Plan, once the domain is bought and on Cloudflare: R2 → `remy-updates` →
-Settings → Custom Domains → Connect `updates.<domain>`, then one PR that
-sets `REMY_UPDATES_BASE` to `https://updates.<domain>` and `SUFeedURL` in
-Info.plist to `https://updates.<domain>/appcast.xml`. Do it before the
-first build goes to anyone but the owner: every build keeps asking the
-SUFeedURL it shipped with, so a build on r2.dev needs one more update
-published to r2.dev to move it. `publish-update.sh` refuses a DMG whose
-SUFeedURL doesn't match config.sh.
+`SUFeedURL` is baked into every build, so it stays
+`https://remy-updates.pages.dev/appcast.xml` for good. When the domain is
+bought, add it to the Pages project (Pages → remy-updates → Custom domains)
+and point download links at `https://<domain>/Remy.dmg`. Nothing in the app
+changes, and builds already out keep updating from pages.dev. The bucket's
+r2.dev URL is no longer used.
 
 ## Owner steps
 
 **Once, now (no Team ID needed):**
 
-- **The update key.** `scripts/release/sparkle-keys.sh`, and allow the
-  Keychain prompt. It makes Remy's EdDSA key (login Keychain, account
-  `remy`) and writes the public half to Info.plist's `SUPublicEDKey`;
-  commit that. Back up the private key offline right away:
-  `build/vendor/Sparkle/bin/generate_keys --account remy -x ~/Desktop/remy-sparkle-key`,
-  move the file into a password manager and delete it. Every update and
-  appcast must be signed with it (`SURequireSignedFeed`), so losing it
-  strands installed copies until people download Remy again.
-- **The R2 upload token.** Cloudflare → R2 → Manage API tokens → Create,
-  Object Read & Write on `remy-updates` only. Store it with
+- **The update key.** Done on 2026-11-25: `scripts/release/sparkle-keys.sh`
+  made Remy's EdDSA key (login Keychain, account `remy`) and wrote the
+  public half to Info.plist's `SUPublicEDKey`. Its offline backup was
+  exported to `~/Remy-Sparkle-Key-Backup/remy-sparkle-private-key.txt`:
+  move it into a password manager or onto an offline drive, then delete the
+  folder. Every update and appcast must be signed with this key
+  (`SURequireSignedFeed`), so losing it strands installed copies until
+  people download Remy again. To publish from another Mac:
+  `generate_keys --account remy -f <backup file>`.
+- **The signing certificate.** Until the Developer ID build, every beta
+  build must be signed by the same self-signed "Jev Voice Local Dev"
+  certificate (valid to 2036), or testers lose their permissions on the next
+  update. It exists only in this Mac's login Keychain: export it once from
+  Keychain Access (My Certificates → Jev Voice Local Dev → Export, .p12 with
+  a password) and keep it with the update key.
+- **The R2 upload token (optional).** Only for a DMG over 300 MiB.
+  Cloudflare → R2 → Manage API tokens → Create, Object Read & Write on
+  `remy-updates` only. Store it with
   `security add-generic-password -s remy-r2-upload -a <access key ID> -w`
   (it prompts for the secret) and add `export REMY_R2_ACCOUNT_ID=<account ID>`
   to your shell profile.
@@ -91,12 +105,17 @@ SUFeedURL doesn't match config.sh.
 No App ID, provisioning profile or Developer ID Installer certificate is
 needed: Remy ships as a DMG, not a pkg, and uses no restricted entitlement.
 
-**The switch-over release** (one PR, then the first Developer ID DMG):
+**The switch-over release** (one small PR, then the first Developer ID DMG):
 
-```sh
-SIGN_IDENTITY="Developer ID Application: <Name> (<TEAM>)" \
-REMY_TEAM_ID=<TEAM> REMY_NOTARY_PROFILE=remy-notary make dmg
-```
+1. Set `REMY_TEAM_ID="${REMY_TEAM_ID:-<TEAM>}"` in
+   `scripts/release/config.sh`. sign-app.sh then signs with
+   "Developer ID Application: … (<TEAM>)" from the login Keychain (and stops
+   if it isn't there), with a secure timestamp, and notarize.sh submits with
+   the `remy-notary` profile.
+2. `scripts/release/bump-version.sh patch --message "- Signed by Apple"`.
+3. `make dmg`: build, sign, notarize, staple, then Gatekeeper's verdict.
+4. `make publish-update`. Installed beta builds update to it with their
+   permissions asked once more (the signature changed), then keep them.
 
 ## Bundle id and Keychain migration
 
@@ -104,11 +123,12 @@ A Developer ID signature changes Remy's designated requirement, so macOS
 asks for every permission once more whatever else changes. Change the
 bundle id in the same release, so people grant them once.
 
-- **Bundle id.** `CFBundleIdentifier` in Info.plist moves from
-  `com.karanvirkang.jarvis` to `com.karanvirkang.remy` (owner decision,
-  2026-11-24), in the same release as the Team ID. jarvis-keys accepts
-  crash reports only from listed bundles, so add the new id to its
-  `CRASH_BUNDLES` in the same release.
+- **Bundle id.** `CFBundleIdentifier` is `com.karanvirkang.remy` (owner
+  decision, 2026-11-24) from 0.1.0 on, ahead of the Team ID, so beta
+  testers start on the final id. The old Remy was `com.karanvirkang.jarvis`.
+  cua-driver gets the running app's id as its host. jarvis-keys accepts
+  crash reports only from listed bundles, so its `CRASH_BUNDLES` must list
+  `com.karanvirkang.remy` before testers install.
 - **Preferences.** `LegacyDefaults.migrateOnce()` copies the old domain
   into the new one on the first launch under the new id. It does nothing
   while the id is unchanged.
@@ -122,8 +142,55 @@ bundle id in the same release, so people grant them once.
 - **Paths.** `make install`'s `~/remy-local` is for the self-signed build;
   the Developer ID build goes to /Applications from the DMG. Quit and trash
   the old copy so two Remys don't listen at once.
-- **Names.** Rename the `JevCuaDriverSHA256` Info.plist key (CuaDependency
-  reads it) and the "Jev Voice Local Dev" identity references then too.
+- **Names.** The cua-driver digest key is `RemyCuaDriverSHA256`. The
+  self-signed identity keeps its old name, "Jev Voice Local Dev": a new
+  certificate would change the designated requirement.
+
+### The owner's own Mac: the one-time re-grant
+
+macOS keys every privacy grant to the bundle id and signature, so the first
+`com.karanvirkang.remy` build starts with none of the old Remy's grants. Do
+this once (again after the Developer ID build if it comes later):
+
+1. Quit the old Remy, install the new one, open it.
+2. Allow Microphone when it asks.
+3. System Settings → Privacy & Security → Accessibility: turn on the new
+   Remy (or + → choose it). Then the same under Screen & System Audio
+   Recording, and quit and reopen Remy when macOS says so.
+4. The first time Remy uses Calendar, Reminders, Contacts, Bluetooth, or
+   scripts Spotify, Notes, Mail, Messages, Music or System Events, macOS asks
+   once each: Allow (Full Access for Calendar and Reminders).
+5. Once it all works, clear the old rows:
+   `tccutil reset All com.karanvirkang.jarvis`, and remove a second
+   "Remy" in System Settings → General → Login Items if there is one.
+
+Nothing else carries over by hand: preferences migrate on the first launch,
+and the install token stays in the Keychain item Remy already reads, so the
+brain still knows this Mac and no Keychain prompt appears.
+
+## A beta without a Developer ID
+
+Without a Team ID, `make dmg` and `make publish-update` still ship a real
+beta: hardened, signed with the self-signed identity, EdDSA-signed and
+auto-updating, but not notarized. What changes for testers:
+
+- **First open.** Gatekeeper blocks a downloaded app Apple hasn't notarized.
+  On macOS 26: open Remy, click Done on "Apple could not verify…", then
+  System Settings → Privacy & Security → scroll down → Open Anyway next to
+  "Remy was blocked", enter the password, Open Anyway again. Or, in
+  Terminal: `xattr -dr com.apple.quarantine /Applications/Remy.app`.
+- **Updates.** Sparkle checks the archive's EdDSA signature before
+  unpacking it (`SUVerifyUpdateBeforeExtraction`) and that the new app's
+  code signature is intact, and clears the quarantine flag when it installs,
+  so there's no Open Anyway step again.
+- **Permissions across updates.** They stay, because the designated
+  requirement (bundle id plus the "Jev Voice Local Dev" certificate) is the
+  same for every build. Sign every beta build on this Mac, never ad hoc
+  (`SIGN_IDENTITY=-` keys TCC to the cdhash and drops every grant).
+- **Moving to the Developer ID.** With the archive's EdDSA signature
+  checked first, Sparkle doesn't require the new app to match the old
+  signature, so testers update in place, but macOS asks for every
+  permission once more because the signature changed.
 
 ## The retest on a hardened build
 

@@ -57,5 +57,10 @@ elif [ ! -f "$notes" ]; then
     printf '%s\n' "## What's new in Remy $next" "" "- TODO: one line per change people will notice." > "$notes"
 fi
 
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $next" -c "Set :CFBundleVersion $next_build" "$plist"
+# PlistBuddy would rewrite the whole file and drop its comments.
+NEXT="$next" NEXT_BUILD="$next_build" perl -0pi -e '
+    s#(<key>CFBundleShortVersionString</key>\s*<string>)[^<]*(</string>)#$1$ENV{NEXT}$2#;
+    s#(<key>CFBundleVersion</key>\s*<string>)[^<]*(</string>)#$1$ENV{NEXT_BUILD}$2#' "$plist"
+[ "$(read_key CFBundleShortVersionString)" = "$next" ] && [ "$(read_key CFBundleVersion)" = "$next_build" ] || {
+    echo "bump-version: couldn't write the version into $plist" >&2; exit 1; }
 echo "Remy $current ($build) -> $next ($next_build); release notes in $notes"
