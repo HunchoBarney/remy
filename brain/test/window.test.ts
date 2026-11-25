@@ -312,6 +312,8 @@ test("a Linear due date ends at midnight in the home's time zone, not UTC's", as
   assert.equal(endOfDay("2026-11-26", "America/Los_Angeles"), Date.UTC(2026, 10, 27, 7, 59, 59));
   assert.equal(endOfDay("2026-03-08", "America/Los_Angeles"), Date.UTC(2026, 2, 9, 6, 59, 59));
   assert.equal(endOfDay("2026-11-26", "UTC"), Date.UTC(2026, 10, 26, 23, 59, 59));
+  assert.equal(endOfDay("2026-04-04", "America/Santiago"), Date.UTC(2026, 3, 5, 3, 59, 59));
+  assert.equal(endOfDay("2026-11-26", "Pacific/Chatham"), Date.UTC(2026, 10, 26, 10, 14, 59));
   assert.ok(Number.isNaN(endOfDay("soon", "UTC")));
   const issue = { id: "i9", identifier: "ENG-9", title: "Late", dueDate: "2026-11-26", createdAt: new Date(NOW - 10 * DAY).toISOString() };
   const asked: unknown[] = [];
@@ -437,6 +439,56 @@ test("forget everything on the Memory page drops the model's chat even when the 
 });
 
 
+test("a learned memory whose text Supermemory couldn't confirm still drops the model's chat, and the answer in flight learns nothing", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let asked = false;
+  const KEYS = { fetch: async () => {
+    asked = true;
+    await gate;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Good luck.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, stored, sent, say, ws, work } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  const learned: string[] = [];
+  facts.learn = ((exchange: string) => { learned.push(exchange); return undefined; }) as never;
+  facts.forgetLearned = async () => ({ count: 1, texts: [] });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text: "I have a race on Sunday" }));
+  while (!asked) await new Promise((resolve) => setTimeout(resolve, 1));
+  stored.set("history", [{ role: "user", content: "I'm training for a marathon" }]);
+  stored.set("historyAt", Date.now());
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "memory.forget", id: "f", ids: ["m5"] }));
+  while (work.length > 1) await work.pop();
+  assert.equal(stored.has("history"), false);
+  assert.equal(sent.find((reply) => reply.id === "f")?.forgotten, 1);
+  release();
+  while (work.length) await work.shift();
+  assert.deepEqual(learned, []);
+  assert.deepEqual(stored.get("history"), []);
+});
+
+test("only the owner's home puts a task's tool-output calls on SERVICE_TIER; other homes and every first call stay on Standard", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const tiers = async (name: string) => {
+    const bodies: Record<string, unknown>[] = [];
+    const KEYS = { fetch: async (request: Request) => {
+      bodies.push(await request.json());
+      const output = bodies.length === 1
+        ? [{ type: "function_call", id: "fc1", call_id: "c1", name: "recall", arguments: "{}", status: "completed" }]
+        : [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Nothing yet.", annotations: [] }] }];
+      return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", output, usage });
+    } };
+    const { say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", SERVICE_TIER: "ultrafast" });
+    await say({ type: "hello", device: "mac", tools: [] });
+    ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: name });
+    await say({ type: "request", id: "r", text: "what do you remember about me" });
+    return bodies.map((body) => body.service_tier ?? "standard");
+  };
+  assert.deepEqual(await tiers("owner"), ["standard", "ultrafast"]);
+  assert.deepEqual(await tiers(`install:${"a".repeat(64)}`), ["standard", "standard"]);
+});
 
 test("the window's app browser asks the shared catalog for a page, with the home's account states", async () => {
   const asked: unknown[] = [];

@@ -282,14 +282,16 @@ export class SupermemoryMemory implements Memory {
     ids = ids.filter(Boolean);
     if (!ids.length) return { count: 0, texts: [] };
     this.profile = undefined;
-    const done = await this.call<{ matches?: Entry[] }>("DELETE", "/memories", { ids }, FORGET_MS).catch((error) => {
+    const done = await this.call<{ matches?: Entry[]; errors?: { id?: string; error?: string }[] }>("DELETE", "/memories", { ids }, FORGET_MS).catch((error) => {
       console.error("supermemory forget failed", String(error));
       this.delete("/memories", { ids });
       return undefined;
     });
     const texts = (done?.matches ?? []).map((match) => match.memory ?? "").filter(Boolean);
+    const stuck = (done?.errors ?? []).filter((failed) => failed.id && !/not found|missing|already/i.test(failed.error ?? "")).map((failed) => String(failed.id));
+    if (stuck.length) this.delete("/memories", { ids: stuck });
     this.dropExchanges(texts);
-    return { count: done ? texts.length : ids.length, texts };
+    return { count: done ? texts.length + stuck.length : ids.length, texts };
   }
 
   unlearn(exchanges: string[]): void {

@@ -41,7 +41,8 @@ function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; s
       ], pagination: { hasMore: false } });
     }
     if (path.endsWith("/memories") && init.method === "DELETE") {
-      return Response.json({ count: 1, matches: body.ids.filter((id: string) => id === "m5").map((id: string) => ({ id, memory: "He is training for a marathon." })), errors: [] });
+      return Response.json({ count: 1, matches: body.ids.filter((id: string) => id === "m5").map((id: string) => ({ id, memory: "He is training for a marathon." })),
+        errors: body.ids.filter((id: string) => id.startsWith("busy")).map((id: string) => ({ id, error: "Memory is still processing" })) });
     }
     return Response.json({ id: "x", status: "queued" });
   }) as unknown as typeof fetch;
@@ -320,5 +321,13 @@ test("a learned memory forgotten while Supermemory is down takes its exchanges w
   assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/ns/remy:owner/memories" && c.body.ids.length === 1));
   assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/ns/remy:owner/document" && String(c.body.ids[0]).startsWith("chat-")));
   assert.deepEqual(local.sql.exec("SELECT op FROM supermemory_deletes").toArray(), []);
+});
+
+
+test("a learned memory Supermemory can't forget yet is queued for retry and still counted", async () => {
+  const { local, memory, settle } = fake();
+  assert.deepEqual(await memory().forgetLearned(["m5", "busy1", "m8"]), { count: 2, texts: ["He is training for a marathon."] });
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT op FROM supermemory_deletes").toArray().map((row) => JSON.parse(String(row.op))), [{ path: "/memories", body: { ids: ["busy1"] } }]);
 });
 
