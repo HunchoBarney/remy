@@ -253,3 +253,44 @@ test("a run that needs the app another run is working in waits, says so once, an
     link.close();
   }
 });
+
+test("two runs each waiting for the app the other holds don't wait out the clock: the second is refused at once", async () => {
+  const { home, ws, sent, runs } = setup({ runs: true });
+  const desk = { turn: { abort: new AbortController() } };
+  const notes = { turn: { abort: new AbortController() } };
+  runs().set("e", desk as never);
+  runs().set("f", notes as never);
+  const link = (id: string, label: string, slot: number) => (home as unknown as { link(...args: unknown[]): Promise<any> }).link(ws, id, Date.now(), { label, slot });
+  const deskLink = await link("e", "Desk", 0);
+  const notesLink = await link("f", "Notes", 1);
+  const shown: any[] = [];
+  const status = deskLink.status;
+  deskLink.status = (now: any) => {
+    shown.push(now);
+    status(now);
+  };
+  const answer = async (result: Record<string, unknown>) => {
+    const call = sent.filter((message) => message.type === "call").at(-1);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ...result }));
+  };
+  try {
+    const typing = deskLink.call("type_text", { pid: 7, text: "one" });
+    await answer({ ok: false, error: "Another Remy agent is working in TextEdit.", busy: { app: "TextEdit", run: "f" } });
+    assert.deepEqual(shown.map((now) => now.step), ["Waiting for the other agent in TextEdit"]);
+
+    const clicking = notesLink.call("click", { pid: 8 });
+    await answer({ ok: false, error: "Another Remy agent is working in Notes.", busy: { app: "Notes", run: "e" } });
+    const refused = await Promise.race([clicking, new Promise((resolve) => setTimeout(resolve, 2000))]) as any;
+    assert.equal(refused?.error, "Another Remy agent is working in Notes.");
+    assert.equal(sent.filter((message) => message.type === "call").length, 2);
+    assert.ok(!sent.some((message) => message.type === "status" && message.step === "Waiting for the other agent in Notes"));
+
+    desk.turn.abort.abort();
+    assert.deepEqual((await typing).busy, { app: "TextEdit", run: "f" });
+  } finally {
+    desk.turn.abort.abort();
+    notes.turn.abort.abort();
+    deskLink.close();
+    notesLink.close();
+  }
+});

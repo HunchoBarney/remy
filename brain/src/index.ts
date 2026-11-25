@@ -241,6 +241,8 @@ export class Home extends DurableObject<Env> {
   private sending = new Set<string>();
   /** The runs going now, by request id. */
   private runs = new Map<string, Run>();
+  /** Which run each waiting run is waiting for to leave the app it needs, by request id. */
+  private waits = new Map<string, string>();
   /** The last history append, which the next one waits for. */
   private historyWrites: Promise<void> = Promise.resolve();
   private pending?: string;
@@ -1079,7 +1081,7 @@ export class Home extends DurableObject<Env> {
       send();
       watching();
     };
-    return {
+    const node: NodeLink & { close(): void; finish(changes: { app: string; text: string; activity: string }[]): void } = {
       device: attachment.device ?? "mac",
       tools: (await this.ctx.storage.get<NodeTool[]>(NODE_TOOLS)) ?? [],
       screen: attachment.screen ?? true,
@@ -1089,18 +1091,24 @@ export class Home extends DurableObject<Env> {
         let result = await ask(tool, args);
         const busy = result.busy;
         const abort = this.runs.get(id)?.turn.abort.signal;
-        if (!busy || !abort) return result;
+        if (!busy || !abort || this.waitsFor(busy.run, id)) return result;
         const was = last;
-        status({ state: "acting", device: attachment.device ?? "mac", app: busy.app, step: `Waiting for the other agent in ${busy.app}` });
+        node.status({ state: "acting", device: attachment.device ?? "mac", app: busy.app, step: `Waiting for the other agent in ${busy.app}` });
         const until = Date.now() + APP_WAIT_MS;
-        while (result.busy && !abort.aborted && Date.now() < until) {
-          await new Promise((resolve) => setTimeout(resolve, APP_POLL_MS));
-          finished = Date.now();
-          if (abort.aborted || this.runs.has(result.busy.run)) continue;
-          result = await ask(tool, args);
+        try {
+          while (result.busy && !abort.aborted && Date.now() < until && !this.waitsFor(result.busy.run, id)) {
+            this.waits.set(id, result.busy.run);
+            await new Promise((resolve) => setTimeout(resolve, APP_POLL_MS));
+            finished = Date.now();
+            if (abort.aborted || this.runs.has(result.busy.run)) continue;
+            result = await ask(tool, args);
+          }
+        } finally {
+          this.waits.delete(id);
         }
-        if (result.busy) return { ...result, error: `${result.error ?? ""} I waited ${APP_WAIT_MS / 60_000} minutes and it's still busy.`.trim() };
-        status(was);
+        if (abort.aborted) return result;
+        if (result.busy && Date.now() >= until) return { ...result, error: `${result.error ?? ""} I waited ${APP_WAIT_MS / 60_000} minutes and it's still busy.`.trim() };
+        node.status(was);
         return result;
       },
       status,
@@ -1111,6 +1119,15 @@ export class Home extends DurableObject<Env> {
         clearInterval(watch);
       },
     };
+    return node;
+  }
+
+  /** Whether run `from` is waiting, itself or through the runs it waits for, for run `to`: if so, `to` waiting for `from` would never end. */
+  private waitsFor(from: string, to: string): boolean {
+    for (let at = this.waits.get(from), hops = 0; at !== undefined && hops <= this.waits.size; at = this.waits.get(at), hops++) {
+      if (at === to) return true;
+    }
+    return false;
   }
 
   private async history(): Promise<AgentInputItem[]> {
