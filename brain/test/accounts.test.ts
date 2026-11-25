@@ -159,6 +159,17 @@ test("a crash report is kept without its install id or home folder names, and on
   assert.equal((await call("POST", "/v1/crash-reports", install(1), { ...envelope, payload: { blob: "x".repeat(CRASH_BYTES) } })).status, 413);
 });
 
+test("a streamed body with no length is cut off at the limit instead of read to the end", async () => {
+  const { deps } = brain();
+  let pulled = 0;
+  const endless = new ReadableStream<Uint8Array>({ pull: (controller) => { pulled += 1; controller.enqueue(new Uint8Array(64 * 1024).fill(32)); } });
+  const reply = await api(new Request("https://brain/v1/feedback", {
+    method: "POST", body: endless, duplex: "half", headers: { authorization: `Bearer ${install(1)}`, "content-type": "application/json" },
+  } as RequestInit), deps);
+  assert.equal(reply?.status, 413);
+  assert.ok(pulled < 10, `read ${pulled} chunks`);
+});
+
 test("the admin routes need the admin token, and don't exist without one", async () => {
   const { deps, call } = brain();
   assert.equal((await call("GET", "/admin/feedback", "wrong")).status, 401);
