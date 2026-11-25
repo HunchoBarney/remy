@@ -46,4 +46,31 @@ struct AgentRunsTests {
         WindowLocks.release("table")
         #expect(WindowLocks.owner(of: 42) == nil)
     }
+
+    private func status(of run: String, slot: Int) -> JSONValue {
+        .object(["type": .string("status"), "id": .string(run), "state": .string("thinking"), "label": .string("Desk"), "slot": .number(Double(slot))])
+    }
+
+    @Test func aRunReplacedOnItsSlotFreesItsWindowsForTheRunThatTookIt() async throws {
+        let link = BrainLink(tools: NodeTools())
+        let old = NodeTools(run: AgentRun(id: "replaced", label: "Desk", slot: 2))
+        link.runs["replaced"] = old
+        try old.claim(51)
+        link.handle(status(of: "redirect", slot: 2))
+        #expect(link.runs["replaced"] == nil)
+        await link.ending?.value
+        #expect(WindowLocks.owner(of: 51) == nil)
+
+        link.runs["redirect"] = NodeTools(run: AgentRun(id: "redirect", label: "Desk", slot: 2))
+        link.handle(status(of: "replaced", slot: 2))
+        #expect(link.runs["redirect"] != nil)
+    }
+
+    @Test func aCallStillInFlightWhenItsRunEndsClaimsNoWindow() async throws {
+        let tools = NodeTools(run: AgentRun(id: "ended", label: "Inbox", slot: 1))
+        await tools.finishRun()
+        try tools.claim(52)
+        #expect(WindowLocks.owner(of: 52) == nil)
+        await #expect(throws: RunEnded.self) { try await tools.cua() }
+    }
 }

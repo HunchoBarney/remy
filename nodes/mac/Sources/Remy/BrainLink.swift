@@ -31,7 +31,11 @@ final class BrainLink {
     /// The brain's last "acting" status, shown once its call names the app.
     private var acting: (device: String, step: String)?
     /// The tools of each agent run the brain has going, by its request id: each has its own cua-driver session and cursor.
-    private var runs: [String: NodeTools] = [:]
+    var runs: [String: NodeTools] = [:]
+    /// Runs that ended here, so a late status from one never ends the run that took its slot.
+    private var ended: Set<String> = []
+    /// Runs still ending their cua-driver session. Calls wait for it, since a run that carries on another's label and slot has the same session name.
+    private(set) var ending: Task<Void, Never>?
 
     init(tools: NodeTools) {
         self.tools = tools
@@ -128,7 +132,7 @@ final class BrainLink {
         }
     }
 
-    private func handle(_ message: JSONValue) {
+    func handle(_ message: JSONValue) {
         switch message["type"]?.string {
         case "ready":
             backoff = 1
@@ -140,13 +144,16 @@ final class BrainLink {
             let args = message["args"]?.object ?? [:]
             let tools = message["run"]?.string.map { run in
                 runs[run] ?? {
-                    let made = NodeTools(run: AgentRun(id: run, label: message["label"]?.string ?? "Agent", slot: message["slot"]?.integer ?? 0))
+                    let slot = message["slot"]?.integer ?? 0
+                    takeSlot(slot, for: run)
+                    let made = NodeTools(run: AgentRun(id: run, label: message["label"]?.string ?? "Agent", slot: slot))
                     runs[run] = made
                     return made
                 }()
             } ?? self.tools
             if let acting { onStatus?(.acting(device: acting.device, app: tools.targetApp(tool, args) ?? "", step: acting.step)) }
             Task {
+                await self.ending?.value
                 let started = ContinuousClock.now
                 let result = await tools.run(tool, args)
                 if let image = result.image { self.onFrame?(image, message["run"]?.string) }
@@ -159,6 +166,7 @@ final class BrainLink {
                 send(["type": "result", "id": id].merging(result.json) { $1 })
             }
         case "status":
+            if let id = message["id"]?.string { takeSlot(message["slot"]?.integer, for: id) }
             onRunStatus?(message)
             switch message["state"]?.string {
             case "thinking":
@@ -175,7 +183,7 @@ final class BrainLink {
             RequestLog.shared.write("reply", ["id": id, "text": message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
                                               "actions": (message["actions"]?.array ?? []).compactMap(\.string)])
-            if let run = runs.removeValue(forKey: id) { Task { await run.finishRun() } }
+            finish(id)
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false)
         default:
             onHome?(message)
@@ -184,8 +192,26 @@ final class BrainLink {
 
     /// The link dropped: every run's cursor leaves and its windows are free.
     private func finishRuns() {
-        for run in runs.values { Task { await run.finishRun() } }
-        runs.removeAll()
+        for run in Array(runs.keys) { finish(run) }
+        ended.removeAll()
+    }
+
+    /// One run is over: its windows are free and its cursor leaves the screen.
+    private func finish(_ run: String) {
+        ended.insert(run)
+        guard let tools = runs.removeValue(forKey: run) else { return }
+        let previous = ending
+        ending = Task {
+            await previous?.value
+            await tools.finishRun()
+        }
+    }
+
+    /// The brain gives each running run its own slot, so a run on a slot another run holds means that one is over,
+    /// though it never got a reply: a newer request replaced it, and usually carries on its label and slot.
+    func takeSlot(_ slot: Int?, for run: String) {
+        guard let slot, !ended.contains(run) else { return }
+        for (other, tools) in runs where other != run && tools.run?.slot == slot { finish(other) }
     }
 
     private func send(_ object: [String: Any], failed: (() -> Void)? = nil) {
