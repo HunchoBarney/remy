@@ -105,7 +105,8 @@ final class NodeTools {
             case _ where SystemToggles.names.contains(tool): return await SystemToggles.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
             case _ where MailTool.names.contains(tool): return await MailTool.run(tool, args, integrations) { confirm($0, approved: args["approved"]?.string) }
             case _ where MessagesTool.names.contains(tool):
-                return await MessagesTool.run(tool, args, confirm: { confirm($0, approved: args["approved"]?.string) }) { pid, window in
+                return await MessagesTool.run(tool, args, confirm: { confirm($0, approved: args["approved"]?.string) },
+                                              script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
                     _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)])
                 }
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
