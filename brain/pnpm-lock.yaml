@@ -14,6 +14,9 @@ importers:
       openai:
         specifier: ^6.0.0
         version: 6.49.0(ws@8.23.0)(zod@4.6.7)
+      suncalc:
+        specifier: 1.9.0
+        version: 1.9.0
       zod:
         specifier: ^4.0.0
         version: 4.6.7
@@ -21,6 +24,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261124.1
         version: 5.20261124.1
+      '@types/suncalc':
+        specifier: ^1.9.2
+        version: 1.9.2
       typescript:
         specifier: ^5.9.0
         version: 5.9.3
@@ -466,6 +472,9 @@ packages:
   '@types/node@26.6.6':
     resolution: {integrity: sha512-MzQj+8Kx3XI40OmUAE6Qoh58ZMNstNNMwn2nfd3qWsfe7nDNSqJNzes4njhz6AHwrSHOffSLwXU6yb474Q4aog==}
 
+  '@types/suncalc@1.9.2':
+    resolution: {integrity: sha512-ATAGBHHfA1TlE2tjfidLyTcysjoT2JHHEAmWRULh73SU9UTn++j5fqHEW16X6Y/2Li87jEQXzgu4R/OOdlDqzw==}
+
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
@@ -761,6 +770,9 @@ packages:
   shebang-regex@3.0.0:
     resolution: {integrity: sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==}
     engines: {node: '>=8'}
+
+  suncalc@1.9.0:
+    resolution: {integrity: sha512-vMJ8Byp1uIPoj+wb9c1AdK4jpkSKVAywgHX0lqY7zt6+EWRRC3Z+0Ucfjy/0yxTVO1hwwchZe4uoFNqrIC24+A==}
 
   supports-color@10.2.2:
     resolution: {integrity: sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g==}
@@ -1215,6 +1227,8 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
+  '@types/suncalc@1.9.2': {}
+
   '@types/ws@8.18.2':
     dependencies:
       '@types/node': 26.6.6
@@ -1502,6 +1516,8 @@ snapshots:
 
   shebang-regex@3.0.0:
     optional: true
+
+  suncalc@1.9.0: {}
 
   supports-color@10.2.2: {}
 

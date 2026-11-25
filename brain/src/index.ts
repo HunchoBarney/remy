@@ -15,6 +15,7 @@ import { TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
+import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 
 setTracingDisabled(true);
 
@@ -34,6 +35,7 @@ interface Env extends KeysEnv, BrainEnv {
 type Inbound =
   | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed" }
+  | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
   | { type: "stop" }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
@@ -175,6 +177,7 @@ export class Home extends DurableObject<Env> {
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
+  private readonly weather = new Weather(this.ctx.storage);
   private readonly quick = new Quick(this.ctx.storage.sql);
   private memory?: { home: string; store: Memory };
   /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
@@ -189,7 +192,19 @@ export class Home extends DurableObject<Env> {
     return this.memory.store;
   }
 
+  /**
+   * The home's forecast, shared by the window and voice. Pushed without an id whenever it's recomputed,
+   * and on a new connection when `always`.
+   */
+  private async forecast(ws: WebSocket, always: boolean) {
+    const timeZone = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).timeZone ?? "America/Los_Angeles";
+    const { forecast, fresh } = await this.weather.get(await homePlace(this.ctx.storage), timeZone);
+    if (forecast && (fresh || always)) ws.send(JSON.stringify({ type: "weather", ...forecast }));
+    return forecast;
+  }
+
   /** The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window. */
+
   private async apps(home: string | undefined): Promise<ComposioApps | undefined> {
     if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
     let key = await this.ctx.storage.get<string>("appsKey");
@@ -249,11 +264,10 @@ export class Home extends DurableObject<Env> {
           screen: message.screen !== false,
         } satisfies Attachment);
         ws.send(JSON.stringify({ type: "ready" }));
-        {
-          const place = await this.place();
-          if (place) ws.send(JSON.stringify({ type: "place", ...place }));
-          ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
-        }
+        const place = await homePlace(this.ctx.storage);
+        if (place) ws.send(JSON.stringify({ type: "place", ...place }));
+        ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
+        if (place) this.ctx.waitUntil(this.forecast(ws, true));
         break;
       case "result": {
         const resolve = this.calls.get(message.id);
@@ -279,6 +293,7 @@ export class Home extends DurableObject<Env> {
       case "history.delete":
       case "apps.list":
       case "apps.catalog":
+      case "weather.get":
       case "apps.connect":
       case "apps.disconnect":
       case "feed.get":
@@ -328,6 +343,11 @@ export class Home extends DurableObject<Env> {
       case "apps.list": {
         const apps = await this.apps(home);
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+      }
+      case "weather.get": {
+        const forecast = await this.forecast(ws, false);
+        if (forecast) return send({ type: "weather", id: message.id, ...forecast });
+        return send({ type: "error", id: message.id, error: (await homePlace(this.ctx.storage)) ? "The forecast isn't available right now." : "Remy doesn't know where you are yet." });
       }
       case "apps.catalog": {
         const apps = await this.apps(home);
@@ -449,7 +469,8 @@ export class Home extends DurableObject<Env> {
         const set: Place = { city: String(place.city).slice(0, 100), ...(place.region ? { region: String(place.region).slice(0, 100) } : {}),
           country: String(place.country).slice(0, 100), lat, lon, ...(place.tz ? { tz: String(place.tz) } : {}), source: "set" };
         await this.ctx.storage.put("placeSet", set);
-        return send({ type: "place", id: message.id, ...set });
+        send({ type: "place", id: message.id, ...set });
+        return this.ctx.waitUntil(this.forecast(ws, false));
       }
       case "confirm.answer": {
         if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
@@ -640,14 +661,6 @@ export class Home extends DurableObject<Env> {
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
   }
 
-  /** The home's place: the one the person set, else the IP guess, which is never promoted to a set place. */
-  private async place(): Promise<Place | undefined> {
-    const set = await this.ctx.storage.get<Place>("placeSet");
-    if (set) return set;
-    const guess = (await this.ctx.storage.get<Place>("placeIp")) ?? (await this.ctx.storage.get<Place>("place"));
-    return guess ? { ...guess, source: "ip" } : undefined;
-  }
-
   private activity(ws: WebSocket, item: ActivityItem): void {
     ws.send(JSON.stringify({ type: "activity", item }));
   }
@@ -794,8 +807,10 @@ export class Home extends DurableObject<Env> {
     };
     const agent = buildAgent(keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined), this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans);
     const recalled = Date.now();
+    const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
     const facts = await memory.context(text);
     const memoryMs = Date.now() - recalled;
+    const weather = await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
     const runner = new Runner({
@@ -807,7 +822,7 @@ export class Home extends DurableObject<Env> {
     let state: "done" | "confirm" | "error" = "done";
     try {
       const notes = [
-        facts, apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text),
+        facts, weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text),
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
       ].filter(Boolean).join("\n\n");
       const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });

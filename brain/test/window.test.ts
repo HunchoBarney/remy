@@ -208,21 +208,76 @@ function home(env: Record<string, unknown> = {}) {
   return { instance, sql, stored, sent, say, ws, work };
 }
 
-test("after its hello, a node hears the home's place from Cloudflare's IP location", async () => {
-  const { stored, sent, say } = home();
-  stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
-  await say({ type: "hello", device: "mac", tools: [] });
-  assert.deepEqual(sent, [{ type: "ready" }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }, { type: "quick", items: [] }]);
+/** MET Norway answering with a dry, 12 °C day from now on, counting its calls. */
+function fakeMet() {
+  const asked: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    asked.push(String(url));
+    const start = Math.floor(Date.now() / HOUR) * HOUR;
+    const timeseries = Array.from({ length: 30 }, (_, n) => ({ time: new Date(start + n * HOUR).toISOString(), data: {
+      instant: { details: { air_temperature: 12, relative_humidity: 50, wind_speed: 2 } },
+      next_1_hours: { summary: { symbol_code: "clearsky_day" }, details: { probability_of_precipitation: 0 } },
+    } }));
+    return Response.json({ properties: { timeseries } }, { headers: { expires: new Date(Date.now() + 2 * HOUR).toUTCString() } });
+  }) as typeof fetch;
+  return { asked, restore: () => { globalThis.fetch = original; } };
+}
+
+test("after its hello, a node hears the home's place from Cloudflare's IP location, then its forecast", async () => {
+  const met = fakeMet();
+  try {
+    const { stored, sent, say } = home();
+    stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
+    await say({ type: "hello", device: "mac", tools: [] });
+    assert.deepEqual(sent.slice(0, 2), [{ type: "ready" }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    const weather = sent.find((message) => message.type === "weather")!;
+    assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
+    await say({ type: "weather.get", id: "w1" });
+    assert.deepEqual(sent.pop(), { ...weather, id: "w1" });
+    assert.equal(met.asked.length, 1);
+  } finally {
+    met.restore();
+  }
 });
 
-test("a place the person set wins over every IP guess and is never replaced by one", async () => {
+test("a weather question is answered from the home's cached forecast in one model call, without web search", async () => {
+  const met = fakeMet();
+  const bodies: any[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    bodies.push(await request.json());
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Clear and 54 tomorrow.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  try {
+    const { stored, sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+    stored.set("placeSet", { city: "Oakland", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles", source: "set" });
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r", text: "What's the weather tomorrow?" });
+    assert.equal(sent.find((reply) => reply.type === "reply")?.text, "Clear and 54 tomorrow.");
+    assert.equal(bodies.length, 1);
+    assert.match(JSON.stringify(bodies[0].input), /Weather where the person is \(Oakland\), from MET Norway/);
+    assert.equal(met.asked.length, 1);
+    await say({ type: "request", id: "r2", text: "play some jazz" });
+    assert.doesNotMatch(JSON.stringify(bodies[1].input), /MET Norway/);
+  } finally {
+    met.restore();
+  }
+});
+
+test("a place the person set wins over every IP guess and is never replaced by one, and its forecast follows", async (t) => {
+  const met = fakeMet();
+  t.after(met.restore);
   const { stored, sent, say } = home();
   stored.set("placeIp", { city: "San Francisco", country: "US", lat: 37.77, lon: -122.42, source: "ip" });
   await say({ type: "place.set", id: "p1", place: { city: "Oakland" } });
   assert.deepEqual(sent.pop(), { type: "error", id: "p1", error: "That place is missing its city or coordinates." });
   await say({ type: "place.set", id: "p2", place: { city: "Oakland", region: "California", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles", source: "ip" } });
   const set = { city: "Oakland", region: "California", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles", source: "set" };
+  const weather = sent.pop();
+  assert.deepEqual([weather.type, weather.id, weather.place], ["weather", undefined, { city: "Oakland", source: "set" }]);
   assert.deepEqual(sent.pop(), { type: "place", id: "p2", ...set });
+  assert.equal(met.asked.length, 1);
   stored.set("placeIp", { city: "Denver", country: "US", lat: 39.7, lon: -105, source: "ip" });
   await say({ type: "hello", device: "mac", tools: [] });
   assert.deepEqual(sent.filter((message) => message.type === "place").pop(), { type: "place", ...set });
