@@ -1,0 +1,83 @@
+import { useEffect, useRef, useState } from "react"
+import { Check, Search } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Skeleton } from "@/components/ui/skeleton"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import type { CatalogApp } from "@/bridge/types"
+import { useClient, useRemyState } from "@/state"
+import { AppLogo } from "./app-logo"
+
+function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
+  const connected = app.status === "connected"
+  const expired = app.status !== undefined && !connected
+  return (
+    <div className="flex items-start gap-3 rounded-xl border bg-card p-3">
+      <AppLogo src={app.logo} name={app.name} className="size-8 rounded-lg" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[13px] font-medium">{app.name}</p>
+        <p className="line-clamp-2 text-[11.5px] leading-[15px] text-muted-foreground">{app.description}</p>
+      </div>
+      {connected ? (
+        <span className="flex shrink-0 items-center gap-1 pt-0.5 text-[11.5px] text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime-400" /> Connected</span>
+      ) : (
+        <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5 active:scale-[0.97]" onClick={onConnect}>{expired ? "Reconnect" : app.auth === "none" ? "Add" : "Connect"}</Button>
+      )}
+    </div>
+  )
+}
+
+export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const client = useClient()
+  const { catalog } = useRemyState()
+  const [query, setQuery] = useState("")
+  const [category, setCategory] = useState("")
+  const more = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const timer = setTimeout(() => client.browse(query, category), query ? 160 : 0)
+    return () => clearTimeout(timer)
+  }, [open, query, category, client])
+
+  useEffect(() => {
+    const el = more.current
+    if (!el) return
+    const io = new IntersectionObserver(([e]) => e.isIntersecting && client.browse(query, category, true), { rootMargin: "200px" })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [catalog?.next, query, category, client])
+
+  const apps = catalog?.apps ?? []
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent aria-describedby={undefined} className="flex h-[min(640px,85vh)] flex-col gap-0 p-0 sm:max-w-[760px]">
+        <DialogHeader className="border-b px-5 pt-5 pb-3">
+          <DialogTitle>Connect an app</DialogTitle>
+          <div className="mt-3 flex items-center gap-3">
+            <label className="flex h-9 flex-1 items-center gap-2 rounded-lg border bg-background px-3 focus-within:border-ring/50 focus-within:ring-[3px] focus-within:ring-ring/20">
+              <Search className="size-4 text-muted-foreground" />
+              <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${catalog?.total && !query && !category ? catalog.total.toLocaleString() + " " : ""}apps`} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" aria-label="Search apps" />
+            </label>
+          </div>
+          <ToggleGroup type="single" size="sm" variant="outline" spacing={4} value={category || "all"} onValueChange={(v) => setCategory(v === "all" || !v ? "" : v)} className="mt-3 flex-wrap justify-start" aria-label="Categories">
+            <ToggleGroupItem value="all" className="h-7 rounded-full px-3 text-[12px]">All</ToggleGroupItem>
+            {(catalog?.categories ?? []).slice(0, 9).map((c) => (
+              <ToggleGroupItem key={c.id} value={c.id} className="h-7 rounded-full px-3 text-[12px]">{c.name} <span className="text-faint tabular">{c.count}</span></ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </DialogHeader>
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
+            {apps.map((a) => <Tile key={a.slug} app={a} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)} />)}
+            {catalog?.loading && [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-[66px] rounded-xl" />)}
+          </div>
+          {!catalog?.loading && apps.length === 0 && <p className="px-5 pb-8 text-center text-[13px] text-muted-foreground">No app by that name yet.</p>}
+          <div ref={more} className="h-px" />
+        </ScrollArea>
+        <p className="border-t px-5 py-2.5 text-[11.5px] text-muted-foreground tabular">{catalog && apps.length ? `Showing ${apps.length} of ${catalog.total.toLocaleString()}` : " "}</p>
+      </DialogContent>
+    </Dialog>
+  )
+}

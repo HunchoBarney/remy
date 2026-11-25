@@ -1,20 +1,21 @@
 import { AnimatePresence, motion } from "motion/react"
-import { ArrowRight, BellRing, Check, MapPin, Video } from "lucide-react"
+import { useEffect, useRef } from "react"
+import { ArrowRight, Check } from "lucide-react"
 import { toast } from "sonner"
-import { ThinkingOrb } from "thinking-orbs"
-import { useTheme } from "next-themes"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Composer } from "@/components/composer"
-import { ActivityRow, Empty, RunCard, Section } from "@/components/cards"
+import { Empty, ReviewCard, RunCard, Section } from "@/components/cards"
+import { NextUp } from "@/components/next-up"
 import { ConnectApps, NeedsYou } from "@/components/needs-you"
-import { WeatherCard } from "@/components/weather"
-import { AppLogo } from "@/components/app-logo"
+import { WeatherChip } from "@/components/weather"
+import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
-import type { ActivityItem, AgendaItem } from "@/bridge/types"
-import { clock as timeOf, dayLabel, greeting, longDay, until } from "@/lib/format"
+import { Proactive } from "@/components/proactive"
+import { PressRow, RowActions } from "@/components/press-row"
+import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
+import { clock as timeOf, dayLabel } from "@/lib/format"
 import { clock as currentTime, daypart } from "@/lib/clock"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
@@ -28,70 +29,41 @@ export function useUndo() {
   }
 }
 
-const enter = {
-  initial: { opacity: 0, y: 6, filter: "blur(2px)" },
-  animate: { opacity: 1, y: 0, filter: "blur(0px)" },
-  exit: { opacity: 0, scale: 0.97, filter: "blur(2px)", transition: { duration: 0.16 } },
-}
-
-function AgendaList({ items, highlightFirst }: { items: AgendaItem[]; highlightFirst: boolean }) {
+function TaskRow({ t, source }: { t: Task; source: string }) {
   const client = useClient()
+  const now = currentTime()
+  const end = new Date(now); end.setHours(23, 59, 59, 999)
   return (
-    <ol className="space-y-px">
-      {items.map((e, i) => (
-        <li key={e.id} className={cn("flex items-center gap-3 rounded-lg px-2.5 py-2", highlightFirst && i === 0 && "bg-muted/70")}>
-          <span className="h-8 w-[3px] shrink-0 rounded-full" style={{ background: highlightFirst && i === 0 ? "#507EEC" : "var(--faint)" }} />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-medium">{e.title}</p>
-            <p className="flex items-center gap-1 truncate text-[11.5px] text-muted-foreground">
-              <span className="tabular">{timeOf(e.at)}</span>
-              {e.place && <><span className="text-faint">·</span>{e.place === "Zoom" ? <Video className="size-3" /> : <MapPin className="size-3" />}<span className="truncate">{e.place}</span></>}
-            </p>
-          </div>
-          {highlightFirst && i === 0 && e.link ? (
-            <Button size="xs" className="rounded-full px-2.5 active:scale-[0.97]" onClick={() => { client.send({ type: "open", target: e.link! }); toast(`Joining ${e.title}`) }}>Join {until(e.at, currentTime()).replace("in ", "· ")}</Button>
-          ) : highlightFirst && i === 0 ? (
-            <span className="text-[11.5px] font-medium text-blue tabular">{until(e.at, currentTime())}</span>
-          ) : null}
-        </li>
-      ))}
-    </ol>
+    <PressRow label={t.title} detail={{ kind: "task", id: t.id }} className="items-center py-1.5">
+      <RowActions>
+        <button aria-label={`Complete ${t.title}`} aria-pressed={t.done} onClick={() => client.completeTask(t.id, !t.done)} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", t.done ? "border-lime-600 bg-lime-600" : "border-faint hover:border-lime-600")}>
+          <Check className={cn("size-2.5 text-white transition-opacity duration-150", t.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
+        </button>
+      </RowActions>
+      <span className={cn("min-w-0 flex-1 truncate text-body", t.done && "text-muted-foreground line-through decoration-faint")}>{t.title}</span>
+      <SourceIcon source={source} mac="Reminders" className="size-3.5 opacity-70" />
+      <span className={cn("w-[58px] shrink-0 text-right text-small tabular", !t.done && t.due! < now ? "text-coral" : "text-muted-foreground")}>{t.due_all_day ? (t.due! < new Date(end).setHours(0, 0, 0, 0) ? "Overdue" : "Today") : timeOf(t.due!)}</span>
+    </PressRow>
   )
 }
 
-function ToDo() {
-  const client = useClient()
-  const { agenda, feed, apps, loaded } = useRemyState()
+function ToDo({ go }: { go: (view: View) => void }) {
+  const { tasks } = useRemyState()
   const end = new Date(currentTime()); end.setHours(23, 59, 59, 999)
-  const reminders = agenda.filter((a) => a.kind === "reminder" && a.at <= end.getTime())
-  const due = feed.filter((f) => f.kind === "due" || (f.due_at && f.due_at <= end.getTime() + 24 * 3_600_000 && f.kind !== "reply"))
-  const byApp = new Map(apps.map((a) => [a.slug, a]))
-  if (!loaded.node) return <Section title="To do"><div className="space-y-1.5">{[0, 1].map((i) => <Skeleton key={i} className="h-9 rounded-lg" />)}</div></Section>
+  const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
+  const due = (tasks?.tasks ?? []).filter((t) => t.due !== undefined && t.due <= end.getTime()).sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || a.due! - b.due!)
+  const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("tasks")}>Tasks <ArrowRight /></Button>
+  if (!tasks) return <Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section>
   return (
-    <Section title="To do">
-      {reminders.length + due.length === 0 ? (
-        <Empty>Nothing due today. Say “remind me to…” to add one.</Empty>
+    <Section title="To do" action={more}>
+      {due.length === 0 ? (
+        <Empty>Nothing due today</Empty>
       ) : (
-        <ul className="-mx-0.5 space-y-px">
+        <ul aria-label={`${due.filter((t) => !t.done).length} due today`}>
           <AnimatePresence initial={false}>
-            {reminders.map((r) => (
-              <motion.li key={r.id} layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
-                <div className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-muted/60">
-                  <button aria-label={`Complete ${r.title}`} onClick={() => client.send({ type: "reminder.complete", reminder: r.id }, `reminder-${r.id}`)} className="group/check grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] border-faint transition-colors hover:border-lime-600 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none active:scale-90">
-                    <Check className="size-2.5 text-lime-600 opacity-0 transition-opacity group-hover/check:opacity-100" strokeWidth={3} />
-                  </button>
-                  <span className="min-w-0 flex-1 truncate text-[13px]">{r.title}</span>
-                  <span className="text-[11.5px] text-muted-foreground tabular">{timeOf(r.at)}</span>
-                </div>
-              </motion.li>
-            ))}
-            {due.map((f) => (
-              <motion.li key={f.id} layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
-                <button onClick={() => client.send({ type: "open", target: f.url ?? f.app })} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-muted/60">
-                  <AppLogo src={byApp.get(f.app)?.logo} name={f.app} className="size-[18px] rounded" />
-                  <span className="min-w-0 flex-1 truncate text-[13px]">{f.title}</span>
-                  {f.due_at && <span className="text-[11.5px] text-coral tabular">{timeOf(f.due_at)}</span>}
-                </button>
+            {due.slice(0, 6).map((t) => (
+              <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
+                <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} />
               </motion.li>
             ))}
           </AnimatePresence>
@@ -103,7 +75,6 @@ function ToDo() {
 
 function AnswerPeek({ go }: { go: (view: View) => void }) {
   const { turns, voice } = useRemyState()
-  const { resolvedTheme } = useTheme()
   const last = turns[turns.length - 1]
   const fresh = last && last.who === "remy" && currentTime() - last.at < 3 * 60_000
   const thinking = voice.state === "thinking"
@@ -111,155 +82,159 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
     <AnimatePresence initial={false}>
       {(thinking || fresh) && (
         <motion.div key="peek" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden">
-          <div className="mt-2 flex items-start gap-2.5 rounded-[14px] bg-muted/60 px-3.5 py-2.5">
-            {thinking ? <ThinkingOrb state="composing" size={20} theme={resolvedTheme === "dark" ? "dark" : "light"} /> : <RemyMark size={20} blink={false} className="mt-px shrink-0" />}
-            <div className="min-w-0 flex-1 text-[13px] leading-[19px]">{thinking ? <TextShimmer as="span" duration={1.6}>Thinking</TextShimmer> : <p className="line-clamp-2 text-pretty">{last.text}</p>}</div>
-            {!thinking && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("chat")}>Open chat <ArrowRight /></Button>}
-          </div>
+          <PressRow label="Open chat" onPress={() => go("chat")} className="mt-2 items-center bg-muted/50">
+            <RemyMark size={18} blink={false} className="shrink-0" />
+            <div className="min-w-0 flex-1 text-body">{thinking ? <TextShimmer as="span" duration={1.6}>Thinking</TextShimmer> : <p className="line-clamp-2 text-pretty">{last.text}</p>}</div>
+            {!thinking && <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />}
+          </PressRow>
         </motion.div>
       )}
     </AnimatePresence>
   )
 }
 
-function QuickActions({ part }: { part: "morning" | "midday" | "evening" }) {
-  const client = useClient()
-  const { apps, feed, agenda } = useRemyState()
-  const connected = apps.some((a) => a.status === "connected")
-  const replies = feed.filter((f) => f.kind === "reply" || f.kind === "mention").length
-  const next = agenda.find((a) => a.kind === "event" && a.at > currentTime())
-  const actions = !connected
-    ? ["What can you do?", "Tidy my windows", "Set a 25-minute focus timer", "Play my Focus playlist"]
-    : part === "morning"
-      ? ["Brief me on today", replies ? `Draft replies to my ${replies} messages` : "Check my inbox", "Tidy my windows", "Play my Focus playlist"]
-      : part === "midday"
-        ? [next ? `Prep me for ${next.title}` : "What's next?", replies ? `Draft replies to my ${replies} messages` : "Check my inbox", "Focus for an hour", "Tidy my windows"]
-        : ["Plan tomorrow", "What did I miss today?", "Set an alarm for 7", "Play something calm"]
-  return (
-    <div className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Quick actions">
-      {actions.map((a) => (
-        <Button key={a} size="xs" variant="outline" className="h-7 rounded-full px-3 text-[12px] font-normal text-muted-foreground hover:text-foreground active:scale-[0.97]" onClick={() => client.ask(a)}>{a}</Button>
-      ))}
-    </div>
-  )
-}
-
-export function Home({ go }: { go: (view: View) => void }) {
-  const client = useClient()
-  const state = useRemyState()
-  const { runs, confirms, agenda, activity, suggestion, loaded, feed, apps, place } = state
-  const undo = useUndo()
+function useDay() {
+  const { runs, confirms, agenda, loaded, apps, calendar, connection } = useRemyState()
   const part = daypart()
   const evening = part === "evening"
   const t = currentTime()
-  const live = runs.filter((r) => r.state === "running" || r.state === "waiting")
-  const recent = runs.filter((r) => r.state === "done" || r.state === "stopped")
-  const shown = [...live, ...recent].slice(0, 3)
+  const live = runs.filter((r) => r.state === "running" || r.state === "waiting" || (r.state === "done" && r.changes?.length))
   const todayLabel = dayLabel(t, t)
-  const today = agenda.filter((a) => a.kind === "event" && a.at > t - 30 * 60_000 && dayLabel(a.at, t) === todayLabel)
+  const today = agenda.filter((a) => a.kind === "event" && (a.end ?? a.at) > t && dayLabel(a.at, t) === todayLabel)
   const tomorrow = agenda.filter((a) => a.kind === "event" && dayLabel(a.at, t) === "Tomorrow")
+  const showTomorrow = evening && today.length === 0
+  const events = (showTomorrow ? tomorrow : today).slice(0, 5)
   const connected = apps.some((a) => a.status === "connected")
-  const waiting = feed.filter((f) => f.kind !== "due").length + confirms.length
-  const next = today[0]
-  const brief = [
-    waiting ? `${waiting} ${waiting === 1 ? "thing needs" : "things need"} you` : null,
-    evening ? (tomorrow[0] ? `tomorrow starts with ${tomorrow[0].title} at ${timeOf(tomorrow[0].at)}` : null) : next ? `${next.title} ${until(next.at, t)}` : "nothing else on your calendar",
-    live.length ? `Remy is working on ${live.length}` : null,
-  ].filter(Boolean)
+  const full = (e: AgendaItem) => calendar?.events.find((x) => x.id === e.id || (x.title === e.title && Math.abs(x.start - e.at) < 60_000))
+  return { evening, t, live, events, showTomorrow, connected, needsConnect: connection !== "offline" && loaded.apps && !connected && confirms.length === 0, loaded, agenda, runs, full }
+}
 
-  const weather = <WeatherCard place={place} agenda={agenda} evening={evening} onAsk={(text) => { client.ask(text); go("chat") }} />
-  const calendar = (
-    <Section title={evening ? "Tomorrow" : part === "morning" ? "Today" : "Up next"}>
-      {!loaded.node ? (
-        <div className="space-y-1.5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-11 rounded-lg" />)}</div>
-      ) : (evening ? tomorrow : today).length === 0 ? (
-        <Empty>{evening ? "Nothing on your calendar tomorrow yet." : "Nothing else on your calendar today."}</Empty>
-      ) : (
-        <AgendaList items={(evening ? tomorrow : today).slice(0, part === "midday" ? 3 : 5)} highlightFirst={!evening} />
-      )}
-    </Section>
-  )
-  const working = shown.length > 0 && (
-    <Section title="Remy is working on" action={live.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => client.send({ type: "stop" }, "stop-all")}>Stop all</Button> : undefined}>
-      <motion.div layout className="space-y-2">
+function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
+  const client = useClient()
+  const { runs } = useRemyState()
+  if (!live.length) return null
+  const running = live.filter((r) => r.state !== "done")
+  return (
+    <Section title="Working on" action={running.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => client.send({ type: "stop" }, "stop-all")}>Stop all</Button> : undefined}>
+      <div className="space-y-2 px-3">
         <AnimatePresence initial={false} mode="popLayout">
-          {shown.map((run) => (
-            <motion.div layout key={run.id} {...enter} transition={spring} className={cn(run.state !== "running" && run.state !== "waiting" && "opacity-70")}>
-              <RunCard run={run} color={agentColors[runs.indexOf(run) % agentColors.length]} />
+          {live.map((run) => (
+            <motion.div layout key={run.id} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.15 } }} transition={spring}>
+              {run.state === "done" ? <ReviewCard run={run} /> : <RunCard run={run} color={agentColors[runs.indexOf(run) % agentColors.length]} />}
             </motion.div>
           ))}
         </AnimatePresence>
-      </motion.div>
+      </div>
     </Section>
   )
-  const done = (
-    <Section title={evening ? "Today, Remy did" : "Done today"} action={activity.length > (evening ? 6 : 3) ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("activity")}>Show all <ArrowRight /></Button> : undefined}>
-      {!loaded.node ? (
-        <div className="space-y-1.5">{[0, 1].map((i) => <Skeleton key={i} className="h-10 rounded-lg" />)}</div>
-      ) : activity.length === 0 ? (
-        <Empty>Nothing yet today. Try “Hey Remy, tidy my windows”.</Empty>
-      ) : (
-        <motion.div layout className="-mx-2">
-          <AnimatePresence initial={false}>
-            {activity.slice(0, evening ? 6 : 3).map((a) => (
-              <motion.div layout key={a.id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring}>
-                <ActivityRow item={a} onUndo={undo} />
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </motion.div>
-      )}
-    </Section>
-  )
-  const needs = loaded.apps && !connected && confirms.length === 0 ? <ConnectApps onBrowse={() => go("settings")} /> : <NeedsYou title={evening ? "Still open" : "Needs you"} limit={evening ? 3 : 5} />
+}
 
+const HOUR_PX = 44
+
+/** Today's hours: today's hours with each event placed at its time and a line at now. */
+function DayTimeline() {
+  const { calendar, agenda, loaded } = useRemyState()
+  const scroller = useRef<HTMLDivElement>(null)
+  const now = currentTime()
+  const start = new Date(now); start.setHours(0, 0, 0, 0)
+  const end = start.getTime() + 24 * 3_600_000
+  const shown = new Set((calendar?.calendars ?? []).filter((c) => c.shown).map((c) => c.id))
+  const colors = new Map((calendar?.calendars ?? []).map((c) => [c.id, c.color]))
+  const fromCal = (calendar?.events ?? []).filter((e) => (!calendar || shown.has(e.calendar)) && e.start < end && e.end > start.getTime())
+  const events: CalEvent[] = fromCal.length ? fromCal : agenda.filter((a) => a.kind === "event" && a.at < end && a.at >= start.getTime()).map((a) => ({ id: a.id, calendar: "", title: a.title, start: a.at, end: a.end ?? a.at + 1_800_000, place: a.place, link: a.link }))
+  const allDay = events.filter((e) => e.all_day)
+  const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
+  const first = 7, last = 23
+  const y = (ms: number) => ((ms - start.getTime()) / 3_600_000 - first) * HOUR_PX
+  const placed: { e: CalEvent; lane: number; width: number }[] = []
+  for (let i = 0; i < timed.length;) {
+    const cluster = [timed[i]]
+    let clusterEnd = timed[i].end
+    for (i++; i < timed.length && timed[i].start < clusterEnd; i++) { cluster.push(timed[i]); clusterEnd = Math.max(clusterEnd, timed[i].end) }
+    const lanes: number[] = []
+    const inCluster = cluster.map((e) => {
+      let lane = lanes.findIndex((endAt) => endAt <= e.start)
+      if (lane === -1) { lane = lanes.length; lanes.push(e.end) } else lanes[lane] = e.end
+      return { e, lane }
+    })
+    for (const p of inCluster) placed.push({ ...p, width: lanes.length })
+  }
+  useEffect(() => {
+    const el = scroller.current
+    if (el) el.scrollTop = Math.max(0, y(now) - 2 * HOUR_PX)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   return (
-    <div className="mx-auto w-full max-w-[880px] px-8 pt-2 pb-10">
-      <header className="mb-5">
-        <p className="text-[12px] text-muted-foreground">{longDay(t)}</p>
-        <h1 className="mt-0.5 font-heading text-[26px] leading-8 font-semibold tracking-[-0.02em]">{greeting(t)}, Karanvir.</h1>
-        <p className="mt-1 min-h-5 text-[13px] text-muted-foreground first-letter:uppercase">
-          {loaded.node ? brief.join(" · ") : <Skeleton className="h-3.5 w-64" />}
-        </p>
-      </header>
-
-      <Composer />
-      <AnswerPeek go={go} />
-      <QuickActions part={part} />
-
-      <AnimatePresence initial={false}>
-        {suggestion && (
-          <motion.div layout key={suggestion.id} {...enter} transition={spring} className="mt-4">
-            <div className="flex items-center gap-3 rounded-[14px] bg-blue/8 px-3.5 py-2.5 dark:bg-blue/14">
-              <BellRing className="size-4 shrink-0 text-blue" strokeWidth={1.75} />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[13px] font-medium">{suggestion.text}</p>
-                <p className="truncate text-[11.5px] text-muted-foreground">{suggestion.reason}</p>
-              </div>
-              <Button size="sm" className="rounded-full px-3.5 active:scale-[0.97]" onClick={() => { client.send({ type: "suggestion.answer", suggestion: suggestion.id, answer: "accept" }, "suggestion"); toast(suggestion.action === "Join" ? "Opening Zoom" : "Opening Maps", { description: suggestion.text }) }}>{suggestion.action}</Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="ghost" className="rounded-full px-3">Not now</Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-52">
-                  <DropdownMenuItem onSelect={() => client.send({ type: "suggestion.answer", suggestion: suggestion.id, answer: "later" }, "suggestion")}>Remind me in 5 minutes</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => client.send({ type: "suggestion.answer", suggestion: suggestion.id, answer: "never" }, "suggestion")}>Don't suggest meeting links</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <div className="mt-7 grid grid-cols-1 gap-7 md:grid-cols-[minmax(0,1fr)_292px]">
-        <div className="min-w-0 space-y-7">
-          {evening ? <>{done}{needs}{working}</> : <>{needs}{working}{done}</>}
-          {connected && <ConnectApps compact onBrowse={() => go("settings")} />}
+    <div className="flex min-h-0 flex-1 flex-col">
+      {allDay.length > 0 && (
+        <div className="mb-2 space-y-1 pl-11">
+          {allDay.map((e) => (
+            <PressRow key={e.id} label={e.title} detail={{ kind: "event", id: e.id }} className="px-2 py-1 text-small font-medium" style={{ background: `color-mix(in oklab, ${colors.get(e.calendar) ?? "#507EEC"} 14%, transparent)` }}>{e.title}</PressRow>
+          ))}
         </div>
-        <div className="min-w-0 space-y-7">
-          {part === "morning" ? <>{weather}{calendar}<ToDo /></> : part === "midday" ? <>{calendar}<ToDo />{weather}</> : <>{weather}{calendar}<ToDo /></>}
+      )}
+      <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto" aria-label="Today">
+        <div className="relative" style={{ height: (last - first) * HOUR_PX }}>
+          {Array.from({ length: last - first }, (_, i) => (
+            <div key={i} className="absolute inset-x-0 flex items-start" style={{ top: i * HOUR_PX }}>
+              <span className="-mt-[7px] w-11 shrink-0 pr-2 text-right text-[10px] whitespace-nowrap text-faint tabular">{i === 0 ? "" : new Date(start.getTime() + (first + i) * 3_600_000).toLocaleTimeString("en-US", { hour: "numeric" })}</span>
+              <span className="h-px flex-1 bg-border/70" />
+            </div>
+          ))}
+          {!loaded.node && <Skeleton className="absolute right-1 left-11 h-16 rounded-row" style={{ top: y(now) }} />}
+          {placed.map(({ e, lane, width }) => {
+            const color = colors.get(e.calendar) ?? "#507EEC"
+            const top = Math.max(0, y(e.start))
+            const height = Math.max(22, y(e.end) - top - 2)
+            const past = e.end < now
+            return (
+              <PressRow
+                key={e.id}
+                label={`${e.title} at ${timeOf(e.start)}`}
+                detail={{ kind: "event", id: e.id }}
+                className={cn("absolute flex-col gap-0 overflow-hidden border-l-[3px] px-2 py-1 hover:brightness-[0.98]", past && "opacity-55")}
+                style={{ top, height, left: `calc(44px + (100% - 48px) * ${lane / width})`, width: `calc((100% - 48px) / ${width} - 2px)`, background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: 6 }}
+              >
+                <span className="w-full truncate text-small font-medium">{e.title}</span>
+                {height > 34 && <span className="w-full truncate text-meta text-muted-foreground tabular">{timeOf(e.start)}{e.place ? ` · ${e.place}` : ""}</span>}
+              </PressRow>
+            )
+          })}
+          <div className="pointer-events-none absolute right-0 left-9 flex items-center" style={{ top: y(now) }} aria-hidden>
+            <span className="size-2 -translate-x-1 rounded-full bg-coral" />
+            <span className="h-[1.5px] flex-1 bg-coral" />
+          </div>
         </div>
       </div>
     </div>
   )
 }
+
+/** Home: the day on the left as a timeline, what needs you on the right as cards. */
+export function Home({ go }: { go: (view: View) => void }) {
+  const d = useDay()
+  return (
+    <div className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">
+      <aside className="flex min-h-0 flex-col border-r px-4 pt-1 pb-4">
+        <header className="mb-3 px-1">
+          <p className="text-small text-muted-foreground">{new Date(d.t).toLocaleDateString("en-US", { weekday: "long" })}</p>
+          <h1 className="text-display font-semibold whitespace-nowrap tracking-[-0.015em]">{new Date(d.t).toLocaleDateString("en-US", { month: "long", day: "numeric" })}</h1>
+          <div className="-ml-1 mt-1.5"><WeatherChip agenda={d.agenda} evening={d.evening} /></div>
+        </header>
+        <NextUp />
+        <DayTimeline />
+        <div className="-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"><ToDo go={go} /></div>
+      </aside>
+      <div className="min-h-0 overflow-y-auto px-6 pt-1 pb-12">
+        <Composer />
+        <AnswerPeek go={go} />
+        <div className="mt-5 -mx-3 space-y-4">
+          <Working live={d.live} />
+          {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}
+          <Proactive cards limit={3} />
+        </div>
+      </div>
+    </div>
+  )
+}
+

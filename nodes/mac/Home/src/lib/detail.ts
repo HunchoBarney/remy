@@ -1,0 +1,25 @@
+import { useSyncExternalStore } from "react"
+
+export type Detail = { kind: "feed" | "suggestion" | "task" | "event"; id: string } | null
+
+let current: Detail = null
+const listeners = new Set<() => void>()
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+
+export function openDetail(next: Detail) {
+  current = next
+  listeners.forEach((l) => l())
+}
+
+export const useDetail = () => useSyncExternalStore(subscribe, () => current)
+
+/** The mark a row and its detail card share, so the card grows out of the row and shrinks back into it. */
+export const morphId = (d: NonNullable<Detail>) => `detail-${d.kind}-${d.id}`
+
+/** Where the row that opens a card sits on screen right now, if it's on screen. */
+export function morphSource(id: string) {
+  const el = document.querySelector(`[data-morph="${CSS.escape(id)}"]`)
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  return r.width && r.bottom > 0 && r.top < innerHeight ? r : null
+}

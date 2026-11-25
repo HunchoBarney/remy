@@ -4,8 +4,9 @@ import AppKit
 /// Debug builds only: opens the real Home window and bridge with canned brain
 /// messages, with no brain socket and no microphone, and saves a snapshot of
 /// each step, so Home can be shown without touching the installed Remy.
+/// `--empty` leaves out the brain's calendar and tasks, for the empty states.
 ///
-///     Remy --home-shots <dir>
+///     Remy --home-shots <dir> [--empty]
 @MainActor
 enum HomeHarness {
     static func run(_ arguments: [String]) -> Never {
@@ -14,6 +15,7 @@ enum HomeHarness {
             exit(2)
         }
         let dir = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+        let empty = arguments.contains("--empty")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -33,7 +35,9 @@ enum HomeHarness {
         Task {
             home.window.showHidden()
             try? await Task.sleep(for: .seconds(3))
-            for message in brainMessages() { home.window.send(message) }
+            for message in brainMessages() where !empty || !["calendar", "tasks"].contains(message["type"] as? String ?? "") {
+                home.window.send(message)
+            }
             try? await Task.sleep(for: .seconds(3))
             await shot(home, dir, "1-home")
             await home.window.evaluate("[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Chat'))?.click()")
@@ -51,6 +55,16 @@ enum HomeHarness {
             await home.window.evaluate("[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Memory'))?.click()")
             try? await Task.sleep(for: .seconds(1.5))
             await shot(home, dir, "5-memory")
+            for (index, tab) in ["Calendar", "Tasks", "Inbox", "Activity"].enumerated() {
+                await home.window.evaluate("[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('\(tab)'))?.click()")
+                try? await Task.sleep(for: .seconds(2))
+                await shot(home, dir, "\(6 + index)-\(tab.lowercased())")
+            }
+            await home.window.evaluate("[...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Calendar'))?.click()")
+            try? await Task.sleep(for: .seconds(1.5))
+            await home.window.evaluate("[...document.querySelectorAll('[role=button],div')].filter(e => e.children.length < 6 && e.textContent.trim().startsWith('Dinner with Maya')).pop()?.click()")
+            try? await Task.sleep(for: .seconds(1))
+            await shot(home, dir, "10-calendar-event")
             home.window.close()
             exit(0)
         }
@@ -79,6 +93,8 @@ enum HomeHarness {
         let now = Int(Date().timeIntervalSince1970 * 1000)
         let minute = 60_000, hour = 3_600_000
         let logo = { (slug: String) in "https://logos.composio.dev/api/\(slug)" }
+        let midnight = Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 * 1000)
+        let day = { (offset: Int, hourOfDay: Int) in midnight + offset * 24 * hour + hourOfDay * hour }
         return [
             ["type": "place", "city": "San Francisco", "region": "CA", "country": "US", "lat": 37.77, "lon": -122.42, "source": "ip"],
             ["type": "apps", "apps": [
@@ -99,6 +115,21 @@ enum HomeHarness {
                 ["id": "fact-1", "source": "saved", "kind": "preference", "text": "Likes meetings after 10 am", "at": now - 48 * hour],
                 ["id": "sm_8f2c", "source": "learned", "kind": "note", "text": "Is building Remy, a voice assistant for the Mac", "at": now - 20 * hour],
             ], "learning": true],
+            ["type": "calendar", "part": "brain", "from": now - 7 * 24 * hour, "to": now + 14 * 24 * hour, "calendars": [
+                ["id": "google:karan@example.com", "name": "karan@example.com", "source": "googlecalendar", "account": "Google Calendar", "color": "#507EEC", "writable": true, "shown": true],
+                ["id": "remy", "name": "Remy", "source": "remy", "account": "Kept by Remy", "color": "#E85262", "writable": true, "shown": true],
+            ], "events": [
+                ["id": "g1", "calendar": "google:karan@example.com", "title": "Design review", "start": day(0, 10), "end": day(0, 11), "link": "https://zoom.us/j/8812", "place": "Zoom"],
+                ["id": "g2", "calendar": "google:karan@example.com", "title": "Lunch with Jordan", "start": day(1, 13), "end": day(1, 14), "place": "Souvla, Hayes St", "leave_by": day(1, 12) + 48 * minute, "travel": "12 min walk"],
+                ["id": "r1", "calendar": "remy", "title": "Dinner with Maya", "start": day(0, 19), "end": day(0, 21), "place": "Nopa", "leave_by": day(0, 18) + 37 * minute, "travel": "18 min drive"],
+            ]],
+            ["type": "tasks", "part": "brain", "lists": [
+                ["id": "linear:me", "name": "Assigned to me", "source": "linear", "account": "Linear", "writable": true],
+                ["id": "remy", "name": "Remy", "source": "remy", "account": "Kept by Remy", "writable": true, "default": true],
+            ], "tasks": [
+                ["id": "t1", "list": "linear:me", "title": "REM-212 Ship the Home window", "due": day(0, 17), "priority": "high"],
+                ["id": "t2", "list": "remy", "title": "Book the dentist", "due": day(2, 9), "due_all_day": true],
+            ]],
             ["type": "history", "id": "", "more": false, "turns": [
                 ["id": "h1", "conversation": "c1", "at": now - 26 * hour, "who": "you", "via": "voice", "text": "Remind me to call the landlord tomorrow at 5"],
                 ["id": "h1.remy", "conversation": "c1", "at": now - 26 * hour + 4000, "who": "remy", "text": "Okay, I'll remind you tomorrow at 5 pm."],

@@ -1,97 +1,62 @@
-import { useEffect, useState } from "react"
-import type { AgendaItem, Place } from "@/bridge/types"
-import { clock } from "./clock"
+import type { AgendaItem, Weather } from "@/bridge/types"
 
-export interface Forecast {
-  unit: "F" | "C"
-  now: { temp: number; feels: number; code: number; day: boolean }
-  hours: { at: number; temp: number; rain: number; code: number; day: boolean }[]
-  today: { high: number; low: number; rain: number; code: number }
-  tomorrow: { high: number; low: number; rain: number; code: number }
+const KEY = "remy.weather"
+
+/** The last forecast the brain pushed, so Home draws weather on open without waiting for the socket. */
+export function cachedWeather(): Weather | null {
+  try {
+    const raw = localStorage.getItem(KEY)
+    const w = raw ? (JSON.parse(raw) as Weather) : null
+    return w?.credit && Array.isArray(w.hours) ? w : null
+  } catch {
+    return null
+  }
 }
 
-const conditions: Record<number, [string, string]> = {
-  0: ["Clear", "clear"], 1: ["Mostly clear", "mostly-clear"], 2: ["Partly cloudy", "partly-cloudy"], 3: ["Overcast", "overcast"],
-  45: ["Fog", "fog"], 48: ["Fog", "fog"], 51: ["Light drizzle", "drizzle"], 53: ["Drizzle", "drizzle"], 55: ["Drizzle", "drizzle"],
-  61: ["Light rain", "rain"], 63: ["Rain", "rain"], 65: ["Heavy rain", "rain"], 66: ["Freezing rain", "sleet"], 67: ["Freezing rain", "sleet"],
-  71: ["Light snow", "snow"], 73: ["Snow", "snow"], 75: ["Heavy snow", "snow"], 77: ["Snow grains", "snow"],
-  80: ["Showers", "rain"], 81: ["Showers", "rain"], 82: ["Heavy showers", "rain"], 85: ["Snow showers", "snow"], 86: ["Snow showers", "snow"],
-  95: ["Thunderstorms", "thunderstorms"], 96: ["Thunderstorms", "thunderstorms"], 99: ["Thunderstorms", "thunderstorms"],
+export function cacheWeather(w: Weather) {
+  try { localStorage.setItem(KEY, JSON.stringify(w)) } catch {}
 }
 
-export const describe = (code: number) => conditions[code]?.[0] ?? "—"
+const kinds: Record<number, string> = {
+  0: "clear", 1: "mostly-clear", 2: "partly-cloudy", 3: "overcast", 45: "fog", 48: "fog",
+  51: "drizzle", 53: "drizzle", 55: "drizzle", 61: "rain", 63: "rain", 65: "rain", 66: "sleet", 67: "sleet",
+  71: "snow", 73: "snow", 75: "snow", 77: "snow", 80: "rain", 81: "rain", 82: "rain", 85: "snow", 86: "snow",
+  95: "thunderstorms", 96: "thunderstorms", 99: "thunderstorms",
+}
 
 export function icon(code: number, day: boolean) {
-  const kind = conditions[code]?.[1] ?? "overcast"
+  const kind = kinds[code] ?? "overcast"
   const tod = day ? "day" : "night"
-  if (kind === "clear") return `clear-${tod}`
-  if (kind === "mostly-clear") return `mostly-clear-${tod}`
-  if (kind === "partly-cloudy") return `partly-cloudy-${tod}`
-  if (kind === "overcast") return `overcast-${tod}`
-  if (kind === "fog") return `fog-${tod}`
-  if (kind === "thunderstorms") return `thunderstorms-${tod}`
-  return `partly-cloudy-${tod}-${kind}`
+  return ["clear", "mostly-clear", "partly-cloudy", "overcast", "fog", "thunderstorms"].includes(kind) ? `${kind}-${tod}` : `partly-cloudy-${tod}-${kind}`
 }
 
-export async function fetchForecast(place: Place): Promise<Forecast> {
-  const unit = place.country === "US" ? "F" : "C"
-  const url = new URL("https://api.open-meteo.com/v1/forecast")
-  url.search = new URLSearchParams({
-    latitude: String(place.lat),
-    longitude: String(place.lon),
-    current: "temperature_2m,apparent_temperature,weather_code,is_day",
-    hourly: "temperature_2m,precipitation_probability,weather_code,is_day",
-    daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-    timezone: "auto",
-    forecast_days: "3",
-    temperature_unit: unit === "F" ? "fahrenheit" : "celsius",
-    timeformat: "unixtime",
-  }).toString()
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`Open-Meteo ${res.status}`)
-  const j = await res.json()
-  const t = clock()
-  const hours = (j.hourly.time as number[])
-    .map((s, i) => ({ at: s * 1000, temp: Math.round(j.hourly.temperature_2m[i]), rain: j.hourly.precipitation_probability[i] ?? 0, code: j.hourly.weather_code[i], day: j.hourly.is_day[i] === 1 }))
-    .filter((h) => h.at > t)
-    .slice(0, 12)
-  const day = (i: number) => ({ high: Math.round(j.daily.temperature_2m_max[i]), low: Math.round(j.daily.temperature_2m_min[i]), rain: j.daily.precipitation_probability_max[i] ?? 0, code: j.daily.weather_code[i] })
-  return {
-    unit,
-    now: { temp: Math.round(j.current.temperature_2m), feels: Math.round(j.current.apparent_temperature), code: j.current.weather_code, day: j.current.is_day === 1 },
-    hours,
-    today: day(0),
-    tomorrow: day(1),
+export function isDay(w: Weather, at: number) {
+  if (w.today.sunrise && w.today.sunset) {
+    const d = new Date(at), rise = new Date(w.today.sunrise), set = new Date(w.today.sunset)
+    const minutes = (x: Date) => x.getHours() * 60 + x.getMinutes()
+    return minutes(d) >= minutes(rise) && minutes(d) < minutes(set)
   }
+  const h = new Date(at).getHours()
+  return h >= 6 && h < 18
 }
 
-export function useForecast(place: Place | null) {
-  const [state, setState] = useState<{ forecast: Forecast | null; error: boolean }>({ forecast: null, error: false })
-  useEffect(() => {
-    if (!place) return
-    let cancelled = false
-    fetchForecast(place)
-      .then((forecast) => !cancelled && setState({ forecast, error: false }))
-      .catch(() => !cancelled && setState({ forecast: null, error: true }))
-    return () => {
-      cancelled = true
-    }
-  }, [place?.lat, place?.lon])
-  return state
-}
+/** Rain worth mentioning: a likely chance when the source gives one, else a measurable amount. */
+export const wet = (w: Weather, x: { rain: number; rain_chance?: number }) => (x.rain_chance !== undefined ? x.rain_chance >= 50 : x.rain >= (w.units === "f" ? 0.02 : 0.5))
 
-export function cue(f: Forecast, agenda: AgendaItem[], evening: boolean): string {
-  if (evening) {
-    const t = f.tomorrow
-    return t.rain >= 50 ? `Tomorrow ${t.high}°, rain likely. Take an umbrella.` : `Tomorrow ${describe(t.code).toLowerCase()}, ${t.high}° / ${t.low}°.`
+const hour = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric" })
+
+/** One plain line about what the weather means for today, or tomorrow in the evening. */
+export function cue(w: Weather, agenda: AgendaItem[], evening: boolean): string {
+  if (evening && w.days[1]) {
+    const t = w.days[1]
+    return wet(w, t) ? `Rain likely tomorrow, high ${t.high}°` : `${t.text} tomorrow, ${t.high}° / ${t.low}°`
   }
-  const wet = f.hours.find((h) => h.rain >= 50)
-  if (wet) {
-    const out = agenda.find((e) => e.kind === "event" && e.place && e.place !== "Zoom" && Math.abs(e.at - wet.at) < 3 * 3_600_000)
-    const when = new Date(wet.at).toLocaleTimeString("en-US", { hour: "numeric" })
-    return out ? `Rain from ${when}. Take an umbrella to ${out.title}.` : `Rain likely from ${when}.`
+  const rain = w.hours.find((h) => wet(w, h))
+  if (rain) {
+    const out = agenda.find((e) => e.kind === "event" && e.place && !e.link && Math.abs(e.at - rain.at) < 3 * 3_600_000)
+    return out ? `Rain from ${hour(rain.at)}, take an umbrella to ${out.title}` : `Rain from ${hour(rain.at)}`
   }
-  const cold = f.unit === "F" ? f.today.low <= 45 : f.today.low <= 7
-  if (cold) return `Cold later, down to ${f.today.low}°. Bring a jacket.`
-  return `${describe(f.today.code)} today, high ${f.today.high}°.`
+  const cold = w.units === "f" ? w.today.low <= 45 : w.today.low <= 7
+  if (cold) return `Down to ${w.today.low}° later`
+  return `High ${w.today.high}°, low ${w.today.low}°`
 }

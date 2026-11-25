@@ -10,11 +10,13 @@ final class HomeLink {
     /// Home's requests the brain answers. Anything else stays on the Mac.
     private static let toBrain: Set<String> = [
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
-        "apps.list", "apps.connect", "apps.disconnect", "feed.get", "feed.act",
+        "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
+        "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
+        "suggestions.settings",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "suggestions.get", "calendar.get", "tasks.get"]
 
     let window = HomeWindow()
     var ask: ((_ id: String, _ text: String) -> Void)?
@@ -23,6 +25,7 @@ final class HomeLink {
     var answer: ((_ id: String, _ yes: Bool) -> Void)?
     var stop: (() -> Void)?
     var listen: (() -> Void)?
+    var pause: ((Bool) -> Void)?
 
     private let brain: BrainLink
     /// Set by the first Home message from the brain: from then on it sends
@@ -38,6 +41,11 @@ final class HomeLink {
     /// What the Mac has made from the brain's replies, replayed when Home
     /// opens: a window that was shut, or reopened, would otherwise miss it.
     private var made: [[String: Any]] = []
+    private var paused = false
+    /// The Mac's calendars and Reminders, and the range Home last showed.
+    private let eventKit = HomeEventKit()
+    private var range: (from: Int, to: Int)?
+    private var eventKitObserver: NSObjectProtocol?
 
     init(brain: BrainLink) {
         self.brain = brain
@@ -45,6 +53,11 @@ final class HomeLink {
     }
 
     func isTyped(_ id: String) -> Bool { typed.contains(id) }
+
+    func paused(_ on: Bool) {
+        paused = on
+        window.send(["type": "paused", "paused": on])
+    }
 
     // MARK: from the Mac
 
@@ -91,10 +104,14 @@ final class HomeLink {
     }
 
     func fromBrain(_ message: JSONValue) {
-        guard let object = message.foundation as? [String: Any] else { return }
+        guard var object = message.foundation as? [String: Any] else { return }
         brainSpeaks = true
         made = []
-        if object["type"] as? String == "place" { place = object }
+        switch object["type"] as? String {
+        case "place": place = object
+        case "calendar", "tasks": object["part"] = "brain"
+        default: break
+        }
         window.send(object)
     }
 
@@ -110,9 +127,13 @@ final class HomeLink {
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
         }
+        if handleEventKit(type, id, message) { return }
         switch type {
         case "hello":
             hello()
+        case "pause":
+            pause?(message["on"] as? Bool ?? !paused)
+            ok(id)
         case "request":
             guard let text = (message["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
             typed.insert(id)
@@ -162,6 +183,7 @@ final class HomeLink {
     private func hello() {
         window.send(["type": "connection", "state": brain.connected ? "online" : "connecting"])
         window.send(["type": "voice", "state": voiceState])
+        window.send(["type": "paused", "paused": paused])
         window.send(["type": "settings", "settings": settings()])
         window.send(["type": "activity", "items": [Any]()])
         window.send(["type": "suggestion", "suggestion": NSNull()])
@@ -197,6 +219,95 @@ final class HomeLink {
         ]
     }
 
+    // MARK: calendar and tasks
+
+    /// Home's Calendar and Tasks: the Mac answers its EventKit half and
+    /// changes `mac:` items itself; reads also go to the brain for its half,
+    /// and writes to anything else go to the brain alone.
+    private func handleEventKit(_ type: String, _ id: String, _ message: [String: Any]) -> Bool {
+        let event = message["event"] as? [String: Any]
+        let task = message["task"] as? [String: Any]
+        switch type {
+        case "calendar.get":
+            let from = message["from"] as? Int ?? 0, to = message["to"] as? Int ?? 0
+            range = (from, to)
+            watchEventKit()
+            forwardRead(message)
+            sendCalendar(id: id)
+        case "tasks.get":
+            watchEventKit()
+            forwardRead(message)
+            Task { await sendTasks(id: id) }
+        case "calendar.create" where HomeEventKit.isMac(event?["calendar"] as? String):
+            write(id, app: "Calendar") { try self.eventKit.save(event: event ?? [:], id: nil) }
+        case "calendar.update" where HomeEventKit.isMac(event?["id"] as? String):
+            write(id, app: "Calendar") { try self.eventKit.save(event: event ?? [:], id: event?["id"] as? String) }
+        case "calendar.delete" where HomeEventKit.isMac(message["event"] as? String):
+            write(id, app: "Calendar") { try self.eventKit.delete(event: message["event"] as? String ?? "") }
+        case "calendar.show" where HomeEventKit.isMac(message["calendar"] as? String):
+            eventKit.show(calendar: message["calendar"] as? String ?? "", shown: message["shown"] as? Bool ?? true)
+            sendCalendar(id: id)
+        case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
+            write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
+        case "tasks.update" where HomeEventKit.isMac(task?["id"] as? String):
+            write(id, app: "Reminders") { try self.eventKit.updateTask(task ?? [:]) }
+        case "tasks.complete" where HomeEventKit.isMac(message["task"] as? String):
+            write(id, app: "Reminders") { try self.eventKit.completeTask(message["task"] as? String ?? "", done: message["done"] as? Bool ?? true) }
+        case "calendar.create", "calendar.update", "calendar.delete", "calendar.show", "tasks.create", "tasks.update", "tasks.complete":
+            brain.forward(message) { [weak self] in
+                self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
+            }
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func forwardRead(_ message: [String: Any]) {
+        brain.forward(message) {}
+    }
+
+    private func write(_ id: String, app: String, _ change: () throws -> String) {
+        do {
+            let text = try change()
+            ok(id)
+            window.send(["type": "activity", "item": ["id": "mac-" + UUID().uuidString, "at": now, "app": app, "text": text,
+                                                      "undoable": false, "verified": true] as [String: Any]])
+        } catch {
+            window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "That didn't work."])
+        }
+        if app == "Calendar" { sendCalendar(id: nil) } else { Task { await sendTasks(id: nil) } }
+    }
+
+    private func sendCalendar(id: String?) {
+        guard let range else { return }
+        var message = eventKit.calendar(from: range.from, to: range.to)
+        message["type"] = "calendar"
+        message["part"] = "mac"
+        message["from"] = range.from
+        message["to"] = range.to
+        if let id { message["id"] = id }
+        window.send(message)
+    }
+
+    private func sendTasks(id: String?) async {
+        var message = await eventKit.tasks()
+        message["type"] = "tasks"
+        message["part"] = "mac"
+        if let id { message["id"] = id }
+        window.send(message)
+    }
+
+    /// Calendar or Reminders changed, here or synced: Home's Mac half follows.
+    private func watchEventKit() {
+        guard eventKitObserver == nil else { return }
+        eventKitObserver = eventKit.observe { [weak self] in
+            guard let self, self.window.webView != nil else { return }
+            self.sendCalendar(id: nil)
+            Task { await self.sendTasks(id: nil) }
+        }
+    }
+
     // MARK: agenda
 
     /// Today's and tomorrow's events and the reminders due by then, read only
@@ -212,7 +323,7 @@ final class HomeLink {
                 var item: [String: Any] = ["id": event.calendarItemIdentifier, "kind": "event", "title": event.title ?? "Untitled",
                                            "at": ms(event.startDate), "end": ms(event.endDate)]
                 let location = event.location?.trimmingCharacters(in: .whitespaces) ?? ""
-                if let link = meetingLink(in: [event.url?.absoluteString, location, event.notes]) {
+                if let link = HomeEventKit.meetingLink(in: [event.url?.absoluteString, location, event.notes]) {
                     item["link"] = link
                     item["place"] = location.isEmpty || location.contains("://") ? meetingName(link) : location
                 } else if !location.isEmpty {
@@ -256,20 +367,6 @@ final class HomeLink {
     }
 
     private func ms(_ date: Date) -> Int { Int(date.timeIntervalSince1970 * 1000) }
-
-    private func meetingLink(in texts: [String?]) -> String? {
-        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-        for text in texts.compactMap({ $0 }) {
-            let range = NSRange(text.startIndex..., in: text)
-            for match in detector?.matches(in: text, range: range) ?? [] {
-                guard let url = match.url, let host = url.host?.lowercased() else { continue }
-                if ["zoom.us", "meet.google.com", "teams.microsoft.com", "webex.com", "facetime.apple.com"].contains(where: { host.hasSuffix($0) }) {
-                    return url.absoluteString
-                }
-            }
-        }
-        return nil
-    }
 
     private func meetingName(_ link: String) -> String {
         let host = URL(string: link)?.host?.lowercased() ?? ""

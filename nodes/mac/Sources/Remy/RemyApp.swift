@@ -75,6 +75,10 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] in self?.stopRun() }
         home.listen = { [weak self] in self?.voice.listenNow() }
+        home.pause = { [weak self] on in
+            guard let self, on != self.paused else { return }
+            self.togglePause()
+        }
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
         let start = { [weak self] in
             guard let self else { return }
@@ -152,6 +156,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     @objc private func togglePause() {
         paused.toggle()
         pauseItem.title = paused ? "Resume Remy" : "Pause Remy"
+        home.paused(paused)
         if paused {
             brain.stopRun()
             brain.stop()

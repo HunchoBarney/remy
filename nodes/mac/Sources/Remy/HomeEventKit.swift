@@ -1,0 +1,267 @@
+import AppKit
+import EventKit
+
+/// The Mac's half of Home's Calendar and Tasks: the person's calendars and
+/// Reminders through EventKit, read and changed only when Remy already has
+/// full access, so Home never raises a prompt. Everything here carries ids
+/// that start with `mac:`; the brain answers the other half (connected apps
+/// and Remy's own calendar and list) and Home shows the two together.
+@MainActor
+final class HomeEventKit {
+    static let prefix = "mac:"
+    private static let hiddenKey = "home.hiddenCalendars"
+
+    private let defaults: UserDefaults
+    private var store: EKEventStore?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    static func isMac(_ id: String?) -> Bool { id?.hasPrefix(prefix) == true }
+
+    var calendarAllowed: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+    var remindersAllowed: Bool { EKEventStore.authorizationStatus(for: .reminder) == .fullAccess }
+
+    /// The store, made only once access is already granted: making it never
+    /// prompts, but asking through it would.
+    private func allowedStore() -> EKEventStore? {
+        guard calendarAllowed || remindersAllowed else { return nil }
+        if let store { return store }
+        let made = EKEventStore()
+        store = made
+        return made
+    }
+
+    /// Fires when anything in Calendar or Reminders changes, on this Mac or synced.
+    func observe(_ changed: @escaping @MainActor () -> Void) -> NSObjectProtocol? {
+        guard let store = allowedStore() else { return nil }
+        return NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { _ in
+            MainActor.assumeIsolated { changed() }
+        }
+    }
+
+    // MARK: calendar
+
+    func calendar(from: Int, to: Int) -> [String: Any] {
+        guard calendarAllowed, let store = allowedStore() else { return ["calendars": [Any](), "events": [Any]()] }
+        let hidden = Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
+        let calendars = store.calendars(for: .event)
+        let sources = calendars.map { calendar -> [String: Any] in
+            let id = Self.prefix + calendar.calendarIdentifier
+            return ["id": id, "name": calendar.title, "source": "mac", "account": calendar.source.title,
+                    "color": hex(calendar.cgColor), "writable": calendar.allowsContentModifications, "shown": !hidden.contains(id)]
+        }
+        let start = Date(timeIntervalSince1970: Double(from) / 1000)
+        let end = Date(timeIntervalSince1970: Double(to) / 1000)
+        var events: [[String: Any]] = []
+        if end > start {
+            for event in store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: calendars)) {
+                var item: [String: Any] = ["id": eventID(event), "calendar": Self.prefix + event.calendar.calendarIdentifier,
+                                           "title": event.title ?? "Untitled", "start": ms(event.startDate), "end": ms(event.endDate)]
+                if event.isAllDay { item["all_day"] = true }
+                let location = event.location?.trimmingCharacters(in: .whitespaces) ?? ""
+                if let link = Self.meetingLink(in: [event.url?.absoluteString, location, event.notes]) { item["link"] = link }
+                if !location.isEmpty, !location.contains("://") { item["place"] = location }
+                if let notes = event.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty { item["notes"] = notes }
+                events.append(item)
+            }
+        }
+        return ["calendars": sources, "events": events]
+    }
+
+    func show(calendar: String, shown: Bool) {
+        var hidden = Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
+        if shown { hidden.remove(calendar) } else { hidden.insert(calendar) }
+        defaults.set(hidden.sorted(), forKey: Self.hiddenKey)
+    }
+
+    /// Adds or changes an event; returns the activity line for it.
+    func save(event fields: [String: Any], id: String?) throws -> String {
+        guard calendarAllowed, let store = allowedStore() else { throw HomeError("Remy isn't allowed to use Calendar. Allow it in Settings.") }
+        let event: EKEvent
+        if let id {
+            guard let found = occurrence(id, in: store) else { throw HomeError("That event is gone.") }
+            guard found.calendar.allowsContentModifications else { throw HomeError("That calendar can't be changed.") }
+            if let organizer = found.organizer, !organizer.isCurrentUser {
+                throw HomeError("\(organizer.name ?? "Someone else") organizes it, so only they can change it.")
+            }
+            event = found
+        } else {
+            event = EKEvent(eventStore: store)
+        }
+        if let calendarID = fields["calendar"] as? String, Self.isMac(calendarID) {
+            guard let calendar = store.calendar(withIdentifier: String(calendarID.dropFirst(Self.prefix.count))),
+                  calendar.allowsContentModifications else { throw HomeError("That calendar can't be changed.") }
+            event.calendar = calendar
+        }
+        guard event.calendar != nil else { throw HomeError("Pick a calendar for it.") }
+        guard let start = fields["start"] as? Double, let end = fields["end"] as? Double, end >= start else {
+            throw HomeError("The event needs a start before its end.")
+        }
+        event.title = (fields["title"] as? String)?.trimmingCharacters(in: .whitespaces).nilIfEmpty ?? "New event"
+        event.startDate = Date(timeIntervalSince1970: start / 1000)
+        event.endDate = Date(timeIntervalSince1970: end / 1000)
+        event.isAllDay = fields["all_day"] as? Bool ?? false
+        event.location = (fields["place"] as? String)?.nilIfEmpty
+        event.notes = (fields["notes"] as? String)?.nilIfEmpty
+        event.url = (fields["link"] as? String).flatMap { URL(string: $0.contains("://") ? $0 : "https://" + $0) }
+        do { try store.save(event, span: .thisEvent, commit: true) } catch { throw HomeError("Calendar didn't save it.") }
+        return (id == nil ? "Added “" : "Changed “") + (event.title ?? "the event") + "” in " + event.calendar.title
+    }
+
+    func delete(event id: String) throws -> String {
+        guard calendarAllowed, let store = allowedStore() else { throw HomeError("Remy isn't allowed to use Calendar. Allow it in Settings.") }
+        guard let event = occurrence(id, in: store) else { throw HomeError("That event is gone.") }
+        guard event.calendar.allowsContentModifications else { throw HomeError("That calendar can't be changed.") }
+        let title = event.title ?? "the event"
+        do { try store.remove(event, span: .thisEvent, commit: true) } catch { throw HomeError("Calendar didn't delete it.") }
+        return "Deleted “\(title)” from \(event.calendar.title)"
+    }
+
+    /// "mac:<event id>@<start ms>": a repeating event shares one identifier, so the start picks the occurrence.
+    private func eventID(_ event: EKEvent) -> String {
+        Self.prefix + (event.eventIdentifier ?? event.calendarItemIdentifier) + "@" + String(ms(event.startDate))
+    }
+
+    private func occurrence(_ id: String, in store: EKEventStore) -> EKEvent? {
+        let body = id.dropFirst(Self.prefix.count)
+        guard let at = body.lastIndex(of: "@"), let startMS = Double(body[body.index(after: at)...]) else { return nil }
+        let identifier = String(body[..<at])
+        let start = Date(timeIntervalSince1970: startMS / 1000)
+        return store.events(matching: store.predicateForEvents(withStart: start.addingTimeInterval(-60), end: start.addingTimeInterval(60), calendars: nil))
+            .first { ($0.eventIdentifier ?? $0.calendarItemIdentifier) == identifier && abs($0.startDate.timeIntervalSince(start)) < 1 }
+    }
+
+    // MARK: tasks
+
+    func tasks() async -> [String: Any] {
+        guard remindersAllowed, let store = allowedStore() else { return ["lists": [Any](), "tasks": [Any]()] }
+        let defaultList = store.defaultCalendarForNewReminders()?.calendarIdentifier
+        let lists = store.calendars(for: .reminder).map { list -> [String: Any] in
+            var item: [String: Any] = ["id": Self.prefix + list.calendarIdentifier, "name": list.title, "source": "mac",
+                                       "account": list.source.title, "writable": list.allowsContentModifications]
+            if list.calendarIdentifier == defaultList { item["default"] = true }
+            return item
+        }
+        let today = Calendar.current.startOfDay(for: Date())
+        let open = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
+        let done = store.predicateForCompletedReminders(withCompletionDateStarting: today, ending: nil, calendars: nil)
+        let tasks = await fetch(open, in: store) + fetch(done, in: store)
+        return ["lists": lists, "tasks": tasks]
+    }
+
+    func addTask(_ fields: [String: Any]) throws -> String {
+        guard remindersAllowed, let store = allowedStore() else { throw HomeError("Remy isn't allowed to use Reminders. Allow it in Settings.") }
+        guard let listID = fields["list"] as? String,
+              let list = store.calendar(withIdentifier: String(listID.dropFirst(Self.prefix.count))),
+              list.allowsContentModifications else { throw HomeError("That list can't be changed.") }
+        let reminder = EKReminder(eventStore: store)
+        reminder.calendar = list
+        try fill(reminder, fields)
+        do { try store.save(reminder, commit: true) } catch { throw HomeError("Reminders didn't save it.") }
+        return "Added “\(reminder.title ?? "the task")” to \(list.title)"
+    }
+
+    func updateTask(_ fields: [String: Any]) throws -> String {
+        let reminder = try existing(fields["id"] as? String)
+        try fill(reminder, fields)
+        try commit(reminder)
+        return "Changed “\(reminder.title ?? "the task")”"
+    }
+
+    func completeTask(_ id: String, done: Bool) throws -> String {
+        let reminder = try existing(id)
+        reminder.isCompleted = done
+        try commit(reminder)
+        return (done ? "Completed “" : "Reopened “") + (reminder.title ?? "the task") + "”"
+    }
+
+    private func existing(_ id: String?) throws -> EKReminder {
+        guard remindersAllowed, let store = allowedStore() else { throw HomeError("Remy isn't allowed to use Reminders. Allow it in Settings.") }
+        guard let id, let reminder = store.calendarItem(withIdentifier: String(id.dropFirst(Self.prefix.count))) as? EKReminder else {
+            throw HomeError("That task is gone.")
+        }
+        guard reminder.calendar.allowsContentModifications else { throw HomeError("That list can't be changed.") }
+        return reminder
+    }
+
+    private func commit(_ reminder: EKReminder) throws {
+        do { try allowedStore()?.save(reminder, commit: true) } catch { throw HomeError("Reminders didn't save it.") }
+    }
+
+    private func fill(_ reminder: EKReminder, _ fields: [String: Any]) throws {
+        guard let title = (fields["title"] as? String)?.trimmingCharacters(in: .whitespaces), !title.isEmpty else {
+            throw HomeError("A task needs a title.")
+        }
+        reminder.title = title
+        if fields.keys.contains("notes") { reminder.notes = (fields["notes"] as? String)?.nilIfEmpty }
+        if let due = fields["due"] as? Double {
+            let date = Date(timeIntervalSince1970: due / 1000)
+            let allDay = fields["due_all_day"] as? Bool ?? false
+            reminder.dueDateComponents = Calendar.current.dateComponents(allDay ? [.year, .month, .day] : [.year, .month, .day, .hour, .minute], from: date)
+        } else {
+            reminder.dueDateComponents = nil
+        }
+        if let priority = fields["priority"] as? String {
+            reminder.priority = priority == "high" ? 1 : priority == "medium" ? 5 : 9
+        }
+    }
+
+    private func fetch(_ predicate: NSPredicate, in store: EKEventStore) async -> [[String: Any]] {
+        await withCheckedContinuation { (done: CheckedContinuation<[[String: Any]], Never>) in
+            store.fetchReminders(matching: predicate) { found in
+                done.resume(returning: (found ?? []).map { reminder in
+                    var item: [String: Any] = ["id": Self.prefix + reminder.calendarItemIdentifier,
+                                               "list": Self.prefix + reminder.calendar.calendarIdentifier,
+                                               "title": reminder.title ?? "Untitled"]
+                    if let parts = reminder.dueDateComponents, let due = Calendar.current.date(from: parts) {
+                        item["due"] = Int(due.timeIntervalSince1970 * 1000)
+                        if parts.hour == nil { item["due_all_day"] = true }
+                    }
+                    if reminder.isCompleted { item["done"] = true }
+                    if let notes = reminder.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty { item["notes"] = notes }
+                    switch reminder.priority {
+                    case 1...4: item["priority"] = "high"
+                    case 5: item["priority"] = "medium"
+                    case 6...9: item["priority"] = "low"
+                    default: break
+                    }
+                    return item
+                })
+            }
+        }
+    }
+
+    // MARK: helpers
+
+    private func ms(_ date: Date) -> Int { Int(date.timeIntervalSince1970 * 1000) }
+
+    private func hex(_ color: CGColor?) -> String {
+        guard let color, let rgb = NSColor(cgColor: color)?.usingColorSpace(.sRGB) else { return "#8E8E93" }
+        return String(format: "#%02X%02X%02X", Int(rgb.redComponent * 255), Int(rgb.greenComponent * 255), Int(rgb.blueComponent * 255))
+    }
+
+    static func meetingLink(in texts: [String?]) -> String? {
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        for text in texts.compactMap({ $0 }) {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in detector?.matches(in: text, range: range) ?? [] {
+                guard let url = match.url, let host = url.host?.lowercased() else { continue }
+                if ["zoom.us", "meet.google.com", "teams.microsoft.com", "webex.com", "facetime.apple.com"].contains(where: { host.hasSuffix($0) }) {
+                    return url.absoluteString
+                }
+            }
+        }
+        return nil
+    }
+}
+
+struct HomeError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
