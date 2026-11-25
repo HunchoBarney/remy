@@ -229,10 +229,12 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       parameters: object({
         app: { type: "string", description: "An app to open, or the browser for url, such as Safari. \"browser\" opens his default browser (\"open my browser\")." },
         url: { type: "string", description: "A web address; searches use https://www.google.com/search?q=..." },
-        background: { type: "boolean" }, final: FINAL,
+        background: { type: "boolean" },
+        new_tab: { type: "boolean", description: "Only when he asks for a new tab: open url beside the page his browser already shows on that site." },
+        final: FINAL,
       }), strict: false,
       execute: (args: any) => args.url
-        ? direct("open_url", { url: args.url, app: args.app, background: args.background, final: args.final }, "Opening the page")
+        ? direct("open_url", { url: args.url, app: args.app, background: args.background, new_tab: args.new_tab, final: args.final }, "Opening the page")
         : direct("open_app", { name: args.app ?? "", background: args.background, final: args.final }, `Opening ${args.app}`),
     }),
     tool({

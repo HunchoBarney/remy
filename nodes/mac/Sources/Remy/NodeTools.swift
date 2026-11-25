@@ -103,7 +103,8 @@ final class NodeTools {
             switch tool {
             case "computer": return try await computer(args["action"] ?? .null, approved: args["approved"]?.string)
             case "open_app": return try await openApp(args["name"]?.string ?? "", background: args["background"]?.bool ?? false)
-            case "open_url": return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false)
+            case "open_url":
+                return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false, newTab: args["new_tab"]?.bool ?? false)
             case "spotify_play":
                 let query = args["query"]?.string ?? ""
                 return await spotifyPlay(uri: args["uri"]?.string, query: query, track: args["track"]?.string ?? query)
@@ -829,7 +830,7 @@ final class NodeTools {
         ["browser", "my browser", "the browser", "default browser", "web browser"].contains(name.lowercased().trimmingCharacters(in: .whitespaces))
     }
 
-    private func openURL(_ url: String, app asked: String?, background: Bool) async throws -> NodeResult {
+    private func openURL(_ url: String, app asked: String?, background: Bool, newTab: Bool) async throws -> NodeResult {
         let app = asked.flatMap { Self.isBrowser($0) ? nil : $0 }
         guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(),
               ["http", "https", "x-apple.systempreferences"].contains(scheme) else {
@@ -855,6 +856,14 @@ final class NodeTools {
             workingPID = running.processIdentifier
             return shown
         }
+        if !background, !newTab, let running, let shown = Self.frontTabURL(of: running), ScriptableBrowser.sameSite(shown, parsed) {
+            let name = running.localizedName ?? "The browser"
+            if ScriptableBrowser.samePage(shown, parsed) {
+                running.activate()
+                return NodeResult(text: "\(name)'s front tab already shows that page.")
+            }
+            return .failed("\(name)'s front tab is already on \(parsed.host() ?? "that site"), so I didn't open another tab. Click what he means on that page (get_window_state with a query of its words); open a new tab only if he asks for one (new_tab: true).")
+        }
         let refusal = running.flatMap(ScriptableBrowser.refusal)
         if refusal != nil, !background, let running {
             running.activate()
@@ -869,6 +878,30 @@ final class NodeTools {
         if background { return NodeResult(text: "Opened \(url) in \(name) in the background.\(note)") }
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? name
         return NodeResult(text: "Opened \(url); \(front) is in front.\(note)")
+    }
+
+    /// The page a browser's front window shows, from its web area's AXURL;
+    /// nil when it shows no page or doesn't say.
+    private static func frontTabURL(of app: NSRunningApplication) -> URL? {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        var window: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &window) == .success, let window,
+              CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        func find(_ element: AXUIElement, _ depth: Int) -> URL? {
+            if attribute(element, kAXRoleAttribute) == "AXWebArea" {
+                var value: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &value) == .success else { return nil }
+                return value as? URL ?? (value as? String).flatMap(URL.init(string:))
+            }
+            var children: CFTypeRef?
+            guard depth < 10, AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success else { return nil }
+            for child in children as? [AXUIElement] ?? [] {
+                if let url = find(child, depth + 1) { return url }
+            }
+            return nil
+        }
+        return find(window as! AXUIElement, 0)
     }
 
     /// The running browser a URL goes to: the asked app when he named one,
