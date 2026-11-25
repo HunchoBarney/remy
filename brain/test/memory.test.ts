@@ -92,6 +92,12 @@ test("with learning off, remember saves only what the person asked to keep", asy
   assert.match(await run(asked, { fact: "He is vegetarian.", kind: "preference" }), /Saved #\d+ preference/);
   const [kept] = memoryTools(memory, turn("Don't forget my sister is Priya") as any) as any[];
   assert.match(await run(kept, { fact: "His sister is Priya.", kind: "person" }), /Saved/);
+  for (const request of ["Don’t forget I'm allergic to peanuts", "keep that in mind: I'm allergic to peanuts", "make a note I'm allergic to peanuts"]) {
+    const [tool] = memoryTools(memory, turn(request) as any) as any[];
+    assert.match(await run(tool, { fact: "He is allergic to peanuts.", kind: "preference" }), /Saved/, request);
+  }
+  const [learningOn] = memoryTools(memory, { ...turn("I'm vegetarian, find me a lunch spot"), learning: true } as any) as any[];
+  assert.match(await run(learningOn, { fact: "He likes ramen.", kind: "preference" }), /Saved/);
 });
 
 test("history lines that mention a forgotten fact are dropped, and the rest stay", () => {

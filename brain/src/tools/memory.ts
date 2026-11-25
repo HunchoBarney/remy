@@ -7,7 +7,7 @@ export const MEMORY_GUIDE = `Memory: you remember facts across conversations; th
 const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
 
 /** The person asked Remy to keep something, which still saves while learning is off. */
-const ASKED = /\b(remember|don'?t forget|do not forget|note (?:that|this|down)|keep in mind|save (?:that|this))\b/i;
+const ASKED = /\b(remember|memori[sz]e|don['’]?t forget|do not forget|make a note|note (?:that|this|it|down)|keep (?:(?:that|this|it) )?in mind|save (?:that|this|it))\b/i;
 
 /** remember, forget and recall over the home's memory. */
 export function memoryTools(memory: Memory, turn: Turn): Tool[] {
