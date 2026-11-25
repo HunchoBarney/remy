@@ -1,0 +1,161 @@
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { Ellipsis, Keyboard, Mic } from "lucide-react"
+import { toast } from "sonner"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { ThinkingOrb } from "thinking-orbs"
+import { useTheme } from "next-themes"
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import { TextShimmer } from "@/components/ui/text-shimmer"
+import { Composer } from "@/components/composer"
+import { AppIcon } from "@/components/app-icon"
+import { RemyMark } from "@/components/remy-mark"
+import { InlineError } from "@/components/inline-error"
+import { clock, dayLabel } from "@/lib/format"
+import { spring, useClient, useRemyState } from "@/state"
+
+export function Chat() {
+  const client = useClient()
+  const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection } = useRemyState()
+  const { resolvedTheme } = useTheme()
+  const scroller = useRef<HTMLDivElement>(null)
+  const anchor = useRef<{ top: number; height: number } | null>(null)
+  const last = turns[turns.length - 1]?.id
+  const [doomed, setDoomed] = useState<string | null>(null)
+
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    if (anchor.current) {
+      el.scrollTop = el.scrollHeight - anchor.current.height + anchor.current.top
+      anchor.current = null
+    }
+  }, [turns.length])
+
+  useEffect(() => {
+    const el = scroller.current
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: loaded.history ? "smooth" : "auto" })
+  }, [last, voice.state, loaded.history])
+
+  const earlier = () => {
+    const el = scroller.current
+    if (el) anchor.current = { top: el.scrollTop, height: el.scrollHeight }
+    client.loadEarlier()
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
+          {!loaded.history ? (
+            connection === "offline" || errors.global ? (
+              <div className="py-24 text-center text-[13px] text-muted-foreground">Chat history is unavailable while Remy is offline.</div>
+            ) : (
+              <div className="space-y-5 py-4">
+                <Skeleton className="ml-auto h-9 w-56 rounded-2xl" />
+                <Skeleton className="h-12 w-96" />
+                <Skeleton className="ml-auto h-9 w-40 rounded-2xl" />
+                <Skeleton className="h-8 w-72" />
+              </div>
+            )
+          ) : turns.length === 0 ? (
+            <div className="flex flex-col items-center py-24 text-center">
+              <RemyMark size={44} />
+              <p className="mt-4 text-[15px] font-medium">Say “Hey Remy” or type below</p>
+              <p className="mt-1 max-w-[320px] text-[12.5px] text-muted-foreground">Spoken and typed turns land here together, with what Remy did on your Mac. Kept until you delete it.</p>
+            </div>
+          ) : (
+            <>
+              <div className="flex h-10 items-center justify-center">
+                {moreHistory ? (
+                  <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={earlier} disabled={loadingHistory}>
+                    {loadingHistory ? <TextShimmer as="span" duration={1.4}>Loading earlier</TextShimmer> : "Load earlier"}
+                  </Button>
+                ) : (
+                  <span className="text-[11.5px] text-faint">Start of your history</span>
+                )}
+              </div>
+              <ol className="space-y-4">
+                {turns.map((turn, i) => {
+                  const newDay = i === 0 || dayLabel(turns[i - 1].at) !== dayLabel(turn.at)
+                  const newConversation = i === 0 || turns[i - 1].conversation !== turn.conversation
+                  return (
+                    <Fragment key={turn.id}>
+                      {newConversation && (
+                        <li className="group/conv flex items-center justify-center gap-1 pt-2 pb-1 text-[11.5px] font-medium text-faint">
+                          <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}</span>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button size="icon-xs" variant="ghost" aria-label="Conversation options" className="size-5 rounded-full text-faint opacity-0 transition-opacity group-hover/conv:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><Ellipsis /></Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="center">
+                              <DropdownMenuItem variant="destructive" onSelect={() => setDoomed(turn.conversation)}>Delete this conversation</DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </li>
+                      )}
+                      <motion.li initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
+                        {turn.who === "you" ? (
+                          <div className="flex flex-col items-end">
+                            <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] text-pretty">{turn.text}</p>
+                            <p className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-faint">
+                              {turn.via === "voice" ? <Mic className="size-3" /> : <Keyboard className="size-3" />}
+                              {turn.via === "voice" ? "Said" : "Typed"} · <span className="tabular">{clock(turn.at)}</span>
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex gap-2.5">
+                            <RemyMark size={22} blink={false} className="mt-px shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[13.5px] leading-[20px] text-pretty">{turn.text}</p>
+                              {turn.actions && turn.actions.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                  {turn.actions.map((a, j) => (
+                                    <span key={j} className="inline-flex items-center gap-1.5 rounded-full border bg-card py-0.5 pr-2.5 pl-0.5 text-[11.5px] text-muted-foreground">
+                                      <AppIcon app={a.app ?? "Remy"} className="size-5 rounded-full" />
+                                      {a.summary}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </motion.li>
+                    </Fragment>
+                  )
+                })}
+                <AnimatePresence initial={false}>
+                  {voice.state === "thinking" && (
+                    <motion.li key="thinking" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.12 } }} transition={spring} className="flex items-center gap-2.5">
+                      <ThinkingOrb state="composing" size={20} theme={resolvedTheme === "dark" ? "dark" : "light"} />
+                      <TextShimmer as="span" duration={1.6} className="text-[13px]">Thinking</TextShimmer>
+                    </motion.li>
+                  )}
+                </AnimatePresence>
+              </ol>
+            </>
+          )}
+          <InlineError message={loaded.history ? errors.global : undefined} onDismiss={() => client.clearError("global")} />
+        </div>
+      </div>
+      <div className="mx-auto w-full max-w-[680px] px-8 pt-1 pb-5">
+        <Composer autoFocus />
+      </div>
+      <AlertDialog open={doomed !== null} onOpenChange={(open) => !open && setDoomed(null)}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this conversation?</AlertDialogTitle>
+            <AlertDialogDescription>Remy deletes these messages and anything it learned from them. Facts you asked it to remember stay in Memory.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => { if (doomed) client.send({ type: "history.delete", conversation: doomed }, "global"); toast("Conversation deleted") }}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}

@@ -1,0 +1,137 @@
+import AppKit
+import UniformTypeIdentifiers
+import WebKit
+import os
+
+/// Remy's Home window: the React app built into Resources/Home, in a web view
+/// that loads none of its code from the network. The page posts to
+/// `webkit.messageHandlers.remy` and hears back through `window.remy.receive`.
+/// Closing the window drops the web view, so nothing runs while it's shut.
+@MainActor
+final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "home")
+    private static let scheme = "remy-home"
+
+    var onMessage: (([String: Any]) -> Void)?
+    private var window: NSWindow?
+    private(set) var webView: WKWebView?
+
+    func show() {
+        let window = window ?? make()
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The hot key: opens Home, or closes it when it's already in front.
+    func toggle() {
+        if let window, window.isKeyWindow { window.close() } else { show() }
+    }
+
+    func close() { window?.close() }
+
+    func send(_ message: [String: Any]) {
+        guard let webView, let data = try? JSONSerialization.data(withJSONObject: message),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.remy?.receive(\(json))")
+    }
+
+    /// Moves the window from the page's title areas, with the mouse-down the
+    /// page just saw.
+    func drag() {
+        guard let window, let event = (webView as? HomeWebView)?.lastMouseDown else { return }
+        window.performDrag(with: event)
+    }
+
+    private func make() -> NSWindow {
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
+        config.userContentController.add(self, name: "remy")
+        let webView = HomeWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.title = "Remy"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.toolbar = NSToolbar()
+        window.toolbarStyle = .unified
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 720, height: 540)
+        window.contentView = webView
+        window.delegate = self
+        window.center()
+        window.setFrameAutosaveName("RemyHome")
+        if let url = URL(string: "\(Self.scheme)://app/index.html") { webView.load(URLRequest(url: url)) }
+        self.window = window
+        self.webView = webView
+        return window
+    }
+
+    #if DEBUG
+    /// For the debug harness: the window renders but stays off screen and
+    /// never takes focus.
+    func showHidden() {
+        let window = window ?? make()
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
+        window.orderBack(nil)
+    }
+    #endif
+
+    func windowWillClose(_ notification: Notification) {
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")
+        webView = nil
+        window = nil
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any] else { return }
+        onMessage?(body)
+    }
+
+    /// The page never navigates away: a web link opens in the browser.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = action.request.url, url.scheme != Self.scheme else { return .allow }
+        if ["http", "https", "mailto"].contains(url.scheme) { NSWorkspace.shared.open(url) }
+        return .cancel
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Self.log.error("home_web_process_terminated")
+        webView.reload()
+    }
+}
+
+/// Keeps the last mouse-down, so a drag the page asks for can start from it.
+private final class HomeWebView: WKWebView {
+    var lastMouseDown: NSEvent?
+
+    override func mouseDown(with event: NSEvent) {
+        lastMouseDown = event
+        super.mouseDown(with: event)
+    }
+}
+
+/// Serves remy-home://app/<path> from Resources/Home in the app bundle, and
+/// nothing outside it.
+private final class BundledFiles: NSObject, WKURLSchemeHandler {
+    private let root = Bundle.main.resourceURL?.appending(path: "Home", directoryHint: .isDirectory).standardizedFileURL
+
+    func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        guard let root, let url = task.request.url else { return task.didFailWithError(URLError(.badURL)) }
+        let file = root.appending(path: String(url.path.drop { $0 == "/" })).standardizedFileURL
+        guard file.path.hasPrefix(root.path + "/"), let data = try? Data(contentsOf: file) else {
+            return task.didFailWithError(URLError(.fileDoesNotExist))
+        }
+        let type = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                        headerFields: ["Content-Type": type, "Content-Length": String(data.count)])!)
+        task.didReceive(data)
+        task.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+}
