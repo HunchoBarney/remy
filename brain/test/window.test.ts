@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
+import { keysClient } from "../src/keys.ts";
 import { endOfDay, Feed, person, same } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
@@ -302,6 +303,51 @@ test("the simple-ask lane answers a plain weather question in one small-model ca
   bodies.length = 0;
   await say({ type: "request", id: "r4", text: "Is it cold outside?" });
   assert.deepEqual(bodies.map((body) => body.model), ["small", "big"]);
+});
+
+test("the simple lane runs on SERVICE_TIER only in the owner's home, and a stop during it ends the turn with no recall or other call", async (t) => {
+  const met = fakeMet();
+  t.after(met.restore);
+  const bodies: any[] = [];
+  let hold = false;
+  const KEYS = { fetch: async (request: Request) => {
+    bodies.push(await request.json());
+    if (hold) return new Promise<Response>((_, reject) => request.signal.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError"))));
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "It's clear now.", annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { instance, stored, sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "big", SIMPLE_MODEL: "small", SIMPLE_EFFORT: "low", SERVICE_TIER: "ultrafast" });
+  stored.set("placeSet", { city: "Oakland", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles", source: "set" });
+  let recalls = 0;
+  const facts = (instance as any).facts;
+  const context = facts.context.bind(facts);
+  facts.context = (text: string) => { recalls++; return context(text); };
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r1", text: "Is it cold outside?" });
+  ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: `install:${"a".repeat(64)}` });
+  await say({ type: "request", id: "r2", text: "Is it cold outside?" });
+  assert.deepEqual(bodies.map((body) => [body.model, body.service_tier]), [["small", "ultrafast"], ["small", undefined]]);
+  assert.equal(recalls, 0);
+
+  ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: "owner" });
+  bodies.length = 0;
+  sent.length = 0;
+  hold = true;
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (line: string) => { logged.push(line); };
+  try {
+    const asked = say({ type: "request", id: "r3", text: "Is it cold outside?" });
+    while (!bodies.length) await new Promise((resolve) => setTimeout(resolve, 1));
+    await say({ type: "stop" });
+    await asked;
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(bodies.map((body) => body.model), ["small"]);
+  assert.equal(recalls, 0);
+  assert.deepEqual(logged, []);
+  assert.deepEqual(sent.filter((reply) => reply.type === "reply").map((reply) => reply.text), ["Okay, I stopped."]);
 });
 
 test("the Mac's own location beats the IP guess, a set place beats both, and only a change is pushed", async (t) => {
@@ -753,6 +799,22 @@ test("only the owner's home puts a task's tool-output calls on SERVICE_TIER; oth
   };
   assert.deepEqual(await tiers("owner"), ["standard", "ultrafast"]);
   assert.deepEqual(await tiers(`install:${"a".repeat(64)}`), ["standard", "standard"]);
+});
+
+test("a client keeps a requested service_tier only when it is the client's own tier", async () => {
+  const sent = async (tier: string | undefined, asked: string) => {
+    let body: Record<string, unknown> = {};
+    const KEYS = { fetch: async (request: Request) => {
+      body = await request.json();
+      return Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+    } };
+    await keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, tier)
+      .responses.create({ model: "m", input: "hi", service_tier: asked as "priority" });
+    return body.service_tier;
+  };
+  assert.equal(await sent("ultrafast", "ultrafast"), "ultrafast");
+  assert.equal(await sent("ultrafast", "priority"), undefined);
+  assert.equal(await sent(undefined, "ultrafast"), undefined);
 });
 
 test("the window's app browser asks the shared catalog for a page, with the home's account states", async () => {

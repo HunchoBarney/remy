@@ -67,9 +67,10 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
       parsed.store = false;
       if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
+      const asked = parsed.service_tier;
       delete parsed.service_tier;
       const last = Array.isArray(parsed.input) ? (parsed.input.at(-1) as { type?: string } | undefined) : undefined;
-      if (tier && TOOL_OUTPUTS.has(last?.type ?? "")) parsed.service_tier = tier;
+      if (tier && (asked === tier || TOOL_OUTPUTS.has(last?.type ?? ""))) parsed.service_tier = tier;
       if (stats && parsed.service_tier) stats.tiered++;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       body = JSON.stringify(parsed);
