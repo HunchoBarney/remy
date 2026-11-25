@@ -1019,6 +1019,7 @@ test("a proactive check pushes each new suggestion once, ranked, and the window 
     const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
     stored.set("homeName", "owner");
     await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+    await say({ type: "suggestions.get", id: "g0", shape: 2 });
     assert.ok(Number(stored.get("checkAt")) > now);
     await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
     assert.deepEqual(sent.pop(), { type: "suggestions.settings", id: "s0", on: true, brief_at: "08:00", kinds: { nudge: true, follow_up: true, offer: true, brief: false }, muted: [] });
@@ -1130,6 +1131,7 @@ test("the morning brief leaves out a stopped rule and a dismissed suggestion", a
     const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
     stored.set("homeName", "owner");
     await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+    await say({ type: "suggestions.get", id: "g0", shape: 2 });
     await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
     stored.set("checkAt", now - 1);
     await instance.alarm();
@@ -1147,4 +1149,17 @@ test("the morning brief leaves out a stopped rule and a dismissed suggestion", a
     globalThis.fetch = original;
     console.log = log;
   }
+});
+
+test("a window that hasn't asked for the new suggestion shape gets no suggestion push, and can still ask for them", async () => {
+  const { instance, sent, stored, say } = home();
+  stored.set("homeName", "owner");
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+  await say({ type: "suggestions.settings", id: "s0", brief_at: "00:00" });
+  sent.length = 0;
+  stored.set("checkAt", Date.now() - 1);
+  await instance.alarm();
+  assert.deepEqual(sent.filter((message) => message.type === "suggestion"), []);
+  await say({ type: "suggestions.get", id: "g1" });
+  assert.deepEqual(sent.pop().suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id), ["brief.morning"]);
 });
