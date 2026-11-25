@@ -61,13 +61,13 @@ export class RemyClient {
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
   private firstHistory?: string
-  private unsubscribe: () => void
+  private unsubscribe = () => {}
 
-  constructor(private bridge: Bridge) {
-    this.unsubscribe = bridge.subscribe((message) => this.receive(message))
-  }
+  constructor(private bridge: Bridge) {}
 
   start() {
+    this.unsubscribe()
+    this.unsubscribe = this.bridge.subscribe((message) => this.receive(message))
     this.send({ type: "hello" })
     this.firstHistory = this.send({ type: "history.get", limit: 20 })
     this.send({ type: "memory.list" })
