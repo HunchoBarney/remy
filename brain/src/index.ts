@@ -27,13 +27,14 @@ type Inbound =
   | { type: "result"; id: string } & NodeResult
   | { type: "stop" };
 
-/** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). */
-interface Attachment { device: string; tools: NodeTool[]; timeZone: string; screen: boolean; home?: string; install?: string }
+/** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
+const NODE_TOOLS = "nodeTools";
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
 const HOME = "x-remy-home";
@@ -131,9 +132,10 @@ export class Home extends DurableObject<Env> {
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     switch (message.type) {
       case "hello":
+        await this.ctx.storage.put(NODE_TOOLS, message.tools ?? []);
         ws.serializeAttachment({
           ...(ws.deserializeAttachment() as Partial<Attachment> | null),
-          device: message.device, tools: message.tools ?? [], timeZone: message.time_zone ?? "America/Los_Angeles",
+          device: message.device, timeZone: message.time_zone ?? "America/Los_Angeles",
           screen: message.screen !== false,
         } satisfies Attachment);
         ws.send(JSON.stringify({ type: "ready" }));
@@ -159,12 +161,12 @@ export class Home extends DurableObject<Env> {
     this.turn?.abort.abort();
   }
 
-  private link(ws: WebSocket): NodeLink {
-    const attachment = (ws.deserializeAttachment() ?? { device: "mac", tools: [], timeZone: "America/Los_Angeles", screen: true }) as Attachment;
+  private async link(ws: WebSocket): Promise<NodeLink> {
+    const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     return {
-      device: attachment.device,
-      tools: attachment.tools,
-      screen: attachment.screen,
+      device: attachment.device ?? "mac",
+      tools: (await this.ctx.storage.get<NodeTool[]>(NODE_TOOLS)) ?? [],
+      screen: attachment.screen ?? true,
       call: (tool, args) => new Promise<NodeResult>((resolve) => {
         const id = crypto.randomUUID();
         const timer = setTimeout(() => {
@@ -188,7 +190,7 @@ export class Home extends DurableObject<Env> {
   private async answer(ws: WebSocket, id: string, text: string, apps: string[]): Promise<void> {
     const started = Date.now();
     this.turn?.abort.abort();
-    const link = this.link(ws);
+    const link = await this.link(ws);
     const turn = new Turn(link, text);
     turn.pending = this.pending;
     turn.pendingAction = this.pendingAction;
