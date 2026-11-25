@@ -156,7 +156,7 @@ final class Voice {
         }
     }
 
-    /// The listener heard "Hey Remy": a second before the checker confirms
+    /// The checker already hears "Hey Remy": in the 0.7 s before it confirms
     /// it, do the free part of connecting (the WebRTC offer and the broker's
     /// connection). The billed session is created only once the wake is confirmed.
     private func prewarm() {
