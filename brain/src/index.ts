@@ -70,7 +70,7 @@ type Inbound =
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
-  | { type: "suggestions.get"; id: string }
+  | { type: "suggestions.get"; id: string; shape?: number }
   | { type: "suggestion.act"; id: string; suggestion?: string; rule?: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[] };
 
@@ -78,7 +78,8 @@ type Inbound =
 interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string }
+/** `suggestions`: the window asked for this suggestion shape (`suggestions.get {shape: 2}`), so it gets `suggestion` pushes. */
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -324,7 +325,9 @@ export class Home extends DurableObject<Env> {
     const read = reads ? connected.filter((slug) => !this.feed.readFailed(slug)) : [];
     for (const suggestion of this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item))) {
       console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
-      for (const ws of this.ctx.getWebSockets()) ws.send(JSON.stringify({ type: "suggestion", suggestion }));
+      for (const ws of this.ctx.getWebSockets()) {
+        if (((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).suggestions) ws.send(JSON.stringify({ type: "suggestion", suggestion }));
+      }
     }
   }
 
@@ -719,6 +722,7 @@ export class Home extends DurableObject<Env> {
         return send({ type: "activity", item });
       }
       case "suggestions.get":
+        if (message.shape === 2) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment> | null), suggestions: true });
         return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
       case "suggestion.act": {
         const suggestion = message.suggestion === undefined ? undefined : this.suggestions.get(String(message.suggestion));
