@@ -72,6 +72,12 @@ export const SAID: Record<string, (run: Execute, now: number, cache: (key: strin
   },
 };
 
+/** Whether the model's due is a real local date (YYYY-MM-DD) or date and time (YYYY-MM-DDTHH:MM): no 30 February, no 25:00. */
+function real(due: string): boolean {
+  const at = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(due) ? Date.parse(due + (due.length > 10 ? ":00Z" : "T00:00:00Z")) : NaN;
+  return Number.isFinite(at) && new Date(at).toISOString().startsWith(due);
+}
+
 const localDay = (at: number, timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 
 /**
@@ -111,13 +117,13 @@ export class Promises {
       this.sql.exec("DELETE FROM feed_promises WHERE at < ?", now - 2 * LOOK_BACK_DAYS * DAY);
       for (const [n, one] of batch.entries()) {
         const promise = found[n];
-        const value = promise && promise.promise.trim() && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(promise.due) ? JSON.stringify({ promise: promise.promise.trim().slice(0, 120), due: promise.due }) : "";
+        const value = promise && promise.promise.trim() && real(promise.due) ? JSON.stringify({ promise: promise.promise.trim().slice(0, 120), due: promise.due }) : "";
         this.sql.exec("INSERT OR REPLACE INTO feed_promises (message, at, found) VALUES (?, ?, ?)", one.id, one.at, value);
         known.set(one.id, value);
       }
     }
     const today = localDay(now, timeZone);
-    const oldest = localDay(now - OVERDUE_DAYS * DAY, timeZone);
+    const oldest = new Date(Date.parse(today + "T00:00:00Z") - OVERDUE_DAYS * DAY).toISOString().slice(0, 10);
     return said.flatMap((one): Kept[] => {
       const value = known.get(one.id);
       if (!value) return [];

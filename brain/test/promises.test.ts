@@ -138,3 +138,28 @@ test("the day's allowance is taken before the model is asked, so reads at the sa
   await Promise.all([promises.items("gmail", run, extract, TZ, cache), promises.items("gmail", run, extract, TZ, cache)]);
   assert.equal(read.flat().length, PROMISE_READS_PER_DAY);
 });
+
+test("a due the model got wrong is dropped, never put in the feed: no 30 February, no 25:00", async () => {
+  const { run } = gmail([
+    sent("m1", "t1", WED - 3 * HOUR, "I'll send the deck today."),
+    sent("m2", "t2", WED - 2 * HOUR, "I'll call you today.", "Kim <kim@example.com>"),
+    sent("m3", "t3", WED - HOUR, "I'll write it up today.", "Lee <lee@example.com>"),
+  ]);
+  const dues: Record<string, string> = { "I'll send the deck today.": "2026-11-25T25:00", "I'll call you today.": "2026-02-30", "I'll write it up today.": "2026-11-25T16:30" };
+  const extract: Extract = async (said) => said.map((one) => ({ promise: "Do it", due: dues[one.text] }));
+  const items = await new Promises(memorySql(), () => WED).items("gmail", run, extract, TZ, cache);
+  assert.deepEqual(items.map((item) => [item.id, new Date(item.due_at!).toISOString()]), [["gmail:promise:m3", "2026-11-26T00:30:00.000Z"]]);
+  assert.doesNotThrow(() => arrange(items, WED, TZ));
+});
+
+test("a promise stays OVERDUE_DAYS local days past its day across a DST change, not a day more", async () => {
+  /** Tuesday 2026-03-10, 00:30 in Los Angeles, two days after the clocks went forward. */
+  const now = Date.parse("2026-03-10T07:30:00Z");
+  const { run } = gmail([
+    sent("m1", "t1", now - 5 * DAY, "I'll send the deck Friday."),
+    sent("m2", "t2", now - 5 * DAY, "I'll send the notes Saturday.", "Kim <kim@example.com>"),
+  ]);
+  const extract: Extract = async (said) => said.map((one) => ({ promise: "Send it", due: /Friday/.test(one.text) ? "2026-03-06" : "2026-03-07" }));
+  const items = await new Promises(memorySql(), () => now).items("gmail", run, extract, TZ, cache);
+  assert.deepEqual(items.map((item) => item.id), ["gmail:promise:m2"]);
+});
