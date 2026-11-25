@@ -17,6 +17,8 @@ export interface FeedItem {
   why?: string;
   /** Remy's suggested reply, once the window asked for one with feed.draft. */
   draft?: string;
+  /** A send to it timed out and Remy couldn't yet tell whether it posted; a Send checks the thread first. */
+  maybe_sent?: boolean;
 }
 
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
@@ -70,6 +72,16 @@ export function person(text: unknown): { name: string; handle?: string } | undef
   return match ? { name: match[1].trim() || match[2], handle: match[2] } : { name: raw };
 }
 
+/** How far before a send its copy in the thread may be stamped, for clocks that disagree. */
+const SENT_SLACK_MS = 2 * 60 * 1000;
+
+/** Whether an app's copy of a message says what the person sent: the same words, ignoring spacing and formatting marks. */
+export function same(copy: unknown, text: string): boolean {
+  const plain = (value: string) => value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/[*_~`<>]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const wanted = plain(text);
+  return typeof copy === "string" && wanted.length > 0 && plain(copy).includes(wanted.slice(0, 300));
+}
+
 /** What an app showed after Remy acted: whether the change landed, and a link to the exact result. */
 export interface Proof { verified: boolean; proof?: { label: string; url: string } }
 
@@ -103,6 +115,8 @@ export const SOURCES: Record<string, {
   done?(run: Execute, item: Kept): Promise<unknown>;
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
+  /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
+  sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
 }> = {
   gmail: {
     async read(run, now) {
@@ -121,6 +135,14 @@ export const SOURCES: Record<string, {
       const thread = String(sent?.threadId ?? item.ref.thread);
       return { verified: list([sent]).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")),
         proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } };
+    },
+    async sent(run, item, text, since) {
+      if (!item.ref?.thread) throw new Error("That email has no thread.");
+      const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as any;
+      if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
+      const found = list(data.messages).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")
+        && time(message.messageTimestamp, 0) >= since - SENT_SLACK_MS && same(message.messageText ?? message.preview?.body, text));
+      return found ? { verified: true, proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : undefined;
     },
   },
   slack: {
@@ -147,6 +169,23 @@ export const SOURCES: Record<string, {
       const ts = typeof sent?.ts === "string" ? sent.ts : undefined;
       const origin = /^https:\/\/[^/]+\.slack\.com/.exec(String(item.url ?? ""))?.[0];
       return { verified: Boolean(ts), ...(ts && origin ? { proof: { label: "Open in Slack",
+        url: `${origin}/archives/${channel}/p${ts.replace(".", "")}${thread ? `?thread_ts=${thread}&cid=${channel}` : ""}` } } : {}) };
+    },
+    async sent(run, item, text, since) {
+      const channel = item.ref?.channel;
+      if (!channel) throw new Error("That message has no channel.");
+      const thread = item.ref?.thread ?? (item.ref?.im ? undefined : item.ref?.ts);
+      const me = String((await run("SLACK_WHO_AM_I", {}) as any)?.data?.user_id ?? "");
+      if (!me) throw new Error("Slack didn't say who you are.");
+      const oldest = ((since - SENT_SLACK_MS) / 1000).toFixed(6);
+      const data = await run(thread ? "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION" : "SLACK_FETCH_CONVERSATION_HISTORY",
+        { channel, ...(thread ? { ts: thread } : {}), oldest, limit: 100 }) as any;
+      if (!Array.isArray(data?.messages)) throw new Error("Slack didn't list the conversation.");
+      const match = list(data.messages).find((message) => message.user === me && time(message.ts, 0) >= since - SENT_SLACK_MS && same(message.text, text));
+      if (!match) return undefined;
+      const origin = /^https:\/\/[^/]+\.slack\.com/.exec(String(item.url ?? ""))?.[0];
+      const ts = String(match.ts);
+      return { verified: true, ...(origin ? { proof: { label: "Open in Slack",
         url: `${origin}/archives/${channel}/p${ts.replace(".", "")}${thread ? `?thread_ts=${thread}&cid=${channel}` : ""}` } } : {}) };
     },
   },
@@ -207,6 +246,7 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_hidden (id TEXT PRIMARY KEY, until INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_muted (app TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (app, sender))");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
   }
 
   /** Reads still running, so a refresh joins one instead of paying for another. */
@@ -220,12 +260,13 @@ export class Feed {
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
+    const unsure = new Set(this.sql.exec("SELECT item FROM feed_unsure").toArray().map((row) => String(row.item)));
     const items = results.flatMap((result) => result ?? [])
       .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
       .sort((a, b) => b.at - a.at).map(({ ref, ...item }): FeedItem => {
         const reason = why(item, now, timeZone);
         const draft = drafts.get(item.id);
-        return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}) };
+        return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(unsure.has(item.id) ? { maybe_sent: true } : {}) };
       });
     return { items, partial: fed.filter((_, i) => !results[i]) };
   }
@@ -271,6 +312,24 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_hidden WHERE until <= ?", this.now());
     this.sql.exec("INSERT OR REPLACE INTO feed_hidden (id, until) VALUES (?, ?)", id, until);
     this.sql.exec("DELETE FROM feed_drafts WHERE item = ?", id);
+    this.sql.exec("DELETE FROM feed_unsure WHERE item = ?", id);
+  }
+
+  /** A reply to `id` whose send timed out, so it may have posted: kept until the item is answered or hidden, at most 7 days. */
+  unsure(id: string, text: string, at: number): void {
+    this.sql.exec("DELETE FROM feed_unsure WHERE at < ?", this.now() - 7 * DAY);
+    this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", id, at, text);
+  }
+
+  /** The reply that may have posted to `id`, and when it was sent. */
+  unsent(id: string): { at: number; text: string } | undefined {
+    const row = this.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", id).toArray()[0];
+    return row ? { at: Number(row.at), text: String(row.text) } : undefined;
+  }
+
+  /** It's settled: the reply is known not to have posted. */
+  sure(id: string): void {
+    this.sql.exec("DELETE FROM feed_unsure WHERE item = ?", id);
   }
 
   /** Stops `item`'s sender from reaching the feed in its app; false when it has no stable sender. */

@@ -5,7 +5,7 @@ import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult,
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, Refusal, REMY_DELETE_EVENT, startOfDay } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type Kept, SOURCES } from "./feed.ts";
+import { type Execute, Feed, type Kept, type Proof, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
@@ -98,6 +98,9 @@ const CALENDAR_DAYS = 7;
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
+/** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
+const SEND_TIMEOUT_MS = 20_000;
+const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -434,34 +437,71 @@ export class Home extends DurableObject<Env> {
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const replies = (Array.isArray(message.replies) ? message.replies : []).slice(0, DRAFTS_AT_ONCE)
           .map((reply) => ({ item: String(reply?.item ?? ""), text: String(reply?.text ?? "").trim() }));
-        const failed: { item: string; error: string }[] = [];
+        const failed: { item: string; error: string; maybe_sent?: true }[] = [];
         let sent = 0;
+        const run: Execute = (tool, args) => apps.execute(tool, args);
         for (const reply of replies) {
           const item = this.feed.item(reply.item);
-          const answer = item ? SOURCES[item.app]?.reply : undefined;
-          if (!item || !answer || !reply.text || this.sending.has(item.id)) {
+          const source = item ? SOURCES[item.app] : undefined;
+          if (!item || !source?.reply || !reply.text || this.sending.has(item.id)) {
             failed.push({ item: reply.item, error: !reply.text ? "The reply is empty." : item && this.sending.has(item.id) ? "That reply is already being sent." : "That item can't be answered here." });
             continue;
           }
-          this.sending.add(item.id);
-          try {
-            const proof = await answer((tool, args) => apps.execute(tool, args), item, reply.text);
+          const name = APP_NAMES[item.app] ?? item.app;
+          const answered = (proof: Proof, text: string) => {
             this.feed.hide(item.id);
             sent++;
-            const quoted = reply.text.replace(/\s+/g, " ");
+            const quoted = text.replace(/\s+/g, " ");
             this.activity(ws, {
               id: `${message.id}:${item.id}`, at: Date.now(), app: item.app, undoable: false, afterYes: true,
               text: `Replied to ${item.from?.name ?? "them"}: "${quoted.length > 60 ? `${quoted.slice(0, 60)}…` : quoted}"`, ...proof,
             });
+          };
+          let work: Promise<Proof> | undefined;
+          this.sending.add(item.id);
+          try {
+            const earlier = this.feed.unsent(item.id);
+            if (earlier) {
+              const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+              if (!found) {
+                failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+                continue;
+              }
+              if (found.proof) {
+                answered(found.proof, earlier.text);
+                continue;
+              }
+              this.feed.sure(item.id);
+            }
+            const started = Date.now();
+            work = source.reply(run, item, reply.text);
+            let proof: Proof | undefined;
+            try {
+              proof = await within(work, SEND_TIMEOUT_MS);
+            } catch (error) {
+              if (!unknownOutcome(error) || !source.sent) throw error;
+              this.feed.unsure(item.id, reply.text, started);
+              proof = await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
+              if (!proof) {
+                console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+                failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
+                continue;
+              }
+            }
+            answered(proof, reply.text);
           } catch (error) {
             console.error(JSON.stringify({ event: "feed_send_failed", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
             failed.push({ item: item.id, error: `That didn't send: ${error instanceof Error && !(error instanceof ComposioError) ? error.message : "the app refused it."}` });
           } finally {
-            this.sending.delete(item.id);
+            const release = () => this.sending.delete(item.id);
+            if (work) work.then(release, release);
+            else release();
           }
         }
-        console.log(JSON.stringify({ event: "feed_sent", sent, failed: failed.length }));
-        if (!sent && failed.length) return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error : "None of those replies were sent." });
+        console.log(JSON.stringify({ event: "feed_sent", sent, failed: failed.length, unsure: failed.filter((failure) => failure.maybe_sent).length }));
+        if (!sent && failed.length && !failed.some((failure) => failure.maybe_sent)) {
+          return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error : "None of those replies were sent." });
+        }
         return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)), ...(failed.length ? { failed } : {}) });
       }
       case "feed.mutes":
@@ -818,7 +858,6 @@ export class Home extends DurableObject<Env> {
     };
     const client = keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined);
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans);
-    const recalled = Date.now();
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
     const lane = !turn.pending && !turn.agent && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
     let simple: string | undefined;
@@ -831,6 +870,7 @@ export class Home extends DurableObject<Env> {
           return undefined;
         });
     }
+    const recalled = Date.now();
     const facts = simple ? "" : await memory.context(text);
     const memoryMs = Date.now() - recalled;
     const weather = simple ? undefined : await forecast;
@@ -937,7 +977,19 @@ async function drafts(client: OpenAI, model: string, items: Kept[]): Promise<str
   return items.map((_, n) => (typeof parsed.drafts?.[n] === "string" ? String(parsed.drafts[n]).trim().slice(0, 1000) : ""));
 }
 
-/** What Remy is asked to do when the person presses Reply on a feed item. */
+/** `work`, or a TimeoutError once `ms` pass; the work itself keeps running. */
+function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("The app took too long."), { name: "TimeoutError" })), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/** Whether a failed send may still have posted: it timed out, the network dropped, or Composio failed on its side. A refusal means it didn't. */
+function unknownOutcome(error: unknown): boolean {
+  if (error instanceof ComposioError) return error.status >= 500 || error.status === 408;
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError);
+}
+
 /** A place the window or the node sent, checked and trimmed; undefined without a city, a country and coordinates. */
 function checkedPlace(given: unknown, source: "set" | "mac"): Place | undefined {
   const place = (given && typeof given === "object" ? given : {}) as Partial<Place>;
@@ -948,6 +1000,7 @@ function checkedPlace(given: unknown, source: "set" | "mac"): Place | undefined 
     country: String(place.country).slice(0, 100), lat, lon, ...(place.tz ? { tz: String(place.tz) } : {}), source };
 }
 
+/** What Remy is asked to do when the person presses Reply on a feed item. */
 function replyRequest(item: Kept): string {
   const from = item.from?.name ?? "them";
   const where = item.app === "gmail" ? ` (Gmail message ${item.ref?.message}, thread ${item.ref?.thread})`
