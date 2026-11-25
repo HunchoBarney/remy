@@ -376,3 +376,17 @@ test("deleting chat turns also drops the learned texts the Memory page listed, s
   await settle();
   assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
 });
+
+test("forgetting a saved fact drops the listed learned texts too, though its exchange is gone before its chat turns are", async () => {
+  const { local, memory, settle } = fake();
+  const store = memory();
+  const fact = await store.remember("He runs in Oakland.", "place");
+  const exchange = store.learn("user: I run by the lake\nassistant: Nice.", "UTC", [fact.id]);
+  await settle();
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  await store.forget([fact.id]);
+  store.unlearn([exchange!]);
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
+});
