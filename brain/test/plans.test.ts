@@ -448,9 +448,12 @@ test("events list their guests with each one's answer, and today's next meetings
   ])));
   await calendar.get(["googlecalendar", "gmail"], fake.run, NOW, NOW + 2 * DAY, PACIFIC);
   assert.equal(searches().length, 3);
+  calendar.invalidate("gmail");
+  await calendar.get(["googlecalendar", "gmail"], fake.run, NOW, NOW + 2 * DAY, PACIFIC);
+  assert.equal(searches().length, 6);
   const without = await new Calendar(memorySql(), () => NOW).get(["googlecalendar"], fake.run, NOW, NOW + 2 * DAY, PACIFIC);
   assert.ok(without.events.every((event) => !event.prep));
-  assert.equal(searches().length, 3);
+  assert.equal(searches().length, 6);
 
   const outlook = composio({
     OUTLOOK_LIST_CALENDARS: { value: [{ id: "cal1", name: "Calendar", canEdit: true, isDefaultCalendar: true, owner: { address: "me@example.com" } }] },

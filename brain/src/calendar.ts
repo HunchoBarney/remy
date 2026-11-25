@@ -498,9 +498,10 @@ export class Calendar {
     this.sql.exec("INSERT OR REPLACE INTO calendar_shown (id, shown) VALUES (?, ?)", id, shown ? 1 : 0);
   }
 
-  /** Forgets one app's cached reads, or every app's. */
+  /** Forgets one app's cached reads, or every app's, and the prep threads when Gmail may have changed. */
   invalidate(app?: string): void {
     this.cache.drop(app ? `cal:${app}:` : "cal:");
+    if (!app || app === "gmail") this.sql.exec("DELETE FROM calendar_prep");
   }
 
   private async writable(calendar: string, apps: string[], run?: Execute): Promise<string> {
