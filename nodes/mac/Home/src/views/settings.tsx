@@ -2,16 +2,13 @@ import { useState, type ReactNode } from "react"
 import NumberFlow from "@number-flow/react"
 import { Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { AppIcon } from "@/components/app-icon"
 import { AppLogo } from "@/components/app-logo"
 import { CommandDialog, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { catalog } from "@/bridge/mock"
 import { InlineError } from "@/components/inline-error"
-import type { Settings } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -40,34 +37,14 @@ export function SettingsView() {
   const { settings, errors, apps } = useRemyState()
   const [adding, setAdding] = useState(false)
   if (!settings) return <div className="mx-auto max-w-[620px] space-y-3 px-8 pt-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 rounded-[14px]" />)}</div>
-  const set = (patch: Partial<Pick<Settings, "voice" | "suggestions" | "sounds">>) => client.send({ type: "settings.set", patch }, "settings")
   const minutes = settings.liveMinutes
   return (
     <div className="mx-auto w-full max-w-[620px] px-8 pt-2 pb-10">
       <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
       <div className="h-4" />
       <Group title="Voice">
-        <Row label="Voice" hint={settings.voice === "live" ? "Live: Remy talks back and you can interrupt it." : "Standby: Remy waits for “Hey Remy” and answers briefly."}>
-          <ToggleGroup type="single" variant="outline" size="sm" spacing={0} value={settings.voice} onValueChange={(v) => v && set({ voice: v as Settings["voice"] })}>
-            <ToggleGroupItem value="live" className="px-3 text-[12px]">Live</ToggleGroupItem>
-            <ToggleGroupItem value="standby" className="px-3 text-[12px]">Standby</ToggleGroupItem>
-          </ToggleGroup>
-        </Row>
         <Row label="Wake phrase" hint="Heard on this Mac. Audio never leaves it until you say it.">
           <span className="text-[13px] text-muted-foreground">Hey Remy</span>
-        </Row>
-        <Row label="Sounds" hint="Off means Remy stays quiet: no chimes.">
-          <Switch checked={settings.sounds} onCheckedChange={(sounds) => set({ sounds })} aria-label="Sounds" />
-        </Row>
-      </Group>
-
-      <Group title="Suggestions">
-        <Row label="How often Remy suggests things" hint={settings.suggestions === "off" ? "Remy only speaks when spoken to." : settings.suggestions === "few" ? "At most 3 a day, only between tasks, never in a meeting." : "Up to 8 a day, still never in a meeting."}>
-          <ToggleGroup type="single" variant="outline" size="sm" spacing={0} value={settings.suggestions} onValueChange={(v) => v && set({ suggestions: v as Settings["suggestions"] })}>
-            <ToggleGroupItem value="off" className="px-3 text-[12px]">Off</ToggleGroupItem>
-            <ToggleGroupItem value="few" className="px-3 text-[12px]">A few</ToggleGroupItem>
-            <ToggleGroupItem value="more" className="px-3 text-[12px]">More</ToggleGroupItem>
-          </ToggleGroup>
         </Row>
       </Group>
 

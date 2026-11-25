@@ -18,12 +18,13 @@ final class HomeLink {
 
     let window = HomeWindow()
     var ask: ((_ id: String, _ text: String) -> Void)?
-    var answer: ((_ yes: Bool) -> Void)?
+    /// Answers the brain's question under the given request id, which Home
+    /// marks as its own so the reply is never spoken.
+    var answer: ((_ id: String, _ yes: Bool) -> Void)?
     var stop: (() -> Void)?
     var listen: (() -> Void)?
 
     private let brain: BrainLink
-    private let defaults: UserDefaults
     /// Set by the first Home message from the brain: from then on it sends
     /// Home's turns and questions itself.
     private var brainSpeaks = false
@@ -38,9 +39,8 @@ final class HomeLink {
     /// opens: a window that was shut, or reopened, would otherwise miss it.
     private var made: [[String: Any]] = []
 
-    init(brain: BrainLink, defaults: UserDefaults = .standard) {
+    init(brain: BrainLink) {
         self.brain = brain
-        self.defaults = defaults
         window.onMessage = { [weak self] message in self?.receive(message) }
     }
 
@@ -104,10 +104,10 @@ final class HomeLink {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
-            if type == "feed.act" { typed.insert(id) }
+            if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
             return brain.forward(message) { [weak self] in
                 guard !Self.loads.contains(type) else { return }
-                self?.window.send(["type": "error", "id": id, "message": "Remy can't reach its home right now."])
+                self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
         }
         switch type {
@@ -121,7 +121,9 @@ final class HomeLink {
         case "confirm.answer":
             let yes = message["yes"] as? Bool ?? false
             make(["type": "confirm.cleared", "id": id, "outcome": yes ? "yes" : "no"])
-            answer?(yes)
+            let request = "home-" + UUID().uuidString
+            typed.insert(request)
+            answer?(request, yes)
         case "stop":
             stop?()
             ok(id)
@@ -138,11 +140,6 @@ final class HomeLink {
                 NSWorkspace.shared.open(url)
             }
             ok(id)
-        case "settings.set":
-            let patch = message["patch"] as? [String: Any] ?? [:]
-            for key in ["voice", "suggestions", "sounds"] { if let value = patch[key] { defaults.set(value, forKey: "home." + key) } }
-            window.send(["type": "settings", "settings": settings()])
-            ok(id)
         case "permission.request":
             let app = message["app"] as? String ?? ""
             Task {
@@ -155,7 +152,7 @@ final class HomeLink {
         case "reminder.complete":
             Task { await complete(reminder: message["reminder"] as? String ?? "", id: id) }
         case "undo":
-            window.send(["type": "error", "id": id, "message": "Remy can't undo that yet."])
+            window.send(["type": "error", "id": id, "error": "Remy can't undo that yet."])
         default:
             ok(id)
         }
@@ -195,9 +192,6 @@ final class HomeLink {
         apps.append(["app": "Calendar", "granted": EKEventStore.authorizationStatus(for: .event) == .fullAccess])
         apps.append(["app": "Reminders", "granted": EKEventStore.authorizationStatus(for: .reminder) == .fullAccess])
         return [
-            "voice": defaults.string(forKey: "home.voice") ?? "live",
-            "suggestions": defaults.string(forKey: "home.suggestions") ?? "few",
-            "sounds": defaults.bool(forKey: "home.sounds"),
             "hotkey": "⌃⌥Space",
             "apps": apps,
         ]
@@ -245,18 +239,18 @@ final class HomeLink {
 
     private func complete(reminder: String, id: String) async {
         guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
-            return window.send(["type": "error", "id": id, "message": "Remy isn't allowed to use Reminders."])
+            return window.send(["type": "error", "id": id, "error": "Remy isn't allowed to use Reminders."])
         }
         let store = EKEventStore()
         guard let item = store.calendarItem(withIdentifier: reminder) as? EKReminder else {
-            return window.send(["type": "error", "id": id, "message": "That reminder is gone."])
+            return window.send(["type": "error", "id": id, "error": "That reminder is gone."])
         }
         item.isCompleted = true
         do {
             try store.save(item, commit: true)
             ok(id)
         } catch {
-            window.send(["type": "error", "id": id, "message": "Reminders didn't save it."])
+            window.send(["type": "error", "id": id, "error": "Reminders didn't save it."])
         }
         window.send(["type": "agenda", "items": await agenda()])
     }
