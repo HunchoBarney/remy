@@ -6,7 +6,7 @@ import {
   AccordionTrigger,
   Root as Accordion,
 } from "@animate-ui/react/primitives/radix-ui/accordion";
-import { PlusIcon } from "@phosphor-icons/react/dist/ssr";
+import { ArrowRightIcon, PlusIcon } from "@phosphor-icons/react/dist/ssr";
 import { domAnimation, LazyMotion } from "motion/react";
 import {
   lazy,
@@ -21,7 +21,6 @@ import { Navbar } from "@/components/library/navbar";
 import { Logo } from "@/components/logo";
 import {
   MotionPauseProvider,
-  PauseButton,
   useMotionPause,
 } from "@/components/remy/motion-pause";
 import { Marquee } from "@/components/ui/marquee";
@@ -96,22 +95,31 @@ function WhenNear({
   );
 }
 
-/** The Dither starts on the first scroll, pointer or key, so the first paint
- * is the still wash under it. */
+/** The first paint is a still of the Dither's first frame, so the hero looks
+ * finished at once. Once the page is idle the live Dither mounts under it and
+ * the still fades away. Under Reduce Motion the still stays. */
 function HeroDither() {
   const { reduce, paused } = useMotionPause();
   const [on, setOn] = useState(false);
+  const [live, setLive] = useState(false);
   useEffect(() => {
-    const events = ["pointermove", "scroll", "keydown", "touchstart"];
-    const start = () => setOn(true);
-    for (const e of events)
-      window.addEventListener(e, start, { once: true, passive: true });
-    return () => {
-      for (const e of events) window.removeEventListener(e, start);
-    };
-  }, []);
+    if (reduce) return;
+    const idle =
+      window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 200));
+    const start = () => idle(() => setOn(true), { timeout: 1500 });
+    if (document.readyState === "complete") start();
+    else window.addEventListener("load", start, { once: true });
+    return () => window.removeEventListener("load", start);
+  }, [reduce]);
+  useEffect(() => {
+    if (!on) return;
+    let id = requestAnimationFrame(() => {
+      id = requestAnimationFrame(() => setLive(true));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [on]);
   return (
-    <div className="h-dither" aria-hidden="true">
+    <div className="h-dither" data-live={live || undefined} aria-hidden="true">
       {on && (
         <Suspense fallback={null}>
           <Dither
@@ -126,10 +134,11 @@ function HeroDither() {
             brightness={0.18}
             mouseRadius={0.6}
             disableAnimation={reduce || paused}
-            intro={!reduce}
+            intro={false}
           />
         </Suspense>
       )}
+      <div className="h-dither-still" />
     </div>
   );
 }
@@ -207,23 +216,19 @@ const DEMOS: Demo[] = [
 
 /* Spoken examples with the real logo of the app each one lands in
    (Logoforge, CC0 files). */
-const SAID: [string, string][][] = [
-  [
-    ["google-gmail", "Reply to Alex that Thursday works"],
-    ["google-calendar", "Move my 3 o’clock to Friday"],
-    ["google-gmail", "Nudge Dana about the lease"],
-    ["spotify", "Play my focus playlist"],
-    ["slack", "Tell the team I’m running late"],
-    ["notion", "Add milk to my grocery list"],
-  ],
-  [
-    ["whatsapp", "Read me my new messages"],
-    ["youtube", "Pause the video"],
-    ["google-drive", "Find the deck Sam sent"],
-    ["zoom", "Join my next meeting"],
-    ["apple", "Make the text bigger"],
-    ["chrome", "What’s on this page?"],
-  ],
+const SAID: [string, string][] = [
+  ["google-gmail", "Reply to Alex that Thursday works"],
+  ["google-calendar", "Move my 3 o’clock to Friday"],
+  ["google-gmail", "Nudge Dana about the lease"],
+  ["spotify", "Play my focus playlist"],
+  ["slack", "Tell the team I’m running late"],
+  ["notion", "Add milk to my grocery list"],
+  ["whatsapp", "Read me my new messages"],
+  ["youtube", "Pause the video"],
+  ["google-drive", "Find the deck Sam sent"],
+  ["zoom", "Join my next meeting"],
+  ["apple", "Make the text bigger"],
+  ["chrome", "What’s on this page?"],
 ];
 
 const APPS: [string, string][] = [
@@ -255,19 +260,19 @@ const APPS: [string, string][] = [
 
 const PEOPLE = [
   {
-    who: "If using your hands hurts",
-    body: "RSI, arthritis, a tremor, ALS or a spinal cord injury. Your voice does the clicking and typing.",
+    who: "If your inbox runs your day",
+    body: "The reply you owe, the meeting that moved, the invoice due Friday. Remy keeps the list and drafts the reply.",
     tint: "#FCE3E6",
   },
   {
-    who: "If your hands are full",
-    body: "Cooking or holding a baby. Remy does the Mac part.",
+    who: "If you run the business yourself",
+    body: "Quotes, invoices and follow-ups between jobs. Say it once, and Remy does the Mac part.",
     tint: "#EFF7CF",
   },
   {
-    who: "If a parent finds the Mac fiddly",
-    body: "They ask in their own way, and Remy does it for them.",
-    tint: "#FDE6EE",
+    who: "If you’re juggling classes",
+    body: "Deadlines buried in emails and syllabi. Remy finds them and puts them on your calendar.",
+    tint: "#E6EDFD",
   },
 ] as const;
 
@@ -300,10 +305,16 @@ function Home() {
       </a>
       <Navbar
         logo={{ label: "Remy", href: "/", icon: <Logo size={24} /> }}
+        links={[
+          { label: "How it works", href: "#demos" },
+          { label: "Apps", href: "#apps" },
+          { label: "FAQ", href: "#faq" },
+          { label: "Download", href: "/download" },
+        ]}
         loginLabel="Request an invite"
         loginHref="#join"
         expandedWidth="min(64rem, calc(100vw - 2rem))"
-        collapsedWidth="min(17rem, calc(100vw - 2rem))"
+        collapsedWidth="min(19rem, calc(100vw - 2rem))"
         shrinkAfter={160}
       />
       <main id="main">
@@ -312,13 +323,13 @@ function Home() {
           <div className="h-hero-copy">
             <h1 id="h-title">Say “Hey Remy” and your Mac does the work</h1>
             <p className="h-sub">
-              Remy keeps track of what’s due, what you’re waiting on and what
-              you promised, so nothing slips. It asks before it sends, pays or
-              deletes.
+              Remy tracks what’s due, what you’re waiting on and what you
+              promised. It asks before it sends, pays or deletes.
             </p>
             <div className="h-ctas">
               <a href="#join" className="h-btn">
                 Request an invite
+                <ArrowRightIcon aria-hidden="true" weight="bold" />
               </a>
               <a href="#demos" className="h-link">
                 Watch it work
@@ -334,38 +345,23 @@ function Home() {
               alt="Remy’s Home window: a reply waiting for your yes, two emails waiting on you, today’s meetings and the weather."
               fetchPriority="high"
             />
-            <figcaption>
-              Remy’s Home window, with sample data. Everything that needs you,
-              in one place.
-              <PauseButton className="h-pause" />
-            </figcaption>
           </figure>
         </section>
 
-        <section className="h-said" aria-labelledby="h-said-title">
-          <h2 id="h-said-title">Just say it</h2>
-          {SAID.map((row, r) => (
-            <Marquee
-              key={r}
-              reverse={r === 1}
-              pauseOnHover
-              repeat={2}
-              label={r === 0 ? "Things you can say" : "More things you can say"}
-              className={`mq ${r === 0 ? "[--duration:42s]" : "[--duration:50s]"} [--gap:12px]`}
-            >
-              {row.map(([logo, line]) => (
-                <span key={line} role="listitem" className="h-chip">
-                  <img
-                    src={`/logos/${logo}.svg`}
-                    alt=""
-                    width={24}
-                    height={24}
-                  />
-                  “{line}”
-                </span>
-              ))}
-            </Marquee>
-          ))}
+        <section className="h-said" aria-label="Things you can say">
+          <Marquee
+            pauseOnHover
+            repeat={2}
+            label="Things you can say"
+            className="mq [--duration:70s] [--gap:12px]"
+          >
+            {SAID.map(([logo, line]) => (
+              <span key={line} role="listitem" className="h-chip">
+                <img src={`/logos/${logo}.svg`} alt="" width={24} height={24} />
+                “{line}”
+              </span>
+            ))}
+          </Marquee>
         </section>
 
         <section id="demos" className="h-demos" aria-labelledby="h-demos-title">
@@ -388,7 +384,7 @@ function Home() {
         </section>
 
         <section className="h-who" aria-labelledby="h-who-title">
-          <h2 id="h-who-title">Built first for hands that hurt</h2>
+          <h2 id="h-who-title">Made for a busy day on your Mac</h2>
           <ul className="h-cards">
             {PEOPLE.map((p) => (
               <li key={p.who} style={{ background: p.tint }}>
@@ -399,16 +395,34 @@ function Home() {
           </ul>
         </section>
 
-        <section className="h-works" aria-labelledby="h-works-title">
+        <section id="apps" className="h-works" aria-labelledby="h-works-title">
           <h2 id="h-works-title">Works in the apps you already use</h2>
           <ul className="h-logos">
             {APPS.map(([slug, name]) => (
               <li key={slug}>
+                <img
+                  className="h-logo-glow"
+                  src={`/logos/${slug}.svg`}
+                  alt=""
+                  width={40}
+                  height={40}
+                />
                 <img src={`/logos/${slug}.svg`} alt="" width={40} height={40} />
                 <span>{name}</span>
               </li>
             ))}
           </ul>
+        </section>
+
+        <section id="join" className="h-final" aria-labelledby="h-final-title">
+          <h2 id="h-final-title">Request an invite</h2>
+          <p className="h-lede">
+            A free private beta for a small group of Mac users on macOS 26 or
+            later. We’ll email you when there’s a spot.
+          </p>
+          <div className="h-final-form">
+            <WaitlistForm source="home" />
+          </div>
         </section>
 
         <section id="faq" className="h-faq" aria-labelledby="h-faq-title">
@@ -436,20 +450,6 @@ function Home() {
             ))}
           </Accordion>
         </section>
-
-        <section id="join" className="h-final" aria-labelledby="h-final-title">
-          <h2 id="h-final-title">Request an invite</h2>
-          <p className="h-lede">
-            A free private beta for a small group of Mac users on macOS 26 or
-            later. We’ll email you when there’s a spot.
-          </p>
-          <div className="h-final-form">
-            <WaitlistForm source="home" />
-          </div>
-          <p className="h-lede">
-            Already invited? <Link to="/download">Download Remy</Link>
-          </p>
-        </section>
       </main>
 
       <WhenNear
@@ -466,7 +466,7 @@ function Home() {
           </footer>
         }
       >
-        <RemyFooter />
+        <RemyFooter live />
       </WhenNear>
     </div>
   );

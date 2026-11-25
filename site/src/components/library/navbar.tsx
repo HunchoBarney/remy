@@ -1,6 +1,7 @@
 // knot-ui · Navbar · https://knot-ui.trupal.me/r/navbar.json (shadcn registry;
 // no licence published). Installed with the shadcn CLI. Changed for Remy: a
-// plain <a> in place of next/link, and the panel in Remy's glass colours.
+// plain <a> in place of next/link, the panel in Remy's glass colours, and
+// optional page links that fade out while the bar is collapsed.
 "use client";
 
 import { motion } from "motion/react";
@@ -20,6 +21,8 @@ export interface NavbarProps {
    * @default { label: "Knot-ui", href: "/" }
    */
   logo?: NavItem;
+  /** Page links in the middle, shown while the bar is expanded on wide screens. */
+  links?: NavItem[];
   /**
    * Label for the login / CTA link on the right.
    * @default "Login"
@@ -55,6 +58,7 @@ export const Navbar = ({
     href: "/",
     icon: <img src="/home.svg" width={25} height={25} alt="" />,
   },
+  links = [],
   loginLabel = "Login",
   loginHref = "/login",
   expandedWidth = "min(56rem, calc(100vw - 2rem))",
@@ -80,7 +84,7 @@ export const Navbar = ({
         }}
         transition={{ type: "spring", stiffness: 300, damping: 30 }}
         aria-label="Site navigation"
-        className="bg-white/75 backdrop-blur-xl ring-1 ring-black/5 px-5 rounded-xl py-1 flex justify-between items-center shadow-sm overflow-hidden"
+        className="relative bg-white/75 backdrop-blur-xl ring-1 ring-black/5 pl-5 pr-2 rounded-xl py-1 flex justify-between items-center shadow-sm overflow-hidden"
       >
         {/* Logo / brand */}
         <a
@@ -93,10 +97,27 @@ export const Navbar = ({
           </span>
         </a>
 
+        {links.length > 0 && (
+          <ul
+            className={`absolute left-1/2 -translate-x-1/2 hidden md:flex items-center gap-1 transition-opacity duration-150 ${isCollapsed ? "opacity-0 invisible" : "opacity-100"}`}
+          >
+            {links.map((l) => (
+              <li key={l.href}>
+                <a
+                  href={l.href}
+                  className="inline-flex items-center px-3 py-2 text-sm font-medium text-neutral-500 hover:text-neutral-950 transition-colors whitespace-nowrap"
+                >
+                  {l.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+
         {/* Login / CTA */}
         <a
           href={loginHref}
-          className="inline-flex items-center px-3 py-2 text-sm font-medium text-neutral-500 hover:text-neutral-950 transition-colors whitespace-nowrap"
+          className="nav-cta inline-flex items-center my-1 px-3.5 h-8 rounded-full text-sm font-medium whitespace-nowrap"
         >
           {loginLabel}
         </a>

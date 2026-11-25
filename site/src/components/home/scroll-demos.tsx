@@ -1,4 +1,4 @@
-import { m, useMotionValueEvent, useScroll, useTransform } from "motion/react";
+import { useMotionValueEvent, useScroll } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { useMotionPause } from "@/components/remy/motion-pause";
 
@@ -58,7 +58,6 @@ export function Window({
         ) : (
           <div className="sd-slot">
             <b>Recording in progress</b>
-            <span>A real recording of Remy doing this on a Mac goes here.</span>
           </div>
         )}
       </div>
@@ -79,9 +78,10 @@ function Waveform() {
 /* One demo per screen, after heyclicky: the spoken request in a bubble, the
    real recording in a window, and the steps beside it changing as you scroll.
    The section pins (CSS sticky) and Motion's useScroll (MIT) maps the scroll
-   through it to a step. Under Reduce Motion and on narrow screens it lays out
+   through it to a step. The window rises in on a CSS view timeline, so the
+   entrance runs on the compositor. Under Reduce Motion and on narrow screens it lays out
    still, every step shown. */
-function ScrollDemo({ demo, index }: { demo: Demo; index: number }) {
+function ScrollDemo({ demo }: { demo: Demo }) {
   const ref = useRef<HTMLElement>(null);
   const [step, setStep] = useState(0);
   const [inView, setInView] = useState(false);
@@ -89,13 +89,6 @@ function ScrollDemo({ demo, index }: { demo: Demo; index: number }) {
     target: ref,
     offset: ["start start", "end end"],
   });
-  const { scrollYProgress: enter } = useScroll({
-    target: ref,
-    offset: ["start end", "start start"],
-  });
-  const scale = useTransform(enter, [0, 1], [0.86, 1]);
-  const y = useTransform(enter, [0, 1], [96, 0]);
-  const opacity = useTransform(enter, [0, 0.6], [0.3, 1]);
   useMotionValueEvent(scrollYProgress, "change", (p) =>
     setStep(Math.min(demo.steps.length - 1, Math.floor(p * demo.steps.length))),
   );
@@ -124,10 +117,7 @@ function ScrollDemo({ demo, index }: { demo: Demo; index: number }) {
             <Waveform />
             <span>“{demo.said}”</span>
           </p>
-          <h3 id={`sd-${demo.id}`}>
-            <span className="sd-num">{String(index + 1).padStart(2, "0")}</span>
-            {demo.title}
-          </h3>
+          <h3 id={`sd-${demo.id}`}>{demo.title}</h3>
           <ol className="sd-steps">
             {demo.steps.map((s, i) => (
               <li key={s} className={i === step ? "is-on" : undefined}>
@@ -137,9 +127,9 @@ function ScrollDemo({ demo, index }: { demo: Demo; index: number }) {
           </ol>
           {demo.note && <p className="sd-note">{demo.note}</p>}
         </div>
-        <m.div className="sd-stage" style={{ scale, y, opacity }}>
+        <div className="sd-stage">
           <Window app={demo.app} clip={demo.clip} active={inView} />
-        </m.div>
+        </div>
       </div>
     </section>
   );
@@ -148,8 +138,8 @@ function ScrollDemo({ demo, index }: { demo: Demo; index: number }) {
 export function ScrollDemos({ demos }: { demos: Demo[] }) {
   return (
     <div className="sd-list">
-      {demos.map((d, i) => (
-        <ScrollDemo key={d.id} demo={d} index={i} />
+      {demos.map((d) => (
+        <ScrollDemo key={d.id} demo={d} />
       ))}
     </div>
   );

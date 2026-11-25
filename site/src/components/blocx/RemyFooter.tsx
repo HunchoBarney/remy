@@ -6,6 +6,11 @@
 "use client";
 
 import { motion, type Variants } from "motion/react";
+import { useEffect, useState } from "react";
+import {
+  type CharacterState,
+  RemyCharacter,
+} from "@/components/remy/remy-character";
 import "./remy-footer.css";
 
 /**
@@ -61,7 +66,14 @@ const fade: Variants = {
   }),
 };
 
-export default function RemyFooter() {
+/** live: the real animated Remy (the app's buddy) in place of the still logo. */
+export default function RemyFooter({ live = false }: { live?: boolean }) {
+  const [mood, setMood] = useState<CharacterState>("done");
+  useEffect(() => {
+    if (!live) return;
+    const t = setTimeout(() => setMood("idle"), 1100);
+    return () => clearTimeout(t);
+  }, [live]);
   return (
     <div className="rf-page">
       <footer className="rf" aria-label="Remy">
@@ -87,13 +99,24 @@ export default function RemyFooter() {
             animate="show"
             custom={0.35}
           >
-            <img
-              src={LOGO}
-              alt="Remy"
-              width={204}
-              height={67}
-              draggable={false}
-            />
+            {live ? (
+              <span className="rf__lockup">
+                <RemyCharacter
+                  size={67}
+                  state={mood}
+                  className="rf__lockup-mark"
+                />
+                <span className="rf__lockup-word">Remy</span>
+              </span>
+            ) : (
+              <img
+                src={LOGO}
+                alt="Remy"
+                width={204}
+                height={67}
+                draggable={false}
+              />
+            )}
           </motion.a>
 
           <nav className="rf__cols" aria-label="Footer">
@@ -140,22 +163,24 @@ export default function RemyFooter() {
 
           {/* giant mark bleeding off the bottom edge: blobs pop in, the wordmark rises */}
           <svg className="rf__mark" viewBox="0 0 1440 354" aria-hidden>
-            <motion.image
-              href="/logo.svg"
-              x={60}
-              y={20}
-              width={330}
-              height={330}
-              style={{ transformBox: "fill-box", transformOrigin: "50% 50%" }}
-              initial={{ scale: 0.4, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{
-                type: "spring",
-                stiffness: 140,
-                damping: 16,
-                delay: 0.7,
-              }}
-            />
+            {!live && (
+              <motion.image
+                href="/logo.svg"
+                x={60}
+                y={20}
+                width={330}
+                height={330}
+                style={{ transformBox: "fill-box", transformOrigin: "50% 50%" }}
+                initial={{ scale: 0.4, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{
+                  type: "spring",
+                  stiffness: 140,
+                  damping: 16,
+                  delay: 0.7,
+                }}
+              />
+            )}
             <motion.text
               x={420}
               y={330}
@@ -167,6 +192,15 @@ export default function RemyFooter() {
               Remy
             </motion.text>
           </svg>
+          {live && (
+            <svg
+              className="rf__mark rf__mark--live"
+              viewBox="0 0 1440 354"
+              aria-hidden
+            >
+              <RemyCharacter x={60} y={20} size={330} state={mood} />
+            </svg>
+          )}
         </div>
       </footer>
     </div>
