@@ -1176,6 +1176,17 @@ test("a check with every feed rule off and no brief due reads nothing from Compo
   }
 });
 
+test("a check with every feed rule off still makes a brief that is due", async () => {
+  const { instance, sent, stored, say } = home();
+  stored.set("homeName", "owner");
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+  await say({ type: "suggestions.settings", id: "s0", kinds: { nudge: false, follow_up: false, offer: false }, brief_at: thisMinute() });
+  stored.set("checkAt", Date.now() - 1);
+  await instance.alarm();
+  await say({ type: "suggestions.get", id: "g1" });
+  assert.deepEqual(sent.pop().suggestions.map((suggestion: { rule: { id: string } }) => suggestion.rule.id), ["brief.morning"]);
+});
+
 test("a window that hasn't asked for the new suggestion shape gets no suggestion push, and can still ask for them", async () => {
   const { instance, sent, stored, say } = home();
   stored.set("homeName", "owner");
