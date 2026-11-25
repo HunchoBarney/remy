@@ -43,6 +43,8 @@ final class NodeTools {
     private var session = "remy"
     /// The agent run these tools work for when the brain runs several at once; nil for the Mac's own tools.
     let run: AgentRun?
+    /// The run is over: a call still in flight can't open a new session or claim a window for it.
+    private var finished = false
 
     init(run: AgentRun? = nil) {
         self.run = run
@@ -71,6 +73,7 @@ final class NodeTools {
     // MARK: cua-driver
 
     func cua() async throws -> CuaConnection {
+        if finished { throw RunEnded() }
         if let connection, await connection.connected { return connection }
         let socket = try await CuaDaemonHost.shared.socket()
         let fresh = CuaConnection()
@@ -223,8 +226,8 @@ final class NodeTools {
     }
 
     /// Claims `window` for this run, so no other run acts in it; throws when another run holds it. The Mac's own tools claim nothing.
-    private func claim(_ window: Int?) throws {
-        guard let run, let window else { return }
+    func claim(_ window: Int?) throws {
+        guard let run, let window, !finished else { return }
         guard WindowLocks.claim(window, for: run.id) else { throw WindowTaken() }
     }
 
@@ -445,6 +448,7 @@ final class NodeTools {
     /// screen, and its cua-driver connection closes.
     func finishRun() async {
         guard let run else { return }
+        finished = true
         WindowLocks.release(run.id)
         guard let connection else { return }
         _ = try? await connection.callResult("end_session", arguments: ["session": .string(session)], timeout: 5)

@@ -83,6 +83,11 @@ enum WindowLocks {
     static func owner(of window: Int) -> String? { owners[window] }
 }
 
+/// A call arrived for an agent run that has already ended.
+struct RunEnded: LocalizedError {
+    var errorDescription: String? { "That agent run has ended." }
+}
+
 /// A run tried to work in a window another run holds.
 struct WindowTaken: LocalizedError {
     var errorDescription: String? {
