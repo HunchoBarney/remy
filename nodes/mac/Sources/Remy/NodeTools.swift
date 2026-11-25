@@ -50,6 +50,12 @@ final class NodeTools {
     /// Element labels from the last accessibility reads, by element token,
     /// so a press by token is checked against what it presses.
     private var labels: [String: String] = [:]
+    /// Where those elements sit (screen points), in which window of which
+    /// app, so a type cua-driver won't deliver by element can go to the
+    /// field's position instead.
+    private var fields: [String: (pid: Int, window: Int, rect: CGRect, origin: CGPoint?, secure: Bool)] = [:]
+    /// Whether the agent cursor shows in the current cua-driver session.
+    private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     /// The consent questions this node asked that haven't been approved yet.
     /// An approval counts once, and only for a question asked here.
     private var asked: Set<String> = []
@@ -78,6 +84,9 @@ final class NodeTools {
     // MARK: dispatch
 
     func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
+        var args = args
+        let agent = args.removeValue(forKey: "agent")?.bool ?? false
+        if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
         do {
             switch tool {
             case "computer": return try await computer(args["action"] ?? .null, approved: args["approved"]?.string)
@@ -105,7 +114,8 @@ final class NodeTools {
             case _ where SystemToggles.names.contains(tool): return await SystemToggles.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
             case _ where MailTool.names.contains(tool): return await MailTool.run(tool, args, integrations) { confirm($0, approved: args["approved"]?.string) }
             case _ where MessagesTool.names.contains(tool):
-                return await MessagesTool.run(tool, args, confirm: { confirm($0, approved: args["approved"]?.string) }) { pid, window in
+                return await MessagesTool.run(tool, args, confirm: { confirm($0, approved: args["approved"]?.string) },
+                                              script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
                     _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)])
                 }
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
@@ -553,8 +563,15 @@ final class NodeTools {
         }
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
-        let result = try await cua().callResult(tool, arguments: args)
-        if tool == "get_window_state" { remember(result.structured) }
+        let result: CuaToolResult
+        do {
+            result = try await cua().callResult(tool, arguments: args)
+        } catch let error as DriverConnectionError {
+            guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
+                  let typed = try await typeAtField(args) else { throw error }
+            return typed
+        }
+        if tool == "get_window_state" { remember(result.structured, pid: args["pid"]?.integer, window: args["window_id"]?.integer) }
         let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
         return NodeResult(text: String(text.prefix(20_000)))
     }
@@ -611,14 +628,93 @@ final class NodeTools {
         return batchable.contains(name) ? (name, args) : nil
     }
 
-    private func remember(_ state: JSONValue) {
+    private func remember(_ state: JSONValue, pid: Int?, window: Int?) {
+        let origin = state["window_bounds"].flatMap { bounds in
+            bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
+        }
         for element in state["elements"]?.array ?? [] {
             guard let token = element["element_token"]?.string else { continue }
             let label = [element["title"], element["label"], element["description"], element["name"]]
                 .compactMap { $0?.string }.first { !$0.isEmpty }
             if let label { labels[token] = label }
+            if let pid, let window, let frame = element["frame"], let x = frame["x"]?.double, let y = frame["y"]?.double,
+               let w = frame["w"]?.double, let h = frame["h"]?.double {
+                let secure = DriveCandidates.isSecure(role: element["role"]?.string ?? "", label: label ?? "")
+                fields[token] = (pid, window, CGRect(x: x, y: y, width: w, height: h), origin, secure)
+            }
         }
         if labels.count > 5000 { labels.removeAll() }
+        if fields.count > 5000 { fields.removeAll() }
+    }
+
+    /// Types where a field sits when cua-driver won't type into it by element
+    /// in the background, as in Electron apps and web pages: its pixel form
+    /// clicks the field and types in one call, measured on a fresh capture of
+    /// the window. When that fails too, the text is pasted into the field and
+    /// his clipboard put back. Nil when the field's position isn't known.
+    private func typeAtField(_ args: [String: JSONValue]) async throws -> NodeResult? {
+        guard let token = args["element_token"]?.string, let field = fields[token] else { return nil }
+        let text = args["text"]?.string ?? ""
+        let window: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)), "session": .string(session)]
+        var focus: [String: JSONValue] = ["element_token": .string(token), "session": .string(session)]
+        var center = CGPoint(x: field.rect.midX, y: field.rect.midY)
+        let pixels = CGPreflightScreenCaptureAccess()
+        if pixels {
+            let shot = try await cua().callResult("get_window_state", arguments: window.merging(["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]) { $1 }).structured
+            guard let bounds = shot["window_bounds"], let left = bounds["x"]?.double, let top = bounds["y"]?.double,
+                  let width = bounds["width"]?.double, let height = bounds["height"]?.double, width > 0, height > 0,
+                  let pixelsWide = shot["screenshot_width"]?.double, let pixelsHigh = shot["screenshot_height"]?.double else { return nil }
+            if let origin = field.origin { center = CGPoint(x: left + center.x - origin.x, y: top + center.y - origin.y) }
+            focus = window.merging(["x": .number((center.x - left) * pixelsWide / width),
+                                    "y": .number((center.y - top) * pixelsHigh / height)]) { $1 }
+        }
+        if field.secure || Self.secureField(pid: field.pid, at: center) { return .failed("Refused: I never type passwords.") }
+        if pixels {
+            do {
+                return try await cuaCall("type_text", focus.merging(["text": .string(text)]) { $1 })
+            } catch let error as DriverConnectionError {
+                switch error {
+                case .toolRefused, .refused: Self.log.notice("type_at_field_keys_failed \(error.localizedDescription, privacy: .public)")
+                default: throw error
+                }
+            }
+        }
+        let board = NSPasteboard.general
+        let saved = (board.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+            return copy
+        }
+        board.clearContents()
+        board.setString(text, forType: .string)
+        defer {
+            board.clearContents()
+            if !saved.isEmpty { board.writeObjects(saved) }
+        }
+        _ = try await cuaCall("click", focus)
+        _ = try await cuaCall("hotkey", window.merging(["keys": .array([.string("cmd"), .string("v")])]) { $1 })
+        try? await Task.sleep(for: .milliseconds(300))
+        return NodeResult(text: "Pasted the text into the field.")
+    }
+
+    /// Whether the element at a screen point in an app is a password field,
+    /// by its role and subrole, which cua-driver's element rows leave out.
+    private static func secureField(pid: Int, at point: CGPoint) -> Bool {
+        var element: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(Int32(pid)), Float(point.x), Float(point.y), &element) == .success,
+              let element else { return false }
+        let role = (attribute(element, kAXRoleAttribute) ?? "") + " " + (attribute(element, kAXSubroleAttribute) ?? "")
+        return DriveCandidates.isSecure(role: role, label: label(of: element) ?? "")
+    }
+
+    /// The agent cursor is for agents: a request he hands to one shows it,
+    /// and a request he makes of Remy directly does its work without it.
+    private func showAgentCursor(_ shown: Bool) async {
+        guard let connection = try? await cua() else { return }
+        let id = ObjectIdentifier(connection)
+        guard cursorShown?.session != session || cursorShown?.connection != id || cursorShown?.shown != shown else { return }
+        cursorShown = (session, id, shown)
+        await connection.setAgentCursorEnabled(shown, session: session)
     }
 
     // MARK: apps and links

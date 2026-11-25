@@ -12,6 +12,9 @@ import os
 struct AppIntegrations: Sendable {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "apps")
     enum Saved: Equatable, Sendable { case saved, denied, failed }
+    /// How a script ended: its result, an error (the app refused it), or
+    /// killed at the timeout, when the app may still have done it.
+    enum ScriptOutcome: Equatable, Sendable { case done(String), failed, timedOut }
 
     /// Runs AppleScript source and returns its result as text, or nil when
     /// the script failed, timed out or was refused. Words someone said ride
@@ -39,6 +42,12 @@ struct AppIntegrations: Sendable {
     /// with "-" stays an argument. Cancelling the task ends the child.
     static func runAppleScript(_ source: String, arguments: [String] = [],
                                timeout: Duration = .seconds(8)) async -> String? {
+        guard case .done(let output) = await runAppleScriptOutcome(source, arguments: arguments, timeout: timeout) else { return nil }
+        return output
+    }
+
+    static func runAppleScriptOutcome(_ source: String, arguments: [String] = [],
+                                      timeout: Duration = .seconds(8)) async -> ScriptOutcome {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", source, "remy"] + arguments
@@ -47,7 +56,8 @@ struct AppIntegrations: Sendable {
         process.standardError = errors
         let (finished, done) = AsyncStream<Void>.makeStream()
         process.terminationHandler = { _ in done.finish() }
-        do { try process.run() } catch { return nil }
+        do { try process.run() } catch { return .failed }
+        let reading = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
         let pid = process.processIdentifier
         let deadline = Task {
             try await Task.sleep(for: timeout)
@@ -63,10 +73,9 @@ struct AppIntegrations: Sendable {
             let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             let code = message.split(separator: "(").last?.split(separator: ")").first.map(String.init).flatMap { Int($0) == nil ? nil : $0 } ?? "none"
             log.error("applescript_failed reason=\(process.terminationReason == .exit ? "exit" : "killed", privacy: .public) code=\(code, privacy: .public)")
-            return nil
+            return process.terminationReason == .exit ? .failed : .timedOut
         }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return .done(String(decoding: await reading.value, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Plays the first library match for argv item 2, or returns "" when none.

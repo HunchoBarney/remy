@@ -1,4 +1,4 @@
-import { type Fact, type FactKind, factsNote, type Memory, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
+import { type Fact, type FactKind, factsNote, type Memory, type MemoryItem, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
 
 /** The day `at` falls on in `timeZone`, as YYYY-MM-DD. */
 export function localDay(at: number, timeZone: string): string {
@@ -26,8 +26,13 @@ const READ_MS = 400;
 /** How long "forget about X" waits for Supermemory before queueing the forget for retry. */
 const FORGET_MS = 1500;
 const PROFILE_TTL_MS = 10 * 60 * 1000;
+/** How long the Memory page waits for what Supermemory learned before showing the saved facts alone. */
+const LIST_MS = 3000;
+/** How many learned memories the home keeps the text of, as the Memory page last showed them, so a forget Supermemory can't confirm still finds what mentions them. */
+const LISTED_KEPT = 1000;
 
 interface Entry { id: string; memory?: string }
+interface Learned extends Entry { createdAt?: string; updatedAt?: string; system?: { createdAt?: string; updatedAt?: string } }
 
 export class SupermemoryMemory implements Memory {
   private profile?: { at: number; text: string };
@@ -54,6 +59,7 @@ export class SupermemoryMemory implements Memory {
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_facts (fact INTEGER PRIMARY KEY)");
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_deletes (op TEXT PRIMARY KEY)");
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_exchanges (id TEXT PRIMARY KEY, text TEXT NOT NULL, at INTEGER NOT NULL, facts TEXT NOT NULL DEFAULT '')");
+    local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_listed (id TEXT PRIMARY KEY, text TEXT NOT NULL, at INTEGER NOT NULL)");
     if (tables.has("supermemory_facts") && !tables.has("supermemory_exchanges")) this.queueLegacyDays();
   }
 
@@ -103,7 +109,7 @@ export class SupermemoryMemory implements Memory {
     const { path, body } = JSON.parse(op) as { path: string; body?: unknown };
     this.write(async () => {
       try {
-        const result: { errors?: { id?: string; error?: string }[] } = await this.call<{ errors?: { id?: string; error?: string }[] }>("DELETE", path, body)
+        const result: { errors?: { id?: string; error?: string }[]; matches?: Entry[] } = await this.call<{ errors?: { id?: string; error?: string }[]; matches?: Entry[] }>("DELETE", path, body)
           .catch((error) => {
             if ((error as { status?: number }).status !== 404) throw error;
             return {};
@@ -112,6 +118,7 @@ export class SupermemoryMemory implements Memory {
         if (stuck.length) throw new Error(`Supermemory kept ${stuck.length} of them: ${stuck.map((failed) => failed.error).join("; ")}`);
         this.local.sql.exec("DELETE FROM supermemory_deletes WHERE op = ?", op);
         if (path === "") this.local.sql.exec("DELETE FROM supermemory_facts");
+        if (path === "/memories") this.dropExchanges((result.matches ?? []).map((match) => match.memory ?? "").filter(Boolean));
       } finally {
         this.deleting.delete(op);
       }
@@ -150,6 +157,7 @@ export class SupermemoryMemory implements Memory {
     const ids = this.local.sql.exec("SELECT id, text, facts FROM supermemory_exchanges").toArray()
       .filter((row) => mentionsForgotten(String(row.text), forgotten) || facts.some((fact) => String(row.facts).includes(`,${fact},`)))
       .map((row) => String(row.id));
+    if (ids.length) this.local.sql.exec("DELETE FROM supermemory_listed");
     for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
     for (let i = 0; i < ids.length; i += 100) this.delete("/document", { ids: ids.slice(i, i + 100) });
   }
@@ -180,6 +188,7 @@ export class SupermemoryMemory implements Memory {
     this.profile = undefined;
     if (ids === "all") {
       this.local.sql.exec("DELETE FROM supermemory_exchanges");
+      this.local.sql.exec("DELETE FROM supermemory_listed");
       this.delete("");
       return gone;
     }
@@ -200,7 +209,11 @@ export class SupermemoryMemory implements Memory {
         this.delete("/memories/semantic", { query: topic, dryRun: false });
         return { matches: [] };
       });
-    return [...local, ...(remote.matches ?? []).map((match) => match.memory)];
+    const texts = [...local, ...(remote.matches ?? []).map((match) => match.memory)];
+    for (const row of this.local.sql.exec("SELECT id, text FROM supermemory_listed").toArray()) {
+      if (texts.includes(String(row.text)) || mentionsForgotten(String(row.text), [topic])) this.local.sql.exec("DELETE FROM supermemory_listed WHERE id = ?", String(row.id));
+    }
+    return texts;
   }
 
   async context(query: string): Promise<string> {
@@ -255,9 +268,52 @@ export class SupermemoryMemory implements Memory {
     return id;
   }
 
+  async list(query: string, limit: number): Promise<MemoryItem[]> {
+    this.sync();
+    const savedItems = await this.local.list(query, limit);
+    const known = new Set((await this.local.recall("", Number.MAX_SAFE_INTEGER)).map((fact) => fact.text.toLowerCase()));
+    const size = Math.min(Math.max(limit, 1), 100);
+    const found = await (query.trim()
+      ? this.call<{ results?: Learned[] }>("POST", "/search", { query, searchMode: "memories", limit: size }, LIST_MS).then((reply) => reply.results ?? [])
+      : this.call<{ memories?: Learned[] }>("POST", `/list/memories?limit=${size}&sort=updatedAt&order=desc`, {}, LIST_MS).then((reply) => reply.memories ?? []))
+      .catch((error) => {
+        console.error(JSON.stringify({ event: "memory_list_failed", status: (error as { status?: number }).status ?? null }));
+        return [] as Learned[];
+      });
+    const learned = found.filter((entry) => entry.id && entry.memory?.trim() && !known.has(entry.memory.trim().toLowerCase())).map((entry): MemoryItem => {
+      const at = Date.parse(entry.system?.updatedAt ?? entry.updatedAt ?? entry.system?.createdAt ?? entry.createdAt ?? "");
+      return { id: entry.id, kind: "note", text: entry.memory!.trim(), at: Number.isFinite(at) ? at : 0, source: "learned" };
+    });
+    for (const item of learned) this.local.sql.exec("INSERT OR REPLACE INTO supermemory_listed (id, text, at) VALUES (?, ?, ?)", item.id, item.text, this.now());
+    this.local.sql.exec("DELETE FROM supermemory_listed WHERE id NOT IN (SELECT id FROM supermemory_listed ORDER BY at DESC LIMIT ?)", LISTED_KEPT);
+    return (query.trim() ? [...savedItems, ...learned] : [...savedItems, ...learned].sort((a, b) => b.at - a.at)).slice(0, limit);
+  }
+
+  async forgetLearned(ids: string[]): Promise<{ count: number; texts: string[] }> {
+    ids = ids.filter(Boolean);
+    if (!ids.length) return { count: 0, texts: [] };
+    this.profile = undefined;
+    const done = await this.call<{ matches?: Entry[]; errors?: { id?: string; error?: string }[] }>("DELETE", "/memories", { ids }, FORGET_MS).catch((error) => {
+      console.error("supermemory forget failed", String(error));
+      this.delete("/memories", { ids });
+      return undefined;
+    });
+    const confirmed = (done?.matches ?? []).map((match) => match.memory ?? "").filter(Boolean);
+    const stuck = (done?.errors ?? []).filter((failed) => failed.id && !/not found|missing|already/i.test(failed.error ?? "")).map((failed) => String(failed.id));
+    if (stuck.length) this.delete("/memories", { ids: stuck });
+    const listed = (done ? stuck : ids).map((id) => this.local.sql.exec("SELECT text FROM supermemory_listed WHERE id = ?", id).toArray()[0]?.text)
+      .filter((text): text is string => typeof text === "string" && text.length > 0);
+    for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_listed WHERE id = ?", id);
+    const texts = [...confirmed, ...listed];
+    this.dropExchanges(texts);
+    return { count: done ? confirmed.length + stuck.length : ids.length, texts };
+  }
+
   unlearn(exchanges: string[]): void {
     const ids = exchanges.filter((id) => this.local.sql.exec("SELECT id FROM supermemory_exchanges WHERE id = ?", id).toArray().length);
-    if (ids.length) this.profile = undefined;
+    if (!ids.length) return;
+    this.profile = undefined;
+    this.local.sql.exec("DELETE FROM supermemory_listed");
     for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
     for (let i = 0; i < ids.length; i += 100) this.delete("/document", { ids: ids.slice(i, i + 100) });
   }

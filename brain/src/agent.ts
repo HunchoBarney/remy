@@ -82,6 +82,12 @@ export class Turn {
   forgotAll = false;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
+  /** He handed this request to an agent, so the Mac shows the agent cursor while it works. */
+  agent = false;
+  /** Time spent waiting on the Mac's tools this turn. */
+  toolMs = 0;
+  /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
+  learning = true;
 
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
@@ -89,7 +95,9 @@ export class Turn {
   async call(tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
     this.node.status({ state: "acting", device: this.node.device, step });
-    const result = await this.node.call(tool, this.approved ? { ...args, approved: this.approved } : args);
+    const started = Date.now();
+    const result = await this.node.call(tool, { ...args, ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}) });
+    this.toolMs += Date.now() - started;
     if (result.consent) {
       this.consent = result.consent;
       this.abort.abort();
@@ -162,7 +170,10 @@ ${screen
 - Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Quit takes the app's exact name; when the Mac answers with near names, ask which one. Without app it acts on the person's front window. Its desktop action switches desktops (Spaces): the next or previous one, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
 - The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes; Bluetooth off asks first too), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
 - In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through the clipboard tool; read it only when the person asks about it.
+- Typing in apps built on web pages (Capy, Slack, Discord, VS Code, Notion) and in a browser page: type_text with the field's element_token, in its own call. The Mac clicks the field where it sits and types there, and pastes if keys don't land. set_value doesn't reach those apps.
+- media plays and pauses Spotify or Music. A video in a browser tab pauses with its own Pause button.
 - App names: each request lists the Mac's open apps by their exact names. Speech often mangles a name ("Cappie" or "Kappy AI" for Capy), so pass the open app it means, spelled as listed. When it could be two of them, ask which. If a tool answers with names to ask about, ask him which one in a short question.
+- Texting: "text", "message" or "tell" someone, or "send him a text", is the messages tool's send, never web_search, the browser or the screen. "Him", "her" or "this person" is whoever you were just talking about; when they point at the chat on screen or nobody was named, leave chat out and the Mac uses the chat open in Messages. The Mac asks before sending, naming who it goes to.
 - Reminders and events: ask at most one follow-up, and only when you can't act without it. When the time is vague, choose and say it so they can correct you: "tomorrow" with no time is 9 AM; a bare hour ("at 11") is the next time that hour comes round between 7 AM and 11 PM. Never ask the time and then AM or PM separately.
 - Multi-app work (copy a fact from a page into a note): read the fact from the screen, then write it with new_note or by typing. Say what you found.
 - "What's on my screen": look (a screenshot, or the front window's outline) and describe what matters in a sentence.

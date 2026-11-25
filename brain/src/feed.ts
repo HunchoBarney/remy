@@ -20,7 +20,8 @@ export interface Kept extends FeedItem { ref?: Record<string, string> }
 /** Runs one Composio tool for the home and returns its data. */
 export type Execute = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 /**
  * How long one app's feed is reused before Composio is asked again. Each refresh is one billed tool call per
  * connected feed app ($0.0003 each); an hour keeps a typical user, about 10 opens a day across 4 apps, near
@@ -39,6 +40,23 @@ const time = (value: unknown, fallback: number) => {
 const line = (text: unknown, max = 140) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max) || undefined;
 const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
 
+/** The last second of `day` (YYYY-MM-DD) in `timeZone`, as epoch ms; NaN if `day` isn't a date. */
+export function endOfDay(day: string, timeZone: string): number {
+  const target = Date.parse(`${day}T23:59:59Z`);
+  if (!Number.isFinite(target)) return NaN;
+  const format = new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  const local = (at: number) => {
+    const parts = Object.fromEntries(format.formatToParts(at).map((part) => [part.type, part.value]));
+    return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
+  };
+  let at = target;
+  for (let i = 0; i < 2; i++) at -= local(at) - target;
+  const later = [HOUR, HOUR / 2].find((step) => local(at + step) === target);
+  return later ? at + later : at;
+}
+
 /** "Priya Shah <priya@example.com>" as a name and a handle. */
 export function person(text: unknown): { name: string; handle?: string } | undefined {
   const raw = String(text ?? "").trim();
@@ -49,7 +67,7 @@ export function person(text: unknown): { name: string; handle?: string } | undef
 
 /** The rules: for each app, the one read that finds what's waiting on the person, and how a "done" is told to the app. */
 export const SOURCES: Record<string, {
-  read(run: Execute, now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Kept[]>;
+  read(run: Execute, now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>, timeZone: string): Promise<Kept[]>;
   done?(run: Execute, item: Kept): Promise<unknown>;
 }> = {
   gmail: {
@@ -89,10 +107,12 @@ export const SOURCES: Record<string, {
     },
   },
   linear: {
-    async read(run, now) {
-      const data = await run("LINEAR_LIST_LINEAR_ISSUES", { assignee_id: "me", first: 50 });
+    async read(run, now, cache, timeZone) {
+      const me = await cache("linear:me", async () => String((await run("LINEAR_GET_CURRENT_USER", {}) as any)?.user?.id ?? ""));
+      if (!me) return [];
+      const data = await run("LINEAR_LIST_LINEAR_ISSUES", { assignee_id: me, first: 50 });
       return list((data as any)?.issues).filter((issue) => !issue.completedAt && !issue.canceledAt).flatMap((issue): Kept[] => {
-        const due = issue.dueDate ? Date.parse(`${issue.dueDate}T23:59:59`) : NaN;
+        const due = issue.dueDate ? endOfDay(String(issue.dueDate), timeZone) : NaN;
         const kind = Number.isFinite(due) && due - now <= 2 * DAY ? "due" : now - time(issue.createdAt, 0) <= 2 * DAY ? "assigned" : undefined;
         if (!kind) return [];
         return [{
@@ -137,10 +157,10 @@ export class Feed {
   private readonly reading = new Map<string, Promise<Kept[]>>();
 
   /** The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS; apps still reading are in `partial`. */
-  async get(apps: string[], run: Execute, kinds?: string[]): Promise<{ items: FeedItem[]; partial: string[] }> {
+  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC"): Promise<{ items: FeedItem[]; partial: string[] }> {
     const now = this.now();
     const fed = apps.filter((app) => SOURCES[app]);
-    const results = await Promise.all(fed.map((app) => this.read(app, run, now)));
+    const results = await Promise.all(fed.map((app) => this.read(app, run, now, timeZone)));
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
     const items = results.flatMap((result) => result ?? []).filter((item) => !((hidden.get(item.id) ?? 0) > now) && (!kinds?.length || kinds.includes(item.kind)))
       .sort((a, b) => b.at - a.at).map(({ ref, ...item }) => item);
@@ -148,13 +168,15 @@ export class Feed {
   }
 
   /** One app's items from the cache, or a fresh read; undefined if the read is still running at FEED_WAIT_MS. */
-  private async read(app: string, run: Execute, now: number): Promise<Kept[] | undefined> {
+  private async read(app: string, run: Execute, now: number, timeZone: string): Promise<Kept[] | undefined> {
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", `items:${app}`).toArray()[0];
     if (cached && now - Number(cached.at) < FEED_CACHE_MS) return JSON.parse(String(cached.value));
     const running = this.reading.get(app);
     if (running) return Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
-    const reading = SOURCES[app].read(run, now, (key, find) => this.remembered(key, find)).then((items) => {
+    const reading = SOURCES[app].read(run, now, (key, find) => this.remembered(key, find), timeZone).then((items) => {
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:${app}`, now, JSON.stringify(items));
+      console.log(JSON.stringify({ event: "feed_read", app, items: items.length, no_snippet: items.filter((item) => !item.snippet).length,
+        direct: items.filter((item) => item.title === "Direct message").length }));
       return items;
     }, (error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, error: error instanceof Error ? error.name : "error" }));

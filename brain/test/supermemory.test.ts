@@ -4,7 +4,7 @@ import { SqlMemory } from "../src/memory.ts";
 import { SupermemoryMemory } from "../src/supermemory.ts";
 import { memorySql } from "./sqlite.ts";
 
-function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; stuck?: number; slowForget?: boolean } = {}) {
+function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; stuck?: number; slowForget?: boolean; forgetDown?: boolean } = {}) {
   const calls: { method: string; path: string; body?: any }[] = [];
   const docs = new Set<string>();
   const send = (async (url: string, init: RequestInit) => {
@@ -34,6 +34,17 @@ function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; s
       return Response.json({ results: [{ id: "m3", memory: "His sister is Priya." }, { id: "m4", memory: "Dinner with Priya on Friday at 7." }, ...chunks] });
     }
     if (path.endsWith("/memories/semantic")) return Response.json({ count: 1, matches: [{ id: "m9", memory: "Titan ships in Q3." }], errors: [] });
+    if (path.includes("/list/memories?")) {
+      return Response.json({ memories: [
+        { id: "m5", memory: "He is training for a marathon.", system: { createdAt: "2026-11-20T10:00:00Z", updatedAt: "2026-11-24T10:00:00Z" } },
+        { id: "m6", memory: "his sister is priya.", system: { updatedAt: "2026-11-23T10:00:00Z" } },
+      ], pagination: { hasMore: false } });
+    }
+    if (path.endsWith("/memories") && init.method === "DELETE") {
+      if (options.forgetDown) return new Response("down", { status: 503 });
+      return Response.json({ count: 1, matches: body.ids.filter((id: string) => id === "m5").map((id: string) => ({ id, memory: "He is training for a marathon." })),
+        errors: body.ids.filter((id: string) => id.startsWith("busy")).map((id: string) => ({ id, error: "Memory is still processing" })) });
+    }
     return Response.json({ id: "x", status: "queued" });
   }) as unknown as typeof fetch;
   const pending: Promise<unknown>[] = [];
@@ -258,4 +269,124 @@ test("a home that used the day documents deletes them on its next request; a new
   await fresh.memory().context("");
   await fresh.settle();
   assert.deepEqual(fresh.calls.filter((c) => c.method === "DELETE"), []);
+});
+
+test("the Memory page shows what Supermemory learned beside the saved facts, without repeating a saved one", async () => {
+  const { calls, memory, settle } = fake();
+  const store = memory();
+  await store.remember("His sister is Priya.", "person");
+  const listed = await store.list("", 200);
+  assert.deepEqual(listed.map((item) => [item.id, item.source, item.text]), [
+    ["fact-1", "saved", "His sister is Priya."], ["m5", "learned", "He is training for a marathon."],
+  ]);
+  assert.equal(listed[1].at, Date.parse("2026-11-24T10:00:00Z"));
+  assert.ok(calls.some((c) => c.method === "POST" && c.path === "/ns/remy:owner/list/memories?limit=100&sort=updatedAt&order=desc"));
+  const found = await store.list("sister", 50);
+  assert.deepEqual(found.map((item) => item.id), ["fact-1", "m4"]);
+  assert.deepEqual(calls.filter((c) => c.path.endsWith("/search")).at(-1)?.body, { query: "sister", searchMode: "memories", limit: 50 });
+  await settle();
+});
+
+test("forgetting a learned memory forgets it by id and deletes the exchanges that mention it; a failure is retried", async () => {
+  const { calls, local, memory, settle, tick } = fake();
+  const store = memory();
+  store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  tick(1000);
+  store.learn("user: play jazz\nassistant: Playing jazz.", "UTC");
+  await settle();
+  assert.deepEqual(await store.forgetLearned(["m5"]), { count: 1, texts: ["He is training for a marathon."] });
+  await settle();
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/ns/remy:owner/memories" && c.body.ids[0] === "m5"));
+  assert.deepEqual(local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => String(row.text)), ["user: play jazz\nassistant: Playing jazz."]);
+  const down = fake({ down: true });
+  const offline = down.memory();
+  assert.deepEqual(await offline.forgetLearned(["m7"]), { count: 1, texts: [] });
+  await down.settle();
+  assert.deepEqual(down.local.sql.exec("SELECT op FROM supermemory_deletes").toArray().map((row) => JSON.parse(String(row.op))), [{ path: "/memories", body: { ids: ["m7"] } }]);
+});
+
+test("a learned memory forgotten while Supermemory is down takes its exchanges with it once the retry goes through", async () => {
+  const options = { down: true };
+  const { calls, local, memory, settle } = fake(options);
+  const store = memory();
+  store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  await settle();
+  assert.deepEqual(await store.forgetLearned(["m5", ""]), { count: 1, texts: [] });
+  await settle();
+  assert.equal(local.sql.exec("SELECT id FROM supermemory_exchanges").toArray().length, 1);
+  options.down = false;
+  await store.context("");
+  await settle();
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_exchanges").toArray(), []);
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/ns/remy:owner/memories" && c.body.ids.length === 1));
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/ns/remy:owner/document" && String(c.body.ids[0]).startsWith("chat-")));
+  assert.deepEqual(local.sql.exec("SELECT op FROM supermemory_deletes").toArray(), []);
+});
+
+
+test("a learned memory Supermemory can't forget yet is queued for retry and still counted", async () => {
+  const { local, memory, settle } = fake();
+  assert.deepEqual(await memory().forgetLearned(["m5", "busy1", "m8"]), { count: 2, texts: ["He is training for a marathon."] });
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT op FROM supermemory_deletes").toArray().map((row) => JSON.parse(String(row.op))), [{ path: "/memories", body: { ids: ["busy1"] } }]);
+});
+
+
+test("a learned memory Supermemory can't forget right now still takes the exchanges that mention it, by the text the Memory page showed", async () => {
+  const { local, memory, settle, tick } = fake({ forgetDown: true });
+  const store = memory();
+  store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  tick(1000);
+  store.learn("user: play jazz\nassistant: Playing jazz.", "UTC");
+  await settle();
+  assert.ok((await store.list("", 200)).some((item) => item.id === "m5"));
+  assert.deepEqual(await store.forgetLearned(["m5", "m-never-listed"]), { count: 2, texts: ["He is training for a marathon."] });
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => String(row.text)), ["user: play jazz\nassistant: Playing jazz."]);
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed WHERE id = 'm5'").toArray(), []);
+});
+
+test("forgetting everything, or a topic, drops the text the Memory page listed", async () => {
+  const { local, memory, settle } = fake();
+  const store = memory();
+  store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  await settle();
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed WHERE text LIKE '%marathon%'").toArray().length);
+  await store.forgetAbout("marathon");
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed WHERE text LIKE '%marathon%'").toArray(), []);
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  await store.forget("all");
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
+});
+
+test("deleting chat turns also drops the learned texts the Memory page listed, since what they taught may be among them", async () => {
+  const { local, memory, settle } = fake();
+  const store = memory();
+  const exchange = store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  await settle();
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  store.unlearn(["chat-never-stored"]);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  store.unlearn([exchange!]);
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
+});
+
+test("forgetting a saved fact drops the listed learned texts too, though its exchange is gone before its chat turns are", async () => {
+  const { local, memory, settle } = fake();
+  const store = memory();
+  const fact = await store.remember("He runs in Oakland.", "place");
+  const exchange = store.learn("user: I run by the lake\nassistant: Nice.", "UTC", [fact.id]);
+  await settle();
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  await store.forget([fact.id]);
+  store.unlearn([exchange!]);
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
 });

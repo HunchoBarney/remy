@@ -2,11 +2,13 @@ import { DurableObject } from "cloudflare:workers";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { type AppAction, ComposioApps, ComposioError } from "./apps.ts";
+import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { Feed, type Kept, SOURCES } from "./feed.ts";
 import { OWNER, route, sha256 } from "./homes.ts";
-import { keysClient, keysFetch, type KeysEnv, limitReply } from "./keys.ts";
-import { itemText, type Memory, mentionsForgotten, SqlMemory } from "./memory.ts";
+import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
+import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
+import { messagingNote } from "./tools/messages.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 
@@ -33,11 +35,16 @@ type Inbound =
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
+  | { type: "apps.catalog"; id: string; query?: string; category?: string; cursor?: string; limit?: number; ready?: boolean }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: string[] }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp"; until?: number; answer?: "yes" | "no" | "maybe" }
-  | { type: "confirm.answer"; id: string; yes: boolean };
+  | { type: "confirm.answer"; id: string; yes: boolean }
+  | { type: "memory.list"; id: string; query?: string; limit?: number }
+  | { type: "memory.update"; id: string; fact: string; text: string }
+  | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
+  | { type: "memory.learning"; id: string; on: boolean };
 
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string }
@@ -47,6 +54,8 @@ const HISTORY_ITEMS = 30;
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
 const NODE_TOOLS = "nodeTools";
+/** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
+const HANDOFF = /\bagents?\b|\bin the background\b/i;
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
 const HOME = "x-remy-home";
@@ -54,6 +63,8 @@ const HOME = "x-remy-home";
 const PLACE = "x-remy-place";
 /** A confirm the person doesn't answer in this long is dropped. */
 const CONFIRM_TTL_MS = 5 * 60 * 1000;
+/** How many entries the Memory page gets when it doesn't say. */
+const MEMORY_PAGE = 200;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -92,9 +103,10 @@ export default {
   },
 };
 
-/** Which home each install belongs to, by the SHA-256 of its token. */
+/** Which home each install belongs to, by the SHA-256 of its token; and Composio's app catalog, one copy for every home. */
 export class Directory extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
+  private readonly apps = new Catalog(this.sql, this.env.COMPOSIO_API_KEY);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -109,6 +121,10 @@ export class Directory extends DurableObject<Env> {
   bind(install: string, home: string): string {
     this.sql.exec("INSERT OR IGNORE INTO homes (install, home, at) VALUES (?, ?, ?)", install, home, Date.now());
     return this.home(install) ?? home;
+  }
+
+  catalog(request: CatalogRequest, statuses: Record<string, "connected" | "needs_auth" | "error">): Promise<CatalogPage> {
+    return this.apps.page(request, statuses);
   }
 }
 
@@ -155,6 +171,7 @@ export class Home extends DurableObject<Env> {
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
   async appsConnected(key: string): Promise<void> {
     if (!key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
+    console.log(JSON.stringify({ event: "apps_connected" }));
     this.feed.invalidate();
     for (const ws of this.ctx.getWebSockets()) {
       const apps = await this.apps(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home);
@@ -217,11 +234,16 @@ export class Home extends DurableObject<Env> {
       case "history.get":
       case "history.delete":
       case "apps.list":
+      case "apps.catalog":
       case "apps.connect":
       case "apps.disconnect":
       case "feed.get":
       case "feed.act":
       case "confirm.answer":
+      case "memory.list":
+      case "memory.update":
+      case "memory.forget":
+      case "memory.learning":
         this.ctx.waitUntil(this.window(ws, message).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
           console.error(JSON.stringify({ event: "window_failed", type: message.type, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error", ...(typeof status === "number" ? { status } : {}) }));
@@ -231,10 +253,10 @@ export class Home extends DurableObject<Env> {
     }
   }
 
-  /** The Home window's requests: the chat transcript, connected apps, the feed and confirms. */
+  /** The Home window's requests: the chat transcript, connected apps, the feed, confirms and the Memory page. */
   private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
-    const home = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home;
+    const { home, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     switch (message.type) {
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });
@@ -246,6 +268,18 @@ export class Home extends DurableObject<Env> {
       case "apps.list": {
         const apps = await this.apps(home);
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+      }
+      case "apps.catalog": {
+        const apps = await this.apps(home);
+        if (!apps) return send({ type: "apps.catalog", id: message.id, apps: [], total: 0 });
+        const listed = await apps.list().catch((error) => {
+          console.error(JSON.stringify({ event: "catalog_statuses_failed", error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+          return [];
+        });
+        const statuses = Object.fromEntries(listed.map((app) => [app.slug, app.status]));
+        const request = { query: message.query, category: message.category, cursor: message.cursor, limit: message.limit, ready: message.ready };
+        const page = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).catalog(request, statuses);
+        return send({ type: "apps.catalog", id: message.id, ...page });
       }
       case "apps.connect": {
         const apps = await this.apps(home);
@@ -262,7 +296,7 @@ export class Home extends DurableObject<Env> {
         return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
       }
       case "feed.get":
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, message.kinds)) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone, message.kinds)) });
       case "feed.act": {
         const item = this.feed.item(String(message.item ?? ""));
         const apps = await this.apps(home);
@@ -273,13 +307,13 @@ export class Home extends DurableObject<Env> {
             this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args), item)
               .catch((error) => console.error(JSON.stringify({ event: "feed_done_failed", app: item.app, error: error instanceof Error ? error.name : "error" }))));
           }
-          return send({ type: "feed", id: message.id, ...(await this.feedNow(home)) });
+          return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
         }
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const request = message.action === "rsvp" ? rsvpRequest(item, message.answer ?? "yes") : replyRequest(item);
         await this.answer(ws, message.id, request, [], "typed");
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home)) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
       }
       case "confirm.answer": {
         if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
@@ -303,24 +337,97 @@ export class Home extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
         return send({ type: "turn", turn });
       }
+      case "memory.list":
+        return send({ type: "memory", id: message.id, ...(await this.memoryNow(home, String(message.query ?? ""), Number(message.limit) || MEMORY_PAGE)) });
+      case "memory.update": {
+        const text = String(message.text ?? "").trim();
+        if (!text) return send({ type: "error", id: message.id, error: "Say what it should remember." });
+        if (SECRETS.test(text)) return send({ type: "error", id: message.id, error: "Remy doesn't remember passwords, codes or card numbers." });
+        const memory = this.memoryFor(home);
+        const id = String(message.fact ?? "");
+        const number = /^fact-(\d+)$/.exec(id)?.[1];
+        const fact = number ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).find((saved) => saved.id === Number(number)) : undefined;
+        if (number && !fact) return send({ type: "error", id: message.id, error: "That memory has gone; refresh the page." });
+        if (fact) {
+          await memory.remember(text, fact.kind, [fact.id]);
+        } else {
+          if (!(await memory.forgetLearned([id])).count) return send({ type: "error", id: message.id, error: "That memory has gone; refresh the page." });
+          await memory.remember(text, "note");
+        }
+        return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
+      }
+      case "memory.forget": {
+        const memory = this.memoryFor(home);
+        if (message.ids === "all") {
+          const gone = await memory.forget("all");
+          if (this.turn) this.turn.forgotAll = true;
+          this.deletions++;
+          await this.ctx.storage.delete(["history", "historyAt"]);
+          await this.forgetTurns(this.transcript.clear(), home, ws);
+          return send({ type: "memory", id: message.id, forgotten: gone.length, ...(await this.memoryNow(home)) });
+        }
+        const ids = Array.isArray(message.ids) ? message.ids.map(String).slice(0, 500) : [];
+        const about = typeof message.about === "string" ? message.about.trim() : "";
+        if (!ids.length === !about) return send({ type: "error", id: message.id, error: "Choose what to forget." });
+        let count = 0;
+        let texts: string[] = [];
+        if (about) {
+          texts = await memory.forgetAbout(about);
+          count = texts.length;
+          texts.push(about);
+        } else {
+          const gone = await memory.forget(ids.flatMap((id) => /^fact-(\d+)$/.exec(id)?.[1] ?? []).map(Number));
+          const learned = await memory.forgetLearned(ids.filter((id) => !/^fact-\d+$/.test(id)));
+          count = gone.length + learned.count;
+          texts = [...gone.map((fact) => fact.text), ...learned.texts];
+          if (learned.count > learned.texts.length) {
+            this.deletions++;
+            await this.ctx.storage.delete(["history", "historyAt"]);
+          }
+        }
+        await this.forgetInChat(texts, home, ws);
+        return send({ type: "memory", id: message.id, forgotten: count, ...(await this.memoryNow(home)) });
+      }
+      case "memory.learning":
+        await this.ctx.storage.put("learning", message.on === true);
+        if (this.turn && message.on !== true) this.turn.learning = false;
+        return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
     }
   }
 
+  /** The Memory page: what the home remembers, and whether it learns from conversations. */
+  private async memoryNow(home: string | undefined, query = "", limit = MEMORY_PAGE): Promise<{ facts: unknown[]; learning: boolean }> {
+    const facts = await this.memoryFor(home).list(query, Math.min(Math.max(Math.floor(limit), 1), 500));
+    return { facts, learning: (await this.ctx.storage.get<boolean>("learning")) !== false };
+  }
+
+  /** What the person forgot from the Memory page leaves the chat too: the turns that mention it and the model's chat about it. */
+  private async forgetInChat(texts: string[], home: string | undefined, ws: WebSocket): Promise<void> {
+    if (!texts.length) return;
+    this.deletions++;
+    this.turn?.forgotten.push(...texts);
+    await this.forgetTurns(this.transcript.removeMentioning(texts), home, ws);
+    const history = await this.history();
+    const kept = history.filter((item) => !mentionsForgotten(itemText(item), texts));
+    if (kept.length !== history.length) await this.ctx.storage.put("history", kept);
+  }
+
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[]): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
     const apps = await this.apps(home);
     if (!apps) return { items: [], at: Date.now() };
     const connected = (await apps.connected()).map((app) => app.slug);
-    const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds);
+    const { items, partial } = await this.feed.get(connected, (tool, args) => apps.execute(tool, args), kinds, timeZone);
     return { items, at: Date.now(), ...(partial.length ? { partial } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */
-  private async forgetTurns(removed: { turns: { at: number }[]; exchanges: string[] }, home: string | undefined): Promise<void> {
+  private async forgetTurns(removed: { turns: { id: string; at: number }[]; exchanges: string[] }, home: string | undefined, ws?: WebSocket): Promise<void> {
     if (!removed.turns.length) return;
     this.deletions++;
     if (removed.exchanges.length) this.memoryFor(home).unlearn(removed.exchanges);
     await this.ctx.storage.delete(["history", "historyAt"]);
+    ws?.send(JSON.stringify({ type: "history.deleted", turns: removed.turns.map((turn) => turn.id) }));
   }
 
   async webSocketClose(): Promise<void> {
@@ -369,6 +476,7 @@ export class Home extends DurableObject<Env> {
     ws.send(JSON.stringify({ type: "turn", turn: said }));
     const link = await this.link(ws);
     const turn = new Turn(link, text);
+    turn.agent = HANDOFF.test(text);
     turn.pending = this.pending;
     turn.pendingAction = this.pendingAction;
     this.pending = undefined;
@@ -379,8 +487,13 @@ export class Home extends DurableObject<Env> {
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
     const memory = this.memoryFor(attachment.home);
     const cloud = await this.apps(attachment.home);
-    const agent = buildAgent(keysClient(this.env, attachment.install), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
+    const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
+    const agent = buildAgent(keysClient(this.env, attachment.install, model, attachment.home === OWNER ? this.env.SERVICE_TIER : undefined), this.env.MODEL, turn, this.env, timeZone, memory, cloud);
+    const recalled = Date.now();
     const facts = await memory.context(text);
+    const memoryMs = Date.now() - recalled;
+    let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
+    turn.learning = learning;
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),
@@ -389,7 +502,10 @@ export class Home extends DurableObject<Env> {
     let reply: string;
     let state: "done" | "confirm" | "error" = "done";
     try {
-      const notes = [facts, apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : ""].filter(Boolean).join("\n\n");
+      const notes = [
+        facts, apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text),
+        learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
+      ].filter(Boolean).join("\n\n");
       const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
       reply = spoken(String(result.finalOutput ?? "")) || "Done.";
     } catch (error) {
@@ -412,6 +528,7 @@ export class Home extends DurableObject<Env> {
         state = "error";
       }
     }
+    learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
     if (this.turn === turn) this.turn = undefined;
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}: ${turn.actions.join("; ")}`));
@@ -421,7 +538,7 @@ export class Home extends DurableObject<Env> {
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
       ws.send(JSON.stringify({ type: "turn", turn: answered }));
-      if (state === "done" && !turn.forgotAll && !turn.forgotten.length) {
+      if (state === "done" && learning && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${reply}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
       }
@@ -443,8 +560,12 @@ export class Home extends DurableObject<Env> {
     await this.ctx.storage.put({ history: kept.slice(-HISTORY_ITEMS), historyAt: Date.now() });
     await this.ctx.storage.setAlarm(Date.now() + HISTORY_TTL_MS);
     const ms = Date.now() - started;
-    console.log(JSON.stringify({ event: "answered", ms, state, steps: turn.actions.length }));
+    console.log(JSON.stringify({
+      event: "answered", ms, state, steps: turn.actions.length, agent: turn.agent,
+      memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
+    }));
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
+    if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
   }
 }
 
