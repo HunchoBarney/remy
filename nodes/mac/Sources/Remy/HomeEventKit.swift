@@ -103,7 +103,8 @@ final class HomeEventKit {
         event.startDate = Date(timeIntervalSince1970: start / 1000)
         event.endDate = Date(timeIntervalSince1970: end / 1000)
         event.isAllDay = fields["all_day"] as? Bool ?? false
-        event.location = (fields["place"] as? String)?.nilIfEmpty
+        let place = (fields["place"] as? String)?.nilIfEmpty
+        if place != nil || event.location?.contains("://") != true { event.location = place }
         event.notes = (fields["notes"] as? String)?.nilIfEmpty
         event.url = (fields["link"] as? String).flatMap { URL(string: $0.contains("://") ? $0 : "https://" + $0) }
         do { try store.save(event, span: .thisEvent, commit: true) } catch { throw HomeError("Calendar didn't save it.") }
@@ -114,6 +115,9 @@ final class HomeEventKit {
         guard calendarAllowed, let store = allowedStore() else { throw HomeError("Remy isn't allowed to use Calendar. Allow it in Settings.") }
         guard let event = occurrence(id, in: store) else { throw HomeError("That event is gone.") }
         guard event.calendar.allowsContentModifications else { throw HomeError("That calendar can't be changed.") }
+        if let organizer = event.organizer, !organizer.isCurrentUser {
+            throw HomeError("\(organizer.name ?? "Someone else") organizes it, so only they can remove it.")
+        }
         let title = event.title ?? "the event"
         do { try store.remove(event, span: .thisEvent, commit: true) } catch { throw HomeError("Calendar didn't delete it.") }
         return "Deleted “\(title)” from \(event.calendar.title)"
