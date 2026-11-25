@@ -229,6 +229,17 @@ test("without Composio, the app list and feed are empty, and a stale confirm is 
   ]);
 });
 
+test("only a literal yes: true approves; an unknown feed action never starts a run", async () => {
+  const { instance, sent, say } = home();
+  const state = instance as unknown as { pending?: string; pendingAction?: unknown; pendingConfirm?: { id: string; at: number } };
+  Object.assign(state, { pending: "Gmail: send email. Should I go ahead?", pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: {} }, pendingConfirm: { id: "c1", at: Date.now() } });
+  await say({ type: "confirm.answer", id: "c1", yes: "false" });
+  assert.deepEqual(sent.pop(), { type: "confirm.cleared", id: "c1", outcome: "no" });
+  assert.equal(state.pendingAction, undefined);
+  await say({ type: "feed.act", id: "f1", item: "gmail:m1", action: "archive" });
+  assert.deepEqual(sent.pop(), { type: "error", id: "f1", error: "Unknown action." });
+});
+
 test("a yes from the window runs the stored app action once; done hides an item and marks the email read", async () => {
   const executed: any[] = [];
   const original = globalThis.fetch;

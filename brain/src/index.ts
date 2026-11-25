@@ -273,6 +273,7 @@ export class Home extends DurableObject<Env> {
           }
           return send({ type: "feed", id: message.id, ...(await this.feedNow(home)) });
         }
+        if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const request = message.action === "rsvp" ? rsvpRequest(item, message.answer ?? "yes") : replyRequest(item);
         await this.answer(ws, message.id, request, [], "typed");
@@ -282,7 +283,7 @@ export class Home extends DurableObject<Env> {
         if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
           return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
         }
-        if (!message.yes) {
+        if (message.yes !== true) {
           this.pending = this.pendingAction = this.pendingConfirm = undefined;
           return send({ type: "confirm.cleared", id: message.id, outcome: "no" });
         }
