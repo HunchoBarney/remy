@@ -5,7 +5,7 @@ import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult,
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, type Kept, type Proof, SOURCES } from "./feed.ts";
+import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
@@ -1281,19 +1281,4 @@ function checkedPlace(given: unknown, source: "set" | "mac"): Place | undefined 
   if (!place.city || !place.country || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return undefined;
   return { city: String(place.city).slice(0, 100), ...(place.region ? { region: String(place.region).slice(0, 100) } : {}),
     country: String(place.country).slice(0, 100), lat, lon, ...(place.tz ? { tz: String(place.tz) } : {}), source };
-}
-
-/** What Remy is asked to do when the person presses Reply on a feed item. */
-function replyRequest(item: Kept): string {
-  const from = item.from?.name ?? "them";
-  const where = item.app === "gmail" ? ` (Gmail message ${item.ref?.message}, thread ${item.ref?.thread})`
-    : item.app === "slack" ? ` (Slack channel ${item.ref?.channel}, message ${item.ref?.ts})` : item.url ? ` (${item.url})` : "";
-  if (item.kind === "waiting") return `Follow up with ${from} on "${item.title}", which they haven't answered${where}. Draft the nudge, then send it.`;
-  if (item.kind === "promised") return `Keep my promise to ${from}: "${item.title}"${where}. Draft the message, then send it.`;
-  return `Reply to ${from} about "${item.title}"${item.snippet ? `: "${item.snippet}"` : ""}${where}. Draft the reply, then send it.`;
-}
-
-/** What Remy is asked to do when the person answers a calendar invite in the feed. */
-function rsvpRequest(item: Kept, answer: "yes" | "no" | "maybe"): string {
-  return `RSVP ${answer} to the Google Calendar invite "${item.title}"${item.ref?.event ? ` (event ${item.ref.event})` : ""}.`;
 }

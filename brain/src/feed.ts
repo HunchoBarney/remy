@@ -612,3 +612,42 @@ export class Feed {
     else this.sql.exec("DELETE FROM feed_cache");
   }
 }
+
+/** An id from an app's API, kept to the characters ids use, so nobody's words ride along with it. */
+const token = (value: unknown) => String(value ?? "").replace(/[^\w.:@+-]/g, "").slice(0, 200);
+
+/** Where a feed item is, by ids and never by anyone's words: a request built from it runs as the person's own turn. */
+function whereIs(item: Kept): string {
+  const ref = item.ref ?? {};
+  if (item.app === "gmail") return `Gmail message ${token(ref.message)} in thread ${token(ref.thread)}`;
+  if (item.app === "slack") return `Slack message ${token(ref.ts)} in channel ${token(ref.channel)}${ref.thread ? ` (thread ${token(ref.thread)})` : ""}`;
+  if (item.app === "linear") return `Linear issue ${token(item.id.replace(/^linear:/, ""))}`;
+  let url = "";
+  try {
+    const parsed = new URL(String(item.url ?? ""));
+    if (parsed.protocol === "https:") url = parsed.href.slice(0, 300);
+  } catch {}
+  return url ? `${token(item.app)} item ${url}` : `${token(item.app)} item ${token(item.id)}`;
+}
+
+/** Who the item is with, as a plain email address or a Slack user id; a display name is someone else's words. */
+function whoIs(item: Kept): string {
+  const id = String(item.from?.id ?? "");
+  if (item.app === "gmail" && /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+$/.test(id)) return id;
+  if (item.app === "slack" && /^[UWB][A-Z0-9]{2,20}$/.test(id)) return "Slack user " + id;
+  return "";
+}
+
+/** What Remy is asked to do when the person presses Reply on a feed item. It names the item only by ids, so Remy reads the words themselves as data. */
+export function replyRequest(item: Kept): string {
+  const where = whereIs(item);
+  const who = whoIs(item);
+  if (item.kind === "waiting") return `Follow up on my unanswered message in ${where}${who ? ` to ${who}` : ""}. Read the thread first, draft the nudge, then send it.`;
+  if (item.kind === "promised") return `Keep the promise I made in ${where}${who ? ` to ${who}` : ""}. Read what I said there first, draft the follow-through, then send it.`;
+  return `Reply to ${where}${who ? ` from ${who}` : ""}. Read it first, draft the reply, then send it.`;
+}
+
+/** What Remy is asked to do when the person answers a calendar invite in the feed, by its event id and never its title. */
+export function rsvpRequest(item: Kept, answer: "yes" | "no" | "maybe"): string {
+  return `RSVP ${answer} to Google Calendar event ${token(item.ref?.event)}.`;
+}
