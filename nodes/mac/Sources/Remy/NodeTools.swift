@@ -814,12 +814,16 @@ final class NodeTools {
 
     /// The agent cursor is for agents: a request he hands to one shows it,
     /// and a request he makes of Remy directly does its work without it.
+    /// A run's cursor stays on screen while the run waits on the model, rather than
+    /// fading after cua-driver's 15 s idle default; it leaves when the run's session ends.
     private func showAgentCursor(_ shown: Bool) async {
         guard let connection = try? await cua() else { return }
         let id = ObjectIdentifier(connection)
         guard cursorShown?.session != session || cursorShown?.connection != id || cursorShown?.shown != shown else { return }
         cursorShown = (session, id, shown)
         await connection.setAgentCursorEnabled(shown, session: session)
+        guard shown, run != nil else { return }
+        _ = try? await connection.callResult("set_agent_cursor_motion", arguments: ["session": .string(session), "idle_hide_ms": .number(0)], timeout: 5)
     }
 
     // MARK: apps and links

@@ -23,14 +23,19 @@ struct AgentRunsTests {
         #expect(AgentRun.paletteIndex("draft-a") == 0)
     }
 
-    @Test func eachRunsSessionLandsOnItsSlotsColourAndReadsAsItsLabel() {
-        for label in ["Standing desk", "Table", "Inbox", "Flights", "Electric bikes", "Re-order.v2", "", "A"] {
+    @Test func eachRunsSessionLandsOnItsSlotsColourEvenUnderCuaDriversRuntimePrefix() {
+        let prefix = "__cua_runtime_3f2a9c0e5b7d4e1fa6c8b0d2e4f60718:"
+        for label in ["Standing desk", "Table", "Inbox", "Flights", "Electric bikes", "Re-order.v2", "", "A", "Book the 7.30 train to Edinburgh"] {
             for slot in 0..<8 {
                 let run = AgentRun(id: "r", label: label, slot: slot)
-                #expect(AgentRun.paletteIndex(run.session) == AgentRun.order[slot], "\(label) slot \(slot)")
-                #expect(run.session.trimmingCharacters(in: .whitespaces) == (label.isEmpty ? "Agent" : label.map { "-_.".contains($0) ? " " : $0 }.reduce("") { $0 + String($1) }))
+                #expect(AgentRun.paletteIndex(prefix + run.session) == AgentRun.order[slot], "\(label) slot \(slot)")
+                #expect(run.session.count <= 28, "the badge would cut the suffix off \(run.session)")
             }
         }
+        #expect(AgentRun(id: "r", label: "Standing desk", slot: 0).session == "Standing desk-9")
+        #expect(AgentRun(id: "r", label: "Re-order.v2", slot: 1).session == "Re order v2-8")
+        #expect(AgentRun(id: "r", label: "", slot: 2).session == "Agent-2")
+        #expect(AgentRun(id: "r", label: "Book the 7.30 train to Edinburgh", slot: 3).session == "Book the 7 30 train-7")
     }
 
     @Test func aWindowBelongsToOneRunUntilThatRunEnds() {
@@ -71,7 +76,8 @@ struct AgentRunsTests {
         let yes = AgentRun(id: "yes", label: "Desk", slot: 3, taken: [first.session])
         #expect(yes.session != first.session)
         #expect(AgentRun.paletteIndex(yes.session) == AgentRun.order[3])
-        #expect(yes.session.trimmingCharacters(in: .whitespaces) == "Desk")
+        #expect(first.session == "Desk-7")
+        #expect(yes.session == "Desk-16")
     }
 
     @Test func aCallStillInFlightWhenItsRunEndsClaimsNoWindow() async throws {

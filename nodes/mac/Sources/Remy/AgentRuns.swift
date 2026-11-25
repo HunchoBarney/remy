@@ -9,8 +9,8 @@ struct AgentRun: Sendable, Equatable {
     let id: String
     let label: String
     let slot: Int
-    /// The cua-driver session label: the run's label plus trailing whitespace,
-    /// which the badge trims, chosen so the cursor gets the slot's colour.
+    /// The cua-driver session label, which its cursor badge shows: the run's
+    /// short name and a number that gives the cursor the slot's colour, like "Desk-9".
     let session: String
 
     /// `taken`: sessions earlier runs used. An ended session rejects later calls, so a run that carries on
@@ -47,21 +47,23 @@ struct AgentRun: Sendable, Equatable {
         return Int(hash % UInt32(paletteSize))
     }
 
-    /// The label with `-`, `_` and `.` turned to spaces, so the suffix rule
-    /// never applies, then the first run of trailing spaces and no-break
-    /// spaces whose hash lands on the slot's colour. The badge shows the
-    /// label alone, because it trims trailing whitespace.
+    /// The run's short name, then `-n`, where n picks the slot's colour. cua-driver
+    /// colours a cursor by its session id after prefixing it with a random
+    /// per-launch runtime id, so only that numeric suffix survives: n, n + 9 and
+    /// so on give the same colour, and a run gets the first one no earlier run used.
     static func session(label: String, slot: Int, taken: Set<String> = []) -> String {
-        let base = String(label.map { "-_.".contains($0) ? " " : $0 }).trimmingCharacters(in: .whitespaces)
-        let name = base.isEmpty ? "Agent" : base
-        let wanted = order[((slot % order.count) + order.count) % order.count]
-        for length in 0...12 {
-            for mask in 0..<(1 << length) {
-                let tail = String((0..<length).map { (mask >> $0) & 1 == 1 ? "\u{00A0}" : " " })
-                if paletteIndex(name + tail) == wanted, !taken.contains(name + tail) { return name + tail }
-            }
+        let words = String(label.map { "-_.".contains($0) ? " " : $0 }).split(whereSeparator: \.isWhitespace)
+        var name = ""
+        for word in words {
+            let longer = name.isEmpty ? String(word) : name + " " + word
+            guard longer.count <= 20 else { break }
+            name = longer
         }
-        return name
+        if name.isEmpty { name = words.first.map { String($0.prefix(20)) } ?? "Agent" }
+        let first = order[((slot % order.count) + order.count) % order.count] + 1
+        var number = first
+        while taken.contains("\(name)-\(number)") { number += paletteSize }
+        return "\(name)-\(number)"
     }
 }
 
