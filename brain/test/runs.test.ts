@@ -63,6 +63,14 @@ test("other questions and requests start a run of their own", () => {
   assert.equal(control("open the desk lamp app", runs), undefined);
 });
 
+test("while Remy waits on a yes or no, a bare stop or a correction answers it instead of steering", () => {
+  assert.equal(control("cancel", runs, true), undefined);
+  assert.equal(control("no, don't send it", runs, true), undefined);
+  assert.equal(control("actually yes, send it", runs, true), undefined);
+  assert.deepEqual(control("stop the desk one", runs, true), { kind: "stop", runs: ["desk"] });
+  assert.deepEqual(control("stop everything", runs, true), { kind: "stop", runs: ["inbox", "table", "desk"] });
+});
+
 test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });

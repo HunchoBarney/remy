@@ -91,9 +91,10 @@ function addressed(phrase: string, runs: Addressable[]): string[] {
 /**
  * Whether `text` steers the runs going now rather than asking for something new: stop one, some or all of them,
  * ask how they're doing, or correct the newest. Undefined for a new request, including "stop the music" when no run
- * is about music.
+ * is about music. While Remy is `answering` a question it asked, "cancel" or "no, don't send it" answers that
+ * question, so only a stop that names runs or all of them steers.
  */
-export function control(text: string, running: Addressable[]): Control | undefined {
+export function control(text: string, running: Addressable[], answering = false): Control | undefined {
   const runs = [...running].sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
@@ -101,7 +102,7 @@ export function control(text: string, running: Addressable[]): Control | undefin
   if (stop) {
     const rest = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
     if (EVERY.test(rest)) return { kind: "stop", runs: runs.map((run) => run.id) };
-    if (THIS.test(rest)) return { kind: "stop", runs: [runs[0].id] };
+    if (THIS.test(rest)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
     const named = addressed(rest, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
@@ -110,7 +111,7 @@ export function control(text: string, running: Addressable[]): Control | undefin
     if (named.length) return { kind: "status", runs: named };
     return /\b(?:agents|everything|all|you|it|things|stuff)\b|^(?:status|update)\b|\bthe status\b/i.test(said) ? { kind: "status", runs: runs.map((run) => run.id) } : undefined;
   }
-  if (REDIRECT.test(said)) return { kind: "redirect", run: runs[0].id };
+  if (!answering && REDIRECT.test(said)) return { kind: "redirect", run: runs[0].id };
   return undefined;
 }
 

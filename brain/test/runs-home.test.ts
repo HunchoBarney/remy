@@ -168,6 +168,21 @@ test("a correction replaces the newest run and keeps its colour", async () => {
   }
 });
 
+test("while Remy waits on a yes or no, \"cancel\" answers it and leaves the agent going alone", async () => {
+  const { say, settle, runs, done, home } = setup({ runs: true });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await settle();
+    Object.assign(home as object, { pending: "Send the email to Sam?", pendingConfirm: { id: "c1", at: Date.now() } });
+    await say("r2", "cancel");
+    await settle();
+    assert.equal(runs().get("r1")!.turn.abort.signal.aborted, false);
+    assert.deepEqual([...runs().keys()], ["r1", "r2"]);
+  } finally {
+    await done();
+  }
+});
+
 test("with a node that runs one at a time, a new request still stops the run in progress without a word", async () => {
   const { say, settle, sent, runs, done, home, ws } = setup({});
   try {

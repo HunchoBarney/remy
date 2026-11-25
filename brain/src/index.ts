@@ -1136,7 +1136,8 @@ export class Home extends DurableObject<Env> {
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     let carried: { label: string; slot: number } | undefined;
     if (concurrent) {
-      const steer = control(text, [...this.runs.values()]);
+      const answering = this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+      const steer = control(text, [...this.runs.values()], answering);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
