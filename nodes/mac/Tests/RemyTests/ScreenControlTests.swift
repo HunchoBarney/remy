@@ -18,9 +18,11 @@ struct ScreenControlTests {
 
     @Test func aSoundAlikeWithNoNumberOrEmailGivesWayToOneThatHasThem() {
         let unreachable = ContactsLookup.Person(display: "Eknoor", names: ["Eknoor"], phones: [], emails: [])
-        let people = [unreachable, person("Eknur Gill"), person("Tom Lee")].filter { !($0.phones + $0.emails).isEmpty }
-        #expect(ContactsLookup.match("Iknoor", among: people, recent: []).map(\.display) == ["Eknur Gill"])
-        #expect(ContactsLookup.match("Tom Lee", among: people, recent: []).map(\.display) == ["Tom Lee"])
+        let people = [unreachable, person("Eknur Gill"), person("Tom Lee")]
+        let textable: (ContactsLookup.Person) -> Bool = { !($0.phones + $0.emails).isEmpty }
+        #expect(ContactsLookup.match("Iknoor", among: people, recent: []).map(\.display).contains("Eknoor"))
+        #expect(ContactsLookup.match("Iknoor", among: people, recent: [], reachable: textable).map(\.display) == ["Eknur Gill"])
+        #expect(ContactsLookup.match("Tom Lee", among: people, recent: [], reachable: textable).map(\.display) == ["Tom Lee"])
     }
 
     @Test func twoNamesTooCloseToCallComeBackAsAChoiceAndARecentChatBreaksATie() {

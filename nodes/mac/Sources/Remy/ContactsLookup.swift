@@ -24,13 +24,15 @@ enum ContactsLookup {
                 all.append(Person(display: display, names: names, phones: contact.phoneNumbers.map { $0.value.stringValue },
                                   emails: contact.emailAddresses.map { String($0.value) }))
             }
-            return match(name, among: all.filter(reachable), recent: recent)
+            return match(name, among: all, recent: recent, reachable: reachable)
         }.value
     }
 
-    /// The contacts with exactly that name or nickname; failing that, the
-    /// close ones; failing that, the likely ones by sound.
-    static func match(_ name: String, among people: [Person], recent: [String]) -> [Person] {
+    /// Of the contacts `reachable` keeps, the ones with exactly that name or
+    /// nickname; failing that, the close ones; failing that, the likely ones
+    /// by sound.
+    static func match(_ name: String, among all: [Person], recent: [String], reachable: (Person) -> Bool = { _ in true }) -> [Person] {
+        let people = all.filter(reachable)
         let exact = people.filter { $0.names.contains { sameName($0, name) } }
         if !exact.isEmpty { return exact }
         let close = people.filter { $0.names.contains { closeName($0, name) } }
