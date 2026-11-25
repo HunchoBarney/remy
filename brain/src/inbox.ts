@@ -19,10 +19,7 @@ export const scrubPaths = (text: string) => text.replace(/\/Users\/[^/\s"'\\]+/g
 export function redact(text: string): string {
   return scrubPaths(text)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "[email]")
-    .replace(/\+?\d[\d\s().-]{6,}\d/g, (run) => {
-      const digits = run.replace(/\D/g, "").length;
-      return digits >= 9 && digits <= 15 ? "[phone]" : run;
-    });
+    .replace(/(?<![\d+])\+?\d(?:[\s().-]{0,2}\d){8,14}(?!\d)/g, "[phone]");
 }
 
 export type Stored = { id: string } | { status: 400 | 422 | 429; error: "invalid" | "rate_limited" };

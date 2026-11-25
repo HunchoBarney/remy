@@ -183,4 +183,7 @@ test("the admin routes need the admin token, and don't exist without one", async
 test("redaction keeps dates, versions and short numbers", () => {
   assert.equal(redact("On 2026-11-25 at 10:30, v26.1.0 (25B78) took 1234 ms"), "On 2026-11-25 at 10:30, v26.1.0 (25B78) took 1234 ms");
   assert.equal(redact("text 415.555.0134 or 07700 900123"), "text [phone] or [phone]");
+  assert.equal(redact("Call 4155550134 2125550199"), "Call [phone] [phone]");
+  assert.equal(redact("Call 4155550134 (2026-11-25)").includes("4155550134"), false);
+  assert.equal(redact("order 12345678901234567890"), "order 12345678901234567890");
 });
