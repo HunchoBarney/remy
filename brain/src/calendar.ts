@@ -1,5 +1,5 @@
 import type { ActivityItem, AppAction } from "./apps.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS } from "./feed.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -11,8 +11,14 @@ import type { Sql } from "./memory.ts";
 /** One calendar the window can show. `id` is "remy" or "<app>:<native id>". */
 export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
 
-/** One event; times are epoch ms, and an all-day event ends at the following midnight. */
-export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; guests?: boolean }
+/** One event; times are epoch ms, and an all-day event ends at the following midnight. `prep` is the last email thread with its guests, for today's next few meetings. */
+export interface CalEvent {
+  id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; guests?: boolean;
+  attendees?: Attendee[]; prep?: Related[];
+}
+
+/** Someone invited to an event, with their answer. */
+export interface Attendee { name: string; email?: string; status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean; you?: boolean }
 
 export type { ActivityItem };
 
@@ -34,6 +40,11 @@ const DAY = 24 * 60 * 60 * 1000;
 const MAX_RANGE = 93 * DAY;
 /** At most this many of an app's calendars are read. */
 const MAX_CALENDARS = 10;
+const MAX_ATTENDEES = 50;
+/** Today's next meetings with guests that get a prep thread: one Gmail search each, kept for the day. */
+const PREP_EVENTS = 3;
+const GOOGLE_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
+const OUTLOOK_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", organizer: "yes", declined: "no", tentativelyAccepted: "maybe", notResponded: "pending", none: "pending" };
 
 export const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
 export const text = (value: unknown, max = 500) => (typeof value === "string" ? value.trim().slice(0, max) : "") || undefined;
@@ -111,6 +122,11 @@ export class PlanCache {
     return value;
   }
 
+  /** The cached keys and values whose keys start with `prefix`. */
+  entries<T>(prefix: string): [string, T][] {
+    return this.sql.exec("SELECT key, value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => [String(row.key), JSON.parse(String(row.value)) as T]);
+  }
+
   /** The cached values whose keys start with `prefix`. */
   values<T>(prefix: string): T[] {
     return this.sql.exec("SELECT value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => JSON.parse(String(row.value)) as T);
@@ -154,6 +170,10 @@ export const CALENDAR_APPS: Record<string, {
         id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
         start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
         ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
+        ...guestList(list(event.attendees).filter((attendee) => !attendee.resource).map((attendee) => ({
+          name: String(attendee.displayName || attendee.email || "Guest"), ...optional({ email: text(attendee.email), status: GOOGLE_STATUS[attendee.responseStatus] }),
+          ...(attendee.organizer ? { organizer: true } : {}), ...(attendee.self ? { you: true } : {}),
+        }))),
         ...optional({
           place: text(event.location), notes: text(event.description, 2000),
           link: text(event.hangoutLink) ?? text(list(event.conferenceData?.entryPoints).find((point) => point.entryPointType === "video")?.uri),
@@ -195,6 +215,14 @@ export const CALENDAR_APPS: Record<string, {
         id: `outlook:${event.id}`, title: text(event.subject, 200) ?? "(no title)",
         start: instant(event.start?.dateTime, timeZone), end: instant(event.end?.dateTime, timeZone), ...(event.isAllDay ? { all_day: true } : {}),
         ...(event.isOrganizer !== false && list(event.attendees).length ? { guests: true } : {}),
+        ...(list(event.attendees).length ? guestList([
+          ...(event.organizer?.emailAddress ? [{ name: String(event.organizer.emailAddress.name || event.organizer.emailAddress.address || "Organizer"),
+            ...optional({ email: text(event.organizer.emailAddress.address) }), status: "yes" as const, organizer: true, ...(event.isOrganizer === true ? { you: true } : {}) }] : []),
+          ...list(event.attendees).filter((attendee) => attendee.type !== "resource" && attendee.emailAddress?.address !== event.organizer?.emailAddress?.address).map((attendee) => ({
+            name: String(attendee.emailAddress?.name || attendee.emailAddress?.address || "Guest"),
+            ...optional({ email: text(attendee.emailAddress?.address), status: OUTLOOK_STATUS[attendee.status?.response] }),
+          })),
+        ]) : {}),
         ...optional({ place: text(event.location?.displayName), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
       }));
     },
@@ -216,6 +244,9 @@ export const CALENDAR_APPS: Record<string, {
     remove: (_calendar, id) => ({ tool: "OUTLOOK_DELETE_CALENDAR_EVENT", arguments: { user_id: "me", event_id: id } }),
   },
 };
+
+/** An event's guest list, at most MAX_ATTENDEES, or nothing when it has none. */
+const guestList = (attendees: Attendee[]): { attendees?: Attendee[] } => (attendees.length ? { attendees: attendees.slice(0, MAX_ATTENDEES) } : {});
 
 /**
  * An event's times as an app's fields: exact instants, or for an all-day event its first day and the day after its last (both apps take the end as exclusive).
@@ -264,6 +295,7 @@ export class Calendar {
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
       all_day INTEGER NOT NULL, place TEXT, link TEXT, notes TEXT, by_remy INTEGER NOT NULL)`);
     sql.exec("CREATE TABLE IF NOT EXISTS calendar_shown (id TEXT PRIMARY KEY, shown INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS calendar_prep (event TEXT NOT NULL, day TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (event, day))");
   }
 
   /** Remy's own calendar and every calendar of `apps` (the connected ones), each with whether the window shows it. `strict` fails when an app can't be read instead of leaving it out. */
@@ -288,14 +320,74 @@ export class Calendar {
       .filter((calendar, i, shown) => shown.slice(0, i).filter((other) => other.source === calendar.source).length < MAX_CALENDARS);
     const events = await Promise.all(read.map((calendar) => this.cache.read(`cal:${calendar.source}:events:${native(calendar.id)}:${from}:${end}`,
       () => CALENDAR_APPS[calendar.source].events(run!, native(calendar.id), from, end, timeZone))
-      .then((found) => found.map((event) => ({ ...event, calendar: calendar.id })), (error) => {
+      .then((found) => found.map((event) => ({ ...event, calendar: calendar.id, ...(event.attendees ? { attendees: event.attendees.map((attendee) =>
+        (calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee)) } : {}) })), (error) => {
         console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));
         return [] as CalEvent[];
       })));
     const own = calendars.find((calendar) => calendar.id === REMY)?.shown ? this.own(from, end) : [];
     const all = [...own, ...events.flat()].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
     console.log(JSON.stringify({ event: "calendar_read", calendars: calendars.length, events: all.length, apps: [...new Set(read.map((calendar) => calendar.source))] }));
-    return { calendars: calendars.map(({ default: _, ...calendar }) => calendar), events: all.map(({ guests: _, ...event }) => event) };
+    const prep = run && apps.includes("gmail") ? await this.prep(all, run, timeZone) : new Map<string, Related[]>();
+    return { calendars: calendars.map(({ default: _, ...calendar }) => calendar),
+      events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
+  }
+
+  /** For today's next PREP_EVENTS meetings with guests, the last Gmail thread with any of them: one search per meeting, kept for the day. */
+  private async prep(events: CalEvent[], run: Execute, timeZone: string): Promise<Map<string, Related[]>> {
+    const now = this.now();
+    const today = localDay(now, timeZone);
+    const guests = (event: CalEvent) => (event.attendees ?? []).filter((attendee) => !attendee.you && attendee.email).map((attendee) => attendee.email!.replace(/[^\w.+@-]/g, "")).filter(Boolean);
+    const chosen = events.filter((event) => !event.all_day && event.end > now && localDay(event.start, timeZone) === today && guests(event).length).slice(0, PREP_EVENTS);
+    this.sql.exec("DELETE FROM calendar_prep WHERE day != ?", today);
+    return new Map(await Promise.all(chosen.map(async (event): Promise<[string, Related[]]> => {
+      const kept = this.sql.exec("SELECT value FROM calendar_prep WHERE event = ? AND day = ?", event.id, today).toArray()[0];
+      if (kept) return [event.id, JSON.parse(String(kept.value))];
+      try {
+        const query = guests(event).slice(0, 10).map((email) => `from:${email} OR to:${email}`).join(" OR ");
+        const message = list((await run("GMAIL_FETCH_EMAILS", { query, max_results: 1, include_payload: false, verbose: false }) as any)?.messages)[0];
+        const at = time(message?.messageTimestamp, 0);
+        const found: Related[] = message?.threadId ? [{ kind: "thread", app: "gmail", title: text(message.subject, 200) ?? "(no subject)", ...(at ? { at } : {}),
+          url: `https://mail.google.com/mail/u/0/#all/${message.threadId}` }] : [];
+        this.sql.exec("INSERT OR REPLACE INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", event.id, today, JSON.stringify(found));
+        return [event.id, found];
+      } catch (error) {
+        console.error(JSON.stringify({ event: "calendar_prep_failed", error: error instanceof Error ? error.name : "error" }));
+        return [event.id, []];
+      }
+    })));
+  }
+
+  /**
+   * Answers an invite on Google Calendar or Outlook as the person, which tells its organizer; the window's tap is the approval.
+   * The event must be in the calendar Remy last read.
+   */
+  async rsvp(apps: string[], run: Execute | undefined, id: unknown, answer: unknown, timeZone: string): Promise<ActivityItem> {
+    const event = String(id ?? "");
+    const app = event.split(":")[0];
+    if (answer !== "yes" && answer !== "no" && answer !== "maybe") throw new Refusal("Answer yes, no or maybe.");
+    if (app !== "googlecalendar" && app !== "outlook") throw new Refusal("Remy can't answer that invite.");
+    if (!run || !apps.includes(app)) throw new Refusal(`Connect ${CALENDAR_APPS[app].name} first.`);
+    const prefix = `cal:${app}:events:`;
+    const found = this.cache.entries<CalEvent[]>(prefix).flatMap(([key, events]) => events.filter((cached) => cached.id === event)
+      .map((cached) => ({ cached, calendar: key.slice(prefix.length).split(":").slice(0, -2).join(":") })))[0];
+    if (!found) throw new Refusal("Refresh the calendar first.");
+    if (found.cached.attendees?.some((attendee) => attendee.you && attendee.organizer)) throw new Refusal("That's your own event.");
+    let shown: Pick<ActivityItem, "verified" | "proof"> = { verified: false };
+    if (app === "googlecalendar") {
+      const wanted = { yes: "accepted", no: "declined", maybe: "tentative" }[answer];
+      const data = await run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: found.calendar, event_id: native(event), rsvp_response: wanted }) as any;
+      const written = data?.response_data ?? data;
+      if (list(written?.attendees).some((attendee) => attendee.self && attendee.responseStatus === wanted)) shown = proof(written?.htmlLink);
+    } else if (answer === "no") {
+      await run("OUTLOOK_DECLINE_EVENT", { user_id: "me", event_id: native(event), send_response: true });
+    } else {
+      await run("OUTLOOK_ACCEPT_EVENT", { user_id: "me", event_id: native(event), response_type: answer === "yes" ? "accept" : "tentative", send_response: true });
+    }
+    this.cache.drop(prefix);
+    console.log(JSON.stringify({ event: "calendar_write", app, op: "rsvp" }));
+    const said = answer === "yes" ? "Accepted" : answer === "no" ? "Declined" : "Said maybe to";
+    return activity({ app, text: `${said} "${found.cached.title}" on ${when(found.cached.start, timeZone, found.cached.all_day, this.now())}`, undoable: false, ...shown });
   }
 
   private own(from: number, to: number): CalEvent[] {

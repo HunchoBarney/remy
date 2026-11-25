@@ -72,7 +72,7 @@ const MONEY = /[$€£]\s?\d[\d,]*(?:\.\d{1,2})?|\b\d[\d,]*(?:\.\d{2})?\s?(?:USD
 /** The window waits this long for its feed; slower apps come later and are named in `partial`. */
 export const FEED_WAIT_MS = 2000;
 
-const time = (value: unknown, fallback: number) => {
+export const time = (value: unknown, fallback: number) => {
   if (typeof value === "number") return value < 1e12 ? value * 1000 : value;
   const text = String(value ?? "");
   const parsed = /^\d+(\.\d+)?$/.test(text) ? Number(text) * (Number(text) < 1e12 ? 1000 : 1) : Date.parse(text);

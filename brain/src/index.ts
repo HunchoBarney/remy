@@ -68,6 +68,7 @@ type Inbound =
   | { type: "calendar.get"; id: string; from: number; to: number }
   | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown> }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
+  | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
@@ -105,7 +106,7 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail"];
+const FEATURES = ["feed.detail", "event.rsvp"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -413,6 +414,7 @@ export class Home extends DurableObject<Env> {
       case "calendar.update":
       case "calendar.delete":
       case "calendar.show":
+      case "event.rsvp":
       case "tasks.get":
       case "tasks.create":
       case "tasks.update":
@@ -724,6 +726,13 @@ export class Home extends DurableObject<Env> {
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
         if (!("prompt" in done)) send({ type: "activity", item: done });
         return;
+      }
+      case "event.rsvp": {
+        const { apps, run } = await this.cloud(home);
+        const item = await this.calendar.rsvp(apps, run, message.event, message.answer, timeZone);
+        this.feed.hide(String(message.event));
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+        return send({ type: "activity", item });
       }
       case "calendar.show":
         this.calendar.show(String(message.calendar ?? ""), message.shown !== false);
