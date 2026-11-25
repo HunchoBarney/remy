@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
-import { type Ask, Calendar, REMY_DELETE_EVENT } from "../src/calendar.ts";
+import { type Ask, Calendar, PlanCache, REMY_DELETE_EVENT } from "../src/calendar.ts";
 import { Tasks } from "../src/tasks.ts";
 import { planTools } from "../src/tools/plans.ts";
 import { memorySql } from "./sqlite.ts";
@@ -309,4 +309,45 @@ test("the voice tools go to Remy's own calendar and list until an app is connect
   assert.equal(await say(addEvent, { title: "Remy test", start: "2026-11-28T10:00:00-08:00", calendar: "Personal" }), 'Added "Remy test" to your calendar for Sat 10 am.');
   assert.ok(fake.executed.every((call) => !("attendees" in call.arguments)));
   assert.deepEqual(changed.map(([what]) => what), ["calendar", "tasks", "calendar", "tasks", "calendar"]);
+});
+
+test("Outlook gets wall-clock times, a change keeps its full body and never reaches an event with guests, and a Mac calendar can't be hidden here", async () => {
+  const fake = composio({
+    OUTLOOK_LIST_CALENDARS: { value: [{ id: "cal1", name: "Calendar", canEdit: true, isDefaultCalendar: true }] },
+    OUTLOOK_GET_CALENDAR_VIEW: { value: [
+      { id: "o1", subject: "Review", start: { dateTime: "2026-11-26T10:00:00" }, end: { dateTime: "2026-11-26T11:00:00" }, bodyPreview: "Agenda", attendees: [{ emailAddress: { address: "a@example.com" } }] },
+      { id: "o2", subject: "Focus", start: { dateTime: "2026-11-26T13:00:00" }, end: { dateTime: "2026-11-26T14:00:00" }, bodyPreview: "Teams link and more" },
+    ] },
+  }, ["outlook"]);
+  const calendar = new Calendar(memorySql(), () => NOW);
+  const { events } = await calendar.get(["outlook"], fake.run, NOW, NOW + 7 * DAY, PACIFIC);
+  assert.equal(events.some((event) => "guests" in event), false);
+
+  await calendar.create(["outlook"], fake.run, { calendar: "outlook:cal1", title: "Dentist", start: FRIDAY, end: FRIDAY + HOUR }, PACIFIC);
+  const created = fake.executed.find((call) => call.tool_slug === "OUTLOOK_CALENDAR_CREATE_EVENT")?.arguments;
+  assert.deepEqual([created.start_datetime, created.end_datetime, created.time_zone], ["2026-11-27T15:00:00", "2026-11-27T16:00:00", PACIFIC]);
+
+  await calendar.get(["outlook"], fake.run, NOW, NOW + 7 * DAY, PACIFIC);
+  const [review, focus] = events;
+  await assert.rejects(calendar.update(["outlook"], fake.run, { ...review, start: FRIDAY, end: FRIDAY + HOUR }, PACIFIC), /has guests/);
+  await calendar.update(["outlook"], fake.run, { ...focus, start: FRIDAY, end: FRIDAY + HOUR }, PACIFIC);
+  const updates = fake.executed.filter((call) => call.tool_slug === "OUTLOOK_UPDATE_CALENDAR_EVENT");
+  assert.equal(updates.length, 1);
+  assert.deepEqual(updates[0].arguments, { user_id: "me", event_id: "o2", subject: "Focus", start_datetime: "2026-11-27T15:00:00", end_datetime: "2026-11-27T16:00:00", time_zone: PACIFIC });
+
+  await calendar.get(["outlook"], fake.run, NOW, NOW + 7 * DAY, PACIFIC);
+  const asked = calendar.remove(review, PACIFIC) as Ask;
+  assert.match(asked.prompt, /Outlook will tell its guests it's cancelled\. Should I go ahead\?$/);
+  assert.throws(() => calendar.show("mac:ABC-123", false), /can't show or hide/);
+});
+
+test("a cached read older than an hour is dropped from the home's storage once another read is made, but who the person is in an app is kept", async () => {
+  const sql = memorySql();
+  let now = NOW;
+  const cache = new PlanCache(sql, () => now);
+  await cache.read("cal:googlecalendar:events:a", async () => ["Standup"]);
+  await cache.read("me:linear", async () => "user-1", Number.POSITIVE_INFINITY);
+  now += 2 * HOUR;
+  await cache.read("cal:googlecalendar:events:b", async () => []);
+  assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map((row) => row.key), ["cal:googlecalendar:events:b", "me:linear"]);
 });

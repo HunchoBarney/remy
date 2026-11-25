@@ -12,7 +12,7 @@ import type { Sql } from "./memory.ts";
 export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
 
 /** One event; times are epoch ms, and an all-day event ends at the following midnight. */
-export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string }
+export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; guests?: boolean }
 
 /** One thing Remy did, as the window's Activity lists it. */
 export interface ActivityItem {
@@ -105,6 +105,7 @@ export class PlanCache {
     const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
     if (row && this.now() - Number(row.at) < ttl) return JSON.parse(String(row.value)) as T;
     const value = await find();
+    this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", this.now() - FEED_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
     return value;
   }
@@ -128,7 +129,7 @@ export const CALENDAR_APPS: Record<string, {
   calendars(run: Execute): Promise<Listed[]>;
   events(run: Execute, calendar: string, from: number, to: number, timeZone: string): Promise<Omit<CalEvent, "calendar">[]>;
   create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string }>;
-  update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string): Promise<{ url?: string }>;
+  update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before?: CalEvent): Promise<{ url?: string }>;
   remove(calendar: string, id: string): AppAction;
 }> = {
   googlecalendar: {
@@ -164,10 +165,10 @@ export const CALENDAR_APPS: Record<string, {
       }) as any;
       return { url: (data?.response_data ?? data)?.htmlLink };
     },
-    async update(run, calendar, id, event, timeZone) {
+    async update(run, calendar, id, event, timeZone, before) {
       const data = await run("GOOGLECALENDAR_PATCH_EVENT", {
         calendar_id: calendar, event_id: id, summary: event.title, ...times(event, timeZone, ["start_time", "end_time"], ["start_time", "end_time"]),
-        timezone: timeZone, send_updates: "none", location: event.place ?? "", description: event.notes ?? "",
+        timezone: timeZone, send_updates: "none", ...edited(event, before, "location", "description"),
       }) as any;
       return { url: (data?.response_data ?? data)?.htmlLink };
     },
@@ -191,20 +192,22 @@ export const CALENDAR_APPS: Record<string, {
       return list(data?.value ?? data?.events ?? data?.items).filter((event) => !event.isCancelled).map((event) => ({
         id: `outlook:${event.id}`, title: text(event.subject, 200) ?? "(no title)",
         start: instant(event.start?.dateTime, timeZone), end: instant(event.end?.dateTime, timeZone), ...(event.isAllDay ? { all_day: true } : {}),
+        ...(event.isOrganizer !== false && list(event.attendees).length ? { guests: true } : {}),
         ...optional({ place: text(event.location?.displayName), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
       }));
     },
     async create(run, calendar, event, timeZone) {
       await run("OUTLOOK_CALENDAR_CREATE_EVENT", {
-        user_id: "me", calendar_id: calendar, subject: event.title, ...times(event, timeZone, ["start_datetime", "end_datetime"], ["start_datetime", "end_datetime"], "T00:00:00"),
+        user_id: "me", calendar_id: calendar, subject: event.title, ...times(event, timeZone, ["start_datetime", "end_datetime"], ["start_datetime", "end_datetime"], true),
         time_zone: timeZone, ...(event.all_day ? { is_all_day: true } : {}), ...optional({ location: event.place, body: event.notes }),
       });
       return {};
     },
-    async update(run, _calendar, id, event, timeZone) {
+    async update(run, _calendar, id, event, timeZone, before) {
+      const { location, body } = edited(event, before, "location", "body");
       await run("OUTLOOK_UPDATE_CALENDAR_EVENT", {
-        user_id: "me", event_id: id, subject: event.title, ...times(event, timeZone, ["start_datetime", "end_datetime"], ["start_datetime", "end_datetime"], "T00:00:00"),
-        time_zone: timeZone, location: event.place ?? "", body: { contentType: "Text", content: event.notes ?? "" },
+        user_id: "me", event_id: id, subject: event.title, ...times(event, timeZone, ["start_datetime", "end_datetime"], ["start_datetime", "end_datetime"], true),
+        time_zone: timeZone, ...(location === undefined ? {} : { location }), ...(body === undefined ? {} : { body: { contentType: "Text", content: body } }),
       });
       return {};
     },
@@ -212,12 +215,28 @@ export const CALENDAR_APPS: Record<string, {
   },
 };
 
-/** An event's times as an app's fields: exact instants, or for an all-day event its first day and the day after its last (both apps take the end as exclusive). */
-function times(event: CalEvent, timeZone: string, dayFields: [string, string], timeFields: [string, string], midnight = ""): Record<string, string> {
-  if (!event.all_day) return { [timeFields[0]]: new Date(event.start).toISOString(), [timeFields[1]]: new Date(event.end).toISOString() };
+/**
+ * An event's times as an app's fields: exact instants, or for an all-day event its first day and the day after its last (both apps take the end as exclusive).
+ * `naive` is Outlook's form: wall-clock time in `timeZone` with no offset, since it refuses an offset that disagrees with the zone.
+ */
+function times(event: CalEvent, timeZone: string, dayFields: [string, string], timeFields: [string, string], naive = false): Record<string, string> {
+  const at = (ms: number) => naive ? new Date(wallClock(ms, timeZone)).toISOString().slice(0, 19) : new Date(ms).toISOString();
+  if (!event.all_day) return { [timeFields[0]]: at(event.start), [timeFields[1]]: at(event.end) };
   const first = localDay(event.start, timeZone);
   const after = nextDay(localDay(Math.max(event.end - 1, event.start), timeZone));
+  const midnight = naive ? "T00:00:00" : "";
   return { [dayFields[0]]: first + midnight, [dayFields[1]]: after + midnight };
+}
+
+/**
+ * The place and notes as an update's fields, only where they differ from what was read: the notes the window has are cut short
+ * (Outlook's are only its preview), so sending them unchanged would cut the app's own copy.
+ */
+function edited(event: CalEvent, before: CalEvent | undefined, place: string, notes: string): Record<string, string> {
+  return {
+    ...(before && (event.place ?? "") === (before.place ?? "") ? {} : { [place]: event.place ?? "" }),
+    ...(before && (event.notes ?? "") === (before.notes ?? "") ? {} : { [notes]: event.notes ?? "" }),
+  };
 }
 
 /** The event the window or the voice tool sent, checked; a refusal says what's missing. */
@@ -273,7 +292,7 @@ export class Calendar {
     const own = calendars.find((calendar) => calendar.id === REMY)?.shown ? this.own(from, end) : [];
     const all = [...own, ...events.flat()].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
     console.log(JSON.stringify({ event: "calendar_read", calendars: calendars.length, events: all.length, apps: [...new Set(read.map((calendar) => calendar.source))] }));
-    return { calendars: calendars.map(({ default: _, ...calendar }) => calendar), events: all };
+    return { calendars: calendars.map(({ default: _, ...calendar }) => calendar), events: all.map(({ guests: _, ...event }) => event) };
   }
 
   private own(from: number, to: number): CalEvent[] {
@@ -326,7 +345,9 @@ export class Calendar {
     const app = await this.writable(changed.calendar, apps, run);
     if (!changed.id.startsWith(`${app}:`)) throw new Refusal("That event isn't on that calendar.");
     const before = this.cache.values<CalEvent[]>(`cal:${app}:events:`).flat().find((cached) => cached.id === changed.id);
-    const written = await CALENDAR_APPS[app].update(run!, native(changed.calendar), native(changed.id), changed, timeZone);
+    if (app === "outlook" && !before) throw new Refusal("Refresh the calendar first.");
+    if (app === "outlook" && before?.guests) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
+    const written = await CALENDAR_APPS[app].update(run!, native(changed.calendar), native(changed.id), changed, timeZone, before);
     this.cache.drop(`cal:${app}:events:`);
     console.log(JSON.stringify({ event: "calendar_write", app, op: "update" }));
     return activity({ app, text: said(before?.start), undoable: false, ...proof(written.url) });
@@ -336,7 +357,7 @@ export class Calendar {
   remove(event: unknown, timeZone: string): ActivityItem | Ask {
     const gone = checked(event);
     const said = `Deleted "${gone.title}" from your calendar`;
-    const prompt = (name: string) => `${name}: delete "${gone.title}" on ${when(gone.start, timeZone, gone.all_day, this.now())}. Should I go ahead?`;
+    const prompt = (name: string, note = "") => `${name}: delete "${gone.title}" on ${when(gone.start, timeZone, gone.all_day, this.now())}.${note} Should I go ahead?`;
     if (gone.calendar === REMY) {
       const row = this.sql.exec("SELECT by_remy FROM remy_events WHERE id = ?", gone.id).toArray()[0];
       if (!row) throw new Refusal("That event has gone; refresh the calendar.");
@@ -348,8 +369,9 @@ export class Calendar {
     }
     const app = gone.calendar.split(":")[0];
     if (!CALENDAR_APPS[app] || !gone.id.startsWith(`${app}:`)) throw new Refusal("That event isn't on that calendar.");
+    const guests = this.cache.values<CalEvent[]>(`cal:${app}:events:`).flat().find((cached) => cached.id === gone.id)?.guests;
     return {
-      prompt: prompt(CALENDAR_APPS[app].name), app: CALENDAR_APPS[app].name, action: CALENDAR_APPS[app].remove(native(gone.calendar), native(gone.id)),
+      prompt: prompt(CALENDAR_APPS[app].name, guests ? " Outlook will tell its guests it's cancelled." : ""), app: CALENDAR_APPS[app].name, action: CALENDAR_APPS[app].remove(native(gone.calendar), native(gone.id)),
       receipt: { app, text: said, undoable: false, afterYes: true, verified: false },
     };
   }
@@ -363,6 +385,7 @@ export class Calendar {
   }
 
   show(id: string, shown: boolean): void {
+    if (id !== REMY && !CALENDAR_APPS[id.slice(0, Math.max(id.indexOf(":"), 0))]) throw new Refusal("Remy can't show or hide that calendar.");
     this.sql.exec("INSERT OR REPLACE INTO calendar_shown (id, shown) VALUES (?, ?)", id, shown ? 1 : 0);
   }
 
