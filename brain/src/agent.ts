@@ -131,12 +131,12 @@ class RemoteComputer implements Computer {
 
   private async act(action: Record<string, unknown>, step: string): Promise<void> {
     const result = await this.turn.call("computer", { action }, step);
-    if (!result.ok) throw new Error(result.error ?? "computer action failed");
+    if (!result.ok) throw new Error(untrusted(this.turn.node.device, result.error ?? "computer action failed"));
   }
 
   async screenshot(): Promise<string> {
     const result = await this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
-    if (!result.ok || !result.image) throw new Error(result.error ?? "no screenshot");
+    if (!result.ok || !result.image) throw new Error(untrusted(this.turn.node.device, result.error ?? "no screenshot"));
     return result.image;
   }
   click(x: number, y: number, button: string) { return this.act({ type: "click", x, y, button }, "Clicking"); }

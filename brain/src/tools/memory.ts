@@ -1,6 +1,7 @@
 import { tool, type Tool } from "@openai/agents";
 import { FINAL, type Turn } from "../agent.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
+import { untrusted } from "../untrusted.ts";
 
 export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. "What do you remember about me" is recall, then say the facts in a sentence or two. Never remember passwords, codes or card numbers.`;
 
@@ -69,7 +70,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
         turn.forgotten.push(...gone.map((fact) => fact.text));
         if (gone.length) turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);
         if (args.final === true) turn.finalText = args.all === true ? "Done, I've forgotten everything." : "Okay, I've forgotten that.";
-        return `Forgot ${[...gone.map(kinds), ...about].join("; ")}`;
+        return `Forgot ${untrusted("memory", [...gone.map(kinds), ...about].join("; "))}`;
       },
     }),
     tool({
@@ -83,7 +84,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       strict: false,
       execute: async (args: any) => {
         const facts = await memory.recall(String(args?.about ?? ""), 50);
-        return facts.length ? facts.map(kinds).join("\n") : "You don't remember anything about the person yet.";
+        return facts.length ? untrusted("memory", facts.map(kinds).join("\n")) : "You don't remember anything about the person yet.";
       },
     }),
   ];

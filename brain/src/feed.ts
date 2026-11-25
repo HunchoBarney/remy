@@ -58,7 +58,8 @@ const DAY = 24 * HOUR;
 /**
  * How long one app's feed is reused before Composio is asked again. Each refresh is one billed tool call per
  * connected feed app ($0.0003 each); an hour keeps a typical user, about 10 opens a day across 4 apps, near
- * 1,200 calls or $0.36 a month, and caps an all-day user at 16 refreshes a day.
+ * 1,200 calls or $0.36 a month (about 1,800 or $0.54 when Gmail and Slack also read his own messages for promises),
+ * and caps an all-day user at 16 refreshes a day.
  */
 export const FEED_CACHE_MS = 60 * 60 * 1000;
 /** How long an item's detail (its thread, files and earlier threads) is reused while the item is unchanged. */
