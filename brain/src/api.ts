@@ -13,6 +13,8 @@ export interface ApiDeps {
   inbox: Inbox;
   /** The admin command's bearer token (the ADMIN_TOKEN secret); without it there are no admin routes. */
   adminToken?: string;
+  /** Today's spend counter (src/spend.ts). */
+  usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
 }
@@ -91,6 +93,7 @@ async function admin(request: Request, pathname: string, method: string, deps: A
     return json(await deps.accounts.invite({ name: name as string | undefined, macs: macs as number }), 201);
   }
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
+  if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {
     if (!deps.accounts.revoke(revoke[1])) return error(404, "not_found");

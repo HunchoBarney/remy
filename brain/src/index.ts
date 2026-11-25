@@ -11,7 +11,8 @@ import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
 import { Accounts } from "./accounts.ts";
 import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
-import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
+import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
+import { caps, type Refusal as SpendRefusal, Spend } from "./spend.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
@@ -39,6 +40,9 @@ interface Env extends KeysEnv, BrainEnv {
   SIMPLE_EFFORT?: string;
   /** The owner's admin command's bearer token (scripts/admin.mjs); without it there are no admin routes. */
   ADMIN_TOKEN?: string;
+  /** The beta's daily allowances in cents (src/spend.ts): each tester's home, and every tester's home together. */
+  BETA_HOME_DAILY_CENTS?: string;
+  BETA_DAILY_CENTS?: string;
 }
 
 /** Node → brain. */
@@ -175,6 +179,7 @@ export class Directory extends DurableObject<Env> {
   private readonly apps = new Catalog(this.sql, this.env.COMPOSIO_API_KEY);
   private readonly accounts = new Accounts(this.sql);
   private readonly inbox = new Inbox(this.sql);
+  private readonly spend = new Spend(this.sql);
 
   home(install: string): string | null {
     return this.accounts.home(install);
@@ -184,6 +189,16 @@ export class Directory extends DurableObject<Env> {
     return this.accounts.bind(install, home);
   }
 
+  /** Whether a home may make another model call today; the refusal when it may not. */
+  spendCheck(home: string): SpendRefusal | undefined {
+    return this.spend.check(home, caps(this.env));
+  }
+
+  /** Adds what one model call cost to a home's day. */
+  spendCharge(home: string, cents: number): void {
+    this.spend.charge(home, cents);
+  }
+
   /** Sign-in, feedback and crash reports from Macs, and the owner's admin command (src/api.ts). */
   async fetch(request: Request): Promise<Response> {
     return (await api(request, {
@@ -191,6 +206,7 @@ export class Directory extends DurableObject<Env> {
       accounts: this.accounts,
       inbox: this.inbox,
       adminToken: this.env.ADMIN_TOKEN,
+      usage: () => this.spend.usage(caps(this.env)),
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
     })) ?? new Response("Not found\n", { status: 404 });
   }
@@ -287,6 +303,16 @@ export class Home extends DurableObject<Env> {
     const place = request.headers.get(PLACE);
     if (place) await this.ctx.storage.put("placeIp", { ...JSON.parse(place), source: "ip" });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** The home's daily allowance for its model calls, kept by the Directory (src/spend.ts). The owner's is never checked, only counted. */
+  private budget(home: string | undefined): Budget | undefined {
+    if (!home) return undefined;
+    const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+    return {
+      check: async () => (home === OWNER ? undefined : (await directory.spendCheck(home)) as SpendRefusal | undefined),
+      charge: (cents) => this.ctx.waitUntil(directory.spendCharge(home, cents)),
+    };
   }
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
@@ -946,8 +972,8 @@ export class Home extends DurableObject<Env> {
     if (!wanted.length) return 0;
     for (const item of wanted) this.drafting.add(item.id);
     try {
-      const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-      const written = await drafts(keysClient(this.env, install), this.env.MODEL, wanted);
+      const { install, home } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, wanted);
       for (const [i, draft] of written.entries()) if (draft) this.feed.keepDraft(wanted[i], draft);
       return written.filter(Boolean).length;
     } finally {
@@ -1093,7 +1119,7 @@ export class Home extends DurableObject<Env> {
       },
     };
     const tier = attachment.home === OWNER ? this.env.SERVICE_TIER : undefined;
-    const client = keysClient(this.env, attachment.install, model, tier);
+    const client = keysClient(this.env, attachment.install, model, tier, this.budget(attachment.home));
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans);
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
     const lane = !turn.pending && !turn.agent && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;

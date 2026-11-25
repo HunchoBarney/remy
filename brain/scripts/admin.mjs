@@ -6,6 +6,7 @@
 //
 //   invite [name] [--macs N]   a new invite code (shown once), good on N Macs (default 3)
 //   accounts                   every account, its Macs and whether it's revoked
+//   usage                      today's spend (UTC): every tester together against the beta's cap, the owner, each home
 //   revoke <account id>        turn a code off and sign out its Macs
 //   feedback [--limit N]       the newest feedback
 //   crashes [--limit N]        the newest crash and hang reports
@@ -50,6 +51,13 @@ switch (command) {
       console.log([row.id, row.name ?? "-", `${row.used}/${row.macs} Macs`, row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
     }
     break;
+  case "usage": {
+    const usage = await call("GET", "/admin/usage");
+    const dollars = (cents) => `$${(cents / 100).toFixed(2)}`;
+    console.log(`${usage.day}  testers ${dollars(usage.testers)} of ${dollars(usage.caps.all)} (each ${dollars(usage.caps.home)})  owner ${dollars(usage.owner)}`);
+    for (const row of usage.homes) console.log(`  ${row.home}\t${dollars(row.cents)}`);
+    break;
+  }
   case "revoke":
     console.log(await call("POST", `/admin/accounts/${encodeURIComponent(rest[0] ?? "")}/revoke`));
     break;
@@ -67,6 +75,6 @@ switch (command) {
     console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
     break;
   default:
-    console.error("Usage: admin.mjs invite [name] [--macs N] | accounts | revoke <id> | feedback [--limit N] | crashes [--limit N] | crash <id>");
+    console.error("Usage: admin.mjs invite [name] [--macs N] | accounts | usage | revoke <id> | feedback [--limit N] | crashes [--limit N] | crash <id>");
     process.exit(2);
 }
