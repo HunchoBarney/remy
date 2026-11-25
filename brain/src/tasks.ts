@@ -1,4 +1,4 @@
-import { activity, type ActivityItem, instant, list, localDay, native, optional, PlanCache, proof, Refusal, REMY, startOfDay, text, when } from "./calendar.ts";
+import { activity, type ActivityItem, instant, list, localDay, native, optional, PlanCache, proof, Refusal, REMY, startOfDay, text, Undos, when } from "./calendar.ts";
 import type { Execute } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
@@ -52,6 +52,8 @@ export function links(notes: string | undefined): NonNullable<Task["links"]> {
 type Change = Pick<Task, "title" | "due_all_day" | "notes"> & { due?: number | null };
 
 const DAY = 24 * 60 * 60 * 1000;
+/** The action that takes back a task Remy added to its own list; the home runs it itself. */
+export const REMY_DELETE_TASK = "REMY_DELETE_TASK";
 /** At most this many of an app's lists are read. */
 const MAX_LISTS = 10;
 /** Who the person is in an app, which doesn't change: kept until the app is disconnected. */
@@ -233,8 +235,11 @@ const receipt = (app: string, url: unknown): Pick<ActivityItem, "verified" | "pr
 export class Tasks {
   readonly cache: PlanCache;
 
+  private readonly undos: Undos;
+
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     this.cache = new PlanCache(sql, now);
+    this.undos = new Undos(sql, now);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, due INTEGER, due_all_day INTEGER NOT NULL, notes TEXT,
       priority TEXT, done_at INTEGER, at INTEGER NOT NULL)`);
   }
@@ -293,10 +298,13 @@ export class Tasks {
     const made = checked(task);
     const said = `Added "${made.title}" to your tasks${made.due === undefined || made.due === null ? "" : ` for ${when(made.due, timeZone, made.due_all_day, this.now())}`}`;
     if (made.list === REMY) {
+      const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_tasks (id, title, due, due_all_day, notes, priority, done_at, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
-        `remy:${crypto.randomUUID()}`, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes || null, this.now());
+        id, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes || null, this.now());
       console.log(JSON.stringify({ event: "task_write", app: REMY, op: "create" }));
-      return activity({ app: REMY, text: said, undoable: false, verified: true });
+      const item = activity({ app: REMY, text: said, undoable: false, verified: true });
+      this.undos.keep(item.id, { tool: REMY_DELETE_TASK, arguments: { id } });
+      return item;
     }
     const app = await this.reachable(made.list, apps, run, true);
     const create = TASK_APPS[app].create;
@@ -305,6 +313,14 @@ export class Tasks {
     this.cache.drop(`tasks:${app}:tasks:`);
     console.log(JSON.stringify({ event: "task_write", app, op: "create" }));
     return activity({ app, text: said, undoable: false, ...receipt(app, written.url) });
+  }
+
+  /** Deletes one of Remy's own tasks; false if it had gone. */
+  deleteOwn(id: string): boolean {
+    const there = this.sql.exec("SELECT id FROM remy_tasks WHERE id = ?", id).toArray().length > 0;
+    this.sql.exec("DELETE FROM remy_tasks WHERE id = ?", id);
+    console.log(JSON.stringify({ event: "task_write", app: REMY, op: "delete" }));
+    return there;
   }
 
   async update(apps: string[], run: Execute | undefined, task: unknown, timeZone: string): Promise<ActivityItem> {

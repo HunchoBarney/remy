@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
-import { type Ask, Calendar, PlanCache, REMY_DELETE_EVENT } from "../src/calendar.ts";
+import { type Ask, Calendar, PlanCache, REMY_DELETE_EVENT, Undos } from "../src/calendar.ts";
 import { TASK_APPS, Tasks } from "../src/tasks.ts";
 import { planTools } from "../src/tools/plans.ts";
 import { memorySql } from "./sqlite.ts";
@@ -509,7 +509,7 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
   await withFetch(fake.send, async () => {
     const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "run.review"] });
     await say({ type: "event.rsvp", id: "v0", event: "googlecalendar:e1", answer: "yes" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v0", error: "Refresh the calendar first." });
     await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + DAY });
@@ -579,3 +579,28 @@ test("a task lists its subtasks and the links in its notes, and each subtask sta
   assert.equal(tasks.find((task) => task.id === "todoist:t3")!.links, undefined);
 });
 
+
+test("an event Remy adds to Google Calendar keeps the delete that takes it back, and a run's undo that fails can be tried again", async () => {
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS,
+    GOOGLECALENDAR_CREATE_EVENT: { response_data: { id: "new1", htmlLink: "https://calendar.google.com/event?eid=new1" } },
+  }, ["googlecalendar"]);
+  const sql = memorySql();
+  const calendar = new Calendar(sql, () => NOW);
+  const item = await calendar.create(["googlecalendar"], fake.run, { calendar: "googlecalendar:me@example.com", title: "Dentist", start: FRIDAY, end: FRIDAY + HOUR }, PACIFIC, true);
+  assert.equal(item.undoable, false);
+  const undos = new Undos(sql, () => NOW);
+  assert.deepEqual(undos.take(item.id), { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } });
+  assert.equal(undos.take(item.id), undefined);
+
+  const failing = composio({ GOOGLECALENDAR_DELETE_EVENT: () => { throw new Error("nope"); } }, ["googlecalendar"]);
+  await withFetch(failing.send, async () => {
+    const { sent, say, sql: homeSql } = home({ COMPOSIO_API_KEY: "key" });
+    const kept = new Undos(homeSql);
+    kept.keep("a1", { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: "me@example.com", event_id: "new1", send_updates: "none" } });
+    kept.noted("run9", { id: "a1", at: NOW, app: "googlecalendar", text: 'Added "Dentist" to your calendar', undoable: false });
+    await say({ type: "run.review", id: "u1", run: "run9", keep: false });
+    assert.equal(sent.pop().type, "error");
+    assert.deepEqual(kept.take("a1")?.tool, "GOOGLECALENDAR_DELETE_EVENT");
+  });
+});

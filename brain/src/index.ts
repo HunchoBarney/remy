@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type RunStatus, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay } from "./calendar.ts";
+import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -11,7 +11,7 @@ import { OWNER, route, sha256 } from "./homes.ts";
 import { keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
-import { TASK_APPS, Tasks } from "./tasks.ts";
+import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
@@ -70,6 +70,7 @@ type Inbound =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
+  | { type: "run.review"; id: string; run: string; keep: boolean }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
@@ -106,7 +107,7 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp"];
+const FEATURES = ["feed.detail", "event.rsvp", "run.review"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -196,6 +197,7 @@ export class Home extends DurableObject<Env> {
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
+  private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
   private readonly weather = new Weather(this.ctx.storage);
@@ -416,6 +418,7 @@ export class Home extends DurableObject<Env> {
       case "calendar.show":
       case "event.rsvp":
       case "tasks.get":
+      case "run.review":
       case "tasks.create":
       case "tasks.update":
       case "tasks.complete":
@@ -748,6 +751,35 @@ export class Home extends DurableObject<Env> {
         send({ type: "tasks", id: message.id, ...(await this.tasksNow(home, timeZone)) });
         return send({ type: "activity", item });
       }
+      case "run.review": {
+        if (message.keep !== false) return send({ type: "ok", id: message.id });
+        const changes = this.undos.changes(String(message.run ?? ""));
+        const apps = await this.apps(home);
+        const what = new Set<"calendar" | "tasks">();
+        let undone = 0;
+        let failed = 0;
+        for (const change of changes) {
+          const action = this.undos.take(change.activity);
+          if (!action) continue;
+          const result = action.tool === REMY_DELETE_EVENT ? { ok: this.calendar.deleteOwn(String(action.arguments.id)), unsure: false }
+            : action.tool === REMY_DELETE_TASK ? { ok: this.tasks.deleteOwn(String(action.arguments.id)), unsure: false }
+            : apps ? await settle(apps.run(action)) : { ok: false, unsure: false };
+          console.log(JSON.stringify({ event: "run_undo", app: change.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
+          if (!result.ok) {
+            failed++;
+            if (!result.unsure) this.undos.keep(change.activity, action);
+            continue;
+          }
+          undone++;
+          what.add(action.tool === REMY_DELETE_TASK || TASK_APPS[change.app] ? "tasks" : "calendar");
+          if (CALENDAR_APPS[change.app]) this.calendar.invalidate(change.app);
+          this.activity(ws, { id: change.activity, at: Date.now(), app: change.app, text: change.text, undoable: false, undone: true });
+        }
+        if (what.size) await this.changed(ws, home, timeZone, undefined, [...what]);
+        if (undone && undone === changes.length) return send({ type: "ok", id: message.id });
+        const rest = failed ? "the rest didn't go through, so try again in a moment." : "Remy can't undo the rest yet.";
+        return send({ type: "error", id: message.id, error: undone || failed ? "Undid " + undone + " of " + changes.length + " changes; " + rest : "Remy can't undo that yet." });
+      }
       case "suggestions.get":
         if (message.shape === 2) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment> | null), suggestions: true });
         return send({ type: "suggestions", id: message.id, suggestions: this.openSuggestions() });
@@ -913,7 +945,7 @@ export class Home extends DurableObject<Env> {
    * The node as one run sees it. Each status carries the request's id and start, and says the run is stuck
    * when no step has finished for STUCK_MS or the same tool has run with the same arguments three times.
    */
-  private async link(ws: WebSocket, id: string, started: number): Promise<NodeLink & { close(): void }> {
+  private async link(ws: WebSocket, id: string, started: number): Promise<NodeLink & { close(): void; finish(changes: { app: string; text: string; activity: string }[]): void }> {
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     let last: Status = { state: "thinking" };
     let finished = started;
@@ -959,6 +991,7 @@ export class Home extends DurableObject<Env> {
         watching();
       },
       activity: (item) => this.activity(ws, item),
+      finish: (changes) => ws.send(JSON.stringify({ type: "status", ...last, id, started_at: started, ...(stuck ? { stuck } : {}), changes })),
       close: () => {
         closed = true;
         clearInterval(watch);
@@ -987,6 +1020,16 @@ export class Home extends DurableObject<Env> {
     const said = this.transcript.add({ who: "you", via, text });
     ws.send(JSON.stringify({ type: "turn", turn: said }));
     const link = await this.link(ws, id, started);
+    const changes: { app: string; text: string; activity: string }[] = [];
+    const noted = (item: ActivityItem) => {
+      changes.push({ app: item.app, text: item.text, activity: item.id });
+      this.undos.noted(id, item);
+    };
+    const pushed = link.activity;
+    link.activity = (item) => {
+      noted(item);
+      pushed?.(item);
+    };
     const turn = new Turn(link, text);
     turn.agent = HANDOFF.test(text);
     turn.pending = this.pending;
@@ -1005,7 +1048,10 @@ export class Home extends DurableObject<Env> {
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
     const plans = {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
-      changed: (item: ActivityItem, what: "calendar" | "tasks") => this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what])),
+      changed: (item: ActivityItem, what: "calendar" | "tasks") => {
+        noted(item);
+        this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what]));
+      },
     };
     const tier = attachment.home === OWNER ? this.env.SERVICE_TIER : undefined;
     const client = keysClient(this.env, attachment.install, model, tier);
@@ -1106,6 +1152,7 @@ export class Home extends DurableObject<Env> {
       event: "answered", ms, state, steps: turn.actions.length, agent: turn.agent, ...(lane ? { lane, handed_off: !simple } : {}),
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
     }));
+    if (changes.length) link.finish(changes);
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
