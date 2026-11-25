@@ -237,11 +237,13 @@ final class NodeTools {
         guard AppLocks.claim(pid, for: run.id) else { throw AppTaken(pid: pid) }
     }
 
-    /// The app a call acts in: its pid, its element token's app, or its window's owner.
+    /// The app a call acts in: its pid, its element token's app, its window's owner, or the app it names.
     private func app(of args: [String: JSONValue]) -> Int32? {
         if let pid = args["pid"]?.integer { return Int32(pid) }
         if let token = args["element_token"]?.string, let field = fields[token] { return Int32(field.pid) }
-        return args["window_id"]?.integer.flatMap { AppLocks.app(ofWindow: $0) }
+        if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return window }
+        guard args["app"]?.string != nil, case .success(let app) = Windows.application(named: args["app"]?.string) else { return nil }
+        return app.processIdentifier
     }
 
     // MARK: computer tool
