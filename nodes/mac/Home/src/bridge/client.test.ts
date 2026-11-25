@@ -1,0 +1,41 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { RemyClient } from "./client"
+import type { ActivityItem, Bridge, Inbound } from "./types"
+
+function harness() {
+  let push: (message: Inbound) => void = () => {}
+  const bridge: Bridge = { send: () => {}, subscribe: (listener) => { push = listener; return () => {} } }
+  const client = new RemyClient(bridge)
+  client.start()
+  return { client, push: (message: object) => push(message as Inbound) }
+}
+
+const item = (id: string, at: number): ActivityItem => ({ id, at, app: "Calendar", text: id, undoable: true })
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe("RemyClient", () => {
+  it("prepends a single activity item, replaces on items", () => {
+    const { client, push } = harness()
+    push({ type: "activity", items: [item("a", 1)] })
+    push({ type: "activity", item: item("b", 2) })
+    expect(client.state.activity.map((a) => a.id)).toEqual(["b", "a"])
+    push({ type: "activity", item: item("a", 3) })
+    expect(client.state.activity.map((a) => a.id)).toEqual(["a", "b"])
+    push({ type: "activity", items: [item("c", 4)] })
+    expect(client.state.activity.map((a) => a.id)).toEqual(["c"])
+  })
+
+  it("keeps every list when a push leaves its array out", () => {
+    const { client, push } = harness()
+    push({ type: "activity", items: [item("a", 1)] })
+    push({ type: "agenda", items: [{ id: "e", at: 1, title: "Standup", kind: "event" }] })
+    for (const type of ["activity", "agenda", "quick", "feed", "apps", "suggestions", "features", "memory", "history", "tasks", "calendar", "feed.mutes", "history.deleted", "feed.detail", "turn"]) push({ type })
+    push({ type: "activity", item: undefined })
+    const s = client.state
+    expect(s.activity.map((a) => a.id)).toEqual(["a"])
+    expect(s.agenda.map((a) => a.id)).toEqual(["e"])
+    for (const value of [s.turns, s.facts, s.quick, s.feed, s.partial, s.apps, s.suggestions, s.features, s.mutes, s.tasks?.lists, s.tasks?.tasks, s.calendar?.calendars, s.calendar?.events]) expect(Array.isArray(value)).toBe(true)
+  })
+})

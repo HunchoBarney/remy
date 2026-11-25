@@ -13,6 +13,10 @@ final class BrainLink {
     var onConnected: ((Bool) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
+    /// The brain's progress on a request, for Home's Working on.
+    var onRunStatus: ((JSONValue) -> Void)?
+    /// Each screenshot a tool call takes, base64 PNG, for Home's live thumbnail.
+    var onFrame: ((String) -> Void)?
     private(set) var connected = false
 
     private let tools: NodeTools
@@ -133,6 +137,7 @@ final class BrainLink {
             Task {
                 let started = ContinuousClock.now
                 let result = await tools.run(tool, args)
+                if let image = result.image { self.onFrame?(image) }
                 let ms = (ContinuousClock.now - started).milliseconds
                 Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
                 let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
@@ -142,6 +147,7 @@ final class BrainLink {
                 send(["type": "result", "id": id].merging(result.json) { $1 })
             }
         case "status":
+            onRunStatus?(message)
             switch message["state"]?.string {
             case "thinking":
                 acting = nil

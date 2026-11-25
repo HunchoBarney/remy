@@ -1,26 +1,26 @@
 import { useEffect, useRef, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
-import { ArrowUp, Mic } from "lucide-react"
-import { VoiceBeam } from "voice-glow"
-import { useTheme } from "next-themes"
+import { ArrowUp, History, Mic, PenLine, Reply, Video, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
+import { openDetail } from "@/lib/detail"
+import { clock } from "@/lib/clock"
+import { useNextEvent } from "./next-up"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Kbd } from "@/components/ui/kbd"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { InlineError } from "./inline-error"
 
-const brand = ["#E85262", "#B8DC36", "#507EEC", "#F784AA"]
-
 export function Composer({ autoFocus, className }: { autoFocus?: boolean; className?: string }) {
   const client = useClient()
-  const { voice, errors, connection } = useRemyState()
-  const { resolvedTheme } = useTheme()
+  const { voice, errors, turns, feed } = useRemyState()
+  const { event } = useNextEvent()
   const [text, setText] = useState("")
+  const [open, setOpen] = useState(false)
+  const field = useRef<HTMLDivElement>(null)
   const [lastSent, setLastSent] = useState("")
   const area = useRef<HTMLTextAreaElement>(null)
-  const level = useRef(0)
-  level.current = voice.level
   const listening = voice.state === "listening"
 
   useEffect(() => {
@@ -29,6 +29,18 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
     el.style.height = "auto"
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`
   }, [text])
+
+  const replies = feed.filter((f) => (f.kind === "reply" || f.kind === "mention") && f.from).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50))
+  const drafts = replies.filter((f) => f.app === "gmail" || f.app === "slack")
+  const held = ([
+    replies[0] && { id: "reply", label: `Reply to ${replies[0].from!.name.split(" ")[0]}`, Icon: Reply, run: () => openDetail({ kind: "feed", id: replies[0].id }) },
+    event?.link && event.start - clock() < 2 * 3_600_000 && { id: "join", label: `Join ${event.title}`, Icon: Video, run: () => client.send({ type: "open", target: event.link! }) },
+    drafts.length > 1 && { id: "drafts", label: `Draft all ${drafts.length} replies`, Icon: PenLine, run: () => window.dispatchEvent(new Event("remy:draft-all")) },
+  ].filter(Boolean) as { id: string; label: string; Icon: LucideIcon; run: () => void }[])
+  const recents = [...new Set(turns.filter((t) => t.who === "you").map((t) => t.text).reverse())].slice(0, 4)
+  const starts = held.length || recents.length ? [] : ["Tidy my windows", "Start a 25-minute focus timer", "Play focus music"]
+  const show = open && !text && !listening && held.length + recents.length + starts.length > 0
+  const pick = (run: () => void) => { setOpen(false); run() }
 
   const send = (value = text) => {
     const trimmed = value.trim()
@@ -39,20 +51,17 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
   }
 
   return (
-    <div className={className}>
-      <VoiceBeam
-        active={listening || voice.state === "thinking"}
-        level={() => (listening ? level.current : 0.15)}
-        colors={brand}
-        theme={resolvedTheme === "dark" ? "dark" : "light"}
-        className="rounded-2xl"
-      >
+    <Command loop shouldFilter={false} className={cn("h-auto overflow-visible rounded-none bg-transparent text-foreground", className)}>
+      <Popover open={show} onOpenChange={(o) => !o && setOpen(false)}>
+      <PopoverAnchor asChild>
         <div
+          ref={field}
           className={cn(
-            "relative rounded-2xl border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_4px_16px_-6px_rgb(0_0_0/0.08)] transition-[border-color,box-shadow] duration-200 ease-out",
+            "relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] duration-200 ease-out",
             "focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]"
           )}
         >
+          <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
           <label htmlFor="ask" className="sr-only">Ask Remy</label>
           <textarea
             id="ask"
@@ -62,32 +71,19 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
             value={listening ? voice.partial : text}
             readOnly={listening}
             onChange={(e) => setText(e.target.value)}
+            onFocus={() => setOpen(true)}
+            onClick={() => setOpen(true)}
             onKeyDown={(e) => {
+              if (!show) e.stopPropagation()
+              else if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") return
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 send()
               }
             }}
-            placeholder={listening ? "Listening…" : "Ask Remy anything"}
-            className="block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[14px] leading-[20px] outline-none placeholder:text-faint"
+            placeholder={listening ? "Listening…" : "Ask Remy"}
+            className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
           />
-          <div className="flex items-center gap-2 px-2.5 pb-2.5">
-            <span className="min-w-0 flex-1 truncate pl-1.5 text-[11.5px] text-muted-foreground">
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.span
-                  key={voice.state}
-                  initial={{ opacity: 0, y: 3 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -3 }}
-                  transition={{ duration: 0.16, ease: "easeOut" }}
-                  className="inline-block"
-                >
-                  {listening ? "Listening. Typed and spoken turns land in one chat." : voice.state === "thinking" ? "Remy is thinking…" : connection === "offline" ? "Offline. Remy will send this when it's back." : (
-                    <>Or say <span className="text-foreground/80">“Hey Remy”</span> anywhere</>
-                  )}
-                </motion.span>
-              </AnimatePresence>
-            </span>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button variant="ghost" size="icon-sm" aria-label="Talk to Remy" aria-pressed={listening} onClick={() => client.send({ type: "voice.start" }, "composer")} className={cn("rounded-full", listening && "bg-coral/12 text-coral hover:bg-coral/16")}>
@@ -101,8 +97,28 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
             </Button>
           </div>
         </div>
-      </VoiceBeam>
+      </PopoverAnchor>
+      <PopoverContent align="start" sideOffset={6} onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()} onInteractOutside={(e) => field.current?.contains(e.target as Node) && e.preventDefault()} className="w-[var(--radix-popover-trigger-width)] p-1">
+        <CommandList className="max-h-[320px]">
+          {held.length > 0 && (
+            <CommandGroup heading="Ready">
+              {held.map(({ id, label, Icon, run }) => <CommandItem key={id} value={id} onSelect={() => pick(run)}><Icon />{label}</CommandItem>)}
+            </CommandGroup>
+          )}
+          {recents.length > 0 && (
+            <CommandGroup heading="Recent">
+              {recents.map((r) => <CommandItem key={r} value={`recent:${r}`} onSelect={() => pick(() => send(r))}><History /><span className="truncate">{r}</span></CommandItem>)}
+            </CommandGroup>
+          )}
+          {starts.length > 0 && (
+            <CommandGroup heading="On this Mac">
+              {starts.map((r) => <CommandItem key={r} value={`start:${r}`} onSelect={() => pick(() => send(r))}>{r}</CommandItem>)}
+            </CommandGroup>
+          )}
+        </CommandList>
+      </PopoverContent>
+      </Popover>
       <InlineError message={errors.composer} onRetry={lastSent ? () => send(lastSent) : undefined} onDismiss={() => client.clearError("composer")} />
-    </div>
+    </Command>
   )
 }
