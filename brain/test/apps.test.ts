@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asksFirst, ComposioApps, question } from "../src/apps.ts";
+import { asksFirst, ComposioApps, ComposioError, question } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
@@ -233,4 +233,34 @@ test("a Composio call that hangs is abandoned with a TimeoutError", async () => 
   })) as unknown as typeof fetch;
   const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send, undefined, 20);
   await assert.rejects(apps.execute("GMAIL_FETCH_EMAILS", {}), { name: "TimeoutError" });
+});
+
+test("a yes whose action times out or fails on Composio's side is unconfirmed, not failed, so it isn't run again", async () => {
+  const ran: unknown[] = [];
+  const errors = [Object.assign(new Error("The operation timed out."), { name: "TimeoutError" }), new ComposioError(504, "/execute", "Gateway timeout"), new ComposioError(400, "/execute", "Bad recipient")];
+  const apps = { connect: async () => ({ refused: "", reason: "unknown" as const }), connected: async () => [], find: async () => "",
+    appOf: async () => ({ slug: "gmail", name: "Gmail" }), run: async (action: unknown) => { ran.push(action); throw errors.shift(); } };
+  const yes = () => {
+    const turn = new Turn(node([]), "yes");
+    turn.pending = "Gmail: send email (recipient email priya@example.com). Should I go ahead?";
+    turn.pendingAction = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com" } };
+    const agent = buildAgent({} as any, "gpt-6.2-sol", turn, {} as any, "UTC", new SqlMemory(memorySql()), apps as any);
+    return { turn, tool: agent.tools.find((t: any) => t.name === "confirm_pending") as any };
+  };
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (line: string) => { logged.push(line); };
+  try {
+    for (const _ of [0, 1]) {
+      const { turn, tool } = yes();
+      assert.equal(await tool.invoke({}, "{}"), "It was approved, but Gmail didn't say whether it went through, so it may have. Don't run it again: tell the person to check Gmail before trying again.");
+      assert.deepEqual(turn.actions, ["GMAIL_SEND_EMAIL: unconfirmed, it may have gone through"]);
+    }
+    const refused = yes();
+    assert.equal(await refused.tool.invoke({}, "{}"), "It was approved but failed: Composio answered 400 to /execute: Bad recipient");
+  } finally {
+    console.error = original;
+  }
+  assert.equal(ran.length, 3);
+  assert.deepEqual(logged.map((line) => JSON.parse(line)), [{ event: "action_unsure", error: "TimeoutError" }, { event: "action_unsure", error: "Composio answered 504 to /execute" }]);
 });

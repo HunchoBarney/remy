@@ -2,7 +2,7 @@ import {
   Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, tool, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
-import { type ActivityItem, type AppAction, type Apps, receipt } from "./apps.ts";
+import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import type { Memory } from "./memory.ts";
 import { findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
@@ -329,10 +329,14 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           turn.pending = undefined;
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
-          const result: { ok: boolean; text: string; data?: unknown } = await ran.catch((error) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
-          turn.actions.push(`${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
+          const result = await settle(ran);
+          turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
+          if (result.unsure) {
+            const name = app?.name ?? "the app";
+            return `It was approved, but ${name} didn't say whether it went through, so it may have. Don't run it again: tell the person to check ${name} before trying again.`;
+          }
           return result.ok ? `Approved and done: ${result.text}` : `It was approved but failed: ${result.text}`;
         }
         turn.approved = turn.pending;
