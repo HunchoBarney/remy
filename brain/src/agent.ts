@@ -86,6 +86,8 @@ export class Turn {
   agent = false;
   /** Time spent waiting on the Mac's tools this turn. */
   toolMs = 0;
+  /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
+  learning = true;
 
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}

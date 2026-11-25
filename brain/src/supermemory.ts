@@ -28,6 +28,8 @@ const FORGET_MS = 1500;
 const PROFILE_TTL_MS = 10 * 60 * 1000;
 /** How long the Memory page waits for what Supermemory learned before showing the saved facts alone. */
 const LIST_MS = 3000;
+/** How many learned memories the home keeps the text of, as the Memory page last showed them, so a forget Supermemory can't confirm still finds what mentions them. */
+const LISTED_KEPT = 1000;
 
 interface Entry { id: string; memory?: string }
 interface Learned extends Entry { createdAt?: string; updatedAt?: string; system?: { createdAt?: string; updatedAt?: string } }
@@ -57,6 +59,7 @@ export class SupermemoryMemory implements Memory {
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_facts (fact INTEGER PRIMARY KEY)");
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_deletes (op TEXT PRIMARY KEY)");
     local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_exchanges (id TEXT PRIMARY KEY, text TEXT NOT NULL, at INTEGER NOT NULL, facts TEXT NOT NULL DEFAULT '')");
+    local.sql.exec("CREATE TABLE IF NOT EXISTS supermemory_listed (id TEXT PRIMARY KEY, text TEXT NOT NULL, at INTEGER NOT NULL)");
     if (tables.has("supermemory_facts") && !tables.has("supermemory_exchanges")) this.queueLegacyDays();
   }
 
@@ -184,6 +187,7 @@ export class SupermemoryMemory implements Memory {
     this.profile = undefined;
     if (ids === "all") {
       this.local.sql.exec("DELETE FROM supermemory_exchanges");
+      this.local.sql.exec("DELETE FROM supermemory_listed");
       this.delete("");
       return gone;
     }
@@ -204,7 +208,11 @@ export class SupermemoryMemory implements Memory {
         this.delete("/memories/semantic", { query: topic, dryRun: false });
         return { matches: [] };
       });
-    return [...local, ...(remote.matches ?? []).map((match) => match.memory)];
+    const texts = [...local, ...(remote.matches ?? []).map((match) => match.memory)];
+    for (const row of this.local.sql.exec("SELECT id, text FROM supermemory_listed").toArray()) {
+      if (texts.includes(String(row.text)) || mentionsForgotten(String(row.text), [topic])) this.local.sql.exec("DELETE FROM supermemory_listed WHERE id = ?", String(row.id));
+    }
+    return texts;
   }
 
   async context(query: string): Promise<string> {
@@ -275,6 +283,8 @@ export class SupermemoryMemory implements Memory {
       const at = Date.parse(entry.system?.updatedAt ?? entry.updatedAt ?? entry.system?.createdAt ?? entry.createdAt ?? "");
       return { id: entry.id, kind: "note", text: entry.memory!.trim(), at: Number.isFinite(at) ? at : 0, source: "learned" };
     });
+    for (const item of learned) this.local.sql.exec("INSERT OR REPLACE INTO supermemory_listed (id, text, at) VALUES (?, ?, ?)", item.id, item.text, this.now());
+    this.local.sql.exec("DELETE FROM supermemory_listed WHERE id NOT IN (SELECT id FROM supermemory_listed ORDER BY at DESC LIMIT ?)", LISTED_KEPT);
     return (query.trim() ? [...savedItems, ...learned] : [...savedItems, ...learned].sort((a, b) => b.at - a.at)).slice(0, limit);
   }
 
@@ -287,11 +297,15 @@ export class SupermemoryMemory implements Memory {
       this.delete("/memories", { ids });
       return undefined;
     });
-    const texts = (done?.matches ?? []).map((match) => match.memory ?? "").filter(Boolean);
+    const confirmed = (done?.matches ?? []).map((match) => match.memory ?? "").filter(Boolean);
     const stuck = (done?.errors ?? []).filter((failed) => failed.id && !/not found|missing|already/i.test(failed.error ?? "")).map((failed) => String(failed.id));
     if (stuck.length) this.delete("/memories", { ids: stuck });
+    const listed = (done ? stuck : ids).map((id) => this.local.sql.exec("SELECT text FROM supermemory_listed WHERE id = ?", id).toArray()[0]?.text)
+      .filter((text): text is string => typeof text === "string" && text.length > 0);
+    for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_listed WHERE id = ?", id);
+    const texts = [...confirmed, ...listed];
     this.dropExchanges(texts);
-    return { count: done ? texts.length + stuck.length : ids.length, texts };
+    return { count: done ? confirmed.length + stuck.length : ids.length, texts };
   }
 
   unlearn(exchanges: string[]): void {

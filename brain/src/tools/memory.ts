@@ -6,6 +6,9 @@ export const MEMORY_GUIDE = `Memory: you remember facts across conversations; th
 
 const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
 
+/** The person asked Remy to keep something, which still saves while learning is off. */
+const ASKED = /\b(remember|memori[sz]e|don['’]?t forget|do not forget|make a note|note (?:that|this|it|down)|keep (?:(?:that|this|it) )?in mind|save (?:that|this|it))\b/i;
+
 /** remember, forget and recall over the home's memory. */
 export function memoryTools(memory: Memory, turn: Turn): Tool[] {
   return [
@@ -26,6 +29,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       strict: false,
       execute: async (args: any) => {
         if (SECRETS.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
+        if (turn.learning === false && !ASKED.test(turn.request)) return "Not saved: the person turned memory learning off, so save only what they ask you to remember.";
         const kind: FactKind = FACT_KINDS.includes(args.kind) ? args.kind : "note";
         const fact = await memory.remember(String(args.fact), kind, Array.isArray(args.replaces) ? args.replaces.map(Number) : []);
         turn.remembered.push(fact.id);

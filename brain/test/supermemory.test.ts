@@ -4,7 +4,7 @@ import { SqlMemory } from "../src/memory.ts";
 import { SupermemoryMemory } from "../src/supermemory.ts";
 import { memorySql } from "./sqlite.ts";
 
-function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; stuck?: number; slowForget?: boolean } = {}) {
+function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; stuck?: number; slowForget?: boolean; forgetDown?: boolean } = {}) {
   const calls: { method: string; path: string; body?: any }[] = [];
   const docs = new Set<string>();
   const send = (async (url: string, init: RequestInit) => {
@@ -41,6 +41,7 @@ function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; s
       ], pagination: { hasMore: false } });
     }
     if (path.endsWith("/memories") && init.method === "DELETE") {
+      if (options.forgetDown) return new Response("down", { status: 503 });
       return Response.json({ count: 1, matches: body.ids.filter((id: string) => id === "m5").map((id: string) => ({ id, memory: "He is training for a marathon." })),
         errors: body.ids.filter((id: string) => id.startsWith("busy")).map((id: string) => ({ id, error: "Memory is still processing" })) });
     }
@@ -331,3 +332,33 @@ test("a learned memory Supermemory can't forget yet is queued for retry and stil
   assert.deepEqual(local.sql.exec("SELECT op FROM supermemory_deletes").toArray().map((row) => JSON.parse(String(row.op))), [{ path: "/memories", body: { ids: ["busy1"] } }]);
 });
 
+
+test("a learned memory Supermemory can't forget right now still takes the exchanges that mention it, by the text the Memory page showed", async () => {
+  const { local, memory, settle, tick } = fake({ forgetDown: true });
+  const store = memory();
+  store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  tick(1000);
+  store.learn("user: play jazz\nassistant: Playing jazz.", "UTC");
+  await settle();
+  assert.ok((await store.list("", 200)).some((item) => item.id === "m5"));
+  assert.deepEqual(await store.forgetLearned(["m5", "m-never-listed"]), { count: 2, texts: ["He is training for a marathon."] });
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => String(row.text)), ["user: play jazz\nassistant: Playing jazz."]);
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed WHERE id = 'm5'").toArray(), []);
+});
+
+test("forgetting everything, or a topic, drops the text the Memory page listed", async () => {
+  const { local, memory, settle } = fake();
+  const store = memory();
+  store.learn("user: I'm training for a marathon\nassistant: Good luck.", "UTC");
+  await settle();
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed WHERE text LIKE '%marathon%'").toArray().length);
+  await store.forgetAbout("marathon");
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed WHERE text LIKE '%marathon%'").toArray(), []);
+  await store.list("", 200);
+  assert.ok(local.sql.exec("SELECT id FROM supermemory_listed").toArray().length);
+  await store.forget("all");
+  await settle();
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
+});
