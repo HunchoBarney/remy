@@ -58,6 +58,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         }
         brain.onHome = { [weak self] message in self?.home.fromBrain(message) }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
+        brain.onRunEnded = { [weak self] id in self?.home.replaced(id: id) }
         brain.onFrame = { [weak self] png, run in self?.home.frame(png, run: run) }
         brain.onReply = { [weak self] id, text, state, _, quiet in
             guard let self, !self.local.contains(id) else { return }

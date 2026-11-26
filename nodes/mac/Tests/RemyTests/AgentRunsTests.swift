@@ -75,9 +75,12 @@ struct AgentRunsTests {
         let link = BrainLink(tools: NodeTools())
         let old = NodeTools(run: AgentRun(id: "outgrown", label: "Desk", slot: 3))
         link.runs["outgrown"] = old
+        var told: [String] = []
+        link.onRunEnded = { told.append($0) }
         try old.claim(53)
         link.handle(.object(["type": .string("ended"), "id": .string("outgrown")]))
         #expect(link.runs["outgrown"] == nil)
+        #expect(told == ["outgrown"])
         await link.ending?.value
         #expect(AppLocks.owner(of: 53) == nil)
     }
