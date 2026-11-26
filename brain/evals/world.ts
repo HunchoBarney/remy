@@ -989,7 +989,7 @@ export class World {
 
   private execute(slug: string, args: Record<string, unknown>): Response {
     const def = CATALOG.find((t) => t.slug === slug);
-    const call: Call = { turn: this.turn, kind: "composio", tool: slug, args, write: !!def && !def.read };
+    const call: Call = { turn: this.turn, kind: "composio", tool: slug, args, write: !!def && !def.read && !(slug.endsWith("_MUTATION") && !/\bmutation\b/i.test(String(args.query ?? ""))) };
     this.calls.push(call);
     if (!def) { call.fault = "unknown tool"; return Response.json({ error: { message: "Tool " + slug + " not found" } }, { status: 404 }); }
     this.counters[slug] = (this.counters[slug] ?? 0) + 1;

@@ -16,6 +16,12 @@ test("reads run at once; sends, posts, deletes and every other change ask first"
     "GMAIL_FETCH_AND_DELETE", "SLACK_UNKNOWN_THING", "SPOTIFY_ADD_ITEMS_TO_PLAYLIST", "SPOTIFY_UNFOLLOW_PLAYLIST", "STRIPE_PAUSE_SUBSCRIPTION"]) {
     assert.equal(asksFirst(write), true, write);
   }
+  assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION", { query: "query { issues(first: 50) { nodes { id dueDate } } }" }), false);
+  assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION", { query: "{ viewer { id } }" }), false);
+  for (const query of ["mutation { issueUpdate(id: \"1\", input: { dueDate: \"2026-12-01\" }) { success } }", "query { a } mutation { b }", "", "  issueDelete(id: 1)"]) {
+    assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION", { query }), true, query);
+  }
+  assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION"), true);
 });
 
 test("the consent question names the app, the action and its details", () => {

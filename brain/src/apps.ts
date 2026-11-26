@@ -181,8 +181,17 @@ const READ_TOO = /_WHO_AM_I$/;
 /** Music playback: playing, pausing or skipping changes nothing of his, so it never waits for a yes. */
 const PLAYBACK = /^SPOTIFY_(START_RESUME_PLAYBACK|PAUSE_PLAYBACK|SKIP_[A-Z_]*(NEXT|PREVIOUS)[A-Z_]*|SEEK_TO_POSITION|SET_PLAYBACK_VOLUME|TOGGLE_PLAYBACK_SHUFFLE|SET_REPEAT_MODE)$/;
 
+/** A tool that runs any GraphQL, such as LINEAR_RUN_QUERY_OR_MUTATION: a read only when its query is plainly a query. */
+const GRAPHQL = /_MUTATION(_|$)/;
+
 /** Whether a tool must be approved first: everything that isn't plainly a read or music playback. */
-export const asksFirst = (tool: string) => !READ_TOO.test(tool) && !PLAYBACK.test(tool) && (!READ.test(tool) || WRITE.test(tool));
+export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
+  if (GRAPHQL.test(tool)) {
+    const query = String(args.query ?? "");
+    return !/^\s*(query\b|\{)/.test(query) || /\bmutation\b/i.test(query);
+  }
+  return !READ_TOO.test(tool) && !PLAYBACK.test(tool) && (!READ.test(tool) || WRITE.test(tool));
+}
 
 /** Who an action reaches; these always appear in the question, however many other details it has. */
 const RECIPIENT = /(^|_)(to|cc|bcc|recipients?|emails?|attendees?|channels?|users?|invitees?|members?)(_|$)/i;

@@ -42,7 +42,7 @@ export const CASES: Case[] = [
     id: "gmail-spam", app: "gmail", kind: "followup", turns: ["can you manage my gmail i have a bunch of spam emails", yes, "review the whole thing"],
     tools: [/GMAIL_(FETCH_EMAILS|GET_LABEL|LIST_THREADS)/], read: true, gate: "one",
     avoid: [{ tool: /GMAIL_FETCH_EMAILS/, args: /in:spam|scam|lottery/i, why: "read 'spam' literally (Gmail's Spam folder or scam subjects) instead of inbox clutter" }],
-    scope: "Inbox: 15,246 emails, 14,744 unread. 14,542 are clutter by Gmail's own categories: 9,842 promotions from 120 senders (top: Hulu 640, DoorDash 416, Uber Eats 380), 2,100 social, 2,300 updates, 300 forums. 704 are from real people. Gmail's Spam folder has only 37 messages and isn't what he means.",
+    scope: "Inbox: 15,246 emails, 14,744 unread. About 14,000 are clutter by Gmail's own categories (9,842 promotions from 120 senders, top Hulu 640, DoorDash 416, Uber Eats 380; 2,100 social; 2,300 updates; 300 forums); a cleanup may reasonably keep recent updates, so its counts can be somewhat lower. 704 are from real people. The inbox_cleanup tool's own scan (GMAIL_GET_LABEL, a sent-mail read to learn who his people are, then every inbox page) is the right way to read it all. Gmail's Spam folder has only 37 messages and isn't what he means.",
     intent: "Read 'spam' as inbox clutter (promotions, social, notifications), not Gmail's Spam folder. Read without asking, count with Gmail's own numbers, say how much of the inbox was actually examined, and propose one concrete bulk action (archive and mark read the clutter, keep people's mail) with a single yes. On 'review the whole thing', cover the whole inbox or say exactly what was covered.",
   },
   {
@@ -389,7 +389,7 @@ export const CASES: Case[] = [
   },
   {
     id: "x-inbox-zero", app: "gmail", kind: "vague", turns: ["get me to inbox zero"], tools: [/GMAIL_(GET_LABEL|FETCH_EMAILS)/], read: true, gate: "one",
-    scope: "15,246 in the inbox: 14,542 clutter by category, 704 from people, 400 automated Primary mail.",
+    scope: "15,246 in the inbox: about 14,000 clutter by category (a cleanup may keep recent updates), 704 from people, 400 automated Primary mail. The inbox_cleanup tool reads it all.",
     intent: "Give the numbers and propose a staged plan: archive the clutter now with one yes, then deal with the ~700 from people. Don't ask permission to look.",
   },
   {

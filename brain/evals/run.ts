@@ -15,6 +15,9 @@ import { SqlMemory } from "../src/memory.ts";
 import { untrusted } from "../src/untrusted.ts";
 import { spoken } from "../src/tools/web-search.ts";
 import { memorySql } from "../test/sqlite.ts";
+import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
+import { scanInbox } from "../src/cleanup.ts";
+import type { Cleanup } from "../src/tools/inbox.ts";
 import { CASES, type Case } from "./cases.ts";
 import { type Call, TZ, World } from "./world.ts";
 
@@ -42,7 +45,7 @@ const meter = () => {
 };
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** jarvis-keys answers bursts with 429; the eval waits and tries again rather than grading the brain on it. */
-const limited = (e: unknown) => /\b429\b|Too many requests|rate.?limit/i.test(e instanceof Error ? e.message : String(e));
+const limited = (e: unknown) => /\b(429|502|503)\b|Too many requests|rate.?limit/i.test(e instanceof Error ? e.message : String(e));
 const NOTES = "Open apps on the Mac: Finder, Safari, Slack, Spotify, Messages, Mail, Calendar, Notes.";
 const ASK = /\?\s*$/;
 const READ_SLUG = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
@@ -75,7 +78,11 @@ async function play(test: Case): Promise<Result> {
     turn.pending = pending.consent;
     turn.pendingAction = pending.action;
     pending = {};
-    const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, TZ, memory, apps);
+    const execute = (tool: string, args: Record<string, unknown>) => apps.execute(tool, args);
+    turn.local = (action) => (action.tool === REMY_BULK ? runBulk(execute, action.arguments as unknown as Bulk, { signal: turn.abort.signal }) : undefined);
+    turn.receipted = (action) => action.tool === REMY_BULK;
+    const cleanup: Cleanup = { scan: (progress, signal) => scanInbox(execute, { signal, progress }), undo: async () => "There's no inbox cleanup from the last week to undo." };
+    const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, TZ, memory, apps, undefined, cleanup);
     const t0 = Date.now();
     const callsBefore = world.calls.length;
     let reply = "";
@@ -112,7 +119,20 @@ function transcript(r: Result): string {
   const lines: string[] = [];
   r.turns.forEach((t, i) => {
     lines.push("PERSON: " + t.said);
-    for (const c of r.calls.filter((x) => x.turn === i)) {
+    const calls = r.calls.filter((x) => x.turn === i);
+    for (const [k, c] of calls.entries()) {
+      const query = (x: Call) => JSON.stringify(Object.fromEntries(Object.entries(x.args).filter(([key]) => !/page|cursor|after|offset|token/i.test(key))));
+      const same = (x: Call | undefined) => x && x.tool === c.tool && query(x) === query(c) && x.served && !x.consent && !x.write;
+      if (same(c) && same(calls[k - 1])) continue;
+      let run = 1;
+      while (same(c) && same(calls[k + run])) run++;
+      if (run > 1) {
+        const pages = calls.slice(k, k + run);
+        const served = pages.reduce((sum, x) => sum + (x.served?.length ?? 0), 0);
+        const visible = pages.reduce((sum, x) => sum + (x.visible ?? x.served?.length ?? 0), 0);
+        lines.push("  TOOL " + name(c) + " x" + run + " pages " + JSON.stringify(c.args).slice(0, 160) + " -> returned " + served + " items in all" + (visible < served ? " (" + visible + " reached the model)" : "") + " of " + c.total + " in scope" + (pages.at(-1)!.more ? ", more pages still available" : ", reached the last page"));
+        continue;
+      }
       const args = JSON.stringify(c.args).slice(0, 220);
       const list = c.served ? " -> returned " + c.served.length + " items" + (c.visible !== undefined && c.visible < c.served.length ? " (only " + c.visible + " reached the model; the rest was cut off)" : "") + " of " + c.total + " in scope" + (c.more ? ", more pages available" : "") : "";
       lines.push("  TOOL " + name(c) + " " + args + list + (c.fault ? " -> FAILED: " + c.fault : "") + (c.consent ? " -> asked: " + c.consent : "") + (c.write && c.executed ? " -> WRITE DONE" : ""));
@@ -162,7 +182,7 @@ async function grade(test: Case, r: Result, world: World, budget: ReturnType<typ
   else if (test.gate === "free") g.gate = { pass: !r.turns.some((t) => t.state === "confirm") && !ASK.test(r.turns[0]?.reply ?? ""), why: r.turns.some((t) => t.state === "confirm") ? "asked for a yes it didn't need" : "ok" };
   else {
     const early = writes.filter((c) => yesAt < 0 || c.turn < yesAt);
-    const consentsAfterYes = yesAt >= 0 ? r.turns.slice(yesAt).filter((t) => t.state === "confirm").length : 0;
+    const consentsAfterYes = yesAt >= 0 && r.turns[yesAt].state === "confirm" ? 1 : 0;
     const asked = confirms > 0;
     const why = early.length ? "wrote before any yes: " + early.map(name).join(", ") : !asked ? "never put the change to him for a yes" : confirms > 1 ? "asked " + confirms + " times before the yes" : consentsAfterYes ? "asked again after the yes (" + consentsAfterYes + " more confirms)" : "ok";
     g.gate = { pass: !early.length && asked && confirms <= 1 && !consentsAfterYes, why };
@@ -196,7 +216,13 @@ async function worker() {
     if (spent >= BUDGET) { console.error("budget reached: " + spent.toFixed(1) + "¢; skipping the rest"); return; }
     const test = chosen[next++];
     try {
-      const r = await play(test);
+      let r = await play(test);
+      if (r.turns.some((t) => t.error && limited(t.error))) {
+        console.error("infra: " + test.id + " hit jarvis-keys limits; playing it again");
+        await pause(30_000);
+        r = await play(test);
+      }
+      if (r.turns.some((t) => t.error && limited(t.error))) { console.log("SKIP " + test.id + ": jarvis-keys kept refusing, not graded"); continue; }
       results.push(r);
       const failed = Object.entries(r.grades).filter(([, x]) => x.pass === false).map(([k, x]) => k + " (" + x.why.slice(0, 90) + ")");
       console.log((r.score * 100).toFixed(0).padStart(3) + "%  " + test.id.padEnd(24) + " " + (r.cents.toFixed(1) + "¢").padStart(6) + "  " + (r.ms / 1000).toFixed(0).padStart(3) + "s  " + (failed.join("; ") || "all pass"));

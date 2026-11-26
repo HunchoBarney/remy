@@ -57,7 +57,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct): Tool {
         const action = { tool: String(args.tool ?? ""), arguments: (args.arguments ?? {}) as Record<string, unknown> };
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";
-        if (asksFirst(action.tool)) {
+        if (asksFirst(action.tool, action.arguments)) {
           turn.consent = question(action, app);
           turn.consentAction = action;
           turn.abort.abort();
