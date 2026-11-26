@@ -1,147 +1,97 @@
 import { useEffect, useRef } from "react";
 import { CuaCursor } from "@/components/remy/cua-cursor";
 
-/* Remy's agents keep the visitor company: the Cua driver's cursor in each of
-   the eight session colours, with its task tag. A small director gives each
-   one something to do. They cross the page on arcs and quick darts, play a
-   moment when a section scrolls in (fly in and check the Home window, ride
-   the pills, trace a demo window, visit their own card, hop between app
-   tiles, gather round the footer Remy), pass the lead between them and, now
-   and then, notice the visitor's pointer. They never click or change
-   anything: the only things they touch are the hover lifts the page already
-   has. One rAF loop moves them with transform and opacity, reading layout
-   only when a step starts or a cursor follows something that moves. Under
-   Reduce Motion they stand still in the side margins on wide screens and are
-   hidden on phones. */
+/* Four of Remy's agents keep the visitor company: the Cua driver's cursor in
+   the logo's colours, each with its task tag. They move on springs, so a new
+   target keeps the speed they already have, and a small director gives them
+   work. They fly in over the Home window, click their way along the spoken
+   commands and across the app grid (each tag turning into the app it is on),
+   trace a demo, visit their cards and settle round Remy in the footer, where
+   they stay put. Nothing real is clicked: a click presses the cursor and the
+   thing under it. One rAF loop writes transforms; layout is read only when a
+   cursor picks a target, or every eighth frame while it follows a block that
+   moves. Under Reduce Motion they stand still in the side margins on wide
+   screens and are hidden on phones. */
 
 const AGENTS = [
-  { tag: "Inbox", color: "#507EEC", apps: ["Gmail", "Messenger"], speed: 1 },
-  {
-    tag: "Groceries",
-    color: "#B8DC36",
-    apps: ["WhatsApp", "Todoist"],
-    speed: 1.25,
-  },
-  {
-    tag: "Calendar",
-    color: "#F784AA",
-    apps: ["Google Calendar", "Zoom"],
-    speed: 0.9,
-  },
-  {
-    tag: "Invoice",
-    color: "#E85262",
-    apps: ["Google Sheets", "Dropbox"],
-    speed: 0.85,
-  },
-  {
-    tag: "Playlist",
-    color: "#F4B242",
-    apps: ["Spotify", "Apple Music", "YouTube"],
-    speed: 1.1,
-  },
-  {
-    tag: "Flights",
-    color: "#60DAAE",
-    apps: ["Google Maps", "Safari"],
-    speed: 1.15,
-  },
-  {
-    tag: "Notes",
-    color: "#B284FF",
-    apps: ["Notion", "Google Drive"],
-    speed: 0.95,
-  },
-  {
-    tag: "Research",
-    color: "#4CCCE0",
-    apps: ["ChatGPT", "Claude", "Chrome"],
-    speed: 1.2,
-  },
+  { tag: "Inbox", color: "#507EEC", k: 190, z: 0.76 },
+  { tag: "Groceries", color: "#B8DC36", k: 235, z: 0.7 },
+  { tag: "Calendar", color: "#F784AA", k: 165, z: 0.8 },
+  { tag: "Invoice", color: "#E85262", k: 210, z: 0.74 },
 ];
-/* Phones keep four, smaller, and only the simpler moments. */
-const PHONE = [0, 2, 5, 7];
 /* Each agent's namesake among the Presence cards' own cursors. */
-const PRESENCE: Record<number, string> = {
-  0: "Mail",
-  2: "Calendar",
-  6: "Notes",
-  7: "Files",
-};
+const PRESENCE: Record<number, string> = { 0: "Mail", 2: "Calendar" };
 /* Who it's for: inbox, the business, classes. */
 const WHO = [0, 3, 2];
+/* Logos on the spoken commands that have no tile in the app grid. */
+const NAMED: Record<string, string> = { apple: "macOS" };
 const KEEP_CLEAR = "main h1, .h-ctas, .h-final-form";
-const INSPECT = ".h-chip, .h-logos li, .h-cards li, .h-home, .sd-win, .h-faq-q";
-/* Where a resting cursor must not settle. */
-const REST_CLEAR = `${KEEP_CLEAR}, main h2, main h3, .h-lede, .h-said, .sd-said, .sd-steps, .h-presence, footer a`;
+const REST_CLEAR = `${KEEP_CLEAR}, main h2, main h3, .h-lede, .h-said, .sd-said, .sd-steps, .h-presence, .h-logos, footer a, .rf__copy`;
+const INSPECT = ".h-cards li, .h-home, .sd-win, .h-faq-q";
 const TEXT_PHONE =
   "main h1, main h2, main h3, main p, .h-ctas, .h-final-form, .h-said, .h-cards li, .h-logos li, .h-faq-q, .sd-steps li";
+const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
+/* App-grid clicks land on a shared beat, each agent a little behind the last. */
+const BEAT = 1700;
 
 type V = { x: number; y: number };
-type Frame = "doc" | "view";
-type Target = { f: Frame; p: V };
-type Ease = (t: number) => number;
-type Go = {
-  go: () => Target | null;
-  ms?: number;
-  arc?: number;
-  ease?: Ease;
+/** A marquee row's own animation, so a cursor can ride a pill without
+ * measuring it every frame. */
+type Ride = {
+  anim: Animation;
+  travel: number;
+  base: number;
+  last: number;
+  turns: number;
+};
+/** A path along a block that may move, measured every eighth frame. */
+type Track = {
+  el: Element;
+  at: (t: number, r: DOMRect) => V;
+  ms: number;
+  t0: number;
+  r: DOMRect | null;
+  ry: number;
+  sweep?: boolean;
+};
+type Aim = { doc: boolean; p: V; ride?: Ride; track?: Track };
+type GoStep = {
+  go: (s: GoStep) => Aim | null;
+  click?: string;
   lift?: Element | null;
   hold?: number;
+  sync?: boolean;
 };
-type Follow = {
-  follow: (t: number) => V | null;
-  ms: number;
-  lift?: Element | null;
-  tight?: boolean;
-  sweep?: () => DOMRect | null;
-};
-type Step = Go | Follow | { wait: number };
-type Run = {
-  f: Frame;
-  p0: V;
-  c1: V;
-  c2: V;
-  p1: V;
-  t0: number;
-  ms: number;
-  ease: Ease;
-  lift?: Element | null;
-  hold: number;
-};
+type Step = { wait: number } | GoStep;
+type Mode = "free" | "moment" | "said" | "apps" | "park";
 type Agent = {
   i: number;
   el: HTMLElement;
-  f: Frame;
+  arrow: Element;
+  tag: HTMLElement;
+  ripple: HTMLElement;
   p: V;
-  view: V;
   v: V;
-  run: Run | null;
-  follow: (Follow & { t0: number }) | null;
-  queue: Step[];
+  drawn: V;
+  aim: Aim | null;
+  way: V | null;
+  wayDoc: boolean;
+  wayD: number;
+  step: GoStep | null;
+  t0: number;
+  plan: Step[];
   until: number;
+  mode: Mode;
+  label: string;
   lit: Element | null;
-  moment: boolean;
-  trail: { t: number; p: V }[];
+  goal: Element | null;
+  last: Element[];
+  nextIdle: number;
 };
 
-const glide: Ease = (t) =>
-  t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
-const dart: Ease = (t) => 1 - (1 - t) ** 5;
-const drift: Ease = (t) => -(Math.cos(Math.PI * t) - 1) / 2;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-const bez = (r: Run, t: number): V => {
-  const u = 1 - t;
-  const a = u * u * u,
-    b = 3 * u * u * t,
-    c = 3 * u * t * t,
-    d = t * t * t;
-  return {
-    x: a * r.p0.x + b * r.c1.x + c * r.c2.x + d * r.p1.x,
-    y: a * r.p0.y + b * r.c1.y + c * r.c2.y + d * r.p1.y,
-  };
-};
+const smooth = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
 
 export default function AgentCursors() {
   const layer = useRef<HTMLDivElement>(null);
@@ -152,298 +102,354 @@ export default function AgentCursors() {
       "(prefers-reduced-motion: reduce)",
     ).matches;
     const fine = window.matchMedia("(pointer: fine)").matches;
-    const els = [...root.querySelectorAll<HTMLElement>(".ac")];
     const bar = root.querySelector<HTMLElement>(".ac-sweep")!;
     let vw = window.innerWidth;
     let vh = window.innerHeight;
     let sy = window.scrollY;
     const phone = vw < 761;
-    const shown = AGENTS.map((_, i) => !phone || PHONE.includes(i));
-    const crew: Agent[] = AGENTS.flatMap((_, i) =>
-      shown[i]
-        ? [
-            {
-              i,
-              el: els[i],
-              f: "view" as Frame,
-              p: { x: -200, y: -200 },
-              view: { x: -200, y: -200 },
-              v: { x: 0, y: 0 },
-              run: null,
-              follow: null,
-              queue: [],
-              until: 0,
-              lit: null,
-              moment: false,
-              trail: [],
-            },
-          ]
-        : [],
+    const VMAX = phone ? 1700 : 2300;
+    const AMAX = phone ? 16000 : 24000;
+    const timers: number[] = [];
+    const crew: Agent[] = [...root.querySelectorAll<HTMLElement>(".ac")].map(
+      (el, i) => ({
+        i,
+        el,
+        arrow: el.querySelector(".ac-arrow")!,
+        tag: el.querySelector<HTMLElement>(".ac-tag")!,
+        ripple: el.querySelector<HTMLElement>(".ac-ripple")!,
+        p: { x: -200, y: -200 },
+        v: { x: 0, y: 0 },
+        drawn: { x: 0, y: 0 },
+        aim: null,
+        way: null,
+        wayDoc: false,
+        wayD: 0,
+        step: null,
+        t0: 0,
+        plan: [],
+        until: 0,
+        mode: "free",
+        label: AGENTS[i].tag,
+        lit: null,
+        goal: null,
+        last: [],
+        nextIdle: 0,
+      }),
     );
 
-    const rect = (el: Element | null) =>
+    const rect = (el: Element | null | undefined) =>
       el ? el.getBoundingClientRect() : null;
     const visible = (r: DOMRect) =>
       r.width > 0 && r.bottom > 40 && r.top < vh - 40;
-    const keepClear = (sel = KEEP_CLEAR) =>
+    const blocks = (sel: string) =>
       [...document.querySelectorAll(sel)]
         .map((el) => el.getBoundingClientRect())
         .filter(visible);
-    const clear = (p: V, blocks: DOMRect[]) =>
-      blocks.every(
+    const clear = (p: V, rs: DOMRect[]) =>
+      rs.every(
         (r) =>
           p.x + 112 < r.left - 8 ||
           p.x - 16 > r.right + 8 ||
           p.y + 52 < r.top - 8 ||
           p.y - 14 > r.bottom + 8,
       );
+    const side = (a: Agent) => (a.p.x < vw / 2 ? -1 : 1);
 
-    /** A resting place in a side margin that keeps clear of the headline,
-     * the buttons and the form, in viewport space so it stays with you. */
-    const margin = (side: number): Target => {
-      const blocks = keepClear(REST_CLEAR);
+    /* ---------- Where a cursor is headed ---------- */
+    const where = (aim: Aim): V => {
+      const tr = aim.track;
+      if (tr?.r) {
+        const q = tr.at(Math.min(1, (performance.now() - tr.t0) / tr.ms), tr.r);
+        return { x: q.x, y: q.y - (sy - tr.ry) };
+      }
+      let x = aim.p.x;
+      const ride = aim.ride;
+      if (ride) {
+        const pr = ride.anim.effect?.getComputedTiming().progress;
+        if (typeof pr === "number") {
+          if (pr - ride.last > 0.5) ride.turns -= 1;
+          else if (pr - ride.last < -0.5) ride.turns += 1;
+          ride.last = pr;
+        }
+        x -= (ride.last + ride.turns - ride.base) * ride.travel;
+      }
+      return { x, y: aim.doc ? aim.p.y - sy : aim.p.y };
+    };
+    const rideOf = (chip: Element): Ride | undefined => {
+      const copy = chip.closest(".marquee-copy");
+      const anim = copy?.getAnimations()[0];
+      const pr = anim?.effect?.getComputedTiming().progress;
+      if (!copy || !anim || typeof pr !== "number") return undefined;
+      const gap =
+        parseFloat(getComputedStyle(copy.parentElement!).columnGap) || 12;
+      return {
+        anim,
+        travel: copy.getBoundingClientRect().width + gap,
+        base: pr,
+        last: pr,
+        turns: 0,
+      };
+    };
+
+    /** A resting place in a side margin, clear of text and of the others,
+     * in viewport space so it stays with you. */
+    const margin = (s: number): Aim => {
+      const rs = blocks(REST_CLEAR);
       let p: V = { x: 0, y: 0 };
       for (let k = 0; k < 16; k++) {
-        const s = k < 8 ? side : -side;
+        const left = (k < 8 ? s : -s) < 0;
         p = phone
           ? {
-              x: s < 0 ? rand(40, 52) : vw - rand(62, 76),
+              x: left ? rand(40, 52) : vw - rand(62, 76),
               y: rand(0.2, 0.88) * vh,
             }
           : {
-              x:
-                s < 0
-                  ? rand(64, Math.max(80, vw * 0.11))
-                  : vw - rand(130, Math.max(140, vw * 0.13)),
+              x: left
+                ? rand(64, Math.max(80, vw * 0.11))
+                : vw - rand(130, Math.max(140, vw * 0.13)),
               y: rand(0.14, 0.86) * vh,
             };
         if (
-          clear(p, blocks) &&
+          clear(p, rs) &&
           crew.every(
-            (b) =>
-              Math.abs(b.view.x - p.x) > 110 || Math.abs(b.view.y - p.y) > 50,
+            (b) => Math.abs(b.p.x - p.x) > 110 || Math.abs(b.p.y - p.y) > 54,
           )
         )
           break;
       }
-      return { f: "view", p };
+      return { doc: false, p };
     };
-    const side = (a: Agent) => (a.view.x < vw / 2 ? -1 : 1);
-    const toDoc = (r: DOMRect, dx: number, dy: number): Target => ({
-      f: "doc",
-      p: { x: r.left + dx, y: r.top + dy + sy },
+    const away = (a: Agent): GoStep => ({
+      go: () => margin(side(a)),
+      hold: rand(400, 1200),
     });
 
+    /* ---------- Touches: lifts, clicks and tags ---------- */
     const unlift = (a: Agent) => {
       const el = a.lit;
       a.lit = null;
       if (el && !crew.some((b) => b.lit === el))
         el.removeAttribute("data-agent-on");
     };
-    const lift = (a: Agent, el: Element | null | undefined) => {
+    const lift = (a: Agent, el: Element) => {
       unlift(a);
-      if (!el) return;
       el.setAttribute("data-agent-on", "");
       a.lit = el;
     };
-    const assign = (a: Agent, steps: Step[], moment = true) => {
-      a.run = null;
-      a.follow = null;
-      unlift(a);
-      a.until = 0;
-      a.queue = steps;
-      a.moment = moment;
+    /** Morph the tag to new text: the pill eases to its new width while the
+     * old word lifts away and the new one rises in. */
+    const label = (a: Agent, text: string) => {
+      if (a.label === text) return;
+      a.label = text;
+      const tag = a.tag;
+      tag.querySelectorAll(".ac-txt-out").forEach((el) => el.remove());
+      const old = tag.querySelector<HTMLElement>(".ac-txt")!;
+      const w0 = tag.offsetWidth;
+      const next = document.createElement("span");
+      next.className = "ac-txt";
+      next.textContent = text;
+      old.className = "ac-txt-out";
+      tag.appendChild(next);
+      const w1 = tag.offsetWidth || 1;
+      try {
+        tag.animate(
+          [
+            { transform: `scaleX(${(w0 / w1).toFixed(3)})` },
+            { transform: "scaleX(1)" },
+          ],
+          {
+            duration: 420,
+            easing: "cubic-bezier(0.34, 1.32, 0.5, 1)",
+            pseudoElement: "::before",
+          },
+        );
+      } catch {
+        /* Older engines: the width simply changes. */
+      }
+      old
+        .animate(
+          [
+            { opacity: 1, transform: "translateY(0)" },
+            { opacity: 0, transform: "translateY(-6px)" },
+          ],
+          {
+            duration: 170,
+            easing: "ease-in",
+            fill: "forwards",
+          },
+        )
+        .finished.then(() => old.remove())
+        .catch(() => {});
+      next.animate(
+        [
+          { opacity: 0, transform: "translateY(6px)" },
+          { opacity: 1, transform: "translateY(0)" },
+        ],
+        {
+          duration: 260,
+          delay: 70,
+          easing: EASE_OUT,
+          fill: "backwards",
+        },
+      );
+    };
+    /** A visual click: a small lift of anticipation, the press, a ring, and
+     * the thing underneath pressing in with it. */
+    const click = (
+      a: Agent,
+      el: Element | null | undefined,
+      text: string | undefined,
+      delay: number,
+    ) => {
+      a.arrow.animate(
+        [
+          { transform: "translate(0, 0) scale(1)" },
+          { transform: "translate(-1px, -2px) scale(1.05)", offset: 0.3 },
+          { transform: "translate(0.5px, 0.5px) scale(0.86)", offset: 0.55 },
+          { transform: "translate(0, 0) scale(1.02)", offset: 0.8 },
+          { transform: "translate(0, 0) scale(1)" },
+        ],
+        { duration: 380, delay, easing: "ease-in-out" },
+      );
+      const hit = delay + 210;
+      a.ripple.animate(
+        [
+          { transform: "scale(0.3)", opacity: 0.75 },
+          { transform: "scale(1.7)", opacity: 0 },
+        ],
+        { duration: 520, delay: hit, easing: EASE_OUT },
+      );
+      el?.animate(
+        [
+          { transform: "translateY(-2px) scale(1)" },
+          { transform: "translateY(-1px) scale(0.97)", offset: 0.3 },
+          { transform: "translateY(-2px) scale(1)" },
+        ],
+        { duration: 360, delay: hit, easing: EASE_OUT },
+      );
+      if (text) timers.push(window.setTimeout(() => label(a, text), hit));
     };
 
+    /* ---------- Steps ---------- */
     const start = (a: Agent, step: Step, now: number) => {
       if ("wait" in step) {
         a.until = now + step.wait;
         return;
       }
+      const aim = step.go(step);
+      if (!aim) return;
+      if (aim.track) {
+        aim.track.t0 = now;
+        aim.track.r = aim.track.el.getBoundingClientRect();
+        aim.track.ry = sy;
+      }
+      const T = where(aim);
+      if (T.y < -260 || T.y > vh + 260) {
+        if (a.mode === "moment") a.plan = [];
+        return;
+      }
       a.el.removeAttribute("data-away");
-      if ("follow" in step) {
-        a.follow = { ...step, t0: now };
-        if (step.lift) lift(a, step.lift);
-        return;
+      if (a.lit !== step.lift) unlift(a);
+      a.aim = aim;
+      a.step = step;
+      a.t0 = now;
+      a.way = null;
+      const dx = T.x - a.p.x;
+      const dy = T.y - a.p.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 260 && !aim.track && !aim.ride) {
+        const bend = d * rand(0.1, 0.2) * (a.i % 2 ? 1 : -1);
+        a.way = {
+          x: a.p.x + dx * 0.5 - (dy / d) * bend,
+          y: a.p.y + dy * 0.5 + (dx / d) * bend + (aim.doc ? sy : 0),
+        };
+        a.wayDoc = aim.doc;
+        a.wayD = d;
       }
-      const t = step.go();
-      if (!t) return;
-      if (t.f === "doc" && (t.p.y - sy < -200 || t.p.y - sy > vh + 200)) {
-        a.queue = [];
-        return;
+    };
+    const arrive = (a: Agent, now: number) => {
+      const s = a.step!;
+      a.step = null;
+      let busy = 0;
+      if (s.lift) lift(a, s.lift);
+      if (s.click !== undefined) {
+        const delay = rand(60, 150);
+        click(a, s.lift, s.click, delay);
+        busy = delay + 380;
       }
-      const from = {
-        x: clamp(a.view.x, -140, vw + 60),
-        y: clamp(a.view.y, -90, vh + 60),
-      };
-      const p0 = t.f === "doc" ? { x: from.x, y: from.y + sy } : from;
-      const p1 = t.p;
-      const dx = p1.x - p0.x,
-        dy = p1.y - p0.y;
-      const d = Math.hypot(dx, dy) || 1;
-      const ms =
-        step.ms ?? clamp((380 + d * 0.65) / AGENTS[a.i].speed, 380, 2200);
-      const bend = d * (step.arc ?? rand(-0.32, 0.32));
-      const n = { x: -dy / d, y: dx / d };
-      const sp = Math.hypot(a.v.x, a.v.y);
-      const reach = Math.min(sp * (ms / 3), d * 0.6);
-      const c1 =
-        sp > 0.05
-          ? { x: p0.x + (a.v.x / sp) * reach, y: p0.y + (a.v.y / sp) * reach }
-          : { x: p0.x + dx / 3 + n.x * bend, y: p0.y + dy / 3 + n.y * bend };
-      const c2 = {
-        x: p1.x - dx / 3 + n.x * bend,
-        y: p1.y - dy / 3 + n.y * bend,
-      };
-      unlift(a);
-      a.f = t.f;
-      a.p = p0;
-      a.run = {
-        f: t.f,
-        p0,
-        c1,
-        c2,
-        p1,
-        t0: now,
-        ms,
-        ease: step.ease ?? glide,
-        lift: step.lift,
-        hold: step.hold ?? 0,
-      };
+      a.until = now + busy + (s.hold ?? 0);
+      if (s.sync)
+        a.until =
+          Math.ceil((now + busy + 650) / BEAT) * BEAT + a.i * 150 + rand(0, 80);
+      if (phone && a.mode === "free") {
+        const rs = blocks(TEXT_PHONE);
+        a.el.toggleAttribute("data-away", !clear(a.p, rs));
+      }
+    };
+    const assign = (a: Agent, mode: Mode, plan: Step[]) => {
+      a.mode = mode;
+      a.plan = plan;
+      a.step = null;
+      a.until = 0;
+      a.goal = null;
     };
 
     /* ---------- Moments ---------- */
-    const pick = (n: number, near?: V, only?: number[]) =>
-      crew
-        .filter((a) => !only || only.includes(a.i))
-        .sort(
-          (a, b) =>
-            Number(a.moment) - Number(b.moment) ||
-            (near
-              ? Math.hypot(a.view.x - near.x, a.view.y - near.y) -
-                Math.hypot(b.view.x - near.x, b.view.y - near.y)
-              : 0),
-        )
-        .slice(0, n);
-    const away = (a: Agent): Go => ({
-      go: () => margin(side(a)),
-      hold: rand(500, 1400),
-    });
+    const free = (only?: number[]) =>
+      crew.filter((a) => a.mode === "free" && (!only || only.includes(a.i)));
 
     const hero = () => {
       const home = document.querySelector(".h-home");
       crew.forEach((a, k) => {
         const left = k % 2 === 0;
-        a.view = { x: left ? -140 : vw + 60, y: rand(0.15, 0.75) * vh };
-        a.p = { ...a.view };
-        a.f = "view";
-        const spot = () => {
-          const r = rect(home);
-          if (!r) return margin(left ? -1 : 1);
-          const x =
-            r.left +
-            30 +
-            (k / Math.max(1, crew.length - 1)) * Math.max(0, r.width - 170);
-          return {
-            f: "doc" as Frame,
-            p: { x, y: Math.min(r.top - 6 + (k % 3) * 16, vh - 90) + sy },
-          };
-        };
-        let at: Target | null = null;
-        assign(a, [
-          { wait: 250 + k * 110 },
-          {
-            go: () => (at = spot()),
-            arc: (left ? -1 : 1) * rand(0.18, 0.34),
-            ms: rand(1100, 1500),
-          },
-          { wait: rand(350, 600) },
-          {
-            go: () =>
-              at
-                ? {
-                    f: at.f,
-                    p: { x: at.p.x + rand(-50, 50), y: at.p.y + rand(30, 110) },
-                  }
-                : null,
-            ease: dart,
-            ms: 420,
-            hold: rand(450, 800),
-          },
-          { go: () => margin(left ? -1 : 1), arc: rand(-0.3, 0.3) },
-        ]);
-      });
-    };
-
-    const chipAt = (chip: Element) => () => {
-      const r = rect(chip);
-      return r
-        ? { x: r.left + r.width * 0.72, y: r.top + r.height * 0.58 }
-        : null;
-    };
-    const said = () => {
-      const chips = [...document.querySelectorAll(".h-chip")].filter((c) => {
-        const r = c.getBoundingClientRect();
-        return visible(r) && r.left > 160 && r.right < vw - 220;
-      });
-      const rows = [
-        chips.filter((c) => c.closest(".mq") === chips[0]?.closest(".mq")),
-        chips.filter((c) => c.closest(".mq") !== chips[0]?.closest(".mq")),
-      ];
-      const riders = [
-        rows[0][1] ?? rows[0][0],
-        rows[1][1] ?? rows[1][0],
-      ].filter(Boolean) as Element[];
-      riders.forEach((chip) => {
-        const at = chipAt(chip);
-        const [a] = pick(1, at() ?? undefined);
-        if (!a) return;
-        assign(a, [
+        a.p = { x: left ? -150 : vw + 70, y: rand(0.2, 0.7) * vh };
+        let first: V | null = null;
+        assign(a, "moment", [
+          { wait: 220 + k * 150 },
           {
             go: () => {
-              const q = at();
-              return q ? { f: "view", p: q } : null;
+              const r = rect(home);
+              if (!r) return null;
+              first = {
+                x:
+                  r.left +
+                  70 +
+                  (k / 3) * Math.max(0, r.width - 300) +
+                  rand(-24, 24),
+                y: Math.min(r.top + 64 + (k % 2) * 46, vh - 120) + sy,
+              };
+              return { doc: true, p: first };
             },
-            ease: dart,
+            hold: rand(260, 520),
           },
-          { follow: () => at(), ms: rand(2600, 3400) },
-          away(a),
+          {
+            go: () =>
+              first
+                ? {
+                    doc: true,
+                    p: {
+                      x: first.x + rand(40, 110),
+                      y: first.y + rand(30, 90),
+                    },
+                  }
+                : null,
+            hold: rand(500, 900),
+          },
+          { go: () => margin(left ? -1 : 1), hold: 300 },
         ]);
       });
-      const pointed = rows[0][2] ?? rows[1][2];
-      if (pointed) {
-        const at = chipAt(pointed);
-        const [a] = pick(1, at() ?? undefined);
-        if (a)
-          assign(a, [
-            {
-              go: () => {
-                const q = at();
-                return q ? { f: "view", p: q } : null;
-              },
-              ease: dart,
-            },
-            { follow: () => at(), ms: 1500, lift: pointed },
-            away(a),
-          ]);
-      }
     };
 
     let demos = 0;
     const demo = (win: Element) => {
+      const [a] = free();
+      if (!a) return;
       const sd = win.closest(".sd");
-      const r0 = rect(win);
-      if (!r0) return;
       if (demos++ % 2 === 0) {
-        const [a] = pick(1, { x: r0.left, y: r0.top });
-        if (!a) return;
-        const edge = (t: number): V | null => {
-          const r = rect(win);
-          if (!r) return null;
-          const w = r.width,
-            h = r.height,
-            per = 2 * (w + h);
-          let s = glide(t) * per;
+        const edge = (t: number, r: DOMRect): V => {
+          const w = r.width;
+          const h = r.height;
+          let s = smooth(t) * 2 * (w + h);
           if (s < w) return { x: r.left + s, y: r.top };
           s -= w;
           if (s < h) return { x: r.right, y: r.top + s };
@@ -451,59 +457,97 @@ export default function AgentCursors() {
           if (s < w) return { x: r.right - s, y: r.bottom };
           return { x: r.left, y: r.bottom - (s - w) };
         };
-        assign(a, [
-          { go: () => ({ f: "view", p: edge(0)! }), ease: dart },
-          { follow: edge, ms: 2600, tight: true },
+        assign(a, "moment", [
+          {
+            go: () => ({
+              doc: false,
+              p: { x: 0, y: 0 },
+              track: {
+                el: win,
+                at: (_, r) => edge(0, r),
+                ms: 1,
+                t0: 0,
+                r: null,
+                ry: 0,
+              },
+            }),
+          },
+          {
+            go: () => ({
+              doc: false,
+              p: { x: 0, y: 0 },
+              track: { el: win, at: edge, ms: 2600, t0: 0, r: null, ry: 0 },
+            }),
+          },
           away(a),
         ]);
-      } else {
-        const line = () =>
-          sd?.querySelector(".sd-steps li.is-on") ??
-          sd?.querySelector("h3") ??
-          null;
-        const r = rect(line());
-        if (!r) return;
-        const [a] = pick(1, { x: r.left, y: r.bottom });
-        if (!a) return;
-        const under = (t: number): V | null => {
-          const q = rect(line());
-          return q
-            ? { x: q.left + Math.min(q.width, 420) * glide(t), y: q.bottom + 2 }
-            : null;
-        };
-        bar.style.setProperty("--c", AGENTS[a.i].color);
-        assign(a, [
-          { go: () => ({ f: "view", p: under(0)! }), ease: dart },
-          { follow: under, ms: 900, tight: true, sweep: () => rect(line()) },
-          { wait: 350 },
-          away(a),
-        ]);
+        return;
       }
+      const line =
+        sd?.querySelector(".sd-steps li.is-on") ?? sd?.querySelector("h3");
+      if (!line) return;
+      const under = (t: number, r: DOMRect): V => ({
+        x: r.left + Math.min(r.width, 420) * smooth(t),
+        y: r.bottom + 2,
+      });
+      bar.style.setProperty("--c", AGENTS[a.i].color);
+      assign(a, "moment", [
+        {
+          go: () => ({
+            doc: false,
+            p: { x: 0, y: 0 },
+            track: {
+              el: line,
+              at: (_, r) => under(0, r),
+              ms: 1,
+              t0: 0,
+              r: null,
+              ry: 0,
+            },
+          }),
+        },
+        {
+          go: () => ({
+            doc: false,
+            p: { x: 0, y: 0 },
+            track: {
+              el: line,
+              at: under,
+              ms: 1000,
+              t0: 0,
+              r: null,
+              ry: 0,
+              sweep: true,
+            },
+          }),
+          hold: 400,
+        },
+        away(a),
+      ]);
     };
 
     const agents = () => {
-      const box = document.querySelector(".h-presence");
-      if (!box) return;
-      for (const [i, label] of Object.entries(PRESENCE)) {
-        const a = crew.find((c) => c.i === +i);
-        if (!a) continue;
-        const at = () => {
-          const mark = [...box.querySelectorAll(".ppres__name")].find(
-            (el) => el.textContent?.trim() === label,
-          );
-          const r = rect(mark ?? null);
-          return r ? { x: r.right + 8, y: r.bottom + 6 } : null;
-        };
-        if (!at()) continue;
-        assign(a, [
+      for (const [i, name] of Object.entries(PRESENCE)) {
+        const [a] = free([+i]);
+        const mark = [
+          ...document.querySelectorAll(".h-presence .ppres__name"),
+        ].find((el) => el.textContent?.trim() === name);
+        if (!a || !mark) continue;
+        assign(a, "moment", [
           {
-            go: () => {
-              const q = at();
-              return q ? { f: "view", p: q } : null;
-            },
-            ms: rand(900, 1300),
+            go: () => ({
+              doc: false,
+              p: { x: 0, y: 0 },
+              track: {
+                el: mark,
+                at: (_, r) => ({ x: r.right + 8, y: r.bottom + 6 }),
+                ms: 2200,
+                t0: 0,
+                r: null,
+                ry: 0,
+              },
+            }),
           },
-          { follow: () => at(), ms: 1700 },
           away(a),
         ]);
       }
@@ -512,419 +556,442 @@ export default function AgentCursors() {
     const who = () => {
       const cards = [...document.querySelectorAll(".h-cards li")];
       WHO.forEach((i, k) => {
-        const a = crew.find((c) => c.i === i);
+        const [a] = free([i]);
         const card = cards[k];
         if (!a || !card) return;
-        assign(a, [
+        assign(a, "moment", [
+          { wait: k * 160 },
           {
             go: () => {
               const r = rect(card);
-              return r ? toDoc(r, r.width - 96, 16) : null;
+              return r
+                ? { doc: true, p: { x: r.right - 96, y: r.top + 18 + sy } }
+                : null;
             },
-            ms: rand(800, 1200),
             lift: card,
-            hold: 1600,
+            hold: 1500,
           },
           away(a),
         ]);
       });
     };
 
-    const apps = () => {
-      const tiles = new Map(
-        [...document.querySelectorAll(".h-logos li")].map((li) => [
-          li.textContent?.trim() ?? "",
-          li,
-        ]),
-      );
-      crew.slice(0, phone ? 2 : 8).forEach((a, k) => {
-        const hops: Step[] = AGENTS[a.i].apps
-          .slice(0, phone ? 2 : 3)
-          .flatMap((name, h) => {
-            const tile = tiles.get(name);
-            return tile
-              ? [
-                  {
-                    go: () => {
-                      const r = rect(tile);
-                      return r ? toDoc(r, 26, r.height * 0.62) : null;
-                    },
-                    ease: dart,
-                    ms: h === 0 ? 700 + k * 90 : rand(420, 560),
-                    lift: tile,
-                    hold: rand(650, 1000),
-                  } as Go,
-                ]
-              : [];
-          });
-        if (hops.length) assign(a, [...hops, away(a)]);
+    /* ---------- The spoken commands: ride a pill, click it, move on ---------- */
+    const names = () => {
+      const m = new Map<string, string>();
+      document.querySelectorAll(".h-logos li").forEach((li) => {
+        const slug = li
+          .querySelector("img")
+          ?.getAttribute("src")
+          ?.split("/")
+          .pop()
+          ?.replace(".svg", "");
+        if (slug) m.set(slug, li.textContent?.trim() ?? slug);
       });
+      return m;
     };
-
-    const footer = (mark: Element) => {
-      crew.forEach((a, k) => {
-        const n = crew.length;
-        /* A crowd round the top of Remy's head, swaying a little. */
-        const ring = (t: number): V | null => {
-          const box = rect(mark);
-          if (!box) return null;
-          /* Remy sits at x 60, y 20, size 330 in the mark's 1440-wide viewBox. */
-          const u = box.width / 1440;
-          const R = 165 * u + (phone ? 24 : 40);
-          const cx = box.left + 225 * u;
-          const cy = Math.min(box.top + 185 * u, vh - 90);
-          const sway = Math.sin(t * Math.PI * 2 + k);
-          /* On phones the copyright line sits just above Remy, so the crew
-             stands in two rows beside him, below that line. */
-          if (phone) {
-            const copy = rect(document.querySelector(".rf__copy"));
-            return {
-              x: clamp(
-                cx + R * 0.9 + 12 + (k % 2) * 88 + sway * 3,
-                56,
-                vw - 90,
-              ),
-              y: clamp(
-                (copy ? copy.bottom : cy - R) + 26 + (k >> 1) * 50,
-                30,
-                vh - 46,
-              ),
-            };
+    let appNames = new Map<string, string>();
+    const nameOf = (chip: Element) => {
+      const slug =
+        chip
+          .querySelector("img")
+          ?.getAttribute("src")
+          ?.split("/")
+          .pop()
+          ?.replace(".svg", "") ?? "";
+      return appNames.get(slug) ?? NAMED[slug] ?? AGENTS[0].tag;
+    };
+    const saidStep = (a: Agent): GoStep => ({
+      hold: rand(1500, 2400),
+      go: (s) => {
+        const rows = [...document.querySelectorAll(".h-said .mq")];
+        const own = rows[a.i % rows.length];
+        if (!own) return null;
+        const ahead = a.i % 2 === 0 ? 1 : -1;
+        const others = crew
+          .filter((b) => b !== a && b.mode === "said")
+          .map((b) => (b.aim ? where(b.aim) : b.p));
+        const slots: {
+          chip: Element;
+          r: DOMRect;
+          f: number;
+          x: number;
+          y: number;
+          score: number;
+        }[] = [];
+        for (const chip of document.querySelectorAll(".h-said .h-chip")) {
+          const r = chip.getBoundingClientRect();
+          const home = chip.closest(".mq") === own;
+          if (r.top < 50 || r.bottom > vh - 30) continue;
+          for (const f of phone ? [0.3, 0.72] : [0.58]) {
+            const x = r.left + r.width * f;
+            const y = r.top + r.height * 0.62;
+            if (x < vw * 0.1 + 20 || x > vw * 0.9 - 90) continue;
+            if (
+              others.some(
+                (o) =>
+                  Math.abs(o.x - x) < (phone ? 80 : 120) &&
+                  Math.abs(o.y - y) < 40,
+              )
+            )
+              continue;
+            const lead =
+              (chip.closest(".mq") === rows[0]) === ahead > 0
+                ? x / vw
+                : 1 - x / vw;
+            slots.push({
+              chip,
+              r,
+              f,
+              x,
+              y,
+              score:
+                lead +
+                Number(home) -
+                Number(a.last.includes(chip)) +
+                rand(0, 0.5) -
+                Math.abs(x - a.p.x) / (vw * 3),
+            });
           }
-          const th =
-            Math.PI * (1.08 + (0.84 * k) / Math.max(1, n - 1)) + sway * 0.06;
+        }
+        const pick = slots.sort((p, q) => q.score - p.score)[0];
+        if (!pick) {
+          const r = rows[rows.length - 1].getBoundingClientRect();
+          s.hold = 700;
           return {
-            x: clamp(cx + R * 1.15 * Math.cos(th) - 10, 56, vw - 90),
-            y: clamp(cy + R * Math.sin(th), 30, vh - 60),
+            doc: true,
+            p: { x: clamp(a.p.x, 60, vw - 120), y: r.bottom + 30 + sy },
           };
+        }
+        a.last = [...a.last.slice(-1), pick.chip];
+        s.lift = pick.chip;
+        s.click = nameOf(pick.chip);
+        return {
+          doc: true,
+          p: { x: pick.x, y: pick.y + sy },
+          ride: rideOf(pick.chip),
         };
-        assign(a, [
-          { go: () => ({ f: "view", p: ring(0)! }), ms: 900 + k * 80 },
-          { follow: ring, ms: 6000 },
-          { wait: rand(400, 900) },
+      },
+    });
+
+    /* ---------- The app grid: hop tile to tile on a shared beat ---------- */
+    const appsStep = (a: Agent): GoStep => ({
+      sync: true,
+      go: (s) => {
+        const tiles = [...document.querySelectorAll(".h-logos li")]
+          .map((el) => [el, el.getBoundingClientRect()] as const)
+          .filter(([, r]) => r.top > 70 && r.bottom < vh - 40);
+        if (!tiles.length) return null;
+        const L = Math.min(...tiles.map(([, r]) => r.left));
+        const R = Math.max(...tiles.map(([, r]) => r.right));
+        const T = Math.min(...tiles.map(([, r]) => r.top));
+        const Bt = Math.max(...tiles.map(([, r]) => r.bottom));
+        const qx = a.i % 2;
+        const qy = a.i >> 1;
+        const taken = crew.filter((b) => b !== a).map((b) => b.goal);
+        const pick = tiles
+          .filter(([el]) => !taken.includes(el) && !a.last.includes(el))
+          .map(([el, r]) => {
+            const cx = (r.left + r.width / 2 - L) / (R - L || 1);
+            const cy = (r.top + r.height / 2 - T) / (Bt - T || 1);
+            const home =
+              Number(cx < 0.5 === (qx === 0)) + Number(cy < 0.5 === (qy === 0));
+            const near = Math.hypot(r.left - a.p.x, r.top - a.p.y) / 500;
+            return { el, r, score: home - near + rand(0, 0.8) };
+          })
+          .sort((p, q) => q.score - p.score)[0];
+        if (!pick) return null;
+        a.goal = pick.el;
+        a.last = [...a.last.slice(-2), pick.el];
+        s.lift = pick.el;
+        s.click = pick.el.querySelector("span")?.textContent?.trim() ?? "";
+        return {
+          doc: true,
+          p: {
+            x: pick.r.left + rand(22, 34),
+            y: pick.r.top + pick.r.height * 0.6 + sy,
+          },
+        };
+      },
+    });
+
+    /* ---------- The footer: settle round Remy and stay ---------- */
+    const park = (mark: Element) => {
+      crew.forEach((a, k) => {
+        unlift(a);
+        label(a, AGENTS[a.i].tag);
+        assign(a, "park", [
+          { wait: k * 110 },
+          {
+            go: () => {
+              const box = rect(mark);
+              if (!box) return null;
+              /* Remy sits at x 60, y 20, size 330 in the mark's 1440-wide viewBox. */
+              const u = box.width / 1440;
+              const R = 165 * u + (phone ? 24 : 44);
+              const cx = box.left + 225 * u;
+              const cy = box.top + 185 * u;
+              if (phone) {
+                const copy = rect(document.querySelector(".rf__copy"));
+                return {
+                  doc: true,
+                  p: {
+                    x: clamp(cx + R * 0.9 + 12 + (k % 2) * 88, 56, vw - 90),
+                    y: (copy ? copy.bottom : cy - R) + 22 + (k >> 1) * 44 + sy,
+                  },
+                };
+              }
+              const th = Math.PI * (1.1 + (0.8 * k) / 3);
+              return {
+                doc: true,
+                p: {
+                  x: clamp(cx + R * 1.15 * Math.cos(th) - 10, 56, vw - 90),
+                  y: cy + R * Math.sin(th) + sy,
+                },
+              };
+            },
+          },
         ]);
       });
     };
 
     /* ---------- Idle life ---------- */
-    let nextPlay = performance.now() + 7000;
-    let nextNotice = performance.now() + 6000;
     const pointer = { x: 0, y: 0, t: -1e9 };
-    const free = (a: Agent, now: number) =>
-      !a.run && !a.follow && !a.queue.length && now >= a.until;
     const offscreen = (a: Agent) =>
-      a.view.y < -70 ||
-      a.view.y > vh + 70 ||
-      a.view.x < -120 ||
-      a.view.x > vw + 60;
-
-    const inspect = (a: Agent) => {
-      const seen = [...document.querySelectorAll(INSPECT)]
-        .map((el) => [el, el.getBoundingClientRect()] as const)
-        .filter(([, r]) => r.top > 70 && r.bottom < vh - 40 && r.width > 40);
-      const blocks = keepClear();
-      const choice = seen[Math.floor(Math.random() * seen.length)];
-      if (!choice)
-        return assign(
-          a,
-          [{ go: () => margin(-side(a)), hold: rand(600, 1600) }],
-          false,
-        );
-      const [, r] = choice;
-      const x0 = r.left + rand(0, Math.max(0, Math.min(r.width - 140, 220)));
-      const first = toDoc(r, x0 - r.left, r.height - 10);
-      if (!clear({ x: first.p.x, y: first.p.y - sy }, blocks))
-        return assign(
-          a,
-          [{ go: () => margin(-side(a)), hold: rand(600, 1600) }],
-          false,
-        );
-      assign(
-        a,
-        [
-          { go: () => first, hold: 300 },
-          {
-            go: () => ({
-              f: "doc",
-              p: { x: first.p.x + rand(30, 70), y: first.p.y + rand(-4, 14) },
-            }),
-            ease: dart,
-            ms: 320,
-            hold: 320,
-          },
-          {
-            go: () => ({
-              f: "doc",
-              p: { x: first.p.x + rand(80, 130), y: first.p.y + rand(-4, 18) },
-            }),
-            ease: dart,
-            ms: 320,
-            hold: rand(500, 900),
-          },
-        ],
-        false,
+      a.p.y < -70 || a.p.y > vh + 70 || a.p.x < -120 || a.p.x > vw + 60;
+    const idle = (a: Agent, now: number) => {
+      a.nextIdle = now + rand(2600, 5200);
+      if (offscreen(a)) return assign(a, "free", [away(a)]);
+      const roll = Math.random();
+      const mates = free().filter(
+        (b) => b !== a && !b.step && now >= b.until && !b.plan.length,
       );
-    };
-
-    const idle = (now: number) => {
-      const ready = crew.filter((a) => free(a, now));
-      if (!ready.length) return;
-      for (const a of ready)
-        if (offscreen(a))
-          assign(
-            a,
-            [
-              {
-                go: () => margin(side(a)),
-                arc: rand(-0.3, 0.3),
-                hold: rand(400, 1200),
-              },
-            ],
-            false,
-          );
-      const left = ready.filter((a) => free(a, now));
-      if (!left.length) return;
-      if (!phone && now > nextPlay && left.length >= 2) {
-        nextPlay = now + rand(6000, 9000);
-        const [lead, next] = left.sort(() => Math.random() - 0.5);
-        if (Math.random() < 0.55) {
-          assign(
-            lead,
-            [
-              {
-                go: () => margin(-side(lead)),
-                arc: rand(0.28, 0.4) * (Math.random() < 0.5 ? -1 : 1),
-                ms: 1900,
-                hold: 900,
-              },
-            ],
-            false,
-          );
-          assign(
-            next,
-            [
-              {
-                follow: () => {
-                  const ago = performance.now() - 320;
-                  const past =
-                    lead.trail.find((s) => s.t >= ago) ??
-                    lead.trail[lead.trail.length - 1];
-                  return past ? { x: past.p.x - 28, y: past.p.y + 34 } : null;
-                },
-                ms: 2500,
-              },
-              { wait: rand(500, 900) },
-            ],
-            false,
-          );
-        } else {
-          const pa = { ...lead.view },
-            pb = { ...next.view };
-          assign(
-            lead,
-            [
-              {
-                go: () => ({ f: "view", p: pb }),
-                arc: 0.38,
-                hold: rand(500, 1000),
-              },
-            ],
-            false,
-          );
-          assign(
-            next,
-            [
-              {
-                go: () => ({ f: "view", p: pa }),
-                arc: 0.38,
-                hold: rand(500, 1000),
-              },
-            ],
-            false,
-          );
+      if (fine && now - pointer.t < 2500 && roll < 0.15) {
+        const d = Math.hypot(a.p.x - pointer.x, a.p.y - pointer.y);
+        if (d < 420 && d > 1) {
+          const ux = (pointer.x - a.p.x) / d;
+          const uy = (pointer.y - a.p.y) / d;
+          const to =
+            d < 110
+              ? { x: a.p.x - ux * 70, y: a.p.y - uy * 70 }
+              : { x: pointer.x - ux * 120, y: pointer.y - uy * 120 };
+          return assign(a, "free", [
+            { go: () => ({ doc: false, p: to }), hold: rand(900, 1400) },
+          ]);
         }
+      }
+      if (!phone && mates.length && roll < 0.3) {
+        const b = mates[0];
+        const pa = { ...a.p };
+        const pb = { ...b.p };
+        b.nextIdle = now + rand(2600, 5200);
+        assign(a, "free", [
+          { go: () => ({ doc: false, p: pb }), hold: rand(400, 900) },
+        ]);
+        assign(b, "free", [
+          { wait: 120 },
+          { go: () => ({ doc: false, p: pa }), hold: rand(400, 900) },
+        ]);
         return;
       }
-      if (fine && now > nextNotice && now - pointer.t < 2500) {
-        nextNotice = now + rand(8000, 12000);
-        const a = left.sort(
-          (p, q) =>
-            Math.hypot(p.view.x - pointer.x, p.view.y - pointer.y) -
-            Math.hypot(q.view.x - pointer.x, q.view.y - pointer.y),
-        )[0];
-        const d = Math.hypot(a.view.x - pointer.x, a.view.y - pointer.y);
-        if (d < 420) {
-          const ux = (pointer.x - a.view.x) / (d || 1),
-            uy = (pointer.y - a.view.y) / (d || 1);
-          const to =
-            d < 100
-              ? { x: a.view.x - ux * 70, y: a.view.y - uy * 70 }
-              : { x: pointer.x - ux * 110, y: pointer.y - uy * 110 };
-          assign(
-            a,
-            [
-              {
-                go: () => ({ f: "view", p: to }),
-                ease: drift,
-                ms: 1300,
-                hold: rand(900, 1400),
-              },
-            ],
-            false,
-          );
-          return;
-        }
+      if (!phone && roll < 0.55) {
+        const seen = [...document.querySelectorAll(INSPECT)]
+          .map((el) => el.getBoundingClientRect())
+          .filter((r) => r.top > 70 && r.bottom < vh - 40 && r.width > 40);
+        const r = seen[Math.floor(Math.random() * seen.length)];
+        const x0 = r
+          ? r.left + rand(0, Math.max(0, Math.min(r.width - 160, 240)))
+          : 0;
+        if (r && clear({ x: x0, y: r.bottom - 10 }, blocks(KEEP_CLEAR)))
+          return assign(a, "free", [
+            {
+              go: () => ({ doc: true, p: { x: x0, y: r.bottom - 10 + sy } }),
+              hold: 420,
+            },
+            {
+              go: () => ({
+                doc: true,
+                p: {
+                  x: x0 + rand(60, 140),
+                  y: r.bottom - 10 + rand(-6, 10) + sy,
+                },
+              }),
+              hold: rand(500, 900),
+            },
+          ]);
       }
-      const a = left[Math.floor(Math.random() * left.length)];
-      const roll = Math.random();
-      if (phone || roll < 0.5)
-        assign(
-          a,
-          [{ go: () => margin(-side(a)), hold: rand(700, 2200) }],
-          false,
-        );
-      else if (roll < 0.82) inspect(a);
-      else {
-        const group = left.filter((b) => b !== a).slice(0, 2);
-        const spot = margin(side(a));
-        [a, ...group].forEach((b, k) =>
-          assign(
-            b,
-            [
-              {
-                go: () => ({
-                  f: "view",
-                  p: {
-                    x: clamp(spot.p.x + (k - 1) * 46, 10, vw - 90),
-                    y: clamp(spot.p.y + (k % 2) * 40 - 20, 40, vh - 60),
-                  },
-                }),
-                hold: 1300,
-              },
-              { go: () => margin(-side(b)), hold: rand(400, 1200) },
-            ],
-            false,
-          ),
-        );
-      }
+      assign(a, "free", [
+        {
+          go: () => margin(roll < 0.8 ? -side(a) : side(a)),
+          hold: rand(500, 1500),
+        },
+      ]);
+    };
+    const refill = (a: Agent, now: number) => {
+      if (a.mode === "said") a.plan.push(saidStep(a));
+      else if (a.mode === "apps") a.plan.push(appsStep(a));
+      else if (a.mode === "moment") {
+        a.mode = "free";
+        a.nextIdle = now + rand(600, 1800);
+      } else if (a.mode === "free" && now >= a.nextIdle) idle(a, now);
     };
 
     /* ---------- The loop ---------- */
-    const awayPhone = (a: Agent) => {
-      const blocks = [...document.querySelectorAll(TEXT_PHONE)]
-        .map((el) => el.getBoundingClientRect())
-        .filter(visible);
-      a.el.toggleAttribute("data-away", !clear(a.view, blocks));
-    };
     let raf = 0;
     let last = 0;
     let tick = 0;
+    let lastSy = sy;
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
-      const dt = last ? Math.min(50, now - last) : 16.7;
+      const dt = last ? Math.min(50, now - last) / 1000 : 1 / 60;
       last = now;
       sy = window.scrollY;
+      const dsy = sy - lastSy;
+      lastSy = sy;
+      tick++;
       for (const a of crew) {
-        if (a.run) {
-          const r = a.run;
-          const t = Math.min(1, (now - r.t0) / r.ms);
-          a.p = bez(r, r.ease(t));
-          if (t >= 1) {
-            a.run = null;
-            if (r.lift) lift(a, r.lift);
-            a.until = now + r.hold;
-            if (phone && !a.queue.length) awayPhone(a);
-          }
-        } else if (a.follow) {
-          const fw = a.follow;
-          const t = Math.min(1, (now - fw.t0) / fw.ms);
-          const q = fw.follow(t);
-          if (a.f === "doc") a.p = { x: a.p.x, y: a.p.y - sy };
-          a.f = "view";
-          if (q) {
-            const k = fw.tight ? 0.45 : 0.2;
-            a.p = {
-              x: a.p.x + (q.x - a.p.x) * k,
-              y: a.p.y + (q.y - a.p.y) * k,
-            };
-          }
-          if (fw.sweep) {
-            const r = fw.sweep();
-            if (r) {
-              bar.style.transform = `translate3d(${r.left.toFixed(1)}px, ${(r.bottom + 6).toFixed(1)}px, 0) scaleX(${(Math.max(0, a.p.x - r.left) / 100).toFixed(3)})`;
-              bar.removeAttribute("data-fade");
-            }
-          }
-          if (t >= 1 || !q) {
-            a.follow = null;
-            unlift(a);
-            if (fw.sweep) bar.setAttribute("data-fade", "");
-          }
-        } else if (now >= a.until && a.queue.length)
-          start(a, a.queue.shift()!, now);
-        else if (!a.queue.length && now >= a.until) a.moment = false;
-
-        const base = a.f === "doc" ? { x: a.p.x, y: a.p.y - sy } : a.p;
-        const rest = !a.run && !a.follow;
-        const view = rest
-          ? {
-              x: base.x + Math.sin(now / 1300 + a.i) * 2.5,
-              y: base.y + Math.cos(now / 1700 + a.i * 2) * 2,
-            }
-          : base;
-        a.v = {
-          x: a.v.x * 0.5 + ((view.x - a.view.x) / dt) * 0.5,
-          y: a.v.y * 0.5 + ((view.y - a.view.y) / dt) * 0.5,
-        };
-        a.view = view;
-        a.trail.push({ t: now, p: view });
-        if (a.trail.length > 40) a.trail.shift();
-        a.el.style.transform = `translate3d(${view.x.toFixed(1)}px, ${view.y.toFixed(1)}px, 0)`;
-      }
-      for (let m = 0; m < crew.length; m++)
-        for (let n = m + 1; n < crew.length; n++) {
-          const a = crew[m],
-            b = crew[n];
-          const dx = b.view.x - a.view.x,
-            dy = b.view.y - a.view.y;
-          if (Math.abs(dx) > 104 || Math.abs(dy) > 46) continue;
-          const sx = (dx < 0 ? -1 : 1) * 0.7,
-            sy2 = (dy < 0 ? -1 : 1) * 0.35;
-          const lo = phone ? 40 : 56,
-            hi = vw - (phone ? 62 : 100);
-          if (!a.run && !a.follow && a.view.x - sx > lo && a.view.x - sx < hi)
-            a.p = { x: a.p.x - sx, y: a.p.y - sy2 };
-          if (!b.run && !b.follow && b.view.x + sx > lo && b.view.x + sx < hi)
-            b.p = { x: b.p.x + sx, y: b.p.y + sy2 };
+        const tr = a.aim?.track;
+        if (tr && (tick + a.i * 2) % 8 === 0 && now - tr.t0 < tr.ms + 200) {
+          tr.r = tr.el.getBoundingClientRect();
+          tr.ry = sy;
         }
-      if (++tick % 12 === 0) idle(now);
+        if (a.step) {
+          const T = where(a.aim!);
+          const done = tr
+            ? now - tr.t0 >= tr.ms
+            : (Math.hypot(T.x - a.p.x, T.y - a.p.y) < 5 &&
+                Math.hypot(a.v.x, a.v.y) < 90) ||
+              now - a.t0 > 2200;
+          if (tr?.sweep && tr.r) {
+            const r = tr.r;
+            bar.style.transform = `translate3d(${r.left.toFixed(1)}px, ${(r.bottom + 6 - (sy - tr.ry)).toFixed(1)}px, 0) scaleX(${(Math.max(0, a.p.x - r.left) / 100).toFixed(3)})`;
+            bar.removeAttribute("data-fade");
+            if (done)
+              timers.push(
+                window.setTimeout(() => bar.setAttribute("data-fade", ""), 350),
+              );
+          }
+          if (done) arrive(a, now);
+        } else if (now >= a.until) {
+          if (a.plan.length) start(a, a.plan.shift()!, now);
+          else refill(a, now);
+        }
+
+        if (
+          a.mode === "free" &&
+          a.aim &&
+          !a.aim.doc &&
+          !a.aim.track &&
+          Math.abs(dsy) < 400
+        )
+          a.p.y -= dsy * 0.22;
+        let T = a.aim ? where(a.aim) : a.p;
+        if (a.way) {
+          const W = { x: a.way.x, y: a.wayDoc ? a.way.y - sy : a.way.y };
+          if (
+            Math.hypot(W.x - a.p.x, W.y - a.p.y) < a.wayD * 0.32 ||
+            now - a.t0 > 900
+          )
+            a.way = null;
+          else T = W;
+        }
+        const k = AGENTS[a.i].k * (phone ? 0.9 : 1);
+        const c = 2 * AGENTS[a.i].z * Math.sqrt(k);
+        const n = Math.ceil(dt * 120);
+        const h = dt / n;
+        for (let j = 0; j < n; j++) {
+          let ax = k * (T.x - a.p.x) - c * a.v.x;
+          let ay = k * (T.y - a.p.y) - c * a.v.y;
+          const am = Math.hypot(ax, ay);
+          if (am > AMAX && ax * a.v.x + ay * a.v.y > 0) {
+            ax *= AMAX / am;
+            ay *= AMAX / am;
+          }
+          a.v.x += ax * h;
+          a.v.y += ay * h;
+          const sp = Math.hypot(a.v.x, a.v.y);
+          if (sp > VMAX) {
+            a.v.x *= VMAX / sp;
+            a.v.y *= VMAX / sp;
+          }
+          a.p.x += a.v.x * h;
+          a.p.y += a.v.y * h;
+        }
+        if (Math.abs(a.p.x - a.drawn.x) + Math.abs(a.p.y - a.drawn.y) > 0.05) {
+          a.drawn = { ...a.p };
+          a.el.style.transform = `translate3d(${a.p.x.toFixed(1)}px, ${a.p.y.toFixed(1)}px, 0)`;
+        }
+      }
       if (tick % 120 === 0) observe();
     };
 
     /* ---------- Wiring ---------- */
     const fired = new Map<Element, number>();
     const kinds = new Map<Element, string>();
+    let parked = false;
+    const engage = (mode: "said" | "apps") => {
+      if (parked) return;
+      if (mode === "apps") appNames = names();
+      crew.forEach((a, k) => {
+        if (a.mode === mode) return;
+        unlift(a);
+        a.last = [];
+        assign(a, mode, [{ wait: k * 130 + rand(0, 90) }]);
+      });
+    };
+    const disengage = (mode: Mode) => {
+      for (const a of crew)
+        if (a.mode === mode) {
+          unlift(a);
+          label(a, AGENTS[a.i].tag);
+          assign(a, "free", [away(a)]);
+          a.nextIdle = performance.now() + rand(1500, 3000);
+        }
+    };
     const watch = new IntersectionObserver(
       (entries) => {
         const now = performance.now();
         for (const e of entries) {
-          if (!e.isIntersecting || now - (fired.get(e.target) ?? -1e9) < 15000)
+          const kind = kinds.get(e.target);
+          const seen = e.intersectionRect.height;
+          const h = e.boundingClientRect.height;
+          if (kind === "said" || kind === "apps") {
+            const on = crew.some((a) => a.mode === kind);
+            if (!on && seen >= Math.min(h * 0.6, vh * 0.5)) {
+              if (kind === "said" && !appNames.size) appNames = names();
+              engage(kind);
+            } else if (on && seen < Math.min(h * 0.2, vh * 0.15))
+              disengage(kind);
+            continue;
+          }
+          if (kind === "footer") {
+            if (!parked && e.intersectionRatio >= 0.3) {
+              parked = true;
+              park(e.target);
+            } else if (parked && !e.isIntersecting) {
+              parked = false;
+              disengage("park");
+            }
+            continue;
+          }
+          if (
+            e.intersectionRatio < 0.35 ||
+            parked ||
+            now - (fired.get(e.target) ?? -1e9) < 15000
+          )
             continue;
           fired.set(e.target, now);
-          const kind = kinds.get(e.target);
-          if (kind === "said") said();
-          else if (kind === "demo") demo(e.target);
+          if (kind === "demo") demo(e.target);
           else if (kind === "agents") agents();
           else if (kind === "who") who();
-          else if (kind === "apps") apps();
-          else if (kind === "footer") footer(e.target);
         }
       },
-      { threshold: 0.35 },
+      { threshold: Array.from({ length: 21 }, (_, i) => i / 20) },
     );
     const observe = () => {
       const list: [string, string][] = phone
         ? [
+            [".h-said", "said"],
             [".h-logos", "apps"],
             [".rf__mark--live", "footer"],
           ]
@@ -953,9 +1020,7 @@ export default function AgentCursors() {
           const x = left
             ? Math.max(110, vw * 0.06)
             : vw - Math.max(130, vw * 0.07);
-          const y =
-            vh *
-            (left ? [0.22, 0.48, 0.7, 0.9] : [0.16, 0.4, 0.62, 0.84])[k >> 1];
+          const y = vh * (left ? [0.3, 0.72] : [0.22, 0.62])[k >> 1];
           a.el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
         });
       return;
@@ -964,17 +1029,13 @@ export default function AgentCursors() {
     if (sy < vh * 0.6) hero();
     else
       crew.forEach((a, k) => {
-        a.view = { x: k % 2 ? vw + 60 : -140, y: rand(0.2, 0.8) * vh };
-        a.p = { ...a.view };
-        assign(
-          a,
-          [{ wait: k * 90 }, { go: () => margin(k % 2 ? 1 : -1) }],
-          false,
-        );
+        a.p = { x: k % 2 ? vw + 70 : -150, y: rand(0.2, 0.8) * vh };
+        assign(a, "free", [
+          { wait: k * 110 },
+          { go: () => margin(k % 2 ? 1 : -1), hold: 600 },
+        ]);
       });
     observe();
-    const grown = new ResizeObserver(observe);
-    grown.observe(document.body);
     const onPointer = (e: PointerEvent) => {
       pointer.x = e.clientX;
       pointer.y = e.clientY;
@@ -1000,8 +1061,8 @@ export default function AgentCursors() {
     raf = requestAnimationFrame(frame);
     return () => {
       cancelAnimationFrame(raf);
+      timers.forEach((t) => clearTimeout(t));
       watch.disconnect();
-      grown.disconnect();
       window.removeEventListener("pointermove", onPointer);
       window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", visibility);
@@ -1012,16 +1073,23 @@ export default function AgentCursors() {
   return (
     <div ref={layer} className="ac-layer" aria-hidden="true">
       <i className="ac-sweep" data-fade="" />
-      {AGENTS.map((a, i) => (
+      {AGENTS.map((a) => (
         <div
           key={a.tag}
           className="ac"
-          data-phone={PHONE.includes(i) || undefined}
-          style={{ "--c": a.color } as React.CSSProperties}
+          style={
+            {
+              "--c": a.color,
+              transform: "translate3d(-200px, -200px, 0)",
+            } as React.CSSProperties
+          }
         >
           <div className="ac-face">
+            <i className="ac-ripple" />
             <CuaCursor color={a.color} className="ac-arrow" />
-            <span className="ac-tag">{a.tag}</span>
+            <span className="ac-tag">
+              <span className="ac-txt">{a.tag}</span>
+            </span>
           </div>
         </div>
       ))}

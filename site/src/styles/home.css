@@ -723,14 +723,40 @@
   top: calc(var(--s) * -0.234);
   width: var(--s);
   height: var(--s);
+  transform-origin: 33.6% 23.4%;
+}
+/* The ring a click leaves, centred on the arrow's tip. */
+.ac-ripple {
+  position: absolute;
+  left: -15px;
+  top: -15px;
+  width: 30px;
+  height: 30px;
+  border: 2px solid var(--c);
+  border-radius: 50%;
+  opacity: 0;
 }
 .ac-tag {
   position: absolute;
   left: calc(var(--s) * 0.25);
   top: calc(var(--s) * 0.66);
   translate: -50% 0;
+  isolation: isolate;
   padding: 3px 11px;
   border-radius: 999px;
+  color: #fff;
+  font: 500 13px/18px var(--font-sans);
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
+  white-space: nowrap;
+}
+/* The pill itself, on its own layer so a new word can ease its width. */
+.ac-tag::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
   background: linear-gradient(
     100deg,
     color-mix(in oklab, var(--c) 88%, white),
@@ -740,11 +766,16 @@
     inset 0 0 0 1px color-mix(in oklab, var(--c) 55%, white),
     0 0 12px color-mix(in oklab, var(--c) 45%, transparent),
     0 2px 6px rgba(15, 20, 30, 0.18);
-  color: #fff;
-  font: 500 13px/18px var(--font-sans);
-  letter-spacing: 0.01em;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
-  white-space: nowrap;
+}
+.ac-txt {
+  display: inline-block;
+}
+.ac-txt-out {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 /* A highlighter an agent drags under a line it is reading. */
 .ac-sweep {
@@ -779,9 +810,6 @@
 @media (max-width: 760px) {
   .ac {
     --s: 30px;
-  }
-  .ac:not([data-phone]) {
-    display: none;
   }
   .ac-tag {
     padding: 2px 9px;
