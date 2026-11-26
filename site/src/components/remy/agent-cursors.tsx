@@ -252,6 +252,9 @@ export default function AgentCursors() {
     });
     /** A resting place in a side margin, clear of text and of the others. */
     const margin = (a: Agent): Aim => {
+      /* Inside the demos only the working agent is on screen. */
+      const demos = rect(document.querySelector(".sd-list"));
+      if (demos && demos.top < vh && demos.bottom > 0) return away(a);
       const rs = [...document.querySelectorAll(REST_CLEAR)]
         .map((el) => el.getBoundingClientRect())
         .filter((r) => r.width > 0 && r.bottom > 0 && r.top < vh);
@@ -769,13 +772,28 @@ export default function AgentCursors() {
         const e = Math.min(x - r.left, r.right - x);
         return e >= rad ? 0 : rad - Math.sqrt(rad * rad - (rad - e) ** 2);
       };
-      const lx = Math.max(r.left + 6, lab.left - s * 0.5 - 2);
-      const rx = Math.min(r.right - s * 0.5, (lab.right + r.right) / 2 - 6);
+      /* The arrow runs half its size right of the tip and two thirds of it
+         down, so the top tips sit in the rounded ends beside the label and
+         the bottom ones just under it, where the arrow hangs off the edge. */
+      const lx = Math.max(
+        r.left + 2,
+        Math.min(lab.left - s * 0.55, r.left + rad * 1.2),
+      );
+      const rx = Math.min(
+        r.right - s * 0.5,
+        Math.max(lab.right + 2, r.right - rad * 1.2 - s * 0.5),
+      );
       const tips: V[] = [
         { x: lx, y: r.top + arc(lx) + 5 },
         { x: rx, y: r.top + arc(rx) + 5 },
-        { x: r.left + r.width * 0.48, y: r.bottom - 12 },
-        { x: r.left + r.width * 0.78, y: r.bottom - 12 },
+        {
+          x: r.left + r.width * 0.3,
+          y: Math.max(lab.bottom + 1, r.bottom - 13),
+        },
+        {
+          x: r.left + r.width * 0.7,
+          y: Math.max(lab.bottom + 1, r.bottom - 13),
+        },
       ];
       const cs = getComputedStyle(crew[0].tag);
       const pen = document.createElement("canvas").getContext("2d");
@@ -795,7 +813,7 @@ export default function AgentCursors() {
         grow(r, 3),
         ...(input ? [grow(input.getBoundingClientRect(), 4)] : []),
         ...[...(form?.querySelectorAll("p") ?? [])].flatMap((p) => textOf(p)),
-        ...textOf(form?.previousElementSibling),
+        ...textOf(form?.previousElementSibling, 2),
         ...textOf(form?.parentElement?.querySelector("h2")),
         ...tips.map((p) => ({
           l: p.x - 3,
@@ -804,57 +822,51 @@ export default function AgentCursors() {
           b: p.y + s * 0.62 + 3,
         })),
       ];
-      const placed: (Box | null)[] = [null, null, null, null];
-      for (const k of [1, 0, 2, 3]) {
+      /* Tags frame the button: the top two above it, out to the left and
+         right, the bottom two below it, dropped under anything in the way
+         (on a wide screen, the privacy line), level with each other. */
+      const clear = (b: Box) =>
+        b.l >= 4 &&
+        b.r <= vw - 4 &&
+        b.t >= 64 &&
+        b.b <= vh - 4 &&
+        !walls.some((w) => meets(b, w));
+      const at = (k: number, top: number): Box => {
         const p = tips[k];
-        const out = k % 2 === 0 ? -1 : 1;
-        const cx = p.x + s * 0.25;
-        const tries: { b: Box; cost: number }[] = [];
-        const row = (top: number, extra: number) => {
-          for (let d = 0; d <= tw * 1.3; d += 6)
-            for (const dir of [out, -out]) {
-              const l = cx - tw / 2 + dir * d;
-              tries.push({
-                b: { l, t: top, r: l + tw, b: top + th },
-                cost: d + (dir === out ? 0 : 12) + extra,
-              });
-            }
-        };
-        const side = (top: number, extra: number) => {
-          for (const dir of [out, -out]) {
-            const l =
-              dir > 0
-                ? Math.max(p.x + s * 0.5, r.right) + 6
-                : Math.min(p.x, r.left) - 6 - tw;
-            tries.push({
-              b: { l, t: top, r: l + tw, b: top + th },
-              cost: Math.abs(l + tw / 2 - cx) + extra,
-            });
-          }
-        };
-        if (k < 2) {
-          row(Math.min(p.y - 4, r.top - 4) - th, 0);
-          side(p.y - th / 2, 30);
-        } else {
-          row(Math.max(p.y + s * 0.62 + 4, r.bottom + 4), 0);
-          for (const dy of [-th / 2, 4, th + 8]) side(p.y + dy, 30 + dy);
+        const l = k % 2 === 0 ? p.x + 26 - tw : p.x - 6;
+        return { l, t: top, r: l + tw, b: top + th };
+      };
+      const lower = (k: number) => {
+        let b = at(k, r.bottom + 8);
+        for (let n = 0; n < 4 && !phone; n++) {
+          const w = walls.find((q) => meets(b, q));
+          if (!w) break;
+          b = at(k, w.b + 6);
         }
-        tries.sort((x, y) => x.cost - y.cost);
-        placed[k] =
-          tries.find(
-            ({ b }) =>
-              b.l >= 4 &&
-              b.r <= vw - 4 &&
-              b.t >= 64 &&
-              b.b <= vh - 4 &&
-              !walls.some((w) => meets(b, w)) &&
-              !placed.some(
-                (q) =>
-                  q &&
-                  meets(b, { l: q.l - 6, t: q.t - 6, r: q.r + 6, b: q.b + 6 }),
-              ),
-          )?.b ?? null;
-      }
+        return b;
+      };
+      /* The top row sits in the middle of the gap above the button. */
+      const lede = textOf(form?.previousElementSibling, 0);
+      const roof = lede.length ? Math.max(...lede.map((q) => q.b)) : r.top - 40;
+      const up = Math.min(r.top - 6 - th, (roof + r.top - th) / 2);
+      const down = Math.max(lower(2).t, lower(3).t);
+      const placed: (Box | null)[] = [
+        at(0, up),
+        at(1, up),
+        at(2, down),
+        at(3, down),
+      ].map((b) => (clear(b) ? b : null));
+      for (let k = 0; k < 4; k++)
+        for (let j = 0; j < k; j++) {
+          const p = placed[k];
+          const q = placed[j];
+          if (
+            p &&
+            q &&
+            meets(p, { l: q.l - 8, t: q.t - 8, r: q.r + 8, b: q.b + 8 })
+          )
+            placed[k] = null;
+        }
       const fans = placed.map((b, k) =>
         phone && placed.some((q) => !q) && k !== 3 ? null : b,
       );
