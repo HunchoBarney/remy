@@ -219,7 +219,7 @@ export function Home({ go }: { go: (view: View) => void }) {
       <aside className="flex min-h-0 flex-col border-r px-4 pt-1 pb-4">
         <header className="mb-3 px-1">
           <p className="text-small text-muted-foreground">{new Date(d.t).toLocaleDateString("en-US", { weekday: "long" })}</p>
-          <h1 className="text-display font-semibold whitespace-nowrap tracking-[-0.015em]">{new Date(d.t).toLocaleDateString("en-US", { month: "long", day: "numeric" })}</h1>
+          <h1 className="text-display font-semibold whitespace-nowrap">{new Date(d.t).toLocaleDateString("en-US", { month: "long", day: "numeric" })}</h1>
           <div className="-ml-1 mt-1.5"><WeatherChip agenda={d.agenda} evening={d.evening} /></div>
         </header>
         <NextUp />

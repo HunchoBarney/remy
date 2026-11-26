@@ -58,7 +58,7 @@ function Card({ s }: { s: Suggestion }) {
           {s.detail && <p className="min-w-0 flex-1 truncate text-small text-muted-foreground">{s.detail}</p>}
           {s.offer && s.kind !== "brief" && (
             <RowActions className="ml-auto">
-              <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>
+              <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>
             </RowActions>
           )}
         </div>
@@ -82,7 +82,7 @@ function Row({ s }: { s: Suggestion }) {
       </div>
       {s.offer && s.kind !== "brief" && (
         <RowActions className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-          <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>
+          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>
         </RowActions>
       )}
     </PressRow>

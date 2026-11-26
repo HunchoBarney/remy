@@ -1,5 +1,5 @@
 import { clock as currentTime } from "@/lib/clock"
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
 import { motion } from "motion/react"
 import { BorderBeam } from "border-beam"
 import { useTheme } from "next-themes"
@@ -14,6 +14,7 @@ import { clock, countdown } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { AppIcon } from "./app-icon"
+import { CuaCursor } from "./cua-cursor"
 import { InlineError } from "./inline-error"
 
 export function Section({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
@@ -98,7 +99,10 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
       <div className="flex items-center gap-2.5">
         <RemyCharacter state={finished ? (run.state === "done" ? "done" : "idle") : stuck ? "error" : running ? "acting" : "confirm"} size={20} className="shrink-0" label={stuck ? "Stuck" : running ? "Working" : run.state} />
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          {run.label && <span className="shrink-0 self-center rounded-full px-1.5 text-[11px] leading-[18px] font-medium" style={{ background: `color-mix(in oklab, ${color} 22%, transparent)` }}>{run.label}</span>}
+          <span className="flex shrink-0 items-center gap-1 self-center">
+            <CuaCursor color={color} size={14} className="-mt-1.5" />
+            {run.label && <span className="agent-tag" style={{ "--c": color } as CSSProperties}>{run.label}</span>}
+          </span>
           <p className="max-w-[55%] shrink-0 truncate text-[13px] font-medium">{run.title}</p>
           <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
             {run.app && <><span className="shrink-0">{run.app}</span><span className="text-faint">·</span></>}

@@ -11,6 +11,7 @@ import { RemyProvider } from "@/state"
 import { Shell } from "@/shell"
 import { PreviewBar } from "@/preview"
 import { MenuBarStill } from "@/components/next-up"
+import { HomeDither } from "@/components/home-dither"
 import { setHour as setClockHour } from "@/lib/clock"
 import "./index.css"
 
@@ -54,6 +55,7 @@ function PreviewApp() {
     setMode(next)
     setEpoch((e) => e + 1)
   }
+  if (params.get("still") === "dither") return <div className="relative isolate h-[230px] w-[2400px]"><HomeDither still theme={params.get("theme") === "dark" ? "dark" : "light"} /></div>
   if (params.get("still") === "menubar") return <RemyProvider client={client}><MenuBarStill /></RemyProvider>
   return (
     <MotionConfig reducedMotion={reduce ? "always" : "user"}>

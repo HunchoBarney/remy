@@ -18,6 +18,7 @@ import { Memory } from "@/views/memory"
 import { Activity } from "@/views/activity"
 import { SettingsView } from "@/views/settings"
 import { DetailHost } from "@/components/details"
+import { HomeDither } from "@/components/home-dither"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 
@@ -141,7 +142,8 @@ export function Shell({ native }: { native: boolean }) {
   return (
     <div ref={setRoot} className="relative flex h-full min-h-0 bg-background text-foreground">
       <Sidebar view={view} go={setView} native={native} />
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="relative isolate flex min-w-0 flex-1 flex-col">
+        {view === "home" && <HomeDither />}
         <div className="flex h-[52px] shrink-0 items-center justify-between px-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
           <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
