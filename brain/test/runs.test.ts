@@ -41,6 +41,7 @@ test("a run is named for its task, not the app or window it works in, and a mess
   assert.equal(runLabel("text mom that I'm running late", apps), "Text Mom");
   assert.equal(runLabel("write an email to Dana about lunch", apps), "Email Dana");
   assert.equal(runLabel("draft a reply to Sam's invite", apps), "Reply to Sam");
+  assert.equal(runLabel("send back the signed form to Dana", apps), "Signed form");
   assert.equal(runLabel("order my groceries", apps), "Groceries");
   assert.equal(runLabel("In TextEdit, in the window titled live-a, write a grocery list", apps), "Grocery list");
   assert.equal(runLabel("search Google Chrome for flights to Tokyo", apps), "Flights");

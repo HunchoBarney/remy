@@ -30,7 +30,7 @@ export function freeSlot(taken: Iterable<number>, limit: number): number | undef
 
 const FILLER = new Set(("hey remy hi hello ok okay so please can could would will you u i me my we our us let lets let's want need like have has "
   + "go and then also just now quickly real quick a an the some this that these those it its to for of on in at by with from "
-  + "agent agents background up out into over about around using via another new other one").split(" "));
+  + "agent agents background up out back into over about around using via another new other one").split(" "));
 const VERBS = new Set(("find look search book reserve order buy get grab open check make write draft compose send reply answer play put "
   + "add create set start research compare fill plan schedule read show tell help do clean sort organize organise tidy update "
   + "fix review summarize summarise watch track keep pick choose get see figure work handle take sign apply pay cancel move copy "
@@ -50,7 +50,7 @@ export function stem(word: string): string {
 
 const MESSAGING = new Set("reply respond answer email text message dm call ring".split(" "));
 const COMPOSING = new Set("write draft send compose".split(" "));
-const CHANNEL = new Set("email emails mail message messages text texts dm dms note thread chat call back".split(" "));
+const CHANNEL = new Set("email emails mail message messages text texts dm dms note thread chat call".split(" "));
 const PLACE = new Set("window windows document doc file tab app titled called named".split(" "));
 
 /**
@@ -68,7 +68,7 @@ export function runLabel(text: string, apps: string[] = []): string {
   }
   const first = kept.findIndex((word) => !FILLER.has(word));
   const next = kept.slice(first + 1).find((word) => !FILLER.has(word));
-  const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && (CHANNEL.has(next) || next === "reply") ? next : undefined;
+  const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && MESSAGING.has(next.replace(/s$/, "")) ? next : undefined;
   if (verb) {
     const to = kept.slice(first + 1).find((word) => !FILLER.has(word) && !CHANNEL.has(word) && !BREAK.has(word) && !VERBS.has(word));
     if (to) return capitalised(`${verb.replace(/s$/, "")}${["reply", "respond"].includes(verb) ? " to" : ""} ${capitalised(to)}`);
