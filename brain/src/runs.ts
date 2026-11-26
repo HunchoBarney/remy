@@ -53,6 +53,7 @@ const COMPOSING = new Set("write draft send compose".split(" "));
 const CHANNEL = new Set("email emails mail message messages text texts dm dms note thread chat call".split(" "));
 const NOT_WHO = new Set("latest last recent newest oldest first next previous unread mr mrs ms dr".split(" "));
 const PLACE = new Set("window windows document doc file tab app titled called named".split(" "));
+const TITLE = /\b(?:titled|called|named)\s+(?:"[^"]*"|“[^”]*”|[^\s,;:!?"“]+(?:\s+(?!and\b)[^\s,;:!?"“]+)?)/giu;
 
 /**
  * What a run is about in a word or two, for its card and cursor badge: "book a table at Nopa" is "Table" and "reply to
@@ -61,12 +62,8 @@ const PLACE = new Set("window windows document doc file tab app titled called na
  */
 export function runLabel(text: string, apps: string[] = []): string {
   const app = new Set(apps.flatMap((name) => words(name)));
-  const all = text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}'-]+/u).map((word) => word.replace(/^-+|-+$/g, "").replace(/'s$/, "")).filter(Boolean);
-  const kept: string[] = [];
-  for (let i = 0; i < all.length; i++) {
-    if (["titled", "called", "named"].includes(all[i])) i++;
-    else if (!PLACE.has(all[i]) && !app.has(all[i])) kept.push(all[i]);
-  }
+  const all = text.replace(TITLE, " ").toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}'-]+/u).map((word) => word.replace(/^-+|-+$/g, "").replace(/'s$/, "")).filter(Boolean);
+  const kept = all.filter((word) => !PLACE.has(word) && !app.has(word));
   const first = kept.findIndex((word) => !FILLER.has(word));
   const next = kept.slice(first + 1).find((word) => !FILLER.has(word));
   const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && MESSAGING.has(next.replace(/s$/, "")) ? next : undefined;
