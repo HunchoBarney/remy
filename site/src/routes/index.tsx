@@ -152,10 +152,12 @@ function HeroDither() {
 }
 
 /* The pain-point demos (JARA-105). Each clip is a real recording of Remy on
-   a Mac with test accounts; until a clip lands its window says so. */
+   a Mac with test accounts; until a clip lands, a still scene of the app
+   stands in and the demo's agent works it. */
 const DEMOS: Demo[] = [
   {
     id: "nudge",
+    agent: 0,
     said: "Hey Remy, reply to Dana.",
     title: "The email you forgot to answer",
     app: "Gmail",
@@ -167,6 +169,7 @@ const DEMOS: Demo[] = [
   },
   {
     id: "promise",
+    agent: 1,
     said: "Hey Remy, send Priya the deck from Downloads.",
     title: "What you promised, before it slips",
     app: "Gmail",
@@ -178,6 +181,7 @@ const DEMOS: Demo[] = [
   },
   {
     id: "deadline",
+    agent: 2,
     said: "Hey Remy, put what’s due in that email on my calendar.",
     title: "A deadline buried in an email",
     app: "Calendar",
@@ -189,6 +193,7 @@ const DEMOS: Demo[] = [
   },
   {
     id: "meeting",
+    agent: 2,
     said: "Hey Remy, join it and pull up the prep doc.",
     title: "A meeting in nine minutes",
     app: "Zoom",
@@ -200,6 +205,7 @@ const DEMOS: Demo[] = [
   },
   {
     id: "text",
+    agent: 3,
     said: "Hey Remy, text Eknoor I’m running late.",
     title: "A text with your hands full",
     app: "Messages",
@@ -211,6 +217,7 @@ const DEMOS: Demo[] = [
   },
   {
     id: "across-apps",
+    agent: 1,
     said: "Hey Remy, save the Acme invoice to Taxes and remind me to pay it Friday.",
     title: "Several apps, one sentence",
     app: "Finder",

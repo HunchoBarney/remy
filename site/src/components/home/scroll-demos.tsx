@@ -1,5 +1,6 @@
 import { useMotionValueEvent, useScroll } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { type Act, SCENES } from "@/components/home/demo-scenes";
 import { useMotionPause } from "@/components/remy/motion-pause";
 import {
   type CharacterState,
@@ -9,6 +10,16 @@ import {
 /** A real screen recording of Remy, or nothing yet. */
 export type Clip = { src: string; poster: string };
 
+/** What the demo's agent cursor should touch next, left on the window for
+ * it to find. `fire` makes the change; the cursor calls it as its click
+ * lands, and the scene calls it itself if no cursor comes. */
+export type Cue = {
+  el: Element;
+  click: boolean;
+  at?: [number, number];
+  fire: () => void;
+};
+
 export type Demo = {
   id: string;
   said: string;
@@ -17,21 +28,79 @@ export type Demo = {
   app: string;
   clip?: Clip;
   note?: string;
+  /** Which of the four agents works this demo. */
+  agent: number;
 };
 
-/** A Mac window around a real recording. Without one, a plain slot says the
- * recording is still being made, so nothing drawn stands in for the product. */
+/** Play a scene's script for the current step: everything before it is
+ * already done, and this step's actions run one by one, each waiting for its
+ * click. Off screen or under Reduce Motion the step simply shows done. */
+function useScene(
+  script: Act[][] | undefined,
+  step: number,
+  live: boolean,
+  host: RefObject<HTMLDivElement | null>,
+) {
+  const { reduce } = useMotionPause();
+  const [fx, setFx] = useState<Set<string>>(() => new Set());
+  const [at, setAt] = useState({ step, i: 0 });
+  const i = at.step === step ? at.i : 0;
+  const play = live && !reduce;
+  useEffect(() => {
+    if (!script) return;
+    const done = script.slice(0, play ? step : step + 1).flat();
+    setFx(new Set(done.map((a) => a.fx)));
+  }, [script, step, play]);
+  useEffect(() => {
+    const win = host.current as (HTMLDivElement & { cue?: Cue | null }) | null;
+    const act = script?.[step]?.[i];
+    if (!win || !act || !play) return;
+    const timers: number[] = [];
+    let fired = false;
+    const fire = () => {
+      if (fired) return;
+      fired = true;
+      setFx((f) => new Set(f).add(act.fx));
+      timers.push(window.setTimeout(() => setAt({ step, i: i + 1 }), 520));
+    };
+    const el = act.hit ? win.querySelector(`[data-hit="${act.hit}"]`) : null;
+    if (!el) {
+      timers.push(window.setTimeout(fire, 380));
+      return () => timers.forEach((t) => clearTimeout(t));
+    }
+    const cue: Cue = { el, click: !!act.click, at: act.at, fire };
+    win.cue = cue;
+    timers.push(window.setTimeout(fire, 2600));
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+      if (win.cue === cue) win.cue = null;
+    };
+  }, [script, step, i, play, host]);
+  return fx;
+}
+
+/** A Mac window around a real recording. Until one lands, a still scene of
+ * the app stands in, worked step by step by the demo's agent. */
 export function Window({
   app,
   clip,
   active,
+  scene,
+  step = 0,
+  agent,
 }: {
   app: string;
   clip?: Clip;
   active: boolean;
+  scene?: string;
+  step?: number;
+  agent?: number;
 }) {
   const { paused, reduce } = useMotionPause();
   const film = useRef<HTMLVideoElement>(null);
+  const win = useRef<HTMLDivElement>(null);
+  const sc = clip || !scene ? undefined : SCENES[scene];
+  const fx = useScene(sc?.script, step, active, win);
   useEffect(() => {
     const v = film.current;
     if (!v) return;
@@ -39,7 +108,7 @@ export function Window({
     else v.pause();
   }, [active, paused, reduce]);
   return (
-    <div className="sd-win">
+    <div className="sd-win" ref={win} data-agent={agent}>
       <div className="sd-bar" aria-hidden="true">
         <i />
         <i />
@@ -59,6 +128,8 @@ export function Window({
             controls={reduce}
             aria-hidden={!reduce}
           />
+        ) : sc ? (
+          <sc.View fx={fx} />
         ) : (
           <div className="sd-slot">
             <b>Recording in progress</b>
@@ -105,13 +176,37 @@ function ScrollDemo({ demo }: { demo: Demo }) {
   const ref = useRef<HTMLElement>(null);
   const [step, setStep] = useState(0);
   const [inView, setInView] = useState(false);
+  const [narrow, setNarrow] = useState(false);
+  const { reduce } = useMotionPause();
+  const last = demo.steps.length - 1;
   const { scrollYProgress } = useScroll({
     target: ref,
     offset: ["start start", "end end"],
   });
-  useMotionValueEvent(scrollYProgress, "change", (p) =>
-    setStep(Math.min(demo.steps.length - 1, Math.floor(p * demo.steps.length))),
-  );
+  useMotionValueEvent(scrollYProgress, "change", (p) => {
+    if (!narrow) setStep(Math.min(last, Math.floor(p * demo.steps.length)));
+  });
+  /* Narrow screens don't pin, so the steps play on a clock once in view. */
+  useEffect(() => {
+    const q = window.matchMedia("(max-width: 860px)");
+    const sync = () => setNarrow(q.matches);
+    sync();
+    q.addEventListener("change", sync);
+    return () => q.removeEventListener("change", sync);
+  }, []);
+  useEffect(() => {
+    if (!narrow || !inView) return;
+    if (reduce) {
+      setStep(last);
+      return;
+    }
+    setStep(0);
+    const t = window.setInterval(
+      () => setStep((s) => Math.min(last, s + 1)),
+      3400,
+    );
+    return () => window.clearInterval(t);
+  }, [narrow, inView, reduce, last]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -153,7 +248,14 @@ function ScrollDemo({ demo }: { demo: Demo }) {
           {demo.note && <p className="sd-note">{demo.note}</p>}
         </div>
         <div className="sd-stage">
-          <Window app={demo.app} clip={demo.clip} active={inView} />
+          <Window
+            app={demo.app}
+            clip={demo.clip}
+            active={inView}
+            scene={demo.id}
+            step={step}
+            agent={demo.agent}
+          />
         </div>
       </div>
     </section>
