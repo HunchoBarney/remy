@@ -709,23 +709,13 @@
   left: 0;
   top: 0;
   will-change: transform;
-  transition: opacity 200ms ease;
+  transition: opacity 240ms ease;
 }
 .ac[data-away] {
   opacity: 0;
 }
-.ac-wander {
-  will-change: transform;
-}
 .ac-face {
   position: relative;
-  animation: ac-in 420ms cubic-bezier(0.23, 1, 0.32, 1) var(--d) both;
-}
-@keyframes ac-in {
-  from {
-    opacity: 0;
-    transform: scale(0.9);
-  }
 }
 .ac-arrow {
   position: absolute;
@@ -756,6 +746,36 @@
   text-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
   white-space: nowrap;
 }
+/* A highlighter an agent drags under a line it is reading. */
+.ac-sweep {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--c, #507eec);
+  transform-origin: 0 50%;
+  opacity: 0.85;
+  will-change: transform;
+  transition: opacity 500ms ease;
+}
+.ac-sweep[data-fade] {
+  opacity: 0;
+}
+/* The small hover lift the app tiles already have, given by an agent. */
+.h-chip,
+.h-cards li {
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.h-chip[data-agent-on],
+.h-cards li[data-agent-on],
+.h-logos li[data-agent-on] {
+  transform: translateY(-2px);
+}
+.h-logos li[data-agent-on] .h-logo-glow {
+  opacity: 0.5;
+}
 @media (max-width: 760px) {
   .ac {
     --s: 30px;
@@ -767,11 +787,6 @@
     padding: 2px 9px;
     font-size: 12px;
     line-height: 16px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ac-face {
-    animation: none;
   }
 }
 @media (prefers-reduced-motion: reduce) and (max-width: 760px) {
