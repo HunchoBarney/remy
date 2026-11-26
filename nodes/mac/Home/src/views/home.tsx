@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
-import { Empty, ReviewCard, RunCard, Section } from "@/components/cards"
+import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { NextUp } from "@/components/next-up"
 import { ConnectApps, NeedsYou } from "@/components/needs-you"
 import { WeatherChip } from "@/components/weather"
@@ -53,12 +53,13 @@ function ToDo({ go }: { go: (view: View) => void }) {
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const due = (tasks?.tasks ?? []).filter((t) => t.due !== undefined && t.due <= end.getTime()).sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || a.due! - b.due!)
   const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => go("tasks")}>Tasks <ArrowRight /></Button>
-  if (!tasks) return <Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section>
+  const wrap = "-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"
+  if (!tasks) return <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  if (due.length === 0) return null
   return (
+    <div className={wrap}>
     <Section title="To do" action={more}>
-      {due.length === 0 ? (
-        <Empty>Nothing due today</Empty>
-      ) : (
+      {(
         <ul aria-label={`${due.filter((t) => !t.done).length} due today`}>
           <AnimatePresence initial={false}>
             {due.slice(0, 6).map((t) => (
@@ -70,6 +71,7 @@ function ToDo({ go }: { go: (view: View) => void }) {
         </ul>
       )}
     </Section>
+    </div>
   )
 }
 
@@ -211,11 +213,38 @@ function DayTimeline() {
   )
 }
 
+/** A first day: asks to try, picked from what's connected, and how to call Remy. Gone once he has asked anything. */
+function Starters({ go }: { go: (view: View) => void }) {
+  const client = useClient()
+  const { apps, turns, loaded } = useRemyState()
+  if (!loaded.node || turns.length) return null
+  const has = (slug: string) => apps.some((a) => a.slug === slug && a.status === "connected")
+  const asks = [
+    has("gmail") && "Draft replies to my unread email",
+    has("slack") && "What did I miss in Slack today?",
+    "What's due this week?",
+    "Remind me to call Mom at 6 tonight",
+    "Find the PDF I downloaded yesterday",
+  ].filter((a): a is string => Boolean(a)).slice(0, 4)
+  return (
+    <section aria-label="Try Remy" className="mt-4">
+      <p className="px-0.5 text-small text-muted-foreground">Say “Hey Remy” anytime, or tap one to try it.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {asks.map((a) => (
+          <Button key={a} size="sm" variant="pill" className="h-8 rounded-full px-3.5 text-[13px] active:scale-[0.97]" onClick={() => { client.ask(a); go("chat") }}>
+            Hey Remy, {a[0].toLowerCase() + a.slice(1)}
+          </Button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 /** Home: the day on the left as a timeline, what needs you on the right as cards. */
 export function Home({ go }: { go: (view: View) => void }) {
   const d = useDay()
   return (
-    <div className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">
+    <div data-home className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col border-r px-4 pt-1 pb-4">
         <header className="mb-3 px-1">
           <p className="text-small text-muted-foreground">{new Date(d.t).toLocaleDateString("en-US", { weekday: "long" })}</p>
@@ -224,11 +253,12 @@ export function Home({ go }: { go: (view: View) => void }) {
         </header>
         <NextUp />
         <DayTimeline />
-        <div className="-mx-3 mt-3 max-h-[38%] min-h-0 overflow-y-auto border-t pt-3"><ToDo go={go} /></div>
+        <ToDo go={go} />
       </aside>
       <div className="min-h-0 overflow-y-auto px-6 pt-1 pb-12">
         <Composer />
         <AnswerPeek go={go} />
+        <Starters go={go} />
         <div className="mt-5 -mx-3 space-y-4">
           <Working live={d.live} />
           {d.needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}

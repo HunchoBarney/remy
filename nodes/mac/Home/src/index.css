@@ -476,39 +476,58 @@
 /* ---------- The website's look in Home (owner, 2026-11-25) ---------- */
 /* Values from the Remy website (site/src/styles/home.css), scaled to the app's sizes. */
 @layer components {
-  /* The dither band behind the top of Home, fading out above the first cards. */
+  /* The dither behind all of Home: a live band under the title bar, settling into a still of the same dither below. */
   .home-dither {
     position: absolute;
-    inset: 0 0 auto 0;
-    height: 230px;
+    inset: 0;
     z-index: -1;
     pointer-events: none;
-    -webkit-mask-image: linear-gradient(#000 30%, transparent);
-    mask-image: linear-gradient(#000 30%, transparent);
   }
-  .home-dither > * {
+  .home-dither-floor {
     position: absolute;
     inset: 0;
-    opacity: 0.42;
+    background: url("./assets/dither-floor.light.png") center top / 2400px 1600px no-repeat;
+    image-rendering: pixelated;
+    opacity: 0.15;
+    -webkit-mask-image: linear-gradient(transparent 100px, #000 320px);
+    mask-image: linear-gradient(transparent 100px, #000 320px);
   }
-  .home-dither canvas {
+  .home-dither[data-theme="dark"] .home-dither-floor {
+    background-image: url("./assets/dither-floor.dark.png");
+    opacity: 0.1;
+  }
+  .home-dither-band {
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 340px;
+    -webkit-mask-image: linear-gradient(#000 100px, transparent 320px);
+    mask-image: linear-gradient(#000 100px, transparent 320px);
+  }
+  .home-dither-band > * {
+    position: absolute;
+    inset: 0;
+    opacity: 0.36;
+  }
+  .home-dither-band canvas {
     image-rendering: pixelated;
   }
-  .home-dither[data-theme="dark"] > * {
-    opacity: 0.3;
+  .home-dither[data-theme="dark"] .home-dither-band > * {
+    opacity: 0.26;
   }
-  .home-dither > .home-dither-still {
-    background: url("./assets/dither-still.light.png") center top / 2400px 230px no-repeat;
+  .home-dither-band > .home-dither-still {
+    background: url("./assets/dither-still.light.png") center top / 2400px 340px no-repeat;
     image-rendering: pixelated;
     transition: opacity 600ms ease;
   }
-  .home-dither[data-theme="dark"] > .home-dither-still {
+  .home-dither[data-theme="dark"] .home-dither-still {
     background-image: url("./assets/dither-still.dark.png");
   }
-  .home-dither[data-live] > .home-dither-still {
+  .home-dither[data-live] .home-dither-still {
     opacity: 0;
   }
   .home-dither-raw {
+    inset: 0;
+    height: auto;
     -webkit-mask-image: none;
     mask-image: none;
   }
@@ -541,24 +560,26 @@
     background: linear-gradient(180deg, #ffffff, #e8e8ed 70%);
   }
 
-  /* The website's white pill (.h-chip). */
-  .btn-pill {
-    background: #fff;
+  /* Frosted fills: the dither shows through, blurred, under a light tint. */
+  .btn-frost {
+    background: rgb(255 255 255 / 0.5);
+    -webkit-backdrop-filter: blur(14px) saturate(1.6);
+    backdrop-filter: blur(14px) saturate(1.6);
     box-shadow:
-      inset 0 0 0 1px #eceef2,
-      0 6px 16px -10px rgb(30 50 80 / 0.25);
+      inset 0 0 0 1px rgb(15 20 30 / 0.09),
+      0 1px 2px rgb(15 20 30 / 0.05);
   }
-  .btn-pill:hover {
-    background: #f8f9fb;
+  .btn-frost:hover {
+    background: rgb(255 255 255 / 0.72);
   }
-  .dark .btn-pill {
+  .dark .btn-frost {
     background: rgb(255 255 255 / 0.08);
     box-shadow:
-      inset 0 0 0 1px rgb(255 255 255 / 0.1),
-      0 6px 16px -10px rgb(0 0 0 / 0.6);
+      inset 0 0 0 1px rgb(255 255 255 / 0.11),
+      0 1px 2px rgb(0 0 0 / 0.3);
   }
-  .dark .btn-pill:hover {
-    background: rgb(255 255 255 / 0.12);
+  .dark .btn-frost:hover {
+    background: rgb(255 255 255 / 0.13);
   }
 
   /* The website's agent tag (.ac-tag): the run's colour --c as a gradient, white type. */
@@ -576,5 +597,20 @@
     letter-spacing: 0.01em;
     text-shadow: 0 1px 1px rgb(0 0 0 / 0.18);
     white-space: nowrap;
+  }
+}
+
+/* Home's surfaces let the dither through faintly, so it never stops at a card's edge. A frosted button on a card
+   keeps its tint but skips the blur, which would only blur the card and costs a backdrop pass every frame. */
+@layer utilities {
+  [data-home] .bg-card {
+    background-color: color-mix(in oklab, var(--card) 82%, transparent);
+  }
+  .dark img[src$="/github"] {
+    filter: invert(1);
+  }
+  [data-home] .bg-card .btn-frost {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }

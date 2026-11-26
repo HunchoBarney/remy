@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
+import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Switch } from "@/components/ui/switch"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -132,12 +133,68 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   )
 }
 
-/** Home's Needs you: a card per item, with the message itself and its attachment. */
+const replies = new Set<FeedItem["kind"]>(["reply", "mention", "waiting", "promised"])
+const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
+
+/** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
+function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
+  const client = useClient()
+  const [open, setOpen] = useState(false)
+  const asked = useRef(false)
+  const to = item.from?.name ?? name
+  useEffect(() => {
+    if (item.draft !== undefined || asked.current) return
+    asked.current = true
+    client.send({ type: "feed.draft", items: [item.id] }, `draft-${item.id}`)
+  }, [client, item.id, item.draft])
+  const send = () => {
+    client.send({ type: "feed.send", replies: [{ item: item.id, text: item.draft! }] }, `feed-${item.id}`)
+    toast(`Sent to ${to}`, { description: item.draft })
+  }
+  const later = () => {
+    client.send({ type: "feed.act", item: item.id, action: "snooze", until: tomorrowAt9() }, `feed-${item.id}`)
+    toast("Snoozed until tomorrow 9 AM")
+  }
+  return (
+    <>
+      <div className="mt-2 w-full rounded-lg bg-muted/60 px-2.5 py-1.5" aria-live="polite">
+        {item.draft === undefined ? (
+          <TextShimmer as="p" duration={1.6} className="text-small">Drafting…</TextShimmer>
+        ) : (
+          <RowActions className="block">
+            <button onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`Draft to ${to}: ${item.draft}`} className={cn("w-full text-left text-small text-foreground/85 outline-none focus-visible:ring-2 focus-visible:ring-ring/50", !open && "line-clamp-2")}>{item.draft}</button>
+          </RowActions>
+        )}
+      </div>
+      <RowActions className="mt-auto flex w-full items-center justify-end gap-1 pt-2">
+        <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" onClick={later}>Not now</Button>
+        <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={item.draft === undefined} onClick={() => openDetail({ kind: "feed", id: item.id })}>Edit</Button>
+        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={item.draft === undefined} onClick={send}>Send</Button>
+      </RowActions>
+    </>
+  )
+}
+
+/** Home's Needs you: a card per item, with the message itself and its attachment. A reply comes drafted. */
 function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const client = useClient()
   const main = primary[item.kind]
   const name = app?.name ?? item.app
   const file = item.files?.[0]
+  if (replies.has(item.kind)) {
+    return (
+      <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+        <div className="flex w-full items-center gap-2">
+          {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <AppLogo src={app?.logo} name={name} className="size-5" />}
+          <span className="min-w-0 flex-1 truncate text-small font-medium">{item.from?.name ?? name}</span>
+          {file && <Paperclip className="size-3 shrink-0 text-faint" aria-label={file.name} />}
+          <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{when(item)}</span>
+        </div>
+        <p className="mt-2 line-clamp-1 w-full text-body font-medium">{item.title}</p>
+        <ReadyReply item={item} name={name} />
+      </PressRow>
+    )
+  }
   return (
     <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       <div className="flex w-full items-center gap-2">
@@ -268,9 +325,9 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards
         <span className="flex items-center gap-2 text-small text-muted-foreground">
           {tab === "you" && drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>Draft all {drafts.length}</Button>}
           {loaded.feed && waiting.length > 0 ? (
-            <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} aria-label="Direction">
-              <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="text-faint tabular"><NumberFlow value={count} /></span></ToggleGroupItem>
-              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="text-faint tabular"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
+            <ToggleGroup type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} aria-label="Direction" className="btn-frost rounded-full p-0.5">
+              <ToggleGroupItem value="you" className="h-6 gap-1.5 rounded-full px-2.5 text-[12px] text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-white/85 data-[state=on]:text-foreground data-[state=on]:shadow-[0_1px_2px_rgb(15_20_30/0.08)] dark:data-[state=on]:bg-white/15">For you <span className="tabular opacity-60"><NumberFlow value={count} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 rounded-full px-2.5 text-[12px] text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-white/85 data-[state=on]:text-foreground data-[state=on]:shadow-[0_1px_2px_rgb(15_20_30/0.08)] dark:data-[state=on]:bg-white/15">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
           ) : loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
         </span>

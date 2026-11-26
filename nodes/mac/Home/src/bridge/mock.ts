@@ -157,7 +157,7 @@ function seed(now: number) {
     if (dow === 0 && day % 14 === 0) events.push({ id: `call-${day}`, calendar: "mac:family", title: "Call Mom and Dad", start: at(17, 0, day), end: at(17, 30, day), link: "facetime://mom" })
   }
   events.push(
-    { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 9 * MIN, end: now + 54 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
+    { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 40 * MIN, end: now + 85 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
     { id: "dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
     { id: "passport", calendar: "remy", title: "Passport photos", start: at(11, 0, 4), end: at(11, 30, 4), place: "CVS, Divisadero", notes: "Added by Remy when you said “remind me to get passport photos on Saturday”." },
     { id: "taxes", calendar: "remy", title: "Send tax docs to Lena", start: at(0, 0, 9), end: at(0, 0, 10), all_day: true },
@@ -302,6 +302,14 @@ function seed(now: number) {
     "s-leave": { event: "dinner", place: { name: "Nopa, Divisadero St", lat: 37.77493, lon: -122.43745 } },
   }
   for (const s of suggestions) if (evidence[s.id]) Object.assign(s, evidence[s.id])
+  const origins: Record<string, Suggestion["origin"]> = {
+    "s-focus": { text: "REM-212 is due tonight", app: "linear", at: now - 20 * HOUR },
+    "s-review": { text: "maya-dev asked you to review #41", app: "github", at: now - 2 * HOUR },
+    "s-standup": { text: "You merged #38, #39 and #40 today", app: "github", at: now - 70 * MIN },
+    "s-passport": { text: "You asked Remy to remind you about passport photos", app: "remy", at: now - 3 * HOUR },
+    "s-jordan": { text: "Jordan moved lunch to Souvla on Hayes St", app: "googlecalendar", at: now - HOUR },
+  }
+  for (const s of suggestions) if (origins[s.id]) s.origin = origins[s.id]
   const threads: Record<string, Partial<FeedItem>> = {
     "slack:C08:1732": {
       thread: [
@@ -564,7 +572,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "place", ...message.place }, 160)
       case "feed.draft":
         message.items.forEach((i) => this.drafted.add(i))
-        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 900)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 2200)
       case "feed.mutes":
         return this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 160)
       case "feed.unmute":
@@ -768,6 +776,12 @@ export class MockBrain implements Bridge {
   }
 
   /** Four more runs at once, so Working on shows six with their cursor colours. */
+  /** The preview's "Meeting soon": the design review moves to 9 minutes from now. */
+  meetingSoon() {
+    this.data.events = this.data.events.map((e) => (e.id === "design-review" ? { ...e, start: clock() + 9 * MIN, end: clock() + 54 * MIN } : e))
+    this.emitCalendar(undefined, 80)
+  }
+
   manyRuns() {
     const more = ([
       { id: "run-flights", title: "Find flights to Austin for Lena's wedding", label: "Flights", slot: 2, app: "Safari", device: "MacBook Pro", step: "Comparing United and Southwest", state: "running", started_at: clock() - 3 * MIN },

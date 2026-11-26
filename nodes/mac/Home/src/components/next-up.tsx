@@ -45,10 +45,20 @@ export function NextUp() {
   const { event: e, now, color } = useNextEvent()
   const you = e?.attendees?.find((p) => p.you)
   const others = e?.attendees?.filter((p) => !p.you) ?? []
-  const soon = e && e.start - now < 15 * 60_000
+  const soon = e && e.start - now <= 15 * 60_000
   return (
     <AnimatePresence initial={false} mode="popLayout">
-      {e && (
+      {e && !soon && (
+        <motion.div key={`next-${e.id}`} layout initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-1">
+          <PressRow label={`Next: ${e.title} at ${timeOf(e.start)}`} detail={{ kind: "event", id: e.id }} className="items-center gap-2 px-2 py-1 text-small">
+            <span className="shrink-0 text-muted-foreground">Next</span>
+            <span className="h-3 w-[3px] shrink-0 rounded-full" style={{ background: color }} aria-hidden />
+            <span className="min-w-0 truncate font-medium">{e.title}</span>
+            <span className="ml-auto shrink-0 text-muted-foreground tabular">{timeOf(e.start)}</span>
+          </PressRow>
+        </motion.div>
+      )}
+      {e && soon && (
         <motion.div key={e.id} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-3">
           <PressRow label={`${e.title} at ${timeOf(e.start)}`} detail={{ kind: "event", id: e.id }} className="flex-col gap-0 border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
             <p className="flex w-full items-center gap-1.5 text-small font-medium tabular">
@@ -89,7 +99,7 @@ export function NextUp() {
                     {(["yes", "maybe", "no"] as const).map((a) => <ToggleGroupItem key={a} value={a} className="h-7 px-2.5 text-[12px] capitalize">{a}</ToggleGroupItem>)}
                   </ToggleGroup>
                 ) : e.link ? (
-                  <Button size="xs" variant={soon ? "default" : "secondary"} className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: href(e.link!) })}><Video /> Join</Button>
+                  <Button size="xs" variant="pill" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: href(e.link!) })}><Video /> Join</Button>
                 ) : e.place && e.leave_by ? (
                   <Button size="xs" variant="secondary" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(e.place!)}` })}><Car /> Directions</Button>
                 ) : null}

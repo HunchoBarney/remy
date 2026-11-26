@@ -6,12 +6,40 @@ import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Suggestion } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
-import { PersonAvatar } from "./person"
+import { logoOf, PersonAvatar } from "./person"
+import { AppLogo } from "./app-logo"
+import { appName } from "./evidence"
+import { clock as timeOf } from "@/lib/format"
+import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { Section } from "./cards"
 import { suggestionKinds } from "./details"
 import { PressRow, RowActions } from "./press-row"
+
+/** What the offer came from, as one line: the specific message, PR or event, then where and when. */
+function originOf(s: Suggestion) {
+  if (s.origin) return s.origin
+  const m = s.source?.[0]
+  return m && { text: `${m.from.you ? "You" : m.from.name.split(" ")[0]}: “${m.text}”`, app: m.app, at: m.at }
+}
+
+function Origin({ s, className }: { s: Suggestion; className?: string }) {
+  const o = originOf(s)
+  if (!o) return null
+  const day = (ms: number) => new Date(ms).toDateString()
+  const yesterday = clock() - 86_400_000
+  const at = day(o.at) === day(clock()) ? timeOf(o.at) : day(o.at) === day(yesterday) ? "yesterday" : new Date(o.at).toLocaleDateString("en-US", { weekday: "long" })
+  return (
+    <p className={cn("flex min-w-0 items-start gap-1.5 text-meta text-muted-foreground", className)}>
+      <AppLogo src={logoOf(o.app)} name={appName(o.app)} className="mt-px size-3.5 shrink-0 rounded-[3px]" />
+      <span className="min-w-0">
+        <span className="line-clamp-2 text-pretty">{o.text}</span>
+        <span className="block truncate tabular text-faint">{appName(o.app).replace(/^./, (c) => c.toUpperCase())}, {at}</span>
+      </span>
+    </p>
+  )
+}
 
 const accept = (client: ReturnType<typeof useClient>, s: Suggestion) => {
   if (s.draft) return openDetail({ kind: "suggestion", id: s.id })
@@ -52,10 +80,10 @@ function Card({ s }: { s: Suggestion }) {
     <PressRow label={`${k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       <Feedback s={s} />
       <div className="flex min-w-0 flex-1 flex-col self-stretch">
-        <p className="flex items-center gap-1.5 text-meta text-muted-foreground">{face ? <PersonAvatar person={face.from} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>
+        {originOf(s) ? <Origin s={s} /> : <p className="flex items-center gap-1.5 text-meta text-muted-foreground">{face ? <PersonAvatar person={face.from} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>}
         <p className="mt-1.5 line-clamp-2 text-body font-medium text-pretty">{s.title}</p>
         <div className="mt-auto flex items-center gap-2 pt-1.5">
-          {s.detail && <p className="min-w-0 flex-1 truncate text-small text-muted-foreground">{s.detail}</p>}
+          {s.detail && !originOf(s) && <p className="min-w-0 flex-1 truncate text-small text-muted-foreground">{s.detail}</p>}
           {s.offer && s.kind !== "brief" && (
             <RowActions className="ml-auto">
               <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>
@@ -78,7 +106,7 @@ function Row({ s }: { s: Suggestion }) {
       {face ? <PersonAvatar person={face.from} app={face.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden /></span>}
       <div className="min-w-0 flex-1">
         <p className="truncate text-body font-medium">{s.title}</p>
-        {s.detail && <p className="truncate text-small text-muted-foreground">{s.detail}</p>}
+        {originOf(s) ? <Origin s={s} className="mt-0.5" /> : s.detail && <p className="truncate text-small text-muted-foreground">{s.detail}</p>}
       </div>
       {s.offer && s.kind !== "brief" && (
         <RowActions className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
@@ -93,12 +121,13 @@ function Row({ s }: { s: Suggestion }) {
 export function Proactive({ limit = 3, cards }: { limit?: number; cards?: boolean }) {
   const { suggestions, proactive } = useRemyState()
   const [all, setAll] = useState(false)
-  if ((proactive && !proactive.on) || !suggestions.length) return null
-  const shown = all && !cards ? suggestions : suggestions.slice(0, limit)
+  const sourced = suggestions.filter((s) => s.kind === "brief" || originOf(s))
+  if ((proactive && !proactive.on) || !sourced.length) return null
+  const shown = all && !cards ? sourced : sourced.slice(0, limit)
   return (
     <Section
       title="From Remy"
-      action={!cards && suggestions.length > limit ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => setAll(!all)}>{all ? "Show fewer" : `All ${suggestions.length}`}</Button> : undefined}
+      action={!cards && sourced.length > limit ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => setAll(!all)}>{all ? "Show fewer" : `All ${sourced.length}`}</Button> : undefined}
     >
       <ul className={cn(cards && "grid grid-cols-3 gap-2 px-3")}>
         <AnimatePresence initial={false}>

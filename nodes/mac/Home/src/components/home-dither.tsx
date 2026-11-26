@@ -30,11 +30,12 @@ function useAwake() {
 }
 
 /**
- * The website's dither as a band behind the top of Home. The first paint is a still of its first frame; the live
- * effect mounts once the window is idle and the still fades out. It draws at most 12 frames a second, stops while
- * the window is hidden or in the background, and stays the still under Reduce Motion.
+ * The website's dither behind all of Home. Only the band under the title bar is live; below it a still of the same
+ * dither covers the rest, so nothing recomposites the whole window. The band's first paint is a still too, and the
+ * live effect fades in once the window is idle. It draws at most 12 frames a second, stops while the window is hidden
+ * or in the background, and stays still under Reduce Motion.
  */
-export function HomeDither({ still, theme: forced }: { still?: boolean; theme?: "light" | "dark" }) {
+export function HomeDither({ still, theme: forced, scale = 3.2 }: { still?: boolean; theme?: "light" | "dark"; scale?: number }) {
   const reduce = Boolean(useReducedMotionConfig())
   const awake = useAwake()
   const { resolvedTheme } = useTheme()
@@ -54,7 +55,9 @@ export function HomeDither({ still, theme: forced }: { still?: boolean; theme?: 
     return () => cancelAnimationFrame(id)
   }, [on])
   return (
-    <div aria-hidden className={cn("home-dither", still && "home-dither-raw")} data-live={(live && !reduce) || undefined} data-theme={theme}>
+    <div aria-hidden className="home-dither" data-live={(live && !reduce) || undefined} data-theme={theme}>
+      {!still && <div className="home-dither-floor" />}
+      <div className={cn("home-dither-band", still && "home-dither-raw")}>
       {((on && !reduce) || still) && (
         <Suspense fallback={null}>
           <Dither
@@ -67,7 +70,7 @@ export function HomeDither({ still, theme: forced }: { still?: boolean; theme?: 
             waveFrequency={2.4}
             waveAmplitude={0.32}
             brightness={0.18}
-            scale={3.5}
+            scale={scale}
             enableMouseInteraction={false}
             clickRipple={false}
             intro={false}
@@ -77,7 +80,8 @@ export function HomeDither({ still, theme: forced }: { still?: boolean; theme?: 
           />
         </Suspense>
       )}
-      {!still && <div className="home-dither-still" />}
+        {!still && <div className="home-dither-still" />}
+      </div>
     </div>
   )
 }
