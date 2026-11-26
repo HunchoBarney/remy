@@ -1150,11 +1150,15 @@ export class Home extends DurableObject<Env> {
     return tier === "pro" || tier === "max" ? tier : "standard";
   }
 
-  /** A newer request takes over `run`: it ends without a word, and its label and colour are free to carry on. */
-  private replace(run: Run): { label: string; slot: number } {
+  /**
+   * A newer request takes over `run`: it ends without a word, and its label and colour are free to carry on. The node
+   * hears it ended, so its cursor leaves and the apps it held are free even when the newer request takes another slot.
+   */
+  private replace(run: Run, ws: WebSocket): { label: string; slot: number } {
     run.replaced = true;
     run.turn.abort.abort();
     this.runs.delete(run.id);
+    ws.send(JSON.stringify({ type: "ended", id: run.id }));
     return { label: run.label, slot: run.slot };
   }
 
@@ -1203,14 +1207,14 @@ export class Home extends DurableObject<Env> {
     if (concurrent) {
       const answering = this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = control(text, [...this.runs.values()], answering);
-      if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!);
+      if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
     carried ??= this.pending ? this.pendingRun : undefined;
     const tag = { label: carried?.label ?? runLabel(text), slot: 0 };
     const link = await this.link(ws, id, started, concurrent ? tag : undefined);
-    if (!concurrent) for (const run of [...this.runs.values()]) this.replace(run);
+    if (!concurrent) for (const run of [...this.runs.values()]) this.replace(run, ws);
     const others = [...this.runs.values()];
     if (others.length >= limit) {
       link.close();

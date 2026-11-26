@@ -188,6 +188,8 @@ final class BrainLink {
                                               "actions": (message["actions"]?.array ?? []).compactMap(\.string)])
             finish(id)
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false)
+        case "ended":
+            if let id = message["id"]?.string { finish(id) }
         default:
             onHome?(message)
         }
