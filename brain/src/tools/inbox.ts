@@ -1,0 +1,60 @@
+import { tool, type Tool } from "@openai/agents";
+import type { Turn } from "../agent.ts";
+import { ComposioError } from "../apps.ts";
+import { askBulk } from "../bulk.ts";
+import { cleanupPlan, DEFAULT_KINDS, type Kind, KINDS, type Scan } from "../cleanup.ts";
+import { untrusted } from "../untrusted.ts";
+
+export const INBOX_GUIDE = `Gmail cleanup: when the person asks to manage, clean up, declutter or sort out their Gmail or inbox, or to get rid of spam, junk, promotions or all those unread emails, call inbox_cleanup at once, without asking first: reading the inbox needs no yes. "Spam" there means clutter (promotions, newsletters, notifications); Gmail already keeps real spam in its Spam folder. It reads the whole inbox (senders, categories and dates only) in the background, and its plan is your whole reply. When they name only some kinds ("just the promotions", "the old ones too"), pass include. Their yes runs it through confirm_pending: it archives and marks read, and never deletes. "Undo" or "put them back" after a cleanup is inbox_cleanup with action undo.`;
+
+/** What the tool needs from the home: a scan of the inbox (undefined when Gmail isn't connected), and the last cleanup undone. */
+export interface Cleanup {
+  scan(progress: (step: string) => void, signal: AbortSignal): Promise<Scan | undefined>;
+  undo(): Promise<string>;
+}
+
+/** inbox_cleanup: plan a cleanup of the whole Gmail inbox, which the person's yes runs, or undo the last one. */
+export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
+  const step = (text: string) => turn.node.status({ state: "acting", device: "cloud", app: "Gmail", step: text });
+  return tool({
+    name: "inbox_cleanup",
+    description: "Clean up the person's Gmail inbox. plan: read the whole inbox by sender, category and date, and ask to archive and mark read the clutter (promotions, social, updates older than a month, forums), leaving mail from people, starred, important and Primary alone. undo: put the last cleanup's emails back.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["plan", "undo"] },
+        include: { type: "array", items: { type: "string", enum: KINDS }, description: "Only when the person names kinds: promotions, social, updates, forums, or old (automated Primary mail over a year old). Leave it off for the usual cleanup." },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    } as any,
+    strict: false,
+    execute: async (args: any) => {
+      if (args.action === "undo") {
+        step("Putting your emails back");
+        turn.finalText = await cleanup.undo();
+        turn.actions.push(`Gmail cleanup undo: ${turn.finalText}`);
+        return turn.finalText;
+      }
+      const named = Array.isArray(args.include) ? KINDS.filter((kind) => args.include.includes(kind)) : [];
+      const kinds: Kind[] = named.length ? named : DEFAULT_KINDS;
+      step("Reading your inbox");
+      let scan: Scan | undefined;
+      try {
+        scan = await cleanup.scan(step, turn.abort.signal);
+      } catch (error) {
+        if (turn.abort.signal.aborted) throw error;
+        console.error(JSON.stringify({ event: "inbox_scan_failed", error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+        return `Failed: ${untrusted("Gmail", error instanceof Error ? error.message : String(error))}`;
+      }
+      if (!scan) return "Gmail isn't connected. Connect it with the apps tool first.";
+      const plan = cleanupPlan(scan, kinds);
+      turn.actions.push(`Gmail inbox: read ${scan.scanned} emails${scan.stopped ? ` (stopped early: ${scan.stopped})` : ""}`);
+      if (!plan.bulk) {
+        turn.finalText = plan.text;
+        return plan.text;
+      }
+      return askBulk(turn, "Gmail", plan.text, plan.bulk);
+    },
+  });
+}
