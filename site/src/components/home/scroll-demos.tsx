@@ -1,6 +1,10 @@
 import { useMotionValueEvent, useScroll } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { useMotionPause } from "@/components/remy/motion-pause";
+import {
+  type CharacterState,
+  RemyCharacter,
+} from "@/components/remy/remy-character";
 
 /** A real screen recording of Remy, or nothing yet. */
 export type Clip = { src: string; poster: string };
@@ -65,12 +69,28 @@ export function Window({
   );
 }
 
-function Waveform() {
+/** Remy, the footer's own character, hearing the line as it is said: it
+ * listens while the demo comes into view, gives the footer's little hop, and
+ * settles. */
+function Listener({ on }: { on: boolean }) {
+  const { paused, reduce } = useMotionPause();
+  const [state, setState] = useState<CharacterState>("idle");
+  useEffect(() => {
+    if (!on || paused || reduce) {
+      setState("idle");
+      return;
+    }
+    setState("listening");
+    const heard = setTimeout(() => setState("done"), 1900);
+    const rest = setTimeout(() => setState("idle"), 2900);
+    return () => {
+      clearTimeout(heard);
+      clearTimeout(rest);
+    };
+  }, [on, paused, reduce]);
   return (
-    <span className="sd-wave" aria-hidden="true">
-      {Array.from({ length: 9 }, (_, i) => (
-        <i key={i} style={{ animationDelay: `${-i * 0.11}s` }} />
-      ))}
+    <span className="sd-mark" aria-hidden="true">
+      <RemyCharacter size={30} state={state} voice={state === "listening"} />
     </span>
   );
 }
@@ -113,14 +133,19 @@ function ScrollDemo({ demo }: { demo: Demo }) {
     >
       <div className="sd-pin">
         <div className="sd-copy">
+          <h3 id={`sd-${demo.id}`}>{demo.title}</h3>
           <p className="sd-said">
-            <Waveform />
+            <Listener on={inView} />
             <span>“{demo.said}”</span>
           </p>
-          <h3 id={`sd-${demo.id}`}>{demo.title}</h3>
           <ol className="sd-steps">
             {demo.steps.map((s, i) => (
-              <li key={s} className={i === step ? "is-on" : undefined}>
+              <li
+                key={s}
+                className={
+                  i === step ? "is-on" : i < step ? "is-done" : undefined
+                }
+              >
                 {s}
               </li>
             ))}

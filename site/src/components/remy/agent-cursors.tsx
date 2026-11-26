@@ -49,7 +49,7 @@ type Ride = {
 };
 /** A block that moves on its own (a pinned demo window), read once a frame. */
 type Live = { el: Element; fx: number; fy: number };
-type Aim = { doc: boolean; p: V; ride?: Ride; live?: Live };
+type Aim = { doc: boolean; p: V; ride?: Ride; live?: Live; hide?: boolean };
 type GoStep = {
   go: (s: GoStep) => Aim | null;
   /** Click on arrival; a string also becomes the tag. */
@@ -214,6 +214,7 @@ export default function AgentCursors() {
         .filter((r) => r.width > 0 && r.bottom > 0 && r.top < vh);
       const side = a.p.x < vw / 2 ? -1 : 1;
       let p: V = { x: 0, y: 0 };
+      let found = false;
       for (let k = 0; k < 16; k++) {
         const left = (k < 8 ? side : -side) < 0;
         p = phone
@@ -233,12 +234,16 @@ export default function AgentCursors() {
             (b) =>
               b === a ||
               Math.abs(b.p.x - p.x) > 110 ||
-              Math.abs(b.p.y - p.y) > 56,
+              Math.abs(b.p.y - p.y) > 64,
           )
-        )
+        ) {
+          found = true;
           break;
+        }
       }
-      return { doc: false, p };
+      /* On a phone the text runs edge to edge; with no clear spot the cursor
+         waits out of sight. */
+      return { doc: false, p, hide: phone && !found };
     };
     const rest = (a: Agent): GoStep => ({ go: () => margin(a) });
 
@@ -381,6 +386,7 @@ export default function AgentCursors() {
         click(a, s.press ?? s.lift, s.click, delay);
         busy = delay + 300;
       }
+      a.el.toggleAttribute("data-away", !!a.aim?.hide);
       a.until = now + busy + (s.hold ?? 0);
       if (s.sync)
         a.until =
@@ -548,7 +554,7 @@ export default function AgentCursors() {
           return {
             doc: false,
             p: { x: 0, y: 0 },
-            live: { el: win, fx: rand(0.36, 0.5), fy: rand(0.5, 0.62) },
+            live: { el: win, fx: rand(0.36, 0.5), fy: rand(0.66, 0.74) },
           };
         },
       },
