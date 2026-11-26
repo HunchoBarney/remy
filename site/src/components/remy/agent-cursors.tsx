@@ -573,9 +573,26 @@ export default function AgentCursors() {
           const R = 165 * u + (phone ? 24 : 40);
           const cx = box.left + 225 * u;
           const cy = Math.min(box.top + 185 * u, vh - 90);
+          const sway = Math.sin(t * Math.PI * 2 + k);
+          /* On phones the copyright line sits just above Remy, so the crew
+             stands in two rows beside him, below that line. */
+          if (phone) {
+            const copy = rect(document.querySelector(".rf__copy"));
+            return {
+              x: clamp(
+                cx + R * 0.9 + 12 + (k % 2) * 88 + sway * 3,
+                56,
+                vw - 90,
+              ),
+              y: clamp(
+                (copy ? copy.bottom : cy - R) + 26 + (k >> 1) * 50,
+                30,
+                vh - 46,
+              ),
+            };
+          }
           const th =
-            Math.PI * (1.08 + (0.84 * k) / Math.max(1, n - 1)) +
-            Math.sin(t * Math.PI * 2 + k) * 0.06;
+            Math.PI * (1.08 + (0.84 * k) / Math.max(1, n - 1)) + sway * 0.06;
           return {
             x: clamp(cx + R * 1.15 * Math.cos(th) - 10, 56, vw - 90),
             y: clamp(cy + R * Math.sin(th), 30, vh - 60),
