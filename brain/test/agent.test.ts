@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { affirmative, buildAgent, gated, instructions, Turn, type NodeLink } from "../src/agent.ts";
+import { affirmative, buildAgent, DATA_GUIDE, gated, instructions, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -49,4 +49,14 @@ test("the agent is told to act where he is, use an app's own keys and say only w
   assert.match(text, /c captions on or off/);
   assert.match(text, /Verify before you say done/);
   assert.match(text, /Never ask him to spell a name/);
+});
+
+test("reads never wait on a yes or a question; changes that are ambiguous still ask once", () => {
+  assert.match(instructions(new Date(0), "UTC", true), /a read never waits on a question/);
+  assert.match(DATA_GUIDE, /Reading needs no yes/);
+  assert.match(DATA_GUIDE, /not Gmail's Spam folder/);
+  assert.match(DATA_GUIDE, /say exactly what you covered/);
+  assert.match(DATA_GUIDE, /one yes-or-no question/);
+  const agent = buildAgent({} as any, "gpt-6.2-sol", new Turn({ device: "mac", tools: [], screen: false, status() {}, call: async () => ({ ok: true }) } as unknown as NodeLink, "hi"), {} as any, "UTC", new SqlMemory(memorySql()));
+  assert.ok(String(agent.instructions).includes(DATA_GUIDE));
 });

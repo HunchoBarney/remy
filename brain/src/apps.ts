@@ -96,6 +96,61 @@ export class ComposioError extends Error {
   }
 }
 const MAX_RESULT = 8000;
+/** Fields that say how big a result is and how to get the next page, in the shapes the common apps use. */
+const PAGING = /^(next|next_?page_?token|nextPageToken|next_?cursor|nextCursor|end_?cursor|endCursor|has_?next_?page|hasNextPage|has_?more|hasMore|total|total_?count|totalCount|result_?size_?estimate|resultSizeEstimate|messages_?total|messagesTotal|page|pages|page_?count|offset|limit)$/;
+
+/** The longest list in a result, at the top or one level down, as the key it sits under and its items. */
+function longestList(data: unknown): { key: string; items: unknown[] } | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  let best: { key: string; items: unknown[] } | undefined;
+  const look = (value: unknown, depth: number) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    for (const [key, inner] of Object.entries(value)) {
+      if (Array.isArray(inner) && inner.length > (best?.items.length ?? 0)) best = { key, items: inner };
+      else if (depth < 2) look(inner, depth + 1);
+    }
+  };
+  look(data, 0);
+  return best;
+}
+
+/** A result's size and paging fields, at the top or one level down (response_metadata, page_info, pagination). */
+function pagingOf(data: unknown): Record<string, unknown> {
+  const found: Record<string, unknown> = {};
+  const look = (value: unknown, depth: number) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    for (const [key, inner] of Object.entries(value)) {
+      if (PAGING.test(key) && (typeof inner === "number" || typeof inner === "boolean" || (typeof inner === "string" && inner))) found[key] = typeof inner === "string" ? inner.slice(0, 300) : inner;
+      else if (depth < 1) look(inner, depth + 1);
+    }
+  };
+  look(data, 0);
+  return found;
+}
+
+/**
+ * A tool's result as the model reads it: whole, or cut at MAX_RESULT with a note that says it was cut, how many of
+ * its items got through, and the paging fields the cut may have dropped, so a part is never taken for the whole.
+ */
+export function shown(data: unknown): string {
+  const text = JSON.stringify(data ?? {});
+  if (text.length <= MAX_RESULT) return text;
+  const notes = [`cut at ${MAX_RESULT} of ${text.length} characters, so this is only part of what the app returned`];
+  const list = longestList(data);
+  if (list) {
+    let at = text.indexOf(`"${list.key}":[`) + list.key.length + 4;
+    let whole = 0;
+    for (const item of list.items) {
+      at += JSON.stringify(item ?? null).length + (whole ? 1 : 0);
+      if (at > MAX_RESULT) break;
+      whole++;
+    }
+    notes.push(`${whole} of the ${list.items.length} ${list.key} it returned are shown whole`);
+  }
+  const paging = pagingOf(data);
+  if (Object.keys(paging).length) notes.push(`its paging fields: ${JSON.stringify(paging)}`);
+  return `${text.slice(0, MAX_RESULT)}\n[${notes.join("; ")}. Ask for fewer items per page, or count with the app's own totals.]`;
+}
 
 /** Whether a failed action may still have gone through: it timed out, the network dropped, or Composio failed on its side. A refusal means it didn't. */
 export function unknownOutcome(error: unknown): boolean {
@@ -121,8 +176,13 @@ const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 const READ = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
 const WRITE = /_(SEND|POST|REPLY|FORWARD|DELETE|TRASH|REMOVE|CREATE|UPDATE|PATCH|MODIFY|INSERT|ADD|MOVE|ARCHIVE|SHARE|INVITE|ACCEPT|DECLINE|CANCEL|UPLOAD|SET|PAY|DUPLICATE|RENAME|MARK|STAR|PIN|JOIN|LEAVE|KICK|CLEAR)(_|$)/;
 
-/** Whether a tool must be approved first: everything that isn't plainly a read. */
-export const asksFirst = (tool: string) => !READ.test(tool) || WRITE.test(tool);
+/** Reads whose names carry no read verb. */
+const READ_TOO = /_WHO_AM_I$/;
+/** Music playback: playing, pausing or skipping changes nothing of his, so it never waits for a yes. */
+const PLAYBACK = /^SPOTIFY_(START_RESUME_PLAYBACK|PAUSE_PLAYBACK|SKIP_[A-Z_]*(NEXT|PREVIOUS)[A-Z_]*|SEEK_TO_POSITION|SET_PLAYBACK_VOLUME|TOGGLE_PLAYBACK_SHUFFLE|SET_REPEAT_MODE)$/;
+
+/** Whether a tool must be approved first: everything that isn't plainly a read or music playback. */
+export const asksFirst = (tool: string) => !READ_TOO.test(tool) && !PLAYBACK.test(tool) && (!READ.test(tool) || WRITE.test(tool));
 
 /** Who an action reaches; these always appear in the question, however many other details it has. */
 const RECIPIENT = /(^|_)(to|cc|bcc|recipients?|emails?|attendees?|channels?|users?|invitees?|members?)(_|$)/i;
@@ -135,7 +195,9 @@ export function question(action: AppAction, app: App): string {
     .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value) || Array.isArray(value));
   const recipients = shown.filter(([key]) => RECIPIENT.test(key));
   const details = [...recipients, ...shown.filter(([key]) => !RECIPIENT.test(key)).slice(0, Math.max(0, 4 - recipients.length))]
-    .map(([key, value]) => `${key.replaceAll("_", " ")} ${String(value).replace(/\s+/g, " ").slice(0, 80)}`);
+    .map(([key, value]) => Array.isArray(value) && value.length > 3 && !RECIPIENT.test(key)
+      ? `${value.length} ${key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase()}`
+      : `${key.replaceAll("_", " ")} ${String(value).replace(/\s+/g, " ").slice(0, 80)}`);
   return `${app.name}: ${what}${details.length ? ` (${details.join("; ")})` : ""}. Should I go ahead?`;
 }
 
@@ -313,7 +375,8 @@ export class ComposioApps implements Apps {
   async run(action: AppAction): Promise<{ ok: boolean; text: string; data?: unknown }> {
     const done = await this.call<{ result_type: string; data?: unknown; error?: string | null; message?: string }>(
       "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments });
-    if (done.result_type === "completed") return { ok: true, text: JSON.stringify(done.data ?? {}).slice(0, MAX_RESULT), data: done.data };
-    return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
+    if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
+    if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };
+    return { ok: true, text: shown(done.data), data: done.data };
   }
 }
