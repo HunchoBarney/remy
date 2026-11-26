@@ -1,14 +1,15 @@
-import { useEffect, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { useEffect, useState, type ReactNode } from "react"
+import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
-import { CalendarDays, Inbox, ListChecks, History, House, MessageCircle, NotebookText, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
+import { CalendarDays, Inbox, ListChecks, History, House, MessageCircle, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
-import { StatusLine } from "@/components/status-line"
+import { StatusLine, StatusMark } from "@/components/status-line"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
 import { CalendarView } from "@/views/calendar"
 import { Tasks } from "@/views/tasks"
@@ -35,10 +36,11 @@ const nav: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "settings", label: "Settings", icon: Settings2 },
 ]
 
-function Status({ onApps }: { onApps: () => void }) {
+function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
   const { connection } = useRemyState()
   const client = useClient()
   if (connection === "offline") {
+    if (compact) return <Tip label="Offline, retrying"><Button size="icon-sm" variant="ghost" aria-label="Offline. Retry now" className="text-muted-foreground" onClick={() => client.start()}><WifiOff /></Button></Tip>
     return (
       <div className="flex items-center gap-2.5 rounded-xl px-2.5 py-2">
         <span className="grid size-5 place-items-center text-muted-foreground"><WifiOff className="size-3.5" /></span>
@@ -50,52 +52,105 @@ function Status({ onApps }: { onApps: () => void }) {
       </div>
     )
   }
-  return <StatusLine onApps={onApps} />
+  return compact ? <StatusMark /> : <StatusLine onApps={onApps} />
 }
 
-function Sidebar({ view, go, native }: { view: View; go: (view: View) => void; native: boolean }) {
+function Tip({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="right" sideOffset={6}>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+const RAIL = 56
+const WIDE = 212
+const NARROW = "(max-width: 900px)"
+const STORED = "remy.sidebar"
+
+/** Collapsed or not: his choice, remembered between launches, except that a narrow window starts collapsed. */
+function useSidebar() {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches)
+  const [pref, setPref] = useState(() => { try { return localStorage.getItem(STORED) === "collapsed" } catch { return false } })
+  const [peek, setPeek] = useState(false)
+  useEffect(() => {
+    const query = window.matchMedia(NARROW)
+    const update = () => { setNarrow(query.matches); setPeek(false) }
+    query.addEventListener("change", update)
+    return () => query.removeEventListener("change", update)
+  }, [])
+  const collapsed = narrow ? !peek : pref
+  const toggle = () => {
+    if (narrow) return setPeek(!peek)
+    try { localStorage.setItem(STORED, pref ? "expanded" : "collapsed") } catch { /* private mode */ }
+    setPref(!pref)
+  }
+  return { collapsed, toggle }
+}
+
+/** Labels leave before the sidebar narrows and come back once it has opened, so no text is squeezed. */
+function useMotions(reduce: boolean) {
+  return {
+    width: reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.38, bounce: 0 },
+    hide: reduce ? { duration: 0 } : { duration: 0.1, ease: "easeOut" as const },
+    show: reduce ? { duration: 0 } : { duration: 0.18, delay: 0.14, ease: "easeOut" as const },
+  }
+}
+
+function Sidebar({ view, go, native, collapsed }: { view: View; go: (view: View) => void; native: boolean; collapsed: boolean }) {
   const client = useClient()
   const { tasks, feed, confirms } = useRemyState()
+  const m = useMotions(Boolean(useReducedMotionConfig()))
   const end = new Date(); end.setHours(23, 59, 59, 999)
   const badge: Partial<Record<View, number>> = { tasks: tasks?.tasks.filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).length, inbox: feed.length + confirms.length }
+  const label = { initial: false as const, animate: { opacity: collapsed ? 0 : 1 }, transition: collapsed ? m.hide : m.show }
   return (
-    <aside className="material flex w-[212px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar/85 backdrop-blur-2xl max-[760px]:w-[60px]">
-      <div className="flex h-[52px] items-center gap-2 px-4" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
-        {!native && (
-          <span className="flex gap-2" aria-hidden>
-            <span className="size-3 rounded-full bg-[#FF5F57] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
-            <span className="size-3 rounded-full bg-[#FEBC2E] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
-            <span className="size-3 rounded-full bg-[#28C840] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
-          </span>
-        )}
+    <motion.aside
+      initial={false}
+      animate={{ width: collapsed ? RAIL : WIDE }}
+      transition={{ ...m.width, delay: collapsed && m.hide.duration ? 0.06 : 0 }}
+      data-collapsed={collapsed || undefined}
+      className="material flex shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar/85 backdrop-blur-2xl"
+    >
+      <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
+      <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px]">
+        <RemyMark size={26} className="shrink-0" />
+        <motion.span {...label} className="font-heading text-[15px] font-semibold whitespace-nowrap tracking-[-0.01em]">Remy</motion.span>
       </div>
-      <div className="flex items-center gap-2 px-4 pt-1 pb-4 max-[760px]:justify-center max-[760px]:px-0">
-        <RemyMark size={26} />
-        <span className="font-heading text-[15px] font-semibold tracking-[-0.01em] max-[760px]:hidden">Remy</span>
-      </div>
-      <nav className="flex flex-col gap-0.5 px-2.5" aria-label="Sections">
-        {nav.map(({ view: v, label, icon: Icon }, i) => (
-          <button
-            key={v}
-            onClick={() => go(v)}
-            aria-current={view === v ? "page" : undefined}
-            title={`${label} (⌘${i + 1})`}
-            className={cn(
-              "relative flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] text-sidebar-foreground/80 transition-colors duration-150 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60 max-[760px]:justify-center",
-              view === v && "text-sidebar-foreground"
-            )}
-          >
-            {view === v && <span className="absolute inset-0 rounded-lg bg-sidebar-accent" />}
-            <Icon className="relative size-4 shrink-0" strokeWidth={1.75} />
-            <span className="relative flex-1 text-left max-[760px]:hidden">{label}</span>
-            {badge[v] ? <span className="relative text-[11px] text-muted-foreground tabular max-[760px]:hidden"><NumberFlow value={badge[v]!} /></span> : null}
-          </button>
-        ))}
+      <nav className="flex flex-col gap-0.5 px-2" aria-label="Sections">
+        {nav.map(({ view: v, label: name, icon: Icon }, i) => {
+          const count = badge[v]
+          const item = (
+            <button
+              key={v}
+              onClick={() => go(v)}
+              aria-current={view === v ? "page" : undefined}
+              aria-label={collapsed && count ? `${name}, ${count}` : name}
+              title={collapsed ? undefined : `${name} (⌘${i + 1})`}
+              className={cn(
+                "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-[13px] text-sidebar-foreground/80 transition-colors duration-150 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                view === v && "text-sidebar-foreground"
+              )}
+            >
+              {view === v && <span className="absolute inset-0 rounded-lg bg-sidebar-accent" />}
+              <Icon className="relative size-4 shrink-0" strokeWidth={1.75} />
+              <motion.span {...label} className="relative flex-1 text-left whitespace-nowrap">{name}</motion.span>
+              {count ? <motion.span {...label} className="relative text-[11px] text-muted-foreground tabular"><NumberFlow value={count} /></motion.span> : null}
+              {count ? <motion.span initial={false} animate={{ opacity: collapsed ? 1 : 0, scale: collapsed ? 1 : 0.5 }} transition={collapsed ? m.show : m.hide} className="absolute top-[7px] left-[25px] size-[7px] rounded-full bg-coral shadow-[0_0_0_1.5px_var(--sidebar)]" aria-hidden /> : null}
+            </button>
+          )
+          return collapsed ? <Tip key={v} label={`${name}${count ? ` · ${count}` : ""}  ⌘${i + 1}`}>{item}</Tip> : item
+        })}
       </nav>
-      <div className="mt-auto p-2.5 max-[760px]:hidden">
-        <Status onApps={() => go("settings")} />
+      <div className="mt-auto p-2">
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div key={collapsed ? "rail" : "full"} initial={{ opacity: 0 }} animate={{ opacity: 1, transition: m.show }} exit={{ opacity: 0, transition: m.hide }} className={cn(collapsed ? "flex flex-col items-center" : "w-[196px]")}>
+            <Status onApps={() => go("settings")} compact={collapsed} />
+          </motion.div>
+        </AnimatePresence>
       </div>
-    </aside>
+    </motion.aside>
   )
 }
 
@@ -109,17 +164,20 @@ export function Shell({ native }: { native: boolean }) {
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [palette, setPalette] = useState(false)
   const [query, setQuery] = useState("")
+  const sidebar = useSidebar()
+  const m = useMotions(Boolean(useReducedMotionConfig()))
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.metaKey) return
+      if (e.ctrlKey && e.code === "KeyS") { e.preventDefault(); sidebar.toggle(); return }
       if (e.key === "k") { e.preventDefault(); setPalette((o) => !o) }
       const n = Number(e.key)
       if (n >= 1 && n <= nav.length) { e.preventDefault(); setView(nav[n - 1].view) }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [nav])
+  }, [sidebar])
 
   useEffect(() => {
     const onFocus = () => client.refreshFeed()
@@ -141,15 +199,28 @@ export function Shell({ native }: { native: boolean }) {
 
   return (
     <div ref={setRoot} className="relative flex h-full min-h-0 bg-background text-foreground">
-      <Sidebar view={view} go={setView} native={native} />
+      <Sidebar view={view} go={setView} native={native} collapsed={sidebar.collapsed} />
+      {!native && (
+        <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
+          <span className="size-3 rounded-full bg-[#FF5F57] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
+          <span className="size-3 rounded-full bg-[#FEBC2E] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
+          <span className="size-3 rounded-full bg-[#28C840] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
+        </span>
+      )}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} <Kbd className="ml-1">⌃⌘S</Kbd></TooltipContent>
+      </Tooltip>
       <main className="relative isolate flex min-w-0 flex-1 flex-col">
         {view === "home" && <HomeDither />}
-        <div className="flex h-[52px] shrink-0 items-center justify-between px-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
+        <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
           <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
             <Search className="size-3.5" /> Search <Kbd>⌘K</Kbd>
           </Button>
-        </div>
+        </motion.div>
         <AnimatePresence initial={false}>
           {connection === "offline" && loaded.node && (
             <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden">
