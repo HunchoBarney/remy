@@ -61,9 +61,10 @@ type GoStep = {
   lift?: Element | null;
   hold?: number;
   sync?: boolean;
+  press?: Element | null;
 };
 type Step = { wait: number } | GoStep;
-type Mode = "free" | "moment" | "said" | "apps" | "park";
+type Mode = "free" | "moment" | "said" | "apps" | "invite" | "park";
 type Agent = {
   i: number;
   el: HTMLElement;
@@ -257,11 +258,7 @@ export default function AgentCursors() {
             { transform: `scaleX(${(w0 / w1).toFixed(3)})` },
             { transform: "scaleX(1)" },
           ],
-          {
-            duration: 420,
-            easing: "cubic-bezier(0.34, 1.32, 0.5, 1)",
-            pseudoElement: "::before",
-          },
+          { duration: 180, easing: EASE_OUT, pseudoElement: "::before" },
         );
       } catch {
         /* Older engines: the width simply changes. */
@@ -270,27 +267,18 @@ export default function AgentCursors() {
         .animate(
           [
             { opacity: 1, transform: "translateY(0)" },
-            { opacity: 0, transform: "translateY(-6px)" },
+            { opacity: 0, transform: "translateY(-4px)" },
           ],
-          {
-            duration: 170,
-            easing: "ease-in",
-            fill: "forwards",
-          },
+          { duration: 110, easing: EASE_OUT, fill: "forwards" },
         )
         .finished.then(() => old.remove())
         .catch(() => {});
       next.animate(
         [
-          { opacity: 0, transform: "translateY(6px)" },
+          { opacity: 0, transform: "translateY(4px)" },
           { opacity: 1, transform: "translateY(0)" },
         ],
-        {
-          duration: 260,
-          delay: 70,
-          easing: EASE_OUT,
-          fill: "backwards",
-        },
+        { duration: 180, easing: EASE_OUT },
       );
     };
     /** A visual click: a small lift of anticipation, the press, a ring, and
@@ -301,33 +289,34 @@ export default function AgentCursors() {
       text: string | undefined,
       delay: number,
     ) => {
+      if (text) timers.push(window.setTimeout(() => label(a, text), delay));
       a.arrow.animate(
         [
           { transform: "translate(0, 0) scale(1)" },
-          { transform: "translate(-1px, -2px) scale(1.05)", offset: 0.3 },
-          { transform: "translate(0.5px, 0.5px) scale(0.86)", offset: 0.55 },
-          { transform: "translate(0, 0) scale(1.02)", offset: 0.8 },
+          { transform: "translate(-1px, -2px) scale(1.05)", offset: 0.25 },
+          { transform: "translate(0.5px, 0.5px) scale(0.86)", offset: 0.5 },
+          { transform: "translate(0, 0) scale(1.02)", offset: 0.78 },
           { transform: "translate(0, 0) scale(1)" },
         ],
-        { duration: 380, delay, easing: "ease-in-out" },
+        { duration: 300, delay, easing: "ease-in-out" },
       );
-      const hit = delay + 210;
+      const hit = delay + 150;
       a.ripple.animate(
         [
           { transform: "scale(0.3)", opacity: 0.75 },
           { transform: "scale(1.7)", opacity: 0 },
         ],
-        { duration: 520, delay: hit, easing: EASE_OUT },
+        { duration: 480, delay: hit, easing: EASE_OUT },
       );
+      const up = el?.hasAttribute("data-agent-on") ? "translateY(-2px) " : "";
       el?.animate(
         [
-          { transform: "translateY(-2px) scale(1)" },
-          { transform: "translateY(-1px) scale(0.97)", offset: 0.3 },
-          { transform: "translateY(-2px) scale(1)" },
+          { transform: `${up}scale(1)` },
+          { transform: `${up}scale(0.97)`, offset: 0.3 },
+          { transform: `${up}scale(1)` },
         ],
-        { duration: 360, delay: hit, easing: EASE_OUT },
+        { duration: 340, delay: hit, easing: EASE_OUT },
       );
-      if (text) timers.push(window.setTimeout(() => label(a, text), hit));
     };
 
     /* ---------- Steps ---------- */
@@ -373,9 +362,9 @@ export default function AgentCursors() {
       let busy = 0;
       if (s.lift) lift(a, s.lift);
       if (s.click !== undefined) {
-        const delay = rand(60, 150);
-        click(a, s.lift, s.click, delay);
-        busy = delay + 380;
+        const delay = rand(30, 90);
+        click(a, s.press ?? s.lift, s.click, delay);
+        busy = delay + 300;
       }
       a.until = now + busy + (s.hold ?? 0);
       if (s.sync)
@@ -715,6 +704,72 @@ export default function AgentCursors() {
       },
     });
 
+    /* ---------- The invite: everyone gathers round the button ---------- */
+    const invite = () => {
+      crew.forEach((a, k) => {
+        unlift(a);
+        assign(a, "invite", [
+          { wait: k * 140 + rand(0, 60) },
+          {
+            go: (s) => {
+              const button = document.querySelector(
+                ".h-final-form button[type=submit]",
+              );
+              const r = rect(button);
+              if (!r) return null;
+              s.press = button;
+              s.click = "Request an invite";
+              /* Two at each end, one on the edge and one under it, so the
+                 label and the email field stay clear. */
+              /* Two sit inside the ends, either side of the label, and two
+                 hang just under the bottom edge; the email field above is
+                 never touched. */
+              const text = document.createRange();
+              text.selectNodeContents(button!);
+              const t = text.getBoundingClientRect();
+              const size = phone ? 30 : 40;
+              const tw = phone ? 118 : 130;
+              const wide = r.width > tw * 2.4;
+              /* A full-width button: two inside its ends, either side of the
+                 label, and two under its bottom edge. A short one beside the
+                 email field: the crew clusters round its right end instead. */
+              const spots = wide
+                ? [
+                    {
+                      x: Math.min(r.left + tw / 2 + 2, t.left - tw / 2 - 4),
+                      y: r.top + 4,
+                    },
+                    {
+                      x: Math.max(r.right - tw / 2 - 2, t.right + tw / 2 + 4),
+                      y: r.top + 4,
+                    },
+                    { x: r.left + r.width * 0.3, y: r.bottom - 2 },
+                    { x: r.right - r.width * 0.3, y: r.bottom - 2 },
+                  ]
+                : [
+                    { x: r.right, y: r.top + 6 },
+                    { x: r.right + tw + 12, y: r.top + 10 },
+                    { x: r.left + 34, y: r.bottom + 2 },
+                    { x: r.right + 56, y: r.bottom + 14 },
+                  ];
+              const centre = spots[k];
+              const p = {
+                x: clamp(centre.x, tw / 2 + 4, vw - tw / 2 - 4) - size * 0.25,
+                y: centre.y,
+              };
+              return {
+                doc: true,
+                p: {
+                  x: p.x,
+                  y: p.y + sy,
+                },
+              };
+            },
+          },
+        ]);
+      });
+    };
+
     /* ---------- The footer: settle round Remy and stay ---------- */
     const park = (mark: Element) => {
       crew.forEach((a, k) => {
@@ -955,6 +1010,12 @@ export default function AgentCursors() {
           const kind = kinds.get(e.target);
           const seen = e.intersectionRect.height;
           const h = e.boundingClientRect.height;
+          if (kind === "invite") {
+            const on = crew.some((a) => a.mode === "invite");
+            if (!on && !parked && seen >= h * 0.8) invite();
+            else if (on && seen < h * 0.3) disengage("invite");
+            continue;
+          }
           if (kind === "said" || kind === "apps") {
             const on = crew.some((a) => a.mode === kind);
             if (!on && seen >= Math.min(h * 0.6, vh * 0.5)) {
@@ -993,6 +1054,7 @@ export default function AgentCursors() {
         ? [
             [".h-said", "said"],
             [".h-logos", "apps"],
+            [".h-final-form", "invite"],
             [".rf__mark--live", "footer"],
           ]
         : [
@@ -1001,6 +1063,7 @@ export default function AgentCursors() {
             [".h-presence", "agents"],
             [".h-cards", "who"],
             [".h-logos", "apps"],
+            [".h-final-form", "invite"],
             [".rf__mark--live", "footer"],
           ];
       for (const [sel, kind] of list)
