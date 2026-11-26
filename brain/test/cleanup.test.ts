@@ -1,0 +1,403 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { type NodeLink, Turn } from "../src/agent.ts";
+import { ComposioError } from "../src/apps.ts";
+import { type Bulk, REMY_BULK, REMY_BULK_UNDO, runBulk, scanAll, undoBulk } from "../src/bulk.ts";
+import { archive, cleanupPlan, isPerson, scanInbox, site } from "../src/cleanup.ts";
+import { inboxTool } from "../src/tools/inbox.ts";
+import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.UTC(2026, 10, 26, 22);
+
+/** One fake inbox message: metadata only, the way GMAIL_FETCH_EMAILS with verbose: false gives it. */
+const mail = (id: string, sender: string, labels: string[], daysAgo = 1) => ({
+  messageId: id, threadId: `t${id}`, sender, subject: "(fake)", labelIds: ["INBOX", ...labels], messageTimestamp: new Date(NOW - daysAgo * DAY).toISOString(),
+});
+
+/** Gmail through Composio over \`messages\`, 500 a page; what ran is in \`executed\`. */
+function gmail(messages: ReturnType<typeof mail>[], options: { unread?: number; sent?: unknown[]; fail?: (tool: string, args: any) => unknown } = {}) {
+  const executed: { tool: string; args: any }[] = [];
+  const run = async (tool: string, args: any): Promise<unknown> => {
+    executed.push({ tool, args });
+    const failure = options.fail?.(tool, args);
+    if (failure) throw failure;
+    if (tool === "GMAIL_GET_LABEL") return { id: "INBOX", messagesTotal: messages.length, messagesUnread: options.unread ?? messages.filter((m) => m.labelIds.includes("UNREAD")).length };
+    if (tool === "GMAIL_FETCH_EMAILS" && args.query === "in:sent") return { messages: options.sent ?? [] };
+    if (tool === "GMAIL_FETCH_EMAILS") {
+      const start = Number(args.page_token ?? 0);
+      return { messages: messages.slice(start, start + args.max_results), ...(start + args.max_results < messages.length ? { nextPageToken: String(start + args.max_results) } : {}) };
+    }
+    if (tool === "GMAIL_BATCH_MODIFY_MESSAGES") return {};
+    throw new Error(`unexpected ${tool}`);
+  };
+  return { run, executed };
+}
+
+const SMALL = [
+  mail("p1", "Hulu <hello@hulumail.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]),
+  mail("p2", "Hulu <offers@mail.hulumail.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]),
+  mail("p3", "DoorDash <no-reply@doordash.com>", ["CATEGORY_PROMOTIONS"]),
+  mail("p4", "Hulu <hello@hulumail.com>", ["CATEGORY_PROMOTIONS", "UNREAD", "STARRED"]),
+  mail("p5", "Nike <news@nike.com>", ["CATEGORY_PROMOTIONS", "UNREAD", "IMPORTANT"]),
+  mail("p6", "Sam Lee <sam.lee@gmail.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]),
+  mail("s1", "Facebook <notification@facebookmail.com>", ["CATEGORY_SOCIAL", "UNREAD"]),
+  mail("u1", "Chase <no.reply.alerts@chase.com>", ["CATEGORY_UPDATES", "UNREAD"], 3),
+  mail("u2", "Chase <no.reply.alerts@chase.com>", ["CATEGORY_UPDATES"], 90),
+  mail("f1", "Hikers <hikers@googlegroups.com>", ["CATEGORY_FORUMS", "UNREAD"]),
+  mail("h1", "Priya Shah <priya@acme.com>", ["CATEGORY_PERSONAL", "UNREAD"]),
+  mail("h2", "Mom <mom@icloud.com>", ["UNREAD"]),
+  mail("o1", "Old Receipts <receipts@shop.com>", ["CATEGORY_PERSONAL"], 500),
+  mail("o2", "Recent Receipts <receipts@shop.com>", ["CATEGORY_PERSONAL", "UNREAD"], 20),
+];
+const SENT = [{ to: "Priya Shah <priya@acme.com>, lee@example.com" }];
+
+test("people are who he wrote to or personal mailboxes that aren't machines; senders group by their domain", () => {
+  const known = new Set(["priya@acme.com"]);
+  assert.equal(isPerson("priya@acme.com", known), true);
+  assert.equal(isPerson("Mom@iCloud.com", known), true);
+  assert.equal(isPerson("noreply@gmail.com", known), false);
+  assert.equal(isPerson("hello@hulumail.com", known), false);
+  assert.equal(isPerson(undefined, known), true);
+  assert.equal(site("offers@mail.hulumail.com"), "hulumail.com");
+  assert.equal(site("deals@em.argos.co.uk"), "argos.co.uk");
+});
+
+test("the plan groups clutter by Gmail's category and sender and leaves people, starred, important and Primary alone", async () => {
+  const fake = gmail(SMALL, { sent: SENT });
+  const scan = await scanInbox(fake.run, { now: NOW });
+  assert.equal(scan.scanned, SMALL.length);
+  assert.deepEqual(scan.kinds.promotions.ids, ["p1", "p2", "p3"]);
+  assert.deepEqual(scan.kinds.social.ids, ["s1"]);
+  assert.deepEqual(scan.kinds.updates.ids, ["u2"]);
+  assert.deepEqual(scan.kinds.forums.ids, ["f1"]);
+  assert.deepEqual(scan.kinds.old.ids, ["o1"]);
+  assert.deepEqual([scan.people, scan.marked], [3, 2]);
+  const plan = cleanupPlan(scan);
+  assert.equal(plan.text, "Your inbox has 14 emails, 11 unread. Of those, 3 are promotions from 2 senders, 1 is a social notification, 1 is an update older than a month and 1 is a forum email. "
+    + "The biggest senders are Hulu (2), DoorDash (1) and Facebook (1). Mail from real people (3), starred and important mail and the rest of Primary stay put. "
+    + "Another automated email in Primary is over a year old; say if you want it cleared too. Archive those 6 and mark them read?");
+  const ids = plan.bulk!.ids;
+  for (const kept of ["p4", "p5", "p6", "h1", "h2", "u1", "o1", "o2"]) assert.equal(ids.includes(kept), false, kept);
+  assert.deepEqual(plan.bulk!.undo![1].ids, ["p1", "p2", "s1", "f1"]);
+  assert.deepEqual(cleanupPlan(scan, ["promotions", "old"]).bulk!.ids, ["p1", "p2", "p3", "o1"]);
+  assert.equal(fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"), false);
+});
+
+test("a clean inbox gets an answer, not a question", async () => {
+  const scan = await scanInbox(gmail([mail("h1", "Mom <mom@icloud.com>", ["UNREAD"])]).run, { now: NOW });
+  const plan = cleanupPlan(scan);
+  assert.equal(plan.bulk, undefined);
+  assert.equal(plan.text, "Your inbox has 1 email, 1 unread. There's no clutter to clear. Mail from real people (1), starred and important mail and the rest of Primary stay put.");
+});
+
+test("scanAll pages to the end, skips repeats, retries a rate limit and keeps what it read when the app fails", async () => {
+  const messages = Array.from({ length: 1234 }, (_, n) => mail(`m${n}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"]));
+  let limited = 0;
+  const fake = gmail(messages, { fail: (tool, args) => tool === "GMAIL_FETCH_EMAILS" && args.page_token === "500" && limited++ < 2 ? new ComposioError(429, "/execute", "slow down") : undefined });
+  const source = { tool: "GMAIL_FETCH_EMAILS", args: { query: "in:inbox", max_results: 500 }, cursor: "page_token", items: (page: any) => page.messages, next: (page: any) => page.nextPageToken };
+  const progress: number[] = [];
+  const waits: number[] = [];
+  const read = await scanAll(fake.run, source, { key: (m) => m.messageId, progress: (n) => progress.push(n), sleep: async (ms) => { waits.push(ms); } });
+  assert.deepEqual([read.scanned, read.pages, read.stopped], [1234, 3, undefined]);
+  assert.deepEqual(progress, [500, 1000, 1234]);
+  assert.deepEqual(waits, [1000, 4000]);
+  assert.deepEqual(fake.executed.map((call) => call.args.page_token), [undefined, "500", "500", "500", "1000"]);
+
+  const repeats = await scanAll(async (_tool, args: any) => ({ messages: args.page_token ? [{ messageId: "a" }, { messageId: "b" }] : [{ messageId: "a" }], next: args.page_token ? undefined : "2" }),
+    { ...source, next: (page: any) => page.next }, { key: (m: any) => m.messageId });
+  assert.deepEqual(repeats.items.map((m: any) => m.messageId), ["a", "b"]);
+
+  const broken = gmail(messages, { fail: (tool, args) => args.page_token === "1000" ? new ComposioError(400, "/execute", "Dear Priya, secret") : undefined });
+  const partial = await scanAll(broken.run, source, { key: (m) => m.messageId });
+  assert.deepEqual([partial.scanned, partial.stopped, partial.error], [1000, "error", "400"]);
+  let clock = 0;
+  const slow = await scanAll(gmail(messages).run, source, { clock: () => (clock += 3 * 60_000), key: (m) => m.messageId });
+  assert.deepEqual([slow.scanned, slow.stopped], [1000, "time"]);
+  const capped = await scanAll(gmail(messages).run, source, { limits: { items: 500, ms: 60_000 } });
+  assert.deepEqual([capped.scanned, capped.stopped], [500, "limit"]);
+});
+
+test("a cleanup scan says how far it got when it stopped early", async () => {
+  const messages = Array.from({ length: 1200 }, (_, n) => mail(`m${n}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
+  const scan = await scanInbox(gmail(messages).run, { now: NOW, limits: { items: 1000, ms: 60_000 } });
+  assert.match(cleanupPlan(scan).text, /^Your inbox has 1,200 emails, 1,200 unread\. I read the newest 1,000 before I reached my limit, so this covers those\. Of those, 1,000 are promotions from 1 sender\. They're all from Brand \(1,000\)\./);
+});
+
+test("one yes archives in batches of 1,000, and undo puts them back in the inbox, unread only where they were", async () => {
+  const ids = Array.from({ length: 2500 }, (_, n) => `m${n}`);
+  const unread = ids.filter((_, n) => n % 2 === 0);
+  const fake = gmail([]);
+  const steps: string[] = [];
+  const done = await runBulk(fake.run, archive(ids, unread), { progress: (n, of) => steps.push(`${n}/${of}`) });
+  const batches = fake.executed.filter((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES");
+  assert.deepEqual(batches.map((call) => [call.args.messageIds.length, call.args.removeLabelIds]), [[1000, ["INBOX", "UNREAD"]], [1000, ["INBOX", "UNREAD"]], [500, ["INBOX", "UNREAD"]]]);
+  assert.deepEqual(steps, ["0/2500", "1000/2500", "2000/2500"]);
+  assert.deepEqual([done.ok, done.done, done.text, done.receipt], [true, 2500, "Archived and marked read 2,500 emails. Say undo to take it back.", "Archived and marked read 2,500 emails"]);
+  assert.equal(done.restore!.tool, REMY_BULK_UNDO);
+
+  fake.executed.length = 0;
+  assert.deepEqual(await undoBulk(fake.run, done.restore!.arguments), { ok: true, text: "Put 2,500 emails back as they were." });
+  const back = fake.executed.map((call) => [call.args.addLabelIds.join("+"), call.args.messageIds.length]);
+  assert.deepEqual(back, [["INBOX", 1000], ["INBOX", 1000], ["INBOX", 500], ["UNREAD", 1000], ["UNREAD", 250]]);
+  assert.deepEqual(new Set(fake.executed.filter((call) => call.args.addLabelIds[0] === "UNREAD").flatMap((call) => call.args.messageIds)), new Set(unread));
+});
+
+test("a bulk change that fails part way keeps an undo for every batch it sent, and one of a single id sends it alone", async () => {
+  const ids = Array.from({ length: 2500 }, (_, n) => `m${n}`);
+  let calls = 0;
+  const fake = gmail([], { fail: (tool) => tool === "GMAIL_BATCH_MODIFY_MESSAGES" && ++calls === 2 ? Object.assign(new Error("timed out"), { name: "TimeoutError" }) : undefined });
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (line: string) => { errors.push(line); };
+  let done: Awaited<ReturnType<typeof runBulk>>;
+  try {
+    done = await runBulk(fake.run, archive(ids, []));
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual([done.ok, done.unsure, done.done], [true, true, 1000]);
+  assert.equal(done.text, "I archived and marked read 1,000 of 2,500 emails, then the app stopped answering, so some of the rest may have gone through too. Say undo to take it back.");
+  assert.equal((done.restore!.arguments.steps as any[])[0].ids.length, 2000);
+  assert.deepEqual((done.restore!.arguments.steps as any[])[1].ids, []);
+  assert.deepEqual(errors.map((line) => JSON.parse(line)), [{ event: "bulk_failed", app: "gmail", tool: "GMAIL_BATCH_MODIFY_MESSAGES", done: 1000, of: 2500, unsure: true }]);
+
+  const single: Bulk = { app: "linear", tool: "LINEAR_UPDATE_ISSUE", idsArg: "issue_id", batch: 1, args: { state: "done" }, ids: ["i1", "i2"], noun: "issues", verb: "closed" };
+  const sent: unknown[] = [];
+  const closed = await runBulk(async (_tool, args) => { sent.push(args); return {}; }, single);
+  assert.deepEqual(sent, [{ state: "done", issue_id: "i1" }, { state: "done", issue_id: "i2" }]);
+  assert.deepEqual([closed.text, closed.restore], ["Closed 2 issues.", undefined]);
+});
+
+const node = { device: "mac", tools: [], screen: false, status() {}, async call() { return { ok: true }; } } as unknown as NodeLink;
+
+test("inbox_cleanup reads the whole inbox without asking, then asks once with the plan; nothing changes before the yes", async () => {
+  const fake = gmail(SMALL, { sent: SENT });
+  const turn = new Turn(node, "can you manage my gmail i have a bunch of spam emails");
+  const steps: string[] = [];
+  turn.node.status = (status) => { if (status.state === "acting") steps.push(status.step); };
+  const tool = inboxTool({ scan: (progress, signal) => scanInbox(fake.run, { progress, signal, now: NOW }), undo: async () => "" }, turn) as any;
+  await tool.invoke({}, JSON.stringify({ action: "plan" }));
+  assert.deepEqual(fake.executed.map((call) => call.tool), ["GMAIL_GET_LABEL", "GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS"]);
+  assert.deepEqual(steps, ["Reading your inbox", "Reading your inbox: 14 of 14"]);
+  assert.match(turn.consent ?? "", /^Your inbox has 14 emails, 11 unread\. .* Archive those 6 and mark them read\?$/);
+  assert.equal(turn.consentApp, "Gmail");
+  assert.equal(turn.consentAction?.tool, REMY_BULK);
+  assert.deepEqual((turn.consentAction?.arguments as any).ids, ["p1", "p2", "p3", "s1", "u2", "f1"]);
+  assert.equal(turn.abort.signal.aborted, true);
+});
+
+test("a stopped run stops reading between pages, asks nothing and changes nothing", async () => {
+  const messages = Array.from({ length: 2000 }, (_, n) => mail(`m${n}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
+  const turn = new Turn(node, "clean up my inbox");
+  const fake = gmail(messages, { fail: (tool, args) => { if (args.page_token === "1000") turn.abort.abort(); return undefined; } });
+  const tool = inboxTool({ scan: (progress, signal) => scanInbox(fake.run, { progress, signal, now: NOW }), undo: async () => "" }, turn) as any;
+  await tool.invoke({}, JSON.stringify({ action: "plan" })).catch(() => undefined);
+  assert.equal(turn.consent, undefined);
+  assert.deepEqual(fake.executed.filter((call) => call.args.query === "in:inbox").map((call) => call.args.page_token), [undefined, "500", "1000"]);
+  assert.equal(fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"), false);
+});
+
+/** A realistic inbox of 15,000: mostly promotions from 120 senders, social and update notifications, some forums, and real people. */
+function realistic() {
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  const brands = ["Hulu|hulumail.com", "DoorDash|doordash.com", "Uber Eats|uber.com", "Target|target.com", "Old Navy|oldnavy.com", "Nike|nike.com", "Best Buy|bestbuy.com",
+    "Expedia|expedia.com", "Chipotle|chipotle.com", "Sephora|sephora.com", ...Array.from({ length: 110 }, (_, n) => `Store ${n + 1}|store${n + 1}.com`)];
+  const pick = <T>(items: T[]) => items[Math.min(items.length - 1, Math.floor(items.length * random() ** 2.2))];
+  const messages: ReturnType<typeof mail>[] = [];
+  const add = (sender: string, labels: string[], days: number) => {
+    const id = `m${messages.length}`;
+    const marks = random() < 0.98 ? ["UNREAD"] : [];
+    if (random() < 0.04) marks.push("IMPORTANT");
+    messages.push(mail(id, sender, [...labels, ...marks], days));
+  };
+  for (let n = 0; n < 15_000; n++) {
+    const roll = random();
+    const days = Math.floor(random() * 900);
+    if (roll < 0.65) {
+      const [name, domain] = pick(brands).split("|");
+      add(`${name} <deals@${domain}>`, ["CATEGORY_PROMOTIONS"], days);
+    } else if (roll < 0.79) add(pick(["Facebook <notification@facebookmail.com>", "LinkedIn <messages-noreply@linkedin.com>", "Instagram <no-reply@mail.instagram.com>", "Nextdoor <reply@rs.email.nextdoor.com>"]), ["CATEGORY_SOCIAL"], days);
+    else if (roll < 0.89) add(pick(["Chase <no.reply.alerts@chase.com>", "Amazon <shipment-tracking@amazon.com>", "Venmo <venmo@venmo.com>", "PG&E <customerservice@pge.com>"]), ["CATEGORY_UPDATES"], days);
+    else if (roll < 0.9) add("Hikers <hikers@googlegroups.com>", ["CATEGORY_FORUMS"], days);
+    else if (roll < 0.97) add(pick(["Priya Shah <priya@acme.com>", "Mom <mom@icloud.com>", "Sam Lee <sam.lee@gmail.com>", "Dana <dana@outlook.com>"]), ["CATEGORY_PERSONAL"], days);
+    else add("Old Receipts <receipts@shop.com>", ["CATEGORY_PERSONAL"], days);
+  }
+  return messages;
+}
+
+test("the plan for a realistic 15,000-email inbox", async () => {
+  const messages = realistic();
+  const fake = gmail(messages, { sent: SENT });
+  const scan = await scanInbox(fake.run, { now: NOW });
+  assert.equal(fake.executed.filter((call) => call.args.query === "in:inbox").length, 30);
+  const plan = cleanupPlan(scan);
+  assert.equal(plan.text, PLAN_15K);
+  assert.equal(new Set(plan.bulk!.ids).size, plan.bulk!.ids.length);
+});
+
+const PLAN_15K = "Your inbox has 15,000 emails, 14,764 unread. Of those, 9,395 are promotions from 120 senders, 2,112 are social notifications, "
+  + "1,273 are updates older than a month and 155 are forum emails. The biggest senders are Facebook (1,152), Hulu (969) and Chase (778). "
+  + "Mail from real people (1,017), starred and important mail and the rest of Primary stay put. "
+  + "Another 282 automated emails in Primary are over a year old; say if you want those cleared too. Archive those 12,935 and mark them read?";
+
+/** A Home over `fake` Gmail, with a model that plans on "clean up", approves on "yes" and undoes on "undo". */
+function cleanupHome(fake: ReturnType<typeof gmail>) {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  let made = 0;
+  const KEYS = { fetch: async (request: Request) => {
+    const input = ((await request.json()) as { input: any[] }).input;
+    const last = input.findLastIndex((item) => item.role === "user");
+    const said = JSON.stringify(input[last]?.content ?? "");
+    const answered = input.slice(last).some((item) => item.type === "function_call_output");
+    const call = (name: string, args: unknown) => ({ type: "function_call", id: `fc${++made}`, call_id: `c${made}`, name, arguments: JSON.stringify(args), status: "completed" });
+    const output = answered ? [{ type: "message", id: `m${++made}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] }]
+      : said.includes("clean up") ? [call("inbox_cleanup", { action: "plan" })]
+      : said.includes("yes") ? [call("confirm_pending", {})]
+      : [call("inbox_cleanup", { action: "undo" })];
+    return Response.json({ id: `r${made}`, object: "response", status: "completed", output, usage });
+  } };
+  const send = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: await fake.run(body.tool_slug, body.arguments) });
+    return Response.json({ error: { message: "unexpected " + path } }, { status: 500 });
+  }) as unknown as typeof fetch;
+  const stored = new Map<string, unknown>();
+  const work: Promise<unknown>[] = [];
+  const sockets: unknown[] = [];
+  const ctx = {
+    storage: {
+      sql: memorySql(),
+      get: async (key: string) => structuredClone(stored.get(key)),
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        if (typeof key === "string") stored.set(key, structuredClone(value));
+        else for (const [k, v] of Object.entries(key)) stored.set(k, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      setAlarm: async () => {},
+    },
+    getWebSockets: () => sockets,
+    waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
+  };
+  let attachment: unknown = { home: "owner" };
+  const sent: any[] = [];
+  const ws = { serializeAttachment: (value: unknown) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  sockets.push(ws);
+  const instance = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DIRECTORY: { idFromName: (name: string) => name, get: () => ({ spendCheck: async () => undefined, spendCharge: async () => {} }) } } as never);
+  const say = async (message: Record<string, unknown>) => {
+    const original = globalThis.fetch;
+    globalThis.fetch = send;
+    try {
+      await instance.webSocketMessage(ws as never, JSON.stringify(message));
+      while (work.length) await work.shift();
+    } finally {
+      globalThis.fetch = original;
+    }
+  };
+  return { sent, say };
+}
+
+test("in a home: the plan is the confirm, one yes archives the batch, the run card's Undo puts it back, and a spoken undo then finds nothing", async () => {
+  const fake = gmail(SMALL, { sent: SENT });
+  const { sent, say } = cleanupHome(fake);
+  const logged: string[] = [];
+  const log = console.log;
+  console.log = (line: string) => { logged.push(line); };
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "can you clean up my gmail, I have a bunch of spam" });
+    const confirm = sent.find((message) => message.type === "confirm");
+    assert.equal(confirm.app, "Gmail");
+    assert.match(confirm.prompt, /^Your inbox has 14 emails, 11 unread\. Of those, 3 are promotions/);
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r1").state, "confirm");
+    const reads = fake.executed.length;
+    assert.equal(fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"), false);
+
+    sent.length = 0;
+    await say({ type: "request", id: "r2", text: "yes" });
+    const archived = fake.executed.slice(reads);
+    assert.deepEqual(archived.map((call) => [call.tool, call.args.messageIds, call.args.removeLabelIds]),
+      [["GMAIL_BATCH_MODIFY_MESSAGES", ["p1", "p2", "p3", "s1", "u2", "f1"], ["INBOX", "UNREAD"]]]);
+    const card = sent.filter((message) => message.type === "status" && message.id === "r2").pop();
+    assert.deepEqual(card.changes.map((change: { app: string; text: string }) => [change.app, change.text]), [["gmail", "Archived and marked read 6 emails"]]);
+    assert.ok(sent.some((message) => message.type === "status" && message.id === "r2" && /^Working: 0 of 6 emails$/.test(message.step ?? "")));
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r2").text, "Done.");
+
+    sent.length = 0;
+    await say({ type: "run.review", id: "k1", run: "r2", keep: false });
+    assert.deepEqual(sent.pop(), { type: "ok", id: "k1" });
+    assert.deepEqual(fake.executed.slice(reads + 1).map((call) => [call.args.addLabelIds, call.args.messageIds]),
+      [[["INBOX"], ["p1", "p2", "p3", "s1", "u2", "f1"]], [["UNREAD"], ["p1", "p2", "s1", "f1"]]]);
+    assert.equal(sent.find((message) => message.type === "activity").item.undone, true);
+
+    sent.length = 0;
+    await say({ type: "request", id: "r3", text: "undo that" });
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r3").text, "There's nothing from the last week to undo.");
+    assert.equal(fake.executed.length, reads + 3);
+  } finally {
+    console.log = log;
+  }
+  const events = logged.flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+  assert.ok(events.some((event) => event.event === "inbox_scanned" && event.scanned === 14 && event.promotions === 3));
+  assert.doesNotMatch(logged.join("\n"), /Hulu|hulumail|priya/i);
+});
+
+test("in a home: a run card Undo whose app times out keeps the undo, so Undo again puts them back", async () => {
+  let failing = false;
+  const fake = gmail(SMALL, { sent: SENT, fail: (tool, args) => failing && tool === "GMAIL_BATCH_MODIFY_MESSAGES" && args.addLabelIds ? Object.assign(new Error("timed out"), { name: "TimeoutError" }) : undefined });
+  const { sent, say } = cleanupHome(fake);
+  const log = console.log;
+  const error = console.error;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "clean up my inbox" });
+    await say({ type: "request", id: "r2", text: "yes" });
+    failing = true;
+    sent.length = 0;
+    await say({ type: "run.review", id: "k1", run: "r2", keep: false });
+    assert.equal(sent.pop().type, "error");
+    failing = false;
+    const before = fake.executed.length;
+    await say({ type: "run.review", id: "k2", run: "r2", keep: false });
+    assert.deepEqual(sent.pop(), { type: "ok", id: "k2" });
+    assert.deepEqual(fake.executed.slice(before).map((call) => call.args.addLabelIds), [["INBOX"], ["UNREAD"]]);
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+});
+
+test("in a home: a spoken undo puts back the newest cleanup", async () => {
+  const fake = gmail(SMALL, { sent: SENT });
+  const { sent, say } = cleanupHome(fake);
+  const log = console.log;
+  console.log = () => {};
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "clean up my inbox" });
+    await say({ type: "request", id: "r2", text: "yes" });
+    const before = fake.executed.length;
+    sent.length = 0;
+    await say({ type: "request", id: "r3", text: "undo that" });
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r3").text, "Put 6 emails back as they were.");
+    assert.deepEqual(fake.executed.slice(before).map((call) => call.args.addLabelIds), [["INBOX"], ["UNREAD"]]);
+    assert.equal(sent.find((message) => message.type === "activity").item.undone, true);
+  } finally {
+    console.log = log;
+  }
+});

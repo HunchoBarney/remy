@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react"
 import { ArrowUpRight, Check, CircleHelp, Clock3, FileText, Presentation, Sheet, X as No } from "lucide-react"
 import type { CalEvent, Draft, FileRef, Message, Person, Related } from "@/bridge/types"
 import { Textarea } from "@/components/ui/textarea"
@@ -70,7 +71,16 @@ export function FileTile({ file, large }: { file: FileRef; large?: boolean }) {
 }
 
 /** The message Remy wrote, editable where it sits, with who it goes to. */
-export function DraftBox({ draft, text, onText, maybeSent, placeholder }: { draft: Draft; text: string; onText: (text: string) => void; maybeSent?: boolean; placeholder?: string }) {
+export function DraftBox({ draft, text, onText, maybeSent, placeholder, caret }: { draft: Draft; text: string; onText: (text: string) => void; maybeSent?: boolean; placeholder?: string; caret?: number }) {
+  const field = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (caret === undefined) return
+    const id = requestAnimationFrame(() => {
+      field.current?.focus({ preventScroll: true })
+      field.current?.setSelectionRange(caret, caret)
+    })
+    return () => cancelAnimationFrame(id)
+  }, [caret])
   return (
     <div className="overflow-hidden rounded-card border bg-card focus-within:border-ring/60 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
       <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2 text-small">
@@ -85,7 +95,7 @@ export function DraftBox({ draft, text, onText, maybeSent, placeholder }: { draf
         {maybeSent && <span className="ml-auto text-coral">May have sent</span>}
       </div>
       {draft.subject && <p className="border-b px-3 py-2 text-body">{draft.subject}</p>}
-      <Textarea aria-label="Message" placeholder={placeholder} value={text} onChange={(e) => onText(e.target.value)} className="min-h-24 resize-none rounded-none border-0 px-3 py-2.5 text-body shadow-none [field-sizing:content] focus-visible:ring-0" />
+      <Textarea ref={field} aria-label="Message" placeholder={placeholder} value={text} onChange={(e) => onText(e.target.value)} className="min-h-24 resize-none rounded-none border-0 px-3 py-2.5 text-body shadow-none [field-sizing:content] focus-visible:ring-0" />
     </div>
   )
 }

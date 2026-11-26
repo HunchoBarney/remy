@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -86,8 +86,8 @@ function seed(now: number) {
   ]
 
   const runs: Run[] = [
-    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
-    { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", app: "Safari", device: "MacBook Pro", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
+    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", label: "Desk", slot: 0, step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
+    { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", label: "Table", slot: 1, app: "Safari", device: "MacBook Pro", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
   ]
 
   const confirms: Confirm[] = [
@@ -157,7 +157,7 @@ function seed(now: number) {
     if (dow === 0 && day % 14 === 0) events.push({ id: `call-${day}`, calendar: "mac:family", title: "Call Mom and Dad", start: at(17, 0, day), end: at(17, 30, day), link: "facetime://mom" })
   }
   events.push(
-    { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 9 * MIN, end: now + 54 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
+    { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 40 * MIN, end: now + 85 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
     { id: "dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
     { id: "passport", calendar: "remy", title: "Passport photos", start: at(11, 0, 4), end: at(11, 30, 4), place: "CVS, Divisadero", notes: "Added by Remy when you said “remind me to get passport photos on Saturday”." },
     { id: "taxes", calendar: "remy", title: "Send tax docs to Lena", start: at(0, 0, 9), end: at(0, 0, 10), all_day: true },
@@ -302,6 +302,14 @@ function seed(now: number) {
     "s-leave": { event: "dinner", place: { name: "Nopa, Divisadero St", lat: 37.77493, lon: -122.43745 } },
   }
   for (const s of suggestions) if (evidence[s.id]) Object.assign(s, evidence[s.id])
+  const cited: Record<string, Message> = {
+    "s-focus": { from: { name: "Linear" }, text: "REM-212 is due tonight", app: "linear", at: now - 20 * HOUR },
+    "s-review": { from: { name: "maya-dev" }, text: "Could you review #41?", app: "github", at: now - 2 * HOUR },
+    "s-standup": { from: { name: "You", you: true }, text: "Merged #38, #39 and #40", app: "github", at: now - 70 * MIN },
+    "s-passport": { from: { name: "You", you: true }, text: "Remind me about passport photos", app: "remy", at: now - 3 * HOUR },
+    "s-jordan": { from: { name: "Jordan" }, text: "Moved lunch to Souvla on Hayes St", app: "googlecalendar", at: now - HOUR },
+  }
+  for (const s of suggestions) if (cited[s.id] && !s.source?.length) s.source = [cited[s.id]]
   const threads: Record<string, Partial<FeedItem>> = {
     "slack:C08:1732": {
       thread: [
@@ -564,7 +572,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "place", ...message.place }, 160)
       case "feed.draft":
         message.items.forEach((i) => this.drafted.add(i))
-        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 900)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 2200)
       case "feed.mutes":
         return this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 160)
       case "feed.unmute":
@@ -765,6 +773,24 @@ export class MockBrain implements Bridge {
     this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1, stage: { n: deskSteps.length, of: deskSteps.length }, changes: [{ app: "Notes", text: "Created “Standing desks under $600” with 3 picks", activity }, { app: "Safari", text: "Opened 4 tabs: Wirecutter, Uplift, Fully, Flexispot" }] })
     this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: true })
     this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: Uplift V2 ($599), Fully Jarvis ($579) and Flexispot E7 ($449). The Uplift wins on stability.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
+  }
+
+  /** Four more runs at once, so Working on shows six with their cursor colours. */
+  /** The preview's "Meeting soon": the design review moves to 9 minutes from now. */
+  meetingSoon() {
+    this.data.events = this.data.events.map((e) => (e.id === "design-review" ? { ...e, start: clock() + 9 * MIN, end: clock() + 54 * MIN } : e))
+    this.emitCalendar(undefined, 80)
+  }
+
+  manyRuns() {
+    const more = ([
+      { id: "run-flights", title: "Find flights to Austin for Lena's wedding", label: "Flights", slot: 2, app: "Safari", device: "MacBook Pro", step: "Comparing United and Southwest", state: "running", started_at: clock() - 3 * MIN },
+      { id: "run-tidy", title: "Tidy the Downloads folder", label: "Tidy", slot: 3, app: "Finder", device: "MacBook Pro", step: "Sorting 212 files by type", state: "running", started_at: clock() - 2 * MIN },
+      { id: "run-photos", title: "Pick 20 photos from the cabin trip", label: "Photos", slot: 4, app: "Photos", device: "MacBook Pro", step: "Skipping blurry and duplicate shots", state: "running", started_at: clock() - MIN },
+      { id: "run-notes", title: "Turn the design review notes into tasks", label: "Notes", slot: 5, app: "Notes", device: "MacBook Pro", step: "Reading the meeting notes", state: "running", started_at: clock() },
+    ] as Run[]).filter((r) => !this.data.runs.some((x) => x.id === r.id))
+    this.data.runs.push(...more)
+    more.forEach((run, i) => this.emit({ type: "run", ...run }, 120 * (i + 1)))
   }
 
   newConfirm() {
