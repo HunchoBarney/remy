@@ -216,3 +216,107 @@ test("with a node that runs one at a time, a new request still stops the run in 
     await done();
   }
 });
+
+test("a run that needs the app another run is working in waits, says so once, and carries on when that run ends", async () => {
+  const { home, ws, sent, runs } = setup({ runs: true });
+  const holder = { turn: { abort: new AbortController() } };
+  const waiter = { turn: { abort: new AbortController() } };
+  runs().set("e", holder as never);
+  runs().set("f", waiter as never);
+  const link = await (home as unknown as { link(...args: unknown[]): Promise<any> }).link(ws, "f", Date.now(), { label: "Textedit", slot: 1 });
+  const answer = async (result: Record<string, unknown>) => {
+    const call = sent.filter((message) => message.type === "call").at(-1);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ...result }));
+  };
+  const busy = { ok: false, error: "Another Remy agent is working in TextEdit.", busy: { app: "TextEdit", run: "e" } };
+  try {
+    const typing = link.call("type_text", { pid: 7, element_token: "s00000004:3", text: "one" });
+    await answer(busy);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    assert.equal(sent.filter((message) => message.type === "call").length, 1);
+    runs().delete("e");
+    for (let i = 0; i < 300 && sent.filter((message) => message.type === "call").length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await answer({ ok: true, text: "Typed." });
+    assert.equal((await typing).text, "Typed.");
+    const waiting = sent.filter((message) => message.type === "status" && message.step === "Waiting for the other agent in TextEdit");
+    assert.deepEqual(waiting.map((status) => [status.id, status.app, status.slot]), [["f", "TextEdit", 1]]);
+    assert.equal(sent.filter((message) => message.type === "status").at(-1).state, "thinking");
+
+    const stopped = link.call("type_text", { pid: 7, text: "two" });
+    runs().set("e", holder as never);
+    await answer(busy);
+    waiter.turn.abort.abort();
+    const result = await stopped;
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.busy, busy.busy);
+  } finally {
+    link.close();
+  }
+});
+
+test("two runs each waiting for the app the other holds don't wait out the clock: the second is refused at once", async () => {
+  const { home, ws, sent, runs } = setup({ runs: true });
+  const desk = { turn: { abort: new AbortController() } };
+  const notes = { turn: { abort: new AbortController() } };
+  runs().set("e", desk as never);
+  runs().set("f", notes as never);
+  const link = (id: string, label: string, slot: number) => (home as unknown as { link(...args: unknown[]): Promise<any> }).link(ws, id, Date.now(), { label, slot });
+  const deskLink = await link("e", "Desk", 0);
+  const notesLink = await link("f", "Notes", 1);
+  const shown: any[] = [];
+  const status = deskLink.status;
+  deskLink.status = (now: any) => {
+    shown.push(now);
+    status(now);
+  };
+  const answer = async (result: Record<string, unknown>) => {
+    const call = sent.filter((message) => message.type === "call").at(-1);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: call.id, ...result }));
+  };
+  try {
+    const typing = deskLink.call("type_text", { pid: 7, text: "one" });
+    await answer({ ok: false, error: "Another Remy agent is working in TextEdit.", busy: { app: "TextEdit", run: "f" } });
+    assert.deepEqual(shown.map((now) => now.step), ["Waiting for the other agent in TextEdit"]);
+
+    const clicking = notesLink.call("click", { pid: 8 });
+    await answer({ ok: false, error: "Another Remy agent is working in Notes.", busy: { app: "Notes", run: "e" } });
+    const refused = await Promise.race([clicking, new Promise((resolve) => setTimeout(resolve, 2000))]) as any;
+    assert.equal(refused?.error, "Another Remy agent is working in Notes.");
+    assert.equal(sent.filter((message) => message.type === "call").length, 2);
+    assert.ok(!sent.some((message) => message.type === "status" && message.step === "Waiting for the other agent in Notes"));
+
+    desk.turn.abort.abort();
+    assert.deepEqual((await typing).busy, { app: "TextEdit", run: "f" });
+  } finally {
+    desk.turn.abort.abort();
+    notes.turn.abort.abort();
+    deskLink.close();
+    notesLink.close();
+  }
+});
+
+test("after the wait, a step that acts where the focus or a point is isn't sent again blind: the run is told to look again", async () => {
+  const { home, ws, sent, runs } = setup({ runs: true });
+  const holder = { turn: { abort: new AbortController() } };
+  const waiter = { turn: { abort: new AbortController() } };
+  runs().set("e", holder as never);
+  runs().set("f", waiter as never);
+  const link = await (home as unknown as { link(...args: unknown[]): Promise<any> }).link(ws, "f", Date.now(), { label: "Textedit", slot: 1 });
+  const call = sent.filter((message) => message.type === "call");
+  try {
+    const typing = link.call("press_key", { pid: 7, key: "return" });
+    const asked = sent.filter((message) => message.type === "call").at(-1);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: asked.id, ok: false, error: "Another Remy agent is working in TextEdit.", busy: { app: "TextEdit", run: "e" } }));
+    runs().delete("e");
+    const result = await typing;
+    assert.equal(result.ok, false);
+    assert.equal(result.busy, undefined);
+    assert.match(result.error, /TextEdit is free now.*look at it again/);
+    assert.equal(sent.filter((message) => message.type === "call").length, call.length + 1);
+    assert.equal(sent.filter((message) => message.type === "status").at(-1).state, "thinking");
+  } finally {
+    holder.turn.abort.abort();
+    waiter.turn.abort.abort();
+    link.close();
+  }
+});

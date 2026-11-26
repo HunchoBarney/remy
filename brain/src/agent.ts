@@ -17,13 +17,15 @@ import { shortcutTool } from "./tools/shortcuts.ts";
 import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 
-/** What a node answers for one tool call. `consent` is the question to ask before a consequential step. */
+/** What a node answers for one tool call. `consent` is the question to ask before a consequential step; `busy` names the app
+ * another run is working in, and that run, when the call didn't start because of it. */
 export interface NodeResult {
   ok: boolean;
   text?: string;
   image?: string;
   consent?: string;
   error?: string;
+  busy?: { app: string; run: string };
 }
 
 /** A tool a node offers beyond the fixed set, as it described it at hello (cua-driver's own tools). */

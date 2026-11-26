@@ -12,6 +12,8 @@ struct NodeResult: Sendable {
     var image: String?
     var consent: String?
     var error: String?
+    /// The app another run is working in, and that run, when this call didn't start because of it.
+    var busy: (app: String, run: String)?
 
     static func failed(_ error: String) -> NodeResult { NodeResult(ok: false, error: error) }
 
@@ -21,6 +23,7 @@ struct NodeResult: Sendable {
         if let image { out["image"] = image }
         if let consent { out["consent"] = consent }
         if let error { out["error"] = error }
+        if let busy { out["busy"] = ["app": busy.app, "run": busy.run] }
         return out
     }
 }
@@ -67,6 +70,8 @@ final class NodeTools {
     /// token, whichever session read it, so a run that guesses or borrows another run's token could act
     /// in that run's window; a run may use only tokens from its own snapshots.
     private var snapshots: Set<String> = []
+    /// The app each of those snapshots read, so a token names its app even when its element came without a frame.
+    private var snapshotApps: [String: Int32] = [:]
     /// Whether the agent cursor shows in the current cua-driver session.
     private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     /// The consent questions this node asked that haven't been approved yet.
@@ -154,6 +159,8 @@ final class NodeTools {
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
             default: return .failed("This Mac has no tool called \(tool).")
             }
+        } catch let taken as AppTaken {
+            return NodeResult(ok: false, error: taken.errorDescription, busy: (taken.app, taken.run))
         } catch {
             Self.log.error("tool_failed \(tool, privacy: .public) \(error.localizedDescription, privacy: .public)")
             return .failed(error.localizedDescription)
@@ -235,7 +242,7 @@ final class NodeTools {
     /// Claims the app with `pid` for this run, so no other run acts in it; throws when another run holds it. The Mac's own tools claim nothing.
     func claim(_ pid: Int32?) throws {
         guard let run, let pid, !finished else { return }
-        guard AppLocks.claim(pid, for: run.id) else { throw AppTaken(pid: pid) }
+        guard AppLocks.claim(pid, for: run.id) else { throw AppTaken(pid: pid, run: AppLocks.owner(of: pid) ?? "") }
     }
 
     /// Claims every app a call, a run_steps batch or one of its steps may act in: its own target, its `wait_for` and
@@ -255,7 +262,8 @@ final class NodeTools {
     /// the way cua-driver matches it (a case-insensitive name or substring of one, or a bundle id).
     private func apps(of args: [String: JSONValue]) -> [Int32] {
         if let pid = args["pid"]?.integer { return Int32(exactly: pid).map { [$0] } ?? [] }
-        if let token = args["element_token"]?.string, let field = fields[token] { return [Int32(field.pid)] }
+        if let token = args["element_token"]?.string,
+           let pid = fields[token].map({ Int32($0.pid) }) ?? token.split(separator: ":").first.flatMap({ snapshotApps[String($0)] }) { return [pid] }
         if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
         guard let app = args["app"]?.string?.trimmingCharacters(in: .whitespaces), !app.isEmpty else { return [] }
         return NSWorkspace.shared.runningApplications.filter {
@@ -640,7 +648,7 @@ final class NodeTools {
         }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
-        try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args)
+        if !CuaPolicy.observationTools.contains(tool) { try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args) }
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
         }
@@ -772,8 +780,14 @@ final class NodeTools {
     }
 
     func remember(_ state: JSONValue, pid: Int?, window: Int?) {
-        if snapshots.count >= 5000 { snapshots.removeAll() }
-        if let snapshot = state["snapshot_id"]?.string { snapshots.insert(snapshot) }
+        if snapshots.count >= 5000 {
+            snapshots.removeAll()
+            snapshotApps.removeAll()
+        }
+        if let snapshot = state["snapshot_id"]?.string {
+            snapshots.insert(snapshot)
+            if let pid = pid.flatMap({ Int32(exactly: $0) }) { snapshotApps[snapshot] = pid }
+        }
         let origin = state["window_bounds"].flatMap { bounds in
             bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
         }
