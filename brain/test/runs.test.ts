@@ -35,6 +35,26 @@ test("a run is labelled by what it's about", () => {
   assert.equal(runLabel("do it"), "Do");
 });
 
+test("a run is named for its task, not the app or window it works in, and a message for whom it's to", () => {
+  const apps = ["TextEdit", "Google Chrome", "Messages", "Music", "Finder"];
+  assert.equal(runLabel("reply to the email from Dana", apps), "Reply to Dana");
+  assert.equal(runLabel("text mom that I'm running late", apps), "Text Mom");
+  assert.equal(runLabel("write an email to Dana about lunch", apps), "Email Dana");
+  assert.equal(runLabel("draft a reply to Sam's invite", apps), "Reply to Sam");
+  assert.equal(runLabel("send back the signed form to Dana", apps), "Signed form");
+  assert.equal(runLabel("draft a reply to the latest email from Sam", apps), "Reply to Sam");
+  assert.equal(runLabel("reply to the latest email", apps), "Latest email");
+  assert.equal(runLabel("order my groceries", apps), "Groceries");
+  assert.equal(runLabel("In TextEdit, in the window titled live-a, write a grocery list", apps), "Grocery list");
+  assert.equal(runLabel('In TextEdit, in the window titled "Untitled 2", write a grocery list', apps), "Grocery list");
+  assert.equal(runLabel("in the window titled untitled 2 write a grocery list", apps), "Grocery list");
+  assert.equal(runLabel("search Google Chrome for flights to Tokyo", apps), "Flights");
+  assert.equal(runLabel("play some music", apps), "Music");
+  assert.equal(runLabel("text José that I'm late", apps), "Text José");
+  assert.equal(runLabel("reply to Zoë", apps), "Reply to Zoë");
+  assert.ok(runLabel("research the best noise-cancelling headphones for long-haul flights", apps).length <= 24);
+});
+
 test("voice stops one run by what it's about, the newest by default, or all of them", () => {
   assert.deepEqual(control("stop the desk one", runs), { kind: "stop", runs: ["desk"] });
   assert.deepEqual(control("Cancel the booking.", runs), { kind: "stop", runs: ["table"] });
