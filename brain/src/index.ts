@@ -1208,7 +1208,7 @@ export class Home extends DurableObject<Env> {
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
     carried ??= this.pending ? this.pendingRun : undefined;
-    const tag = { label: carried?.label ?? runLabel(text), slot: 0 };
+    const tag = { label: carried?.label ?? runLabel(text, apps), slot: 0 };
     const link = await this.link(ws, id, started, concurrent ? tag : undefined);
     if (!concurrent) for (const run of [...this.runs.values()]) this.replace(run);
     const others = [...this.runs.values()];

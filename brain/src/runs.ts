@@ -48,18 +48,45 @@ export function stem(word: string): string {
   return word;
 }
 
-/** What a run is about in a word or two, for its card and badge: "book a table at Nopa" is "Table". */
-export function runLabel(text: string): string {
-  const all = words(text);
+const MESSAGING = new Set("reply respond answer email text message dm call ring".split(" "));
+const COMPOSING = new Set("write draft send compose".split(" "));
+const CHANNEL = new Set("email emails mail message messages text texts dm dms note thread chat call back".split(" "));
+const PLACE = new Set("window windows document doc file tab app titled called named".split(" "));
+
+/**
+ * What a run is about in a word or two, for its card and cursor badge: "book a table at Nopa" is "Table" and "reply to
+ * the email from Dana" is "Reply to Dana". The apps it names (`apps`, those running on the Mac) and the window it
+ * points at are where it works, not what it's about, so they never name it.
+ */
+export function runLabel(text: string, apps: string[] = []): string {
+  const app = new Set(apps.flatMap((name) => words(name)));
+  const all = text.toLowerCase().replace(/[’']/g, "'").split(/[^a-z0-9'-]+/).map((word) => word.replace(/^-+|-+$/g, "").replace(/'s$/, "")).filter(Boolean);
+  const kept: string[] = [];
+  for (let i = 0; i < all.length; i++) {
+    if (["titled", "called", "named"].includes(all[i])) i++;
+    else if (!PLACE.has(all[i]) && !app.has(all[i])) kept.push(all[i]);
+  }
+  const first = kept.findIndex((word) => !FILLER.has(word));
+  const next = kept.slice(first + 1).find((word) => !FILLER.has(word));
+  const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && (CHANNEL.has(next) || next === "reply") ? next : undefined;
+  if (verb) {
+    const to = kept.slice(first + 1).find((word) => !FILLER.has(word) && !CHANNEL.has(word) && !BREAK.has(word) && !VERBS.has(word));
+    if (to) return capitalised(`${verb.replace(/s$/, "")}${["reply", "respond"].includes(verb) ? " to" : ""} ${capitalised(to)}`);
+  }
   let start = 0;
-  while (start < all.length && (FILLER.has(all[start]) || VERBS.has(all[start]))) start++;
+  while (start < kept.length && (FILLER.has(kept[start]) || VERBS.has(kept[start]))) start++;
   const phrase: string[] = [];
-  for (const word of all.slice(start)) {
+  for (const word of kept.slice(start)) {
     if (BREAK.has(word) || FILLER.has(word)) { if (phrase.length) break; continue; }
     phrase.push(word);
     if (phrase.length === 2) break;
   }
-  const label = (phrase.length ? phrase : all.filter((word) => !FILLER.has(word)).slice(0, 1)).join(" ") || "task";
+  const fallback = all.find((word) => !FILLER.has(word) && !VERBS.has(word)) ?? all.find((word) => !FILLER.has(word));
+  return capitalised((phrase.length ? phrase.join(" ") : fallback) || "task");
+}
+
+/** `label` with its first letter capitalised, cut to fit the cursor badge. */
+function capitalised(label: string): string {
   return (label.charAt(0).toUpperCase() + label.slice(1)).slice(0, 24);
 }
 
