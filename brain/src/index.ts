@@ -873,7 +873,7 @@ export class Home extends DurableObject<Env> {
           console.log(JSON.stringify({ event: "run_undo", app: change.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
           if (!result.ok) {
             failed++;
-            if (!result.unsure) this.undos.keep(change.activity, action);
+            if (!result.unsure || action.tool === REMY_BULK_UNDO) this.undos.keep(change.activity, action);
             continue;
           }
           undone++;

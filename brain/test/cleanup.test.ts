@@ -355,6 +355,33 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
   assert.doesNotMatch(logged.join("\n"), /Hulu|hulumail|priya/i);
 });
 
+test("in a home: a run card Undo whose app times out keeps the undo, so Undo again puts them back", async () => {
+  let failing = false;
+  const fake = gmail(SMALL, { sent: SENT, fail: (tool, args) => failing && tool === "GMAIL_BATCH_MODIFY_MESSAGES" && args.addLabelIds ? Object.assign(new Error("timed out"), { name: "TimeoutError" }) : undefined });
+  const { sent, say } = cleanupHome(fake);
+  const log = console.log;
+  const error = console.error;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    await say({ type: "hello", device: "mac", tools: [] });
+    await say({ type: "request", id: "r1", text: "clean up my inbox" });
+    await say({ type: "request", id: "r2", text: "yes" });
+    failing = true;
+    sent.length = 0;
+    await say({ type: "run.review", id: "k1", run: "r2", keep: false });
+    assert.equal(sent.pop().type, "error");
+    failing = false;
+    const before = fake.executed.length;
+    await say({ type: "run.review", id: "k2", run: "r2", keep: false });
+    assert.deepEqual(sent.pop(), { type: "ok", id: "k2" });
+    assert.deepEqual(fake.executed.slice(before).map((call) => call.args.addLabelIds), [["INBOX"], ["UNREAD"]]);
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+});
+
 test("in a home: a spoken undo puts back the newest cleanup", async () => {
   const fake = gmail(SMALL, { sent: SENT });
   const { sent, say } = cleanupHome(fake);
