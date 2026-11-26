@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -302,14 +302,14 @@ function seed(now: number) {
     "s-leave": { event: "dinner", place: { name: "Nopa, Divisadero St", lat: 37.77493, lon: -122.43745 } },
   }
   for (const s of suggestions) if (evidence[s.id]) Object.assign(s, evidence[s.id])
-  const origins: Record<string, Suggestion["origin"]> = {
-    "s-focus": { text: "REM-212 is due tonight", app: "linear", at: now - 20 * HOUR },
-    "s-review": { text: "maya-dev asked you to review #41", app: "github", at: now - 2 * HOUR },
-    "s-standup": { text: "You merged #38, #39 and #40 today", app: "github", at: now - 70 * MIN },
-    "s-passport": { text: "You asked Remy to remind you about passport photos", app: "remy", at: now - 3 * HOUR },
-    "s-jordan": { text: "Jordan moved lunch to Souvla on Hayes St", app: "googlecalendar", at: now - HOUR },
+  const cited: Record<string, Message> = {
+    "s-focus": { from: { name: "Linear" }, text: "REM-212 is due tonight", app: "linear", at: now - 20 * HOUR },
+    "s-review": { from: { name: "maya-dev" }, text: "Could you review #41?", app: "github", at: now - 2 * HOUR },
+    "s-standup": { from: { name: "You", you: true }, text: "Merged #38, #39 and #40", app: "github", at: now - 70 * MIN },
+    "s-passport": { from: { name: "You", you: true }, text: "Remind me about passport photos", app: "remy", at: now - 3 * HOUR },
+    "s-jordan": { from: { name: "Jordan" }, text: "Moved lunch to Souvla on Hayes St", app: "googlecalendar", at: now - HOUR },
   }
-  for (const s of suggestions) if (origins[s.id]) s.origin = origins[s.id]
+  for (const s of suggestions) if (cited[s.id] && !s.source?.length) s.source = [cited[s.id]]
   const threads: Record<string, Partial<FeedItem>> = {
     "slack:C08:1732": {
       thread: [

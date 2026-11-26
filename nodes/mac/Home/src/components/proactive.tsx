@@ -17,10 +17,9 @@ import { Section } from "./cards"
 import { suggestionKinds } from "./details"
 import { PressRow, RowActions } from "./press-row"
 
-/** What the offer came from, as one line: the specific message, PR or event, then where and when. */
+/** What the offer came from, as one line: the newest message the brain cites as its source, then where and when. */
 function originOf(s: Suggestion) {
-  if (s.origin) return s.origin
-  const m = s.source?.[0]
+  const m = s.source?.at(-1)
   return m && { text: `${m.from.you ? "You" : m.from.name.split(" ")[0]}: “${m.text}”`, app: m.app, at: m.at }
 }
 

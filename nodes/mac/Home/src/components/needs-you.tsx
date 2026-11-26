@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useRef, useState } from "react"
+import { type MouseEvent, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
@@ -134,18 +134,18 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
 }
 
 const replies = new Set<FeedItem["kind"]>(["reply", "mention", "waiting", "promised"])
+/** The brain drafts replies for Gmail and Slack items (feed.draft), so only those get one on their card. */
+const draftable = (item: FeedItem) => replies.has(item.kind) && (item.app === "gmail" || item.app === "slack")
+/** Items Home has asked to draft this session; the brain keeps a draft for 7 days, so each is asked for once. */
+const asked = new Set<string>()
 const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
 
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
 function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const client = useClient()
-  const asked = useRef(false)
+  const { errors } = useRemyState()
   const to = item.from?.name ?? name
-  useEffect(() => {
-    if (item.draft !== undefined || asked.current) return
-    asked.current = true
-    client.send({ type: "feed.draft", items: [item.id] }, `draft-${item.id}`)
-  }, [client, item.id, item.draft])
+  const drafting = item.draft === undefined && asked.has(item.id) && !errors["auto-drafts"]
   const send = () => {
     client.send({ type: "feed.send", replies: [{ item: item.id, text: item.draft! }] }, `feed-${item.id}`)
     toast(`Sent to ${to}`, { description: item.draft })
@@ -163,9 +163,11 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   return (
     <>
       {item.draft === undefined ? (
-        <div className="mt-2 w-full rounded-lg bg-muted/60 px-2.5 py-1.5" aria-live="polite">
-          <TextShimmer as="p" duration={1.6} className="text-small">Drafting…</TextShimmer>
-        </div>
+        drafting && (
+          <div className="mt-2 w-full rounded-lg bg-muted/60 px-2.5 py-1.5" aria-live="polite">
+            <TextShimmer as="p" duration={1.6} className="text-small">Drafting…</TextShimmer>
+          </div>
+        )
       ) : (
         <button onClick={editAt} aria-label={`Edit the draft to ${to}: ${item.draft}`} className="mt-2 w-full cursor-text rounded-lg bg-muted/60 px-2.5 py-1.5 text-left text-small text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className="line-clamp-2">{item.draft}</span>
@@ -174,8 +176,14 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
       <div className="mt-auto flex w-full justify-end pt-2">
         <RowActions>
           <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" onClick={later}>Not now</Button>
-          <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={item.draft === undefined} onClick={() => edit()}>Edit</Button>
-          <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={item.draft === undefined} onClick={send}>Send</Button>
+          {item.draft === undefined && !drafting ? (
+            <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: item.id })}>Reply</Button>
+          ) : (
+            <>
+              <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={drafting} onClick={() => edit()}>Edit</Button>
+              <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={drafting} onClick={send}>Send</Button>
+            </>
+          )}
         </RowActions>
       </div>
     </>
@@ -188,7 +196,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const main = primary[item.kind]
   const name = app?.name ?? item.app
   const file = item.files?.[0]
-  if (replies.has(item.kind)) {
+  if (draftable(item)) {
     return (
       <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
         <div className="flex w-full items-center gap-2">
@@ -317,6 +325,13 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards
   const count = ranked.filter((f) => !theirs(f)).length + confirms.length
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && (i.app === "gmail" || i.app === "slack"))
   const [review, setReview] = useState(false)
+  const unasked = top.filter((i) => draftable(i) && i.draft === undefined && !asked.has(i.id)).map((i) => i.id)
+  useEffect(() => {
+    if (!unasked.length) return
+    unasked.forEach((id) => asked.add(id))
+    client.send({ type: "feed.draft", items: unasked.slice(0, 10) }, "auto-drafts")
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, unasked.join()])
   const draftAll = () => { setReview(true); client.send({ type: "feed.draft", items: drafts.map((i) => i.id) }, "drafts") }
   useTriageKeys(Boolean(cards))
   useEffect(() => {
