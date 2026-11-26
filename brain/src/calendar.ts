@@ -51,15 +51,23 @@ export class Undos {
     return row ? JSON.parse(String(row.action)) : undefined;
   }
 
+  /** The newest receipt within the week whose undo runs `tool`, for `app` when given. */
+  latest(tool: string, app?: string): string | undefined {
+    const row = this.sql.exec("SELECT activity FROM undo_actions WHERE json_extract(action, '$.tool') = ? AND (? IS NULL OR json_extract(action, '$.arguments.app') = ?) AND at >= ? ORDER BY at DESC, rowid DESC LIMIT 1",
+      tool, app ?? null, app ?? null, this.now() - 7 * DAY).toArray()[0];
+    return row ? String(row.activity) : undefined;
+  }
+
   /** A receipt `run` pushed. */
   noted(run: string, item: ActivityItem): void {
     this.sql.exec("DELETE FROM run_changes WHERE at < ?", this.now() - 7 * DAY);
     this.sql.exec("INSERT OR REPLACE INTO run_changes (run, activity, app, text, at) VALUES (?, ?, ?, ?, ?)", run, item.id, item.app, item.text, this.now());
   }
 
-  /** A change `run` made that has been taken back, so a retry counts only what's left. */
-  undone(run: string, activity: string): void {
-    this.sql.exec("DELETE FROM run_changes WHERE run = ? AND activity = ?", run, activity);
+  /** A change `run` made that has been taken back, so a retry counts only what's left; without `run`, whichever run made it. */
+  undone(run: string | undefined, activity: string): void {
+    if (run === undefined) this.sql.exec("DELETE FROM run_changes WHERE activity = ?", activity);
+    else this.sql.exec("DELETE FROM run_changes WHERE run = ? AND activity = ?", run, activity);
   }
 
   /** What `run` changed, in order. */
