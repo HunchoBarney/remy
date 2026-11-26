@@ -1,0 +1,245 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Remy
+
+@MainActor
+struct PhoneTests {
+    private func phone(_ lines: [String], taps: [String: String] = [:], app: String? = nil) -> FakePhone {
+        FakePhone(["screen": .init(lines: lines, taps: taps), "next": .init(lines: ["Next screen"])], start: "screen")
+    }
+
+    // MARK: the flag
+
+    @Test func phoneControlIsOffUntilTheOwnerTurnsItOn() async {
+        let driver = PhoneDriver(phone(["General"]))
+        driver.settings = PhoneSettings()
+        let result = await driver.call("phone_read")
+        #expect(result.error == "iPhone control is off on this Mac.")
+        #expect(PhoneSettings(UserDefaults(suiteName: "phone-tests-\(UUID().uuidString)")!).enabled == false)
+    }
+
+    // MARK: the consent gate
+
+    @Test func aConsequentialLabelAsksFirstAndAYesLetsItThroughOnce() async {
+        let fake = phone(["Your usual", "Place Order"], taps: ["Place Order": "next"])
+        let driver = PhoneDriver(fake)
+        let asked = await driver.call("phone_tap", ["text": "Place Order"])
+        #expect(asked.consent?.contains("“Place Order”") == true)
+        #expect(!fake.tapped("Place Order"))
+        let done = await driver.call("phone_tap", ["text": "Place Order", "approved": .string(asked.consent!)])
+        #expect(done.ok && fake.tapped("Place Order"))
+        let again = await driver.call("phone_tap", ["text": "Next screen", "approved": .string(asked.consent!)])
+        #expect(again.ok)
+    }
+
+    @Test func everyWordOnTheListAsks() {
+        for label in ["Send", "Pay $12.40", "Buy", "Purchase", "Checkout", "Place order", "Reorder", "Request Lyft", "Book ride", "Confirm",
+                      "Approve", "Deny", "Accept", "Post", "Share", "Delete", "Remove", "Transfer", "Submit", "Sign Out", "Unlock",
+                      "Yes, it's me", "Slide to pay", "Subscribe", "Tip"] {
+            #expect(PhoneSafety.question(action: "tap", label: label, point: nil, size: FakePhone.size, screen: [], app: nil) != nil, "\(label)")
+        }
+        for label in ["General", "Orders", "Settings", "Wi-Fi", "Search", "Home", "Requests", "Facebook", "Tips", "Back", "Messages"] {
+            #expect(PhoneSafety.question(action: "tap", label: label, point: nil, size: FakePhone.size, screen: [], app: nil) == nil, "\(label)")
+        }
+    }
+
+    @Test func aPlainButtonOnAPaymentOrApprovalScreenAsks() {
+        let checkout = FakePhone.texts(["Checkout", "Total $23.40", "Continue"])
+        #expect(PhoneSafety.question(action: "tap", label: "Continue", point: nil, size: FakePhone.size, screen: checkout, app: "DoorDash")?.contains("a payment or order") == true)
+        #expect(PhoneSafety.question(action: "tap", label: nil, point: CGPoint(x: 300, y: 340), size: FakePhone.size, screen: checkout, app: nil) != nil)
+        let approval = FakePhone.texts(["Are you trying to sign in?", "GitHub", "42", "No, it's not me", "Yes"])
+        #expect(PhoneSafety.question(action: "tap", label: "42", point: nil, size: FakePhone.size, screen: approval, app: nil)?.contains("sign-in approval") == true)
+        #expect(PhoneSafety.question(action: "type", label: nil, point: nil, size: FakePhone.size, screen: approval, app: nil) != nil)
+    }
+
+    @Test func approveInDuoOrMicrosoftAuthenticatorAlwaysAsks() {
+        let push = FakePhone.texts(["Are you trying to sign in?", "GitHub", "Deny", "Approve"])
+        for app in ["Duo Mobile", "Microsoft Authenticator"] {
+            #expect(PhoneSafety.question(action: "tap", label: "Approve", point: nil, size: FakePhone.size, screen: [], app: app) != nil)
+            #expect(PhoneSafety.question(action: "tap", label: "GitHub", point: nil, size: FakePhone.size, screen: push, app: app) != nil)
+            #expect(PhoneSafety.question(action: "tap", label: "GitHub", point: nil, size: FakePhone.size, screen: FakePhone.texts(["GitHub", "Contoso"]), app: app) == nil)
+        }
+    }
+
+    @Test func theUnlabeledSendButtonInAComposeBoxAsks() {
+        let chat = FakePhone.texts(["Sam", "See you at 6", "iMessage@200,1180"])
+        #expect(PhoneSafety.question(action: "tap", label: nil, point: CGPoint(x: 560, y: 1180), size: FakePhone.size, screen: chat, app: "Messages") != nil)
+        #expect(PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: chat, app: "Messages") != nil)
+        #expect(PhoneSafety.question(action: "tap", label: nil, point: CGPoint(x: 40, y: 160), size: FakePhone.size, screen: chat, app: "Messages") == nil)
+    }
+
+    @Test func aSidewaysSwipeOrDragAsksFirstBecauseOnARowItDeletes() async {
+        let fake = phone(["Inbox", "Weekly digest"])
+        let driver = PhoneDriver(fake)
+        let asked = await driver.call("phone_swipe", ["direction": "left"])
+        #expect(asked.consent?.contains("delete or archive") == true)
+        #expect(await driver.call("phone_drag", ["from_x": 500, "from_y": 250, "to_x": 100, "to_y": 250]).consent != nil)
+        #expect(fake.log.isEmpty)
+        #expect(await driver.call("phone_swipe", ["direction": "up"]).ok)
+        #expect(await driver.call("phone_swipe", ["direction": "left"], yes: true).ok)
+        #expect(fake.log == ["drag", "drag"])
+    }
+
+    @Test func theStatusBarNeverChangesTheQuestion() {
+        let at941 = FakePhone.texts(["9:41@60,30", "Place order"]), at942 = FakePhone.texts(["9:42@60,30", "Place order"])
+        #expect(PhoneSafety.question(action: "tap", label: "Place order", point: nil, size: FakePhone.size, screen: at941, app: nil)
+                == PhoneSafety.question(action: "tap", label: "Place order", point: nil, size: FakePhone.size, screen: at942, app: nil))
+    }
+
+    // MARK: blocked apps
+
+    @Test func moneyAppsAreBlockedUntilHeAllowsOne() async {
+        let settings = PhoneSettings(enabled: true)
+        for app in ["Wallet", "Venmo", "Cash App", "PayPal", "Chase", "Bank of America", "Acme Credit Union", "Coinbase Wallet", "venmo"] {
+            #expect(settings.blockedApp(app) != nil, "\(app)")
+        }
+        for app in ["Lyft", "DoorDash", "Settings", "Authenticator", "Uber Eats"] { #expect(settings.blockedApp(app) == nil, "\(app)") }
+        #expect(PhoneSettings(enabled: true, allowed: ["Chase"]).blockedApp("Chase") == nil)
+        #expect(PhoneSettings(enabled: true, allowed: ["Chase"]).blockedApp("Venmo") != nil)
+        #expect(PhoneSettings(enabled: true, blocked: ["Tinder"]).blockedApp("Tinder") != nil)
+
+        let fake = phone(["Venmo", "Lyft"], taps: ["Venmo": "next"])
+        let driver = PhoneDriver(fake)
+        let open = await driver.call("phone_open", ["app": "Venmo"])
+        #expect(open.error?.hasPrefix("Refused: Venmo is blocked") == true)
+        let tap = await driver.call("phone_tap", ["text": "Venmo"])
+        #expect(tap.error?.hasPrefix("Refused") == true)
+        #expect(fake.log.isEmpty)
+    }
+
+    @Test func aMoneyAppsIconTappedByPointIsBlockedByTheLabelUnderIt() async {
+        let fake = phone(["Venmo@150,500", "Lyft@450,500"])
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_tap", ["x": 150, "y": 430]).error?.hasPrefix("Refused: Venmo is blocked") == true)
+        #expect(fake.log.isEmpty)
+        #expect(await driver.call("phone_tap", ["x": 450, "y": 430]).ok)
+    }
+
+    // MARK: passwords, Face ID, camera, microphone, prompts
+
+    @Test func nothingIsTypedOnAPasswordOrPasscodeScreen() async {
+        let login = phone(["Sign in", "Email", "Password"])
+        #expect(await PhoneDriver(login).call("phone_type", ["text": "hunter2"]).error?.hasPrefix("Refused") == true)
+        let keypad = phone(["Enter iPhone Passcode", "1", "2", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"])
+        let result = await PhoneDriver(keypad).call("phone_tap", ["text": "1"])
+        #expect(result.error?.contains("Face ID or its passcode") == true)
+        #expect(login.log.isEmpty && keypad.log.isEmpty)
+    }
+
+    @Test func cameraFaceIDAndMicrophoneStepsGoBackToHim() async {
+        let fake = phone(["Scan QR Code", "Use Face ID", "FaceTime"])
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_tap", ["text": "Scan QR Code"]).error?.contains("camera") == true)
+        #expect(await driver.call("phone_tap", ["text": "Use Face ID"]).error?.contains("Face ID") == true)
+        #expect(await driver.call("phone_tap", ["text": "FaceTime"]).error?.contains("microphone") == true)
+        #expect(fake.log.isEmpty)
+    }
+
+    @Test func aPermissionPromptCanBeReadButNeverAnswered() async {
+        let fake = phone(["“Lyft” Would Like to Use Your Location", "Allow Once", "Allow While Using App", "Don’t Allow"])
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_read").ok)
+        #expect(await driver.call("phone_tap", ["text": "Allow Once"]).error?.contains("permission prompt") == true)
+        #expect(fake.log.isEmpty)
+    }
+
+    @Test func mirroringStatesAreClearErrors() async {
+        let fake = phone(["General"])
+        fake.state = .notRunning
+        #expect(await PhoneDriver(fake).call("phone_read").error?.contains("isn't open") == true)
+        fake.state = .hidden
+        #expect(await PhoneDriver(fake).call("phone_read").error?.contains("minimized or hidden") == true)
+        let inUse = phone(["iPhone in Use", "Lock your iPhone to continue"])
+        #expect(await PhoneDriver(inUse).call("phone_read").error?.contains("unlocked and in use") == true)
+        let paused = phone(["iPhone Mirroring has paused", "Try Again"])
+        #expect(await PhoneDriver(paused).call("phone_tap", ["text": "Try Again"]).error?.contains("isn't connected") == true)
+    }
+
+    // MARK: the clipboard and the logs
+
+    @Test func typedTextNeverStaysOnTheClipboard() async {
+        let fake = phone(["Where to?"])
+        fake.typingUsesClipboard = true
+        let result = await PhoneDriver(fake).call("phone_type", ["text": "123456"])
+        #expect(result.ok)
+        #expect(fake.clipboard == [["public.utf8-plain-text": Data("his own clipboard".utf8)]])
+        let clean = phone(["Where to?"])
+        _ = await PhoneDriver(clean).call("phone_type", ["text": "SFO"])
+        #expect(!clean.log.contains("clipboard restored"))
+    }
+
+    @Test func phoneCallsStayOutOfTheRequestLog() {
+        for tool in Phone.names { #expect(BrainLink.isPrivate(tool, [:])) }
+        #expect(BrainLink.isPrivate("type_text", ["private": .bool(true), "text": .string("123456")]))
+        #expect(!BrainLink.isPrivate("type_text", ["text": .string("hello")]))
+    }
+
+    @Test func aReadReturnsTextAndPointsAndAScreenshotOnlyWhenAsked() async {
+        let fake = phone(["Authenticator", "GitHub@200,400", "123 456@200,440", "karan@example.com@200,480", "Google@200,700", "654 321@200,740"])
+        let result = await PhoneDriver(fake).call("phone_read", ["query": "github"])
+        #expect(result.text?.contains("“123 456” (200, 440)") == true)
+        #expect(result.text?.contains("654 321") == false)
+        #expect(result.image == nil)
+        #expect(await PhoneDriver(fake).call("phone_read", ["look": .bool(true)]).image != nil)
+    }
+
+    // MARK: macOS 27.3 and taking the screen
+
+    @Test func onMacOS27Point3InputWaitsUntilHeIsAway() async {
+        let fake = phone(["General"], taps: ["General": "next"])
+        fake.macOS = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        fake.idle = 10
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_tap", ["text": "General"]).error?.contains("away from the Mac") == true)
+        #expect(await driver.call("phone_read").ok)
+        #expect(fake.log.isEmpty)
+        fake.idle = 300
+        #expect(await driver.call("phone_tap", ["text": "General"]).ok)
+        #expect(fake.tapped("General"))
+        let older = phone(["General"], taps: ["General": "next"])
+        older.macOS = OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 9)
+        #expect(await PhoneDriver(older).call("phone_tap", ["text": "General"]).ok)
+    }
+
+    @Test func aLongPressTakesTheScreenOnlyWhileHeIsAwayOrAfterHisYes() async {
+        let fake = FakePhone(["screen": .init(lines: ["Photos"], held: "menu"), "menu": .init(lines: ["Edit Home Screen"])], start: "screen")
+        fake.backgroundGestures = false
+        let driver = PhoneDriver(fake)
+        let asked = await driver.call("phone_tap", ["text": "Photos", "long": .bool(true)])
+        #expect(asked.consent?.contains("needs your screen") == true)
+        #expect(!fake.log.contains("hold foreground"))
+        fake.idle = 300
+        let done = await driver.call("phone_tap", ["text": "Photos", "long": .bool(true)])
+        #expect(done.ok && fake.log.contains("hold foreground") && fake.current == "menu")
+    }
+
+    @Test func aStepThatChangesNothingSaysItMayNotHaveLanded() async {
+        let result = await PhoneDriver(phone(["General"])).call("phone_tap", ["text": "General"])
+        #expect(result.text?.contains("didn't change") == true)
+    }
+
+    @Test func twoMatchesAskWhichOne() async {
+        let result = await PhoneDriver(phone(["Sam", "Sam"])).call("phone_tap", ["text": "Sam"])
+        #expect(result.error?.contains("shows 2 times") == true)
+    }
+
+    // MARK: Vision, for real, on a rendered screen
+
+    @Test func visionReadsACodeAndItsAccountOffARenderedScreen() async throws {
+        let size = NSSize(width: 600, height: 400)
+        let image = NSImage(size: size, flipped: true) { _ in
+            NSColor.white.setFill()
+            NSRect(origin: .zero, size: size).fill()
+            ("GitHub" as NSString).draw(at: NSPoint(x: 40, y: 60), withAttributes: [.font: NSFont.systemFont(ofSize: 40)])
+            ("123 456" as NSString).draw(at: NSPoint(x: 40, y: 160), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 64, weight: .regular)])
+            return true
+        }
+        let cgImage = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let texts = try await LivePhoneHands.recognize(cgImage)
+        let github = try #require(texts.first { $0.text == "GitHub" })
+        let code = try #require(texts.first { $0.text.replacingOccurrences(of: " ", with: "") == "123456" })
+        #expect(github.box.minY < code.box.minY)
+        #expect(PhoneScreen.lines(texts, query: "github").contains(code))
+    }
+}

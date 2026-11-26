@@ -8,6 +8,13 @@ import os
 final class BrainLink {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
 
+    /// Whether a tool call stays out of the request log and the live
+    /// thumbnail: every phone call (its screen can hold codes and messages),
+    /// and any call the brain marks private because its run read the phone.
+    static func isPrivate(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        Phone.names.contains(tool) || args["private"]?.bool == true
+    }
+
     var onStatus: ((RemyState) -> Void)?
     /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool) -> Void)?
@@ -87,7 +94,7 @@ final class BrainLink {
                 socket.resume()
                 let tools = await self.tools.describeTools()
                 send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
-                      "screen": CGPreflightScreenCaptureAccess(), "runs": true])
+                      "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled])
                 let ponged = OSAllocatedUnfairLock(initialState: true)
                 let pinger = Task { [weak socket] in
                     while !Task.isCancelled {
@@ -161,13 +168,14 @@ final class BrainLink {
                 await self.ending?.value
                 let started = ContinuousClock.now
                 let result = await tools.run(tool, args)
-                if let image = result.image { self.onFrame?(image, message["run"]?.string) }
+                let quiet = Self.isPrivate(tool, args)
+                if let image = result.image, !quiet { self.onFrame?(image, message["run"]?.string) }
                 let ms = (ContinuousClock.now - started).milliseconds
                 Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
                 let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                RequestLog.shared.write("tool", ["tool": tool, "args": String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
-                                                 "result": String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
+                RequestLog.shared.write("tool", ["tool": tool, "args": quiet ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
+                                                 "result": quiet ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))])
                 send(["type": "result", "id": id].merging(result.json) { $1 })
             }
         case "status":
@@ -185,9 +193,10 @@ final class BrainLink {
             acting = nil
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
             Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
-            RequestLog.shared.write("reply", ["id": id, "text": message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
+            let quiet = message["private"]?.bool == true
+            RequestLog.shared.write("reply", ["id": id, "text": quiet ? "private" : message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
-                                              "actions": (message["actions"]?.array ?? []).compactMap(\.string)])
+                                              "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
             finish(id)
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false)
         case "ended":
