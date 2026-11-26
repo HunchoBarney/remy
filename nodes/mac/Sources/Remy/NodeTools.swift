@@ -119,6 +119,7 @@ final class NodeTools {
     private func perform(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
         var args = args
         let agent = (args.removeValue(forKey: "agent")?.bool ?? false) || run != nil
+        args.removeValue(forKey: "private")
         if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
         do {
             switch tool {
@@ -156,6 +157,11 @@ final class NodeTools {
                     try claim(pid)
                     _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)])
                 }
+            case _ where Phone.names.contains(tool):
+                let approved = args["approved"]?.string
+                let hands = LivePhoneHands(session: session) { [unowned self] in try await self.cua().callResult($0, arguments: $1) }
+                return await Phone.shared.run(tool, args, hands: hands, settings: PhoneSettings(.standard),
+                                              confirm: { [unowned self] in self.confirm($0, approved: approved) }, claim: { [unowned self] in try self.claim($0) })
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -200,6 +206,7 @@ final class NodeTools {
             if let name = args["name"]?.string, !name.isEmpty { return name }
             return args["bundle_id"]?.string.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }?.deletingPathExtension().lastPathComponent
         case "list_apps", "list_windows", "clipboard_read", "clipboard_write": return nil
+        case _ where Phone.names.contains(tool): return "iPhone"
         case _ where Self.passthrough.contains(tool): return named(workingPID)
         default: return nil
         }
