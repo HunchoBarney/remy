@@ -11,6 +11,8 @@ final class BrainLink {
     var onStatus: ((RemyState) -> Void)?
     /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool) -> Void)?
+    /// The brain ended a run without a reply: a newer request replaced it.
+    var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
@@ -189,7 +191,9 @@ final class BrainLink {
             finish(id)
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false)
         case "ended":
-            if let id = message["id"]?.string { finish(id) }
+            guard let id = message["id"]?.string else { return }
+            finish(id)
+            onRunEnded?(id)
         default:
             onHome?(message)
         }

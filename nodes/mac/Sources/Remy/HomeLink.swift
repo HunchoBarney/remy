@@ -136,6 +136,14 @@ final class HomeLink {
         window.send(run.merging(["type": "run"]) { $1 })
     }
 
+    /// A newer request replaced this run, so it ended without a reply: its card stops instead of running on.
+    func replaced(id: String) {
+        typed.remove(id)
+        asked.removeValue(forKey: id)
+        guard runs[id] != nil else { return }
+        update(run: id, ["state": "stopped", "step": "Replaced", "stuck": NSNull()])
+    }
+
     func replied(id: String, text: String, state: String) {
         typed.remove(id)
         let request = asked.removeValue(forKey: id)
