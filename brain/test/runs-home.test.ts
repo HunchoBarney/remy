@@ -163,6 +163,7 @@ test("a correction replaces the newest run and keeps its colour", async () => {
     assert.deepEqual([...runs().values()].map((run) => [run.label, run.slot]), [["Standing desk", 0], ["Table", 1]]);
     assert.deepEqual([...runs().keys()], ["r1", "r3"]);
     assert.equal(replies(sent).length, 0);
+    assert.deepEqual(sent.filter((message) => message.type === "ended"), [{ type: "ended", id: "r2" }]);
   } finally {
     await done();
   }

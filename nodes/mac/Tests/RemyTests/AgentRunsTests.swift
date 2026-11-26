@@ -71,6 +71,17 @@ struct AgentRunsTests {
         #expect(link.runs["redirect"] != nil)
     }
 
+    @Test func aRunTheBrainReplacedFreesItsAppsWhateverSlotTheNewerRunTakes() async throws {
+        let link = BrainLink(tools: NodeTools())
+        let old = NodeTools(run: AgentRun(id: "outgrown", label: "Desk", slot: 3))
+        link.runs["outgrown"] = old
+        try old.claim(53)
+        link.handle(.object(["type": .string("ended"), "id": .string("outgrown")]))
+        #expect(link.runs["outgrown"] == nil)
+        await link.ending?.value
+        #expect(AppLocks.owner(of: 53) == nil)
+    }
+
     @Test func aRunThatCarriesOnAnEndedRunsLabelAndSlotGetsItsOwnSessionInTheSameColour() {
         let first = AgentRun(id: "ask", label: "Desk", slot: 3)
         let yes = AgentRun(id: "yes", label: "Desk", slot: 3, taken: [first.session])
