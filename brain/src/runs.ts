@@ -51,6 +51,7 @@ export function stem(word: string): string {
 const MESSAGING = new Set("reply respond answer email text message dm call ring".split(" "));
 const COMPOSING = new Set("write draft send compose".split(" "));
 const CHANNEL = new Set("email emails mail message messages text texts dm dms note thread chat call".split(" "));
+const NOT_WHO = new Set("latest last recent newest oldest first next previous unread mr mrs ms dr".split(" "));
 const PLACE = new Set("window windows document doc file tab app titled called named".split(" "));
 
 /**
@@ -70,7 +71,7 @@ export function runLabel(text: string, apps: string[] = []): string {
   const next = kept.slice(first + 1).find((word) => !FILLER.has(word));
   const verb = MESSAGING.has(kept[first]) ? kept[first] : COMPOSING.has(kept[first]) && next && MESSAGING.has(next.replace(/s$/, "")) ? next : undefined;
   if (verb) {
-    const to = kept.slice(first + 1).find((word) => !FILLER.has(word) && !CHANNEL.has(word) && !BREAK.has(word) && !VERBS.has(word));
+    const to = kept.slice(first + 1).find((word) => !FILLER.has(word) && !CHANNEL.has(word) && !BREAK.has(word) && !VERBS.has(word) && !NOT_WHO.has(word));
     if (to) return capitalised(`${verb.replace(/s$/, "")}${["reply", "respond"].includes(verb) ? " to" : ""} ${capitalised(to)}`);
   }
   let start = 0;
