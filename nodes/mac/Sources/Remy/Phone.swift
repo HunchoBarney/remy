@@ -151,6 +151,13 @@ enum PhoneScreen {
         }
     }
 
+    /// The Home Screen label under an app icon tapped at point: the nearest
+    /// line starting just below it, centered on it.
+    static func iconLabel(below point: CGPoint, in texts: [PhoneText], size: CGSize) -> String? {
+        texts.filter { abs($0.center.x - point.x) <= size.width * 0.08 && $0.box.minY >= point.y && $0.box.minY - point.y <= size.height * 0.07 }
+            .min { $0.box.minY < $1.box.minY }?.text
+    }
+
     /// Whether the screen asks for a password or PIN in a field, which Remy never types.
     static func asksForPassword(_ texts: [PhoneText]) -> Bool {
         texts.contains { ["password", "enter password", "apple account password", "passcode", "pin", "enter pin", "enter your pin"].contains(plain($0.text)) }
@@ -187,6 +194,14 @@ enum PhoneSafety {
             return "That needs the iPhone's microphone, which doesn't work through iPhone Mirroring. Ask him to do that part on his phone."
         }
         return nil
+    }
+
+    /// The question before a sideways swipe or drag across a third of the
+    /// screen or more, which on a list row deletes or archives it.
+    static func sideways(from: CGPoint, to: CGPoint, size: CGSize, app: String?) -> String? {
+        let (dx, dy) = (abs(to.x - from.x), abs(to.y - from.y))
+        guard dx > dy, dx >= size.width / 3 else { return nil }
+        return "Swipe across your iPhone\(app.map { " in \($0)" } ?? "")? On a list row, a swipe can delete or archive it."
     }
 
     /// The question to ask before a step, or nil when it just runs. "tap",
@@ -437,6 +452,7 @@ private struct Step {
             "down": (CGPoint(x: w / 2, y: h * 0.25), CGPoint(x: w / 2, y: h * 0.75)),
         ]
         guard let (from, to) = ends[direction] else { return .failed("Swipe left, right, up or down.") }
+        if let question = PhoneSafety.sideways(from: from, to: to, size: shot.size, app: phone.app), let stop = confirm(question) { return stop }
         try await hands.drag(pid: pid, window: window, from: from, to: to, ms: 250, foreground: false)
         return try await settled("Swiped \(direction)")
     }
@@ -455,6 +471,7 @@ private struct Step {
         let from = scaled(CGPoint(x: fx, y: fy), args), to = scaled(CGPoint(x: tx, y: ty), args)
         let label = PhoneScreen.label(at: from, in: shot.texts)
         if let stop = guarded(action: "drag", label: label, point: from) { return stop }
+        if let question = PhoneSafety.sideways(from: from, to: to, size: shot.size, app: phone.app), let stop = confirm(question) { return stop }
         let name = label.map { "“" + $0 + "”" } ?? "from (\(Int(from.x)), \(Int(from.y)))"
         return try await gesture(done: "Dragged \(name)", doing: "Dragging \(name)", from: from, to: to, ms: 600)
     }
@@ -495,6 +512,7 @@ private struct Step {
     private func guarded(action: String, label: String?, point: CGPoint) -> NodeResult? {
         if let app = phone.app, let blocked = settings.blockedApp(app) { return blockedResult(blocked) }
         if let label, let blocked = settings.blockedApp(label) { return blockedResult(blocked) }
+        if let icon = PhoneScreen.iconLabel(below: point, in: shot.texts, size: shot.size), let blocked = settings.blockedApp(icon) { return blockedResult(blocked) }
         if let handoff = PhoneSafety.handoff(label) { return .failed(handoff) }
         guard let question = PhoneSafety.question(action: action, label: label, point: point, size: shot.size, screen: shot.texts, app: phone.app) else { return nil }
         return confirm(question)

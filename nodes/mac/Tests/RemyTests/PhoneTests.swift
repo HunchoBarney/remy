@@ -69,6 +69,18 @@ struct PhoneTests {
         #expect(PhoneSafety.question(action: "tap", label: nil, point: CGPoint(x: 40, y: 160), size: FakePhone.size, screen: chat, app: "Messages") == nil)
     }
 
+    @Test func aSidewaysSwipeOrDragAsksFirstBecauseOnARowItDeletes() async {
+        let fake = phone(["Inbox", "Weekly digest"])
+        let driver = PhoneDriver(fake)
+        let asked = await driver.call("phone_swipe", ["direction": "left"])
+        #expect(asked.consent?.contains("delete or archive") == true)
+        #expect(await driver.call("phone_drag", ["from_x": 500, "from_y": 250, "to_x": 100, "to_y": 250]).consent != nil)
+        #expect(fake.log.isEmpty)
+        #expect(await driver.call("phone_swipe", ["direction": "up"]).ok)
+        #expect(await driver.call("phone_swipe", ["direction": "left"], yes: true).ok)
+        #expect(fake.log == ["drag", "drag"])
+    }
+
     @Test func theStatusBarNeverChangesTheQuestion() {
         let at941 = FakePhone.texts(["9:41@60,30", "Place order"]), at942 = FakePhone.texts(["9:42@60,30", "Place order"])
         #expect(PhoneSafety.question(action: "tap", label: "Place order", point: nil, size: FakePhone.size, screen: at941, app: nil)
@@ -94,6 +106,14 @@ struct PhoneTests {
         let tap = await driver.call("phone_tap", ["text": "Venmo"])
         #expect(tap.error?.hasPrefix("Refused") == true)
         #expect(fake.log.isEmpty)
+    }
+
+    @Test func aMoneyAppsIconTappedByPointIsBlockedByTheLabelUnderIt() async {
+        let fake = phone(["Venmo@150,500", "Lyft@450,500"])
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_tap", ["x": 150, "y": 430]).error?.hasPrefix("Refused: Venmo is blocked") == true)
+        #expect(fake.log.isEmpty)
+        #expect(await driver.call("phone_tap", ["x": 450, "y": 430]).ok)
     }
 
     // MARK: passwords, Face ID, camera, microphone, prompts
