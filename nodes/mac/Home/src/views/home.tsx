@@ -114,13 +114,14 @@ function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
   const { runs } = useRemyState()
   if (!live.length) return null
   const running = live.filter((r) => r.state !== "done")
+  const dense = running.length > 3
   return (
     <Section title="Working on" action={running.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => client.send({ type: "stop" }, "stop-all")}>Stop all</Button> : undefined}>
-      <div className="space-y-2 px-3">
+      <div className={cn("px-3", dense ? "space-y-1.5" : "space-y-2")}>
         <AnimatePresence initial={false} mode="popLayout">
           {live.map((run) => (
             <motion.div layout key={run.id} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.15 } }} transition={spring}>
-              {run.state === "done" ? <ReviewCard run={run} /> : <RunCard run={run} color={agentColors[runs.indexOf(run) % agentColors.length]} />}
+              {run.state === "done" ? <ReviewCard run={run} /> : <RunCard run={run} dense={dense} color={agentColors[(run.slot ?? runs.indexOf(run)) % agentColors.length]} />}
             </motion.div>
           ))}
         </AnimatePresence>
