@@ -1,42 +1,45 @@
 import { useEffect, useRef } from "react";
 import { CuaCursor } from "@/components/remy/cua-cursor";
 
-/* Four of Remy's agents keep the visitor company: the Cua driver's cursor in
-   the logo's colours, each with its task tag. They move on springs, so a new
-   target keeps the speed they already have, and a small director gives them
-   work. They fly in over the Home window, click their way along the spoken
-   commands and across the app grid (each tag turning into the app it is on),
-   trace a demo, visit their cards and settle round Remy in the footer, where
-   they stay put. Nothing real is clicked: a click presses the cursor and the
-   thing under it. One rAF loop writes transforms; layout is read only when a
-   cursor picks a target, or every eighth frame while it follows a block that
-   moves. Under Reduce Motion they stand still in the side margins on wide
-   screens and are hidden on phones. */
+/* Four of Remy's agents walk the visitor down the page to the invite: the
+   Cua driver's cursor in the logo's colours, each with its task tag. They
+   arrive as a crew and click the Home window's suggestions, pick spoken
+   commands off the moving rows, click into a demo, hop through the apps,
+   all click Request an invite, and finally rest round Remy in the footer.
+   Between those moments they wait in the side margins. Every move is a
+   spring, so a new target keeps the speed a cursor already has; once a
+   cursor lands it is pinned to its target's own motion rather than chasing
+   it. Nothing real is clicked: a click presses the cursor, rings the spot
+   and presses the thing under it. One rAF loop writes transforms; layout is
+   read when a cursor picks a target, plus one rect a frame for a demo window
+   that moves with the scroll. Under Reduce Motion they stand still in the
+   side margins on wide screens and are hidden on phones. */
 
 const AGENTS = [
   { tag: "Inbox", color: "#507EEC", k: 190, z: 0.76 },
-  { tag: "Groceries", color: "#B8DC36", k: 235, z: 0.7 },
-  { tag: "Calendar", color: "#F784AA", k: 165, z: 0.8 },
+  { tag: "Groceries", color: "#B8DC36", k: 235, z: 0.72 },
+  { tag: "Calendar", color: "#F784AA", k: 170, z: 0.8 },
   { tag: "Invoice", color: "#E85262", k: 210, z: 0.74 },
 ];
-/* Each agent's namesake among the Presence cards' own cursors. */
-const PRESENCE: Record<number, string> = { 0: "Mail", 2: "Calendar" };
-/* Who it's for: inbox, the business, classes. */
-const WHO = [0, 3, 2];
+/* The suggestion chips in the Home window screenshot (1082 x 720), as
+   fractions of the image: Brief me on today, Draft replies, Tidy my
+   windows, Play my Focus playlist. */
+const HOME_CHIPS = [
+  [0.268, 0.322],
+  [0.418, 0.322],
+  [0.57, 0.322],
+  [0.695, 0.322],
+];
 /* Logos on the spoken commands that have no tile in the app grid. */
 const NAMED: Record<string, string> = { apple: "macOS" };
-const KEEP_CLEAR = "main h1, .h-ctas, .h-final-form";
-const REST_CLEAR = `${KEEP_CLEAR}, main h2, main h3, .h-lede, .h-said, .sd-said, .sd-steps, .h-presence, .h-logos, footer a, .rf__copy`;
-const INSPECT = ".h-cards li, .h-home, .sd-win, .h-faq-q";
-const TEXT_PHONE =
-  "main h1, main h2, main h3, main p, .h-ctas, .h-final-form, .h-said, .h-cards li, .h-logos li, .h-faq-q, .sd-steps li";
+const REST_CLEAR =
+  "main h1, main h2, main h3, main p, .h-ctas, .h-final-form, .h-said, .sd-said, .sd-steps, .sd-win, .h-presence, .h-cards, .h-logos, footer a, .rf__copy";
 const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 /* App-grid clicks land on a shared beat, each agent a little behind the last. */
 const BEAT = 1700;
 
 type V = { x: number; y: number };
-/** A marquee row's own animation, so a cursor can ride a pill without
- * measuring it every frame. */
+/** A marquee row's own animation, so a cursor rides a pill exactly. */
 type Ride = {
   anim: Animation;
   travel: number;
@@ -44,27 +47,29 @@ type Ride = {
   last: number;
   turns: number;
 };
-/** A path along a block that may move, measured every eighth frame. */
-type Track = {
-  el: Element;
-  at: (t: number, r: DOMRect) => V;
-  ms: number;
-  t0: number;
-  r: DOMRect | null;
-  ry: number;
-  sweep?: boolean;
-};
-type Aim = { doc: boolean; p: V; ride?: Ride; track?: Track };
+/** A block that moves on its own (a pinned demo window), read once a frame. */
+type Live = { el: Element; fx: number; fy: number };
+type Aim = { doc: boolean; p: V; ride?: Ride; live?: Live };
 type GoStep = {
   go: (s: GoStep) => Aim | null;
-  click?: string;
+  /** Click on arrival; a string also becomes the tag. */
+  click?: string | null;
+  press?: Element | null;
   lift?: Element | null;
   hold?: number;
   sync?: boolean;
-  press?: Element | null;
 };
 type Step = { wait: number } | GoStep;
-type Mode = "free" | "moment" | "said" | "apps" | "invite" | "park";
+type Mode = "free" | "hero" | "said" | "demo" | "apps" | "invite" | "park";
+const RANK: Record<Mode, number> = {
+  free: 0,
+  hero: 1,
+  said: 2,
+  demo: 2,
+  apps: 2,
+  invite: 4,
+  park: 5,
+};
 type Agent = {
   i: number;
   el: HTMLElement;
@@ -75,6 +80,8 @@ type Agent = {
   v: V;
   drawn: V;
   aim: Aim | null;
+  prev: V | null;
+  locked: boolean;
   way: V | null;
   wayDoc: boolean;
   wayD: number;
@@ -87,12 +94,17 @@ type Agent = {
   lit: Element | null;
   goal: Element | null;
   last: Element[];
-  nextIdle: number;
 };
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-const smooth = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+const slugOf = (el: Element) =>
+  el
+    .querySelector("img")
+    ?.getAttribute("src")
+    ?.split("/")
+    .pop()
+    ?.replace(".svg", "") ?? "";
 
 export default function AgentCursors() {
   const layer = useRef<HTMLDivElement>(null);
@@ -102,8 +114,6 @@ export default function AgentCursors() {
     const reduce = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
     ).matches;
-    const fine = window.matchMedia("(pointer: fine)").matches;
-    const bar = root.querySelector<HTMLElement>(".ac-sweep")!;
     let vw = window.innerWidth;
     let vh = window.innerHeight;
     let sy = window.scrollY;
@@ -111,6 +121,12 @@ export default function AgentCursors() {
     const VMAX = phone ? 1700 : 2300;
     const AMAX = phone ? 16000 : 24000;
     const timers: number[] = [];
+    const starts: V[] = [
+      { x: -150, y: 0.3 * vh },
+      { x: vw + 80, y: 0.25 * vh },
+      { x: -150, y: 0.8 * vh },
+      { x: vw + 80, y: 0.85 * vh },
+    ];
     const crew: Agent[] = [...root.querySelectorAll<HTMLElement>(".ac")].map(
       (el, i) => ({
         i,
@@ -118,10 +134,12 @@ export default function AgentCursors() {
         arrow: el.querySelector(".ac-arrow")!,
         tag: el.querySelector<HTMLElement>(".ac-tag")!,
         ripple: el.querySelector<HTMLElement>(".ac-ripple")!,
-        p: { x: -200, y: -200 },
+        p: { ...starts[i] },
         v: { x: 0, y: 0 },
         drawn: { x: 0, y: 0 },
         aim: null,
+        prev: null,
+        locked: false,
         way: null,
         wayDoc: false,
         wayD: 0,
@@ -134,18 +152,11 @@ export default function AgentCursors() {
         lit: null,
         goal: null,
         last: [],
-        nextIdle: 0,
       }),
     );
 
     const rect = (el: Element | null | undefined) =>
       el ? el.getBoundingClientRect() : null;
-    const visible = (r: DOMRect) =>
-      r.width > 0 && r.bottom > 40 && r.top < vh - 40;
-    const blocks = (sel: string) =>
-      [...document.querySelectorAll(sel)]
-        .map((el) => el.getBoundingClientRect())
-        .filter(visible);
     const clear = (p: V, rs: DOMRect[]) =>
       rs.every(
         (r) =>
@@ -154,14 +165,18 @@ export default function AgentCursors() {
           p.y + 52 < r.top - 8 ||
           p.y - 14 > r.bottom + 8,
       );
-    const side = (a: Agent) => (a.p.x < vw / 2 ? -1 : 1);
 
     /* ---------- Where a cursor is headed ---------- */
+    let liveRects = new Map<Element, DOMRect>();
     const where = (aim: Aim): V => {
-      const tr = aim.track;
-      if (tr?.r) {
-        const q = tr.at(Math.min(1, (performance.now() - tr.t0) / tr.ms), tr.r);
-        return { x: q.x, y: q.y - (sy - tr.ry) };
+      if (aim.live) {
+        const { el, fx, fy } = aim.live;
+        let r = liveRects.get(el);
+        if (!r) {
+          r = el.getBoundingClientRect();
+          liveRects.set(el, r);
+        }
+        return { x: r.left + r.width * fx, y: r.top + r.height * fy };
       }
       let x = aim.p.x;
       const ride = aim.ride;
@@ -192,38 +207,40 @@ export default function AgentCursors() {
       };
     };
 
-    /** A resting place in a side margin, clear of text and of the others,
-     * in viewport space so it stays with you. */
-    const margin = (s: number): Aim => {
-      const rs = blocks(REST_CLEAR);
+    /** A resting place in a side margin, clear of text and of the others. */
+    const margin = (a: Agent): Aim => {
+      const rs = [...document.querySelectorAll(REST_CLEAR)]
+        .map((el) => el.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.bottom > 0 && r.top < vh);
+      const side = a.p.x < vw / 2 ? -1 : 1;
       let p: V = { x: 0, y: 0 };
       for (let k = 0; k < 16; k++) {
-        const left = (k < 8 ? s : -s) < 0;
+        const left = (k < 8 ? side : -side) < 0;
         p = phone
           ? {
               x: left ? rand(40, 52) : vw - rand(62, 76),
-              y: rand(0.2, 0.88) * vh,
+              y: rand(0.2, 0.86) * vh,
             }
           : {
               x: left
-                ? rand(64, Math.max(80, vw * 0.11))
-                : vw - rand(130, Math.max(140, vw * 0.13)),
-              y: rand(0.14, 0.86) * vh,
+                ? rand(64, Math.max(80, vw * 0.1))
+                : vw - rand(130, Math.max(140, vw * 0.12)),
+              y: rand(0.18, 0.84) * vh,
             };
         if (
           clear(p, rs) &&
           crew.every(
-            (b) => Math.abs(b.p.x - p.x) > 110 || Math.abs(b.p.y - p.y) > 54,
+            (b) =>
+              b === a ||
+              Math.abs(b.p.x - p.x) > 110 ||
+              Math.abs(b.p.y - p.y) > 56,
           )
         )
           break;
       }
       return { doc: false, p };
     };
-    const away = (a: Agent): GoStep => ({
-      go: () => margin(side(a)),
-      hold: rand(400, 1200),
-    });
+    const rest = (a: Agent): GoStep => ({ go: () => margin(a) });
 
     /* ---------- Touches: lifts, clicks and tags ---------- */
     const unlift = (a: Agent) => {
@@ -238,7 +255,7 @@ export default function AgentCursors() {
       a.lit = el;
     };
     /** Morph the tag to new text: the pill eases to its new width while the
-     * old word lifts away and the new one rises in. */
+     * old word lifts away and the new one rises in, all within 180 ms. */
     const label = (a: Agent, text: string) => {
       if (a.label === text) return;
       a.label = text;
@@ -258,7 +275,11 @@ export default function AgentCursors() {
             { transform: `scaleX(${(w0 / w1).toFixed(3)})` },
             { transform: "scaleX(1)" },
           ],
-          { duration: 180, easing: EASE_OUT, pseudoElement: "::before" },
+          {
+            duration: 180,
+            easing: EASE_OUT,
+            pseudoElement: "::before",
+          },
         );
       } catch {
         /* Older engines: the width simply changes. */
@@ -281,12 +302,12 @@ export default function AgentCursors() {
         { duration: 180, easing: EASE_OUT },
       );
     };
-    /** A visual click: a small lift of anticipation, the press, a ring, and
-     * the thing underneath pressing in with it. */
+    /** A visual click after a short settle: the arrow lifts a hair, presses,
+     * rings the spot, and the thing underneath presses in with it. */
     const click = (
       a: Agent,
       el: Element | null | undefined,
-      text: string | undefined,
+      text: string | null | undefined,
       delay: number,
     ) => {
       if (text) timers.push(window.setTimeout(() => label(a, text), delay));
@@ -327,27 +348,20 @@ export default function AgentCursors() {
       }
       const aim = step.go(step);
       if (!aim) return;
-      if (aim.track) {
-        aim.track.t0 = now;
-        aim.track.r = aim.track.el.getBoundingClientRect();
-        aim.track.ry = sy;
-      }
-      const T = where(aim);
-      if (T.y < -260 || T.y > vh + 260) {
-        if (a.mode === "moment") a.plan = [];
-        return;
-      }
+      const t = where(aim);
+      if (t.y < -260 || t.y > vh + 260) return;
       a.el.removeAttribute("data-away");
       if (a.lit !== step.lift) unlift(a);
       a.aim = aim;
       a.step = step;
       a.t0 = now;
+      a.locked = false;
       a.way = null;
-      const dx = T.x - a.p.x;
-      const dy = T.y - a.p.y;
+      const dx = t.x - a.p.x;
+      const dy = t.y - a.p.y;
       const d = Math.hypot(dx, dy);
-      if (d > 260 && !aim.track && !aim.ride) {
-        const bend = d * rand(0.1, 0.2) * (a.i % 2 ? 1 : -1);
+      if (d > 220 && !aim.ride && !aim.live) {
+        const bend = d * rand(0.1, 0.18) * (a.i % 2 ? 1 : -1);
         a.way = {
           x: a.p.x + dx * 0.5 - (dy / d) * bend,
           y: a.p.y + dy * 0.5 + (dx / d) * bend + (aim.doc ? sy : 0),
@@ -359,10 +373,11 @@ export default function AgentCursors() {
     const arrive = (a: Agent, now: number) => {
       const s = a.step!;
       a.step = null;
+      a.locked = !!a.aim && (a.aim.doc || !!a.aim.live);
       let busy = 0;
       if (s.lift) lift(a, s.lift);
       if (s.click !== undefined) {
-        const delay = rand(30, 90);
+        const delay = rand(70, 130);
         click(a, s.press ?? s.lift, s.click, delay);
         busy = delay + 300;
       }
@@ -370,228 +385,55 @@ export default function AgentCursors() {
       if (s.sync)
         a.until =
           Math.ceil((now + busy + 650) / BEAT) * BEAT + a.i * 150 + rand(0, 80);
-      if (phone && a.mode === "free") {
-        const rs = blocks(TEXT_PHONE);
-        a.el.toggleAttribute("data-away", !clear(a.p, rs));
-      }
     };
     const assign = (a: Agent, mode: Mode, plan: Step[]) => {
+      if (
+        a.mode !== mode &&
+        (a.mode === "said" ||
+          a.mode === "apps" ||
+          a.mode === "demo" ||
+          a.mode === "invite")
+      )
+        label(a, AGENTS[a.i].tag);
+      unlift(a);
       a.mode = mode;
       a.plan = plan;
       a.step = null;
       a.until = 0;
       a.goal = null;
+      a.last = [];
     };
 
-    /* ---------- Moments ---------- */
-    const free = (only?: number[]) =>
-      crew.filter((a) => a.mode === "free" && (!only || only.includes(a.i)));
-
-    const hero = () => {
-      const home = document.querySelector(".h-home");
-      crew.forEach((a, k) => {
-        const left = k % 2 === 0;
-        a.p = { x: left ? -150 : vw + 70, y: rand(0.2, 0.7) * vh };
-        let first: V | null = null;
-        assign(a, "moment", [
-          { wait: 220 + k * 150 },
-          {
-            go: () => {
-              const r = rect(home);
-              if (!r) return null;
-              first = {
-                x:
-                  r.left +
-                  70 +
-                  (k / 3) * Math.max(0, r.width - 300) +
-                  rand(-24, 24),
-                y: Math.min(r.top + 64 + (k % 2) * 46, vh - 120) + sy,
-              };
-              return { doc: true, p: first };
-            },
-            hold: rand(260, 520),
-          },
-          {
-            go: () =>
-              first
-                ? {
-                    doc: true,
-                    p: {
-                      x: first.x + rand(40, 110),
-                      y: first.y + rand(30, 90),
-                    },
-                  }
-                : null,
-            hold: rand(500, 900),
-          },
-          { go: () => margin(left ? -1 : 1), hold: 300 },
-        ]);
-      });
-    };
-
-    let demos = 0;
-    const demo = (win: Element) => {
-      const [a] = free();
-      if (!a) return;
-      const sd = win.closest(".sd");
-      if (demos++ % 2 === 0) {
-        const edge = (t: number, r: DOMRect): V => {
-          const w = r.width;
-          const h = r.height;
-          let s = smooth(t) * 2 * (w + h);
-          if (s < w) return { x: r.left + s, y: r.top };
-          s -= w;
-          if (s < h) return { x: r.right, y: r.top + s };
-          s -= h;
-          if (s < w) return { x: r.right - s, y: r.bottom };
-          return { x: r.left, y: r.bottom - (s - w) };
-        };
-        assign(a, "moment", [
-          {
-            go: () => ({
-              doc: false,
-              p: { x: 0, y: 0 },
-              track: {
-                el: win,
-                at: (_, r) => edge(0, r),
-                ms: 1,
-                t0: 0,
-                r: null,
-                ry: 0,
-              },
-            }),
-          },
-          {
-            go: () => ({
-              doc: false,
-              p: { x: 0, y: 0 },
-              track: { el: win, at: edge, ms: 2600, t0: 0, r: null, ry: 0 },
-            }),
-          },
-          away(a),
-        ]);
-        return;
-      }
-      const line =
-        sd?.querySelector(".sd-steps li.is-on") ?? sd?.querySelector("h3");
-      if (!line) return;
-      const under = (t: number, r: DOMRect): V => ({
-        x: r.left + Math.min(r.width, 420) * smooth(t),
-        y: r.bottom + 2,
-      });
-      bar.style.setProperty("--c", AGENTS[a.i].color);
-      assign(a, "moment", [
-        {
-          go: () => ({
-            doc: false,
-            p: { x: 0, y: 0 },
-            track: {
-              el: line,
-              at: (_, r) => under(0, r),
-              ms: 1,
-              t0: 0,
-              r: null,
-              ry: 0,
-            },
-          }),
+    /* ---------- The story, section by section ---------- */
+    const hero = (a: Agent, k: number): Step[] => [
+      { wait: 120 + k * 150 + rand(0, 80) },
+      {
+        click: null,
+        go: () => {
+          const r = rect(document.querySelector(".h-home"));
+          if (!r) return null;
+          const [fx, fy] = HOME_CHIPS[a.i];
+          return {
+            doc: true,
+            p: { x: r.left + r.width * fx, y: r.top + r.height * fy + sy },
+          };
         },
-        {
-          go: () => ({
-            doc: false,
-            p: { x: 0, y: 0 },
-            track: {
-              el: line,
-              at: under,
-              ms: 1000,
-              t0: 0,
-              r: null,
-              ry: 0,
-              sweep: true,
-            },
-          }),
-          hold: 400,
-        },
-        away(a),
-      ]);
-    };
+      },
+    ];
 
-    const agents = () => {
-      for (const [i, name] of Object.entries(PRESENCE)) {
-        const [a] = free([+i]);
-        const mark = [
-          ...document.querySelectorAll(".h-presence .ppres__name"),
-        ].find((el) => el.textContent?.trim() === name);
-        if (!a || !mark) continue;
-        assign(a, "moment", [
-          {
-            go: () => ({
-              doc: false,
-              p: { x: 0, y: 0 },
-              track: {
-                el: mark,
-                at: (_, r) => ({ x: r.right + 8, y: r.bottom + 6 }),
-                ms: 2200,
-                t0: 0,
-                r: null,
-                ry: 0,
-              },
-            }),
-          },
-          away(a),
-        ]);
-      }
-    };
-
-    const who = () => {
-      const cards = [...document.querySelectorAll(".h-cards li")];
-      WHO.forEach((i, k) => {
-        const [a] = free([i]);
-        const card = cards[k];
-        if (!a || !card) return;
-        assign(a, "moment", [
-          { wait: k * 160 },
-          {
-            go: () => {
-              const r = rect(card);
-              return r
-                ? { doc: true, p: { x: r.right - 96, y: r.top + 18 + sy } }
-                : null;
-            },
-            lift: card,
-            hold: 1500,
-          },
-          away(a),
-        ]);
-      });
-    };
-
-    /* ---------- The spoken commands: ride a pill, click it, move on ---------- */
-    const names = () => {
-      const m = new Map<string, string>();
-      document.querySelectorAll(".h-logos li").forEach((li) => {
-        const slug = li
-          .querySelector("img")
-          ?.getAttribute("src")
-          ?.split("/")
-          .pop()
-          ?.replace(".svg", "");
-        if (slug) m.set(slug, li.textContent?.trim() ?? slug);
-      });
-      return m;
-    };
     let appNames = new Map<string, string>();
     const nameOf = (chip: Element) => {
-      const slug =
-        chip
-          .querySelector("img")
-          ?.getAttribute("src")
-          ?.split("/")
-          .pop()
-          ?.replace(".svg", "") ?? "";
+      if (!appNames.size)
+        document
+          .querySelectorAll(".h-logos li")
+          .forEach((li) =>
+            appNames.set(slugOf(li), li.textContent?.trim() ?? ""),
+          );
+      const slug = slugOf(chip);
       return appNames.get(slug) ?? NAMED[slug] ?? AGENTS[0].tag;
     };
     const saidStep = (a: Agent): GoStep => ({
-      hold: rand(1500, 2400),
+      hold: rand(1400, 2300),
       go: (s) => {
         const rows = [...document.querySelectorAll(".h-said .mq")];
         const own = rows[a.i % rows.length];
@@ -600,18 +442,16 @@ export default function AgentCursors() {
         const others = crew
           .filter((b) => b !== a && b.mode === "said")
           .map((b) => (b.aim ? where(b.aim) : b.p));
-        const slots: {
+        let best: {
           chip: Element;
-          r: DOMRect;
-          f: number;
           x: number;
           y: number;
           score: number;
-        }[] = [];
+        } | null = null;
         for (const chip of document.querySelectorAll(".h-said .h-chip")) {
           const r = chip.getBoundingClientRect();
-          const home = chip.closest(".mq") === own;
           if (r.top < 50 || r.bottom > vh - 30) continue;
+          const row = chip.closest(".mq");
           for (const f of phone ? [0.3, 0.72] : [0.58]) {
             const x = r.left + r.width * f;
             const y = r.top + r.height * 0.62;
@@ -624,46 +464,36 @@ export default function AgentCursors() {
               )
             )
               continue;
-            const lead =
-              (chip.closest(".mq") === rows[0]) === ahead > 0
-                ? x / vw
-                : 1 - x / vw;
-            slots.push({
-              chip,
-              r,
-              f,
-              x,
-              y,
-              score:
-                lead +
-                Number(home) -
-                Number(a.last.includes(chip)) +
-                rand(0, 0.5) -
-                Math.abs(x - a.p.x) / (vw * 3),
-            });
+            const lead = (row === rows[0]) === ahead > 0 ? x / vw : 1 - x / vw;
+            const score =
+              lead +
+              Number(row === own) -
+              Number(a.last.includes(chip)) +
+              rand(0, 0.5) -
+              Math.abs(x - a.p.x) / (vw * 3);
+            if (!best || score > best.score) best = { chip, x, y, score };
           }
         }
-        const pick = slots.sort((p, q) => q.score - p.score)[0];
-        if (!pick) {
+        if (!best) {
           const r = rows[rows.length - 1].getBoundingClientRect();
           s.hold = 700;
+          s.click = undefined;
           return {
             doc: true,
             p: { x: clamp(a.p.x, 60, vw - 120), y: r.bottom + 30 + sy },
           };
         }
-        a.last = [...a.last.slice(-1), pick.chip];
-        s.lift = pick.chip;
-        s.click = nameOf(pick.chip);
+        a.last = [...a.last.slice(-1), best.chip];
+        s.lift = best.chip;
+        s.click = nameOf(best.chip);
         return {
           doc: true,
-          p: { x: pick.x, y: pick.y + sy },
-          ride: rideOf(pick.chip),
+          p: { x: best.x, y: best.y + sy },
+          ride: rideOf(best.chip),
         };
       },
     });
 
-    /* ---------- The app grid: hop tile to tile on a shared beat ---------- */
     const appsStep = (a: Agent): GoStep => ({
       sync: true,
       go: (s) => {
@@ -673,20 +503,25 @@ export default function AgentCursors() {
         if (!tiles.length) return null;
         const L = Math.min(...tiles.map(([, r]) => r.left));
         const R = Math.max(...tiles.map(([, r]) => r.right));
-        const T = Math.min(...tiles.map(([, r]) => r.top));
+        const Tp = Math.min(...tiles.map(([, r]) => r.top));
         const Bt = Math.max(...tiles.map(([, r]) => r.bottom));
-        const qx = a.i % 2;
-        const qy = a.i >> 1;
         const taken = crew.filter((b) => b !== a).map((b) => b.goal);
         const pick = tiles
           .filter(([el]) => !taken.includes(el) && !a.last.includes(el))
           .map(([el, r]) => {
             const cx = (r.left + r.width / 2 - L) / (R - L || 1);
-            const cy = (r.top + r.height / 2 - T) / (Bt - T || 1);
+            const cy = (r.top + r.height / 2 - Tp) / (Bt - Tp || 1);
             const home =
-              Number(cx < 0.5 === (qx === 0)) + Number(cy < 0.5 === (qy === 0));
-            const near = Math.hypot(r.left - a.p.x, r.top - a.p.y) / 500;
-            return { el, r, score: home - near + rand(0, 0.8) };
+              Number(cx < 0.5 === (a.i % 2 === 0)) +
+              Number(cy < 0.5 === (a.i >> 1 === 0));
+            return {
+              el,
+              r,
+              score:
+                home -
+                Math.hypot(r.left - a.p.x, r.top - a.p.y) / 500 +
+                rand(0, 0.8),
+            };
           })
           .sort((p, q) => q.score - p.score)[0];
         if (!pick) return null;
@@ -698,197 +533,218 @@ export default function AgentCursors() {
           doc: true,
           p: {
             x: pick.r.left + rand(22, 34),
-            y: pick.r.top + pick.r.height * 0.6 + sy,
+            y: pick.r.top + pick.r.height * 0.55 + sy,
           },
         };
       },
     });
 
-    /* ---------- The invite: everyone gathers round the button ---------- */
-    const invite = () => {
-      crew.forEach((a, k) => {
-        unlift(a);
-        assign(a, "invite", [
-          { wait: k * 140 + rand(0, 60) },
-          {
-            go: (s) => {
-              const button = document.querySelector(
-                ".h-final-form button[type=submit]",
-              );
-              const r = rect(button);
-              if (!r) return null;
-              s.press = button;
-              s.click = "Request an invite";
-              /* Two at each end, one on the edge and one under it, so the
-                 label and the email field stay clear. */
-              /* Two sit inside the ends, either side of the label, and two
-                 hang just under the bottom edge; the email field above is
-                 never touched. */
-              const text = document.createRange();
-              text.selectNodeContents(button!);
-              const t = text.getBoundingClientRect();
-              const size = phone ? 30 : 40;
-              const tw = phone ? 118 : 130;
-              const wide = r.width > tw * 2.4;
-              /* A full-width button: two inside its ends, either side of the
-                 label, and two under its bottom edge. A short one beside the
-                 email field: the crew clusters round its right end instead. */
-              const spots = wide
-                ? [
-                    {
-                      x: Math.min(r.left + tw / 2 + 2, t.left - tw / 2 - 4),
-                      y: r.top + 4,
-                    },
-                    {
-                      x: Math.max(r.right - tw / 2 - 2, t.right + tw / 2 + 4),
-                      y: r.top + 4,
-                    },
-                    { x: r.left + r.width * 0.3, y: r.bottom - 2 },
-                    { x: r.right - r.width * 0.3, y: r.bottom - 2 },
-                  ]
-                : [
-                    { x: r.right, y: r.top + 6 },
-                    { x: r.right + tw + 12, y: r.top + 10 },
-                    { x: r.left + 34, y: r.bottom + 2 },
-                    { x: r.right + 56, y: r.bottom + 14 },
-                  ];
-              const centre = spots[k];
-              const p = {
-                x: clamp(centre.x, tw / 2 + 4, vw - tw / 2 - 4) - size * 0.25,
-                y: centre.y,
-              };
-              return {
-                doc: true,
-                p: {
-                  x: p.x,
-                  y: p.y + sy,
-                },
-              };
-            },
-          },
-        ]);
-      });
-    };
+    const demo = (a: Agent, win: Element): Step[] => [
+      { wait: rand(0, 120) },
+      {
+        click: win.querySelector(".sd-bar span")?.textContent?.trim() || null,
+        go: (s) => {
+          s.press = win;
+          return {
+            doc: false,
+            p: { x: 0, y: 0 },
+            live: { el: win, fx: rand(0.36, 0.5), fy: rand(0.5, 0.62) },
+          };
+        },
+      },
+    ];
 
-    /* ---------- The footer: settle round Remy and stay ---------- */
-    const park = (mark: Element) => {
-      crew.forEach((a, k) => {
-        unlift(a);
-        label(a, AGENTS[a.i].tag);
-        assign(a, "park", [
-          { wait: k * 110 },
-          {
-            go: () => {
-              const box = rect(mark);
-              if (!box) return null;
-              /* Remy sits at x 60, y 20, size 330 in the mark's 1440-wide viewBox. */
-              const u = box.width / 1440;
-              const R = 165 * u + (phone ? 24 : 44);
-              const cx = box.left + 225 * u;
-              const cy = box.top + 185 * u;
-              if (phone) {
-                const copy = rect(document.querySelector(".rf__copy"));
-                return {
-                  doc: true,
-                  p: {
-                    x: clamp(cx + R * 0.9 + 12 + (k % 2) * 88, 56, vw - 90),
-                    y: (copy ? copy.bottom : cy - R) + 22 + (k >> 1) * 44 + sy,
+    const invite = (a: Agent, k: number): Step[] => [
+      { wait: k * 150 + rand(0, 70) },
+      {
+        go: (s) => {
+          const button = document.querySelector(
+            ".h-final-form button[type=submit]",
+          );
+          const r = rect(button);
+          if (!button || !r) return null;
+          s.press = button;
+          s.click = "Request an invite";
+          const text = document.createRange();
+          text.selectNodeContents(button);
+          const t = text.getBoundingClientRect();
+          const size = phone ? 30 : 40;
+          const tw = phone ? 118 : 130;
+          /* A full-width button: two inside its ends, either side of the
+             label, and two under its bottom edge. A short one beside the
+             email field: the crew clusters round its right end instead. */
+          const spots =
+            r.width > tw * 2.4
+              ? [
+                  {
+                    x: Math.min(r.left + tw / 2 + 2, t.left - tw / 2 - 4),
+                    y: r.top + 4,
                   },
-                };
-              }
-              const th = Math.PI * (1.1 + (0.8 * k) / 3);
+                  {
+                    x: Math.max(r.right - tw / 2 - 2, t.right + tw / 2 + 4),
+                    y: r.top + 4,
+                  },
+                  { x: r.left + r.width * 0.3, y: r.bottom - 2 },
+                  { x: r.right - r.width * 0.3, y: r.bottom - 2 },
+                ]
+              : [
+                  { x: r.right, y: r.top + 6 },
+                  { x: r.right + tw + 12, y: r.top + 10 },
+                  { x: r.left + 34, y: r.bottom + 2 },
+                  { x: r.right + 56, y: r.bottom + 14 },
+                ];
+          const c = spots[k];
+          return {
+            doc: true,
+            p: {
+              x: clamp(c.x, tw / 2 + 4, vw - tw / 2 - 4) - size * 0.25,
+              y: c.y + sy,
+            },
+          };
+        },
+      },
+    ];
+
+    const park =
+      (mark: Element) =>
+      (a: Agent, k: number): Step[] => [
+        { wait: k * 110 },
+        {
+          go: () => {
+            const box = rect(mark);
+            if (!box) return null;
+            /* Remy sits at x 60, y 20, size 330 in the mark's 1440-wide viewBox. */
+            const u = box.width / 1440;
+            const R = 165 * u + (phone ? 24 : 44);
+            const cx = box.left + 225 * u;
+            const cy = box.top + 185 * u;
+            if (phone) {
+              const copy = rect(document.querySelector(".rf__copy"));
               return {
                 doc: true,
                 p: {
-                  x: clamp(cx + R * 1.15 * Math.cos(th) - 10, 56, vw - 90),
-                  y: cy + R * Math.sin(th) + sy,
+                  x: clamp(cx + R * 0.9 + 12 + (k % 2) * 88, 56, vw - 90),
+                  y: (copy ? copy.bottom : cy - R) + 22 + (k >> 1) * 44 + sy,
                 },
               };
-            },
+            }
+            const th = Math.PI * (1.1 + (0.8 * k) / 3);
+            return {
+              doc: true,
+              p: {
+                x: clamp(cx + R * 1.15 * Math.cos(th) - 10, 56, vw - 90),
+                y: cy + R * Math.sin(th) + sy,
+              },
+            };
           },
-        ]);
-      });
-    };
+        },
+      ];
 
-    /* ---------- Idle life ---------- */
-    const pointer = { x: 0, y: 0, t: -1e9 };
-    const offscreen = (a: Agent) =>
-      a.p.y < -70 || a.p.y > vh + 70 || a.p.x < -120 || a.p.x > vw + 60;
-    const idle = (a: Agent, now: number) => {
-      a.nextIdle = now + rand(2600, 5200);
-      if (offscreen(a)) return assign(a, "free", [away(a)]);
-      const roll = Math.random();
-      const mates = free().filter(
-        (b) => b !== a && !b.step && now >= b.until && !b.plan.length,
-      );
-      if (fine && now - pointer.t < 2500 && roll < 0.15) {
-        const d = Math.hypot(a.p.x - pointer.x, a.p.y - pointer.y);
-        if (d < 420 && d > 1) {
-          const ux = (pointer.x - a.p.x) / d;
-          const uy = (pointer.y - a.p.y) / d;
-          const to =
-            d < 110
-              ? { x: a.p.x - ux * 70, y: a.p.y - uy * 70 }
-              : { x: pointer.x - ux * 120, y: pointer.y - uy * 120 };
-          return assign(a, "free", [
-            { go: () => ({ doc: false, p: to }), hold: rand(900, 1400) },
-          ]);
+    /* ---------- Sections take the crew in turn ---------- */
+    type Section = {
+      mode: Mode;
+      el: Element;
+      plan: (a: Agent, k: number) => Step[];
+    };
+    const active = new Map<Element, Section>();
+    const engage = (sec: Section) => {
+      if (sec.mode === "demo") {
+        const a =
+          crew.find((b) => b.mode === "free") ??
+          crew.find((b) => b.mode === "hero");
+        if (a) {
+          assign(a, "demo", sec.plan(a, 0));
+          a.goal = sec.el;
         }
-      }
-      if (!phone && mates.length && roll < 0.3) {
-        const b = mates[0];
-        const pa = { ...a.p };
-        const pb = { ...b.p };
-        b.nextIdle = now + rand(2600, 5200);
-        assign(a, "free", [
-          { go: () => ({ doc: false, p: pb }), hold: rand(400, 900) },
-        ]);
-        assign(b, "free", [
-          { wait: 120 },
-          { go: () => ({ doc: false, p: pa }), hold: rand(400, 900) },
-        ]);
         return;
       }
-      if (!phone && roll < 0.55) {
-        const seen = [...document.querySelectorAll(INSPECT)]
-          .map((el) => el.getBoundingClientRect())
-          .filter((r) => r.top > 70 && r.bottom < vh - 40 && r.width > 40);
-        const r = seen[Math.floor(Math.random() * seen.length)];
-        const x0 = r
-          ? r.left + rand(0, Math.max(0, Math.min(r.width - 160, 240)))
-          : 0;
-        if (r && clear({ x: x0, y: r.bottom - 10 }, blocks(KEEP_CLEAR)))
-          return assign(a, "free", [
-            {
-              go: () => ({ doc: true, p: { x: x0, y: r.bottom - 10 + sy } }),
-              hold: 420,
-            },
-            {
-              go: () => ({
-                doc: true,
-                p: {
-                  x: x0 + rand(60, 140),
-                  y: r.bottom - 10 + rand(-6, 10) + sy,
-                },
-              }),
-              hold: rand(500, 900),
-            },
-          ]);
-      }
-      assign(a, "free", [
-        {
-          go: () => margin(roll < 0.8 ? -side(a) : side(a)),
-          hold: rand(500, 1500),
-        },
-      ]);
+      let k = 0;
+      for (const a of crew)
+        if (a.mode !== sec.mode && RANK[a.mode] <= RANK[sec.mode])
+          assign(a, sec.mode, sec.plan(a, k++));
     };
-    const refill = (a: Agent, now: number) => {
+    const release = (sec: Section) => {
+      for (const a of crew)
+        if (a.mode === sec.mode && (sec.mode !== "demo" || a.goal === sec.el))
+          assign(a, "free", [{ wait: a.i * 90 }, rest(a)]);
+      for (const other of [...active.values()].sort(
+        (p, q) => RANK[q.mode] - RANK[p.mode],
+      ))
+        engage(other);
+    };
+    const plans: Record<string, (el: Element) => Section["plan"]> = {
+      hero: () => hero,
+      said: () => (a, k) => [{ wait: k * 130 + rand(0, 90) }],
+      demo: (el) => (a) => demo(a, el),
+      apps: () => (a, k) => [{ wait: k * 130 + rand(0, 90) }],
+      invite: () => invite,
+      park: (el) => park(el),
+    };
+    const kinds = new Map<Element, Mode>();
+    const watch = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const mode = kinds.get(e.target)!;
+          const seen = e.intersectionRect.height;
+          const h = e.boundingClientRect.height || 1;
+          const ratio = e.intersectionRatio;
+          const tall = mode === "said" || mode === "apps";
+          const on =
+            mode === "invite"
+              ? seen >= h * 0.8
+              : mode === "park"
+                ? ratio >= 0.3
+                : tall
+                  ? seen >= Math.min(h * 0.6, vh * 0.5)
+                  : ratio >= 0.5;
+          const off =
+            mode === "invite"
+              ? seen < h * 0.3
+              : mode === "park"
+                ? !e.isIntersecting
+                : tall
+                  ? seen < Math.min(h * 0.2, vh * 0.15)
+                  : ratio < 0.2;
+          const sec = active.get(e.target);
+          if (!sec && on) {
+            const next = { mode, el: e.target, plan: plans[mode](e.target) };
+            active.set(e.target, next);
+            engage(next);
+          } else if (sec && off) {
+            active.delete(e.target);
+            release(sec);
+          }
+        }
+      },
+      { threshold: Array.from({ length: 21 }, (_, i) => i / 20) },
+    );
+    const observe = () => {
+      const list: [string, Mode][] = [
+        [".h-home", "hero"],
+        [".h-said", "said"],
+        [".sd-win", "demo"],
+        [".h-logos", "apps"],
+        [".h-final-form", "invite"],
+        [".rf__mark--live", "park"],
+      ];
+      for (const [sel, mode] of list)
+        document.querySelectorAll(sel).forEach((el) => {
+          if (kinds.has(el)) return;
+          if (mode === "park" && el.getBoundingClientRect().width < 100) return;
+          kinds.set(el, mode);
+          watch.observe(el);
+        });
+    };
+
+    const refill = (a: Agent) => {
       if (a.mode === "said") a.plan.push(saidStep(a));
       else if (a.mode === "apps") a.plan.push(appsStep(a));
-      else if (a.mode === "moment") {
-        a.mode = "free";
-        a.nextIdle = now + rand(600, 1800);
-      } else if (a.mode === "free" && now >= a.nextIdle) idle(a, now);
+      else if (
+        a.mode === "free" &&
+        !a.step &&
+        (!a.aim || a.p.y < -70 || a.p.y > vh + 70)
+      )
+        a.plan.push(rest(a));
     };
 
     /* ---------- The loop ---------- */
@@ -903,74 +759,64 @@ export default function AgentCursors() {
       sy = window.scrollY;
       const dsy = sy - lastSy;
       lastSy = sy;
+      liveRects = new Map();
       tick++;
       for (const a of crew) {
-        const tr = a.aim?.track;
-        if (tr && (tick + a.i * 2) % 8 === 0 && now - tr.t0 < tr.ms + 200) {
-          tr.r = tr.el.getBoundingClientRect();
-          tr.ry = sy;
-        }
-        if (a.step) {
-          const T = where(a.aim!);
-          const done = tr
-            ? now - tr.t0 >= tr.ms
-            : (Math.hypot(T.x - a.p.x, T.y - a.p.y) < 5 &&
-                Math.hypot(a.v.x, a.v.y) < 90) ||
-              now - a.t0 > 2200;
-          if (tr?.sweep && tr.r) {
-            const r = tr.r;
-            bar.style.transform = `translate3d(${r.left.toFixed(1)}px, ${(r.bottom + 6 - (sy - tr.ry)).toFixed(1)}px, 0) scaleX(${(Math.max(0, a.p.x - r.left) / 100).toFixed(3)})`;
-            bar.removeAttribute("data-fade");
-            if (done)
-              timers.push(
-                window.setTimeout(() => bar.setAttribute("data-fade", ""), 350),
-              );
-          }
-          if (done) arrive(a, now);
-        } else if (now >= a.until) {
+        if (!a.step && now >= a.until) {
           if (a.plan.length) start(a, a.plan.shift()!, now);
-          else refill(a, now);
+          else refill(a);
         }
-
-        if (
-          a.mode === "free" &&
-          a.aim &&
-          !a.aim.doc &&
-          !a.aim.track &&
-          Math.abs(dsy) < 400
-        )
-          a.p.y -= dsy * 0.22;
-        let T = a.aim ? where(a.aim) : a.p;
-        if (a.way) {
-          const W = { x: a.way.x, y: a.wayDoc ? a.way.y - sy : a.way.y };
+        const t = a.aim ? where(a.aim) : a.p;
+        const tv = a.prev
+          ? { x: (t.x - a.prev.x) / dt, y: (t.y - a.prev.y) / dt }
+          : { x: 0, y: 0 };
+        a.prev = t;
+        if (a.locked) {
+          a.p = { ...t };
+          a.v = tv;
+        } else {
+          if (a.mode === "free" && a.aim && !a.aim.doc && Math.abs(dsy) < 400)
+            a.p.y -= dsy * 0.22;
+          let goal = t;
+          if (a.way) {
+            const w = { x: a.way.x, y: a.wayDoc ? a.way.y - sy : a.way.y };
+            if (
+              Math.hypot(w.x - a.p.x, w.y - a.p.y) < a.wayD * 0.32 ||
+              now - a.t0 > 900
+            )
+              a.way = null;
+            else goal = w;
+          }
+          const k = AGENTS[a.i].k * (phone ? 0.9 : 1);
+          const c = 2 * AGENTS[a.i].z * Math.sqrt(k);
+          const n = Math.ceil(dt * 120);
+          const h = dt / n;
+          for (let j = 0; j < n; j++) {
+            let ax = k * (goal.x - a.p.x) - c * (a.v.x - tv.x);
+            let ay = k * (goal.y - a.p.y) - c * (a.v.y - tv.y);
+            const am = Math.hypot(ax, ay);
+            if (am > AMAX && ax * a.v.x + ay * a.v.y > 0) {
+              ax *= AMAX / am;
+              ay *= AMAX / am;
+            }
+            a.v.x += ax * h;
+            a.v.y += ay * h;
+            const sp = Math.hypot(a.v.x, a.v.y);
+            if (sp > VMAX) {
+              a.v.x *= VMAX / sp;
+              a.v.y *= VMAX / sp;
+            }
+            a.p.x += a.v.x * h;
+            a.p.y += a.v.y * h;
+          }
           if (
-            Math.hypot(W.x - a.p.x, W.y - a.p.y) < a.wayD * 0.32 ||
-            now - a.t0 > 900
+            a.step &&
+            !a.way &&
+            ((Math.hypot(t.x - a.p.x, t.y - a.p.y) < 4 &&
+              Math.hypot(a.v.x - tv.x, a.v.y - tv.y) < 80) ||
+              now - a.t0 > 2200)
           )
-            a.way = null;
-          else T = W;
-        }
-        const k = AGENTS[a.i].k * (phone ? 0.9 : 1);
-        const c = 2 * AGENTS[a.i].z * Math.sqrt(k);
-        const n = Math.ceil(dt * 120);
-        const h = dt / n;
-        for (let j = 0; j < n; j++) {
-          let ax = k * (T.x - a.p.x) - c * a.v.x;
-          let ay = k * (T.y - a.p.y) - c * a.v.y;
-          const am = Math.hypot(ax, ay);
-          if (am > AMAX && ax * a.v.x + ay * a.v.y > 0) {
-            ax *= AMAX / am;
-            ay *= AMAX / am;
-          }
-          a.v.x += ax * h;
-          a.v.y += ay * h;
-          const sp = Math.hypot(a.v.x, a.v.y);
-          if (sp > VMAX) {
-            a.v.x *= VMAX / sp;
-            a.v.y *= VMAX / sp;
-          }
-          a.p.x += a.v.x * h;
-          a.p.y += a.v.y * h;
+            arrive(a, now);
         }
         if (Math.abs(a.p.x - a.drawn.x) + Math.abs(a.p.y - a.drawn.y) > 0.05) {
           a.drawn = { ...a.p };
@@ -978,102 +824,6 @@ export default function AgentCursors() {
         }
       }
       if (tick % 120 === 0) observe();
-    };
-
-    /* ---------- Wiring ---------- */
-    const fired = new Map<Element, number>();
-    const kinds = new Map<Element, string>();
-    let parked = false;
-    const engage = (mode: "said" | "apps") => {
-      if (parked) return;
-      if (mode === "apps") appNames = names();
-      crew.forEach((a, k) => {
-        if (a.mode === mode) return;
-        unlift(a);
-        a.last = [];
-        assign(a, mode, [{ wait: k * 130 + rand(0, 90) }]);
-      });
-    };
-    const disengage = (mode: Mode) => {
-      for (const a of crew)
-        if (a.mode === mode) {
-          unlift(a);
-          label(a, AGENTS[a.i].tag);
-          assign(a, "free", [away(a)]);
-          a.nextIdle = performance.now() + rand(1500, 3000);
-        }
-    };
-    const watch = new IntersectionObserver(
-      (entries) => {
-        const now = performance.now();
-        for (const e of entries) {
-          const kind = kinds.get(e.target);
-          const seen = e.intersectionRect.height;
-          const h = e.boundingClientRect.height;
-          if (kind === "invite") {
-            const on = crew.some((a) => a.mode === "invite");
-            if (!on && !parked && seen >= h * 0.8) invite();
-            else if (on && seen < h * 0.3) disengage("invite");
-            continue;
-          }
-          if (kind === "said" || kind === "apps") {
-            const on = crew.some((a) => a.mode === kind);
-            if (!on && seen >= Math.min(h * 0.6, vh * 0.5)) {
-              if (kind === "said" && !appNames.size) appNames = names();
-              engage(kind);
-            } else if (on && seen < Math.min(h * 0.2, vh * 0.15))
-              disengage(kind);
-            continue;
-          }
-          if (kind === "footer") {
-            if (!parked && e.intersectionRatio >= 0.3) {
-              parked = true;
-              park(e.target);
-            } else if (parked && !e.isIntersecting) {
-              parked = false;
-              disengage("park");
-            }
-            continue;
-          }
-          if (
-            e.intersectionRatio < 0.35 ||
-            parked ||
-            now - (fired.get(e.target) ?? -1e9) < 15000
-          )
-            continue;
-          fired.set(e.target, now);
-          if (kind === "demo") demo(e.target);
-          else if (kind === "agents") agents();
-          else if (kind === "who") who();
-        }
-      },
-      { threshold: Array.from({ length: 21 }, (_, i) => i / 20) },
-    );
-    const observe = () => {
-      const list: [string, string][] = phone
-        ? [
-            [".h-said", "said"],
-            [".h-logos", "apps"],
-            [".h-final-form", "invite"],
-            [".rf__mark--live", "footer"],
-          ]
-        : [
-            [".h-said", "said"],
-            [".sd-win", "demo"],
-            [".h-presence", "agents"],
-            [".h-cards", "who"],
-            [".h-logos", "apps"],
-            [".h-final-form", "invite"],
-            [".rf__mark--live", "footer"],
-          ];
-      for (const [sel, kind] of list)
-        document.querySelectorAll(sel).forEach((el) => {
-          if (kinds.has(el)) return;
-          if (kind === "footer" && el.getBoundingClientRect().width < 100)
-            return;
-          kinds.set(el, kind);
-          watch.observe(el);
-        });
     };
 
     if (reduce) {
@@ -1089,21 +839,7 @@ export default function AgentCursors() {
       return;
     }
 
-    if (sy < vh * 0.6) hero();
-    else
-      crew.forEach((a, k) => {
-        a.p = { x: k % 2 ? vw + 70 : -150, y: rand(0.2, 0.8) * vh };
-        assign(a, "free", [
-          { wait: k * 110 },
-          { go: () => margin(k % 2 ? 1 : -1), hold: 600 },
-        ]);
-      });
     observe();
-    const onPointer = (e: PointerEvent) => {
-      pointer.x = e.clientX;
-      pointer.y = e.clientY;
-      pointer.t = performance.now();
-    };
     const onResize = () => {
       vw = window.innerWidth;
       vh = window.innerHeight;
@@ -1117,8 +853,6 @@ export default function AgentCursors() {
         raf = requestAnimationFrame(frame);
       }
     };
-    if (fine)
-      window.addEventListener("pointermove", onPointer, { passive: true });
     window.addEventListener("resize", onResize);
     document.addEventListener("visibilitychange", visibility);
     raf = requestAnimationFrame(frame);
@@ -1126,7 +860,6 @@ export default function AgentCursors() {
       cancelAnimationFrame(raf);
       timers.forEach((t) => clearTimeout(t));
       watch.disconnect();
-      window.removeEventListener("pointermove", onPointer);
       window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", visibility);
       for (const a of crew) unlift(a);
@@ -1135,7 +868,6 @@ export default function AgentCursors() {
 
   return (
     <div ref={layer} className="ac-layer" aria-hidden="true">
-      <i className="ac-sweep" data-fade="" />
       {AGENTS.map((a) => (
         <div
           key={a.tag}

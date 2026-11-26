@@ -777,23 +777,6 @@
   align-items: center;
   justify-content: center;
 }
-/* A highlighter an agent drags under a line it is reading. */
-.ac-sweep {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 100px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--c, #507eec);
-  transform-origin: 0 50%;
-  opacity: 0.85;
-  will-change: transform;
-  transition: opacity 500ms ease;
-}
-.ac-sweep[data-fade] {
-  opacity: 0;
-}
 /* The small hover lift the app tiles already have, given by an agent. */
 .h-chip,
 .h-cards li {
