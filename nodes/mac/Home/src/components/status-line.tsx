@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "motion/react"
 import { Pause, Play } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { RemyCharacter, type CharacterState } from "@/components/remy-character"
 import { AppLogo } from "@/components/app-logo"
 import { StatusDot } from "@/vendor/boardui/status-dot"
@@ -19,13 +20,45 @@ export function useCharacterState(): CharacterState {
   return "idle"
 }
 
-export function StatusLine({ onApps }: { onApps: () => void }) {
+function useStatusLabel(state: CharacterState) {
+  const { voice, connection, paused } = useRemyState()
+  return connection === "connecting" ? "Connecting…" : paused ? "Paused" : voice.state === "listening" ? "Listening" : voice.state === "thinking" ? "Thinking" : voice.state === "speaking" ? "Speaking" : state === "acting" ? "Working" : "Listening for you"
+}
+
+function PauseButton() {
   const client = useClient()
-  const { voice, connection, paused, apps } = useRemyState()
+  const { paused } = useRemyState()
+  return (
+    <Button size="icon-xs" variant="ghost" aria-label={paused ? "Resume listening" : "Pause listening"} aria-pressed={paused} title={paused ? "Resume" : "Pause"} onClick={() => client.send({ type: "pause", on: !paused }, "pause")} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.94]">
+      {paused ? <Play className="fill-current" /> : <Pause className="fill-current" />}
+    </Button>
+  )
+}
+
+/** The collapsed sidebar's status: Remy's mark, with what it's doing on hover, and its pause. */
+export function StatusMark() {
+  const { voice, paused } = useRemyState()
+  const state = useCharacterState()
+  const label = useStatusLabel(state)
+  return (
+    <div className="flex flex-col items-center gap-1 py-1">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span tabIndex={0} className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/60"><RemyCharacter state={state} level={voice.level} size={24} className={cn("transition-opacity duration-200", paused && "opacity-50")} label={label} /></span>
+        </TooltipTrigger>
+        <TooltipContent side="right" sideOffset={10}>{label}</TooltipContent>
+      </Tooltip>
+      <PauseButton />
+    </div>
+  )
+}
+
+export function StatusLine({ onApps }: { onApps: () => void }) {
+  const { voice, paused, apps } = useRemyState()
   const state = useCharacterState()
   const connected = apps
   const broken = apps.filter((a) => a.status !== "connected")
-  const label = connection === "connecting" ? "Connecting…" : paused ? "Paused" : voice.state === "listening" ? "Listening" : voice.state === "thinking" ? "Thinking" : voice.state === "speaking" ? "Speaking" : state === "acting" ? "Working" : "Listening for you"
+  const label = useStatusLabel(state)
   return (
     <div className="rounded-xl px-2 py-1.5">
       <div className="flex items-center gap-2">
@@ -36,9 +69,7 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
           </AnimatePresence>
           <p className="truncate text-[11px] text-muted-foreground">MacBook Pro</p>
         </div>
-        <Button size="icon-xs" variant="ghost" aria-label={paused ? "Resume listening" : "Pause listening"} aria-pressed={paused} title={paused ? "Resume" : "Pause"} onClick={() => client.send({ type: "pause", on: !paused }, "pause")} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.94]">
-          {paused ? <Play className="fill-current" /> : <Pause className="fill-current" />}
-        </Button>
+        <PauseButton />
       </div>
       {connected.length > 0 && (
         <Popover>

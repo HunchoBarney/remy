@@ -1,0 +1,204 @@
+import type { Turn } from "./agent.ts";
+import { type AppAction, ComposioError, unknownOutcome } from "./apps.ts";
+import type { Execute } from "./feed.ts";
+
+export type { Execute };
+
+/**
+ * Bulk work on any cloud app. Read everything by paging (scanAll), in the background with the run card showing
+ * progress; ask once with a plan (askBulk); then on that one yes change it in batches (runBulk) and keep an undo
+ * (undoBulk) the run card's Undo or a spoken "undo" runs. All of it is declarative: an app describes its paged read
+ * as a Source and its change as a Bulk, so nothing here knows any app. Gmail's inbox cleanup (src/cleanup.ts) is the
+ * first consumer.
+ */
+
+/** The action one yes runs; its arguments are a Bulk, and the home runs it itself. */
+export const REMY_BULK = "REMY_BULK";
+/** The undo the home keeps for it: `{app, noun, receipt, steps}`, each step with its ids resolved. */
+export const REMY_BULK_UNDO = "REMY_BULK_UNDO";
+
+/** One scan reads at most this many items, for at most this long, and says so when it stops early. */
+export const SCAN_LIMITS = { items: 25_000, ms: 8 * 60_000 };
+/** A page that hits a rate limit or a server error is tried again after these waits. */
+const RETRY_MS = [1_000, 4_000];
+
+export const fmt = (n: number) => n.toLocaleString("en-US");
+
+/** One paged read of an app through Composio. */
+export interface Source<T> {
+  tool: string;
+  args: Record<string, unknown>;
+  /** The argument that takes the next page's token: "page_token" (Gmail), "cursor" (Slack), "after" (Linear). */
+  cursor: string;
+  items(page: any): T[];
+  next(page: any): string | number | undefined;
+  /** The app's own count, when it gives one. */
+  total?(page: any): number | undefined;
+}
+
+export interface Scanned<T> {
+  items: T[];
+  scanned: number;
+  pages: number;
+  total?: number;
+  /** Why it stopped before the end: it read `limits.items`, ran out of time, or the app failed (`error` says how, never in its words). */
+  stopped?: "limit" | "time" | "error";
+  error?: string;
+  ms: number;
+}
+
+/** Whether a failed read is worth trying again: a rate limit, a server error or a timeout. */
+const transient = (error: unknown) => (error instanceof ComposioError ? error.status === 429 || error.status >= 500 : unknownOutcome(error));
+
+/**
+ * Every page `source` gives, following its cursor until there's none, without repeating an item `key` has seen.
+ * A page that hits a rate limit or server error is tried twice more; any other failure ends the scan with what it
+ * read. `progress` hears the count after each page; an abort stops it between pages and throws.
+ */
+export async function scanAll<T>(run: Execute, source: Source<T>, options: {
+  signal?: AbortSignal; progress?: (scanned: number, total?: number) => void; limits?: { items: number; ms: number };
+  clock?: () => number; key?: (item: T) => string | undefined; sleep?: (ms: number) => Promise<void>;
+} = {}): Promise<Scanned<T>> {
+  const clock = options.clock ?? Date.now;
+  const limits = options.limits ?? SCAN_LIMITS;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const started = clock();
+  const seen = new Set<string>();
+  const result: Scanned<T> = { items: [], scanned: 0, pages: 0, ms: 0 };
+  let cursor: string | number | undefined;
+  do {
+    options.signal?.throwIfAborted();
+    if (result.items.length >= limits.items) { result.stopped = "limit"; break; }
+    if (clock() - started >= limits.ms) { result.stopped = "time"; break; }
+    let page: unknown;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        page = await run(source.tool, { ...source.args, ...(cursor !== undefined ? { [source.cursor]: cursor } : {}) });
+        break;
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        if (transient(error) && attempt < RETRY_MS.length) {
+          await sleep(RETRY_MS[attempt]);
+          continue;
+        }
+        result.stopped = "error";
+        result.error = error instanceof ComposioError ? String(error.status) : error instanceof Error ? error.name : "error";
+        break;
+      }
+    }
+    if (result.stopped) break;
+    options.signal?.throwIfAborted();
+    result.pages++;
+    result.total ??= source.total?.(page);
+    for (const item of source.items(page)) {
+      const id = options.key?.(item);
+      if (options.key && (!id || seen.has(id))) continue;
+      if (id) seen.add(id);
+      result.items.push(item);
+    }
+    result.scanned = result.items.length;
+    const next = source.next(page);
+    cursor = next === undefined || next === null || next === "" ? undefined : next;
+    options.progress?.(result.scanned, result.total);
+  } while (cursor !== undefined);
+  result.ms = clock() - started;
+  return result;
+}
+
+/** A second change that takes a Bulk back; `ids` defaults to the ids the Bulk sent and is cut down to them. */
+export interface BulkStep { tool: string; idsArg: string; batch?: number; args?: Record<string, unknown>; ids?: string[] }
+
+/** One change to many items, sent `batch` ids at a time in `idsArg` (a batch of 1 sends the id alone, not in an array). */
+export interface Bulk {
+  app: string;
+  tool: string;
+  idsArg: string;
+  batch: number;
+  args?: Record<string, unknown>;
+  ids: string[];
+  /** For the receipt: "Archived and marked read 1,200 emails". */
+  noun: string;
+  verb: string;
+  undo?: BulkStep[];
+}
+
+export const bulkAction = (bulk: Bulk): AppAction => ({ tool: REMY_BULK, arguments: bulk as unknown as Record<string, unknown> });
+
+const strings = (value: unknown) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && id.length > 0) : []);
+
+/** Sends `step` over `ids` in batches; `sent` includes a failed batch, whose outcome may be unknown. */
+async function batches(run: Execute, step: BulkStep, ids: string[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number }) {
+  const size = Math.max(1, Math.floor(step.batch ?? 1));
+  const sent: string[] = [];
+  let done = 0;
+  for (let at = 0; at < ids.length; at += size) {
+    if (options.signal?.aborted) break;
+    options.progress?.((options.offset ?? 0) + done, options.of ?? ids.length);
+    const batch = ids.slice(at, at + size);
+    sent.push(...batch);
+    try {
+      await run(step.tool, { ...step.args, [step.idsArg]: size === 1 ? batch[0] : batch });
+      done += batch.length;
+    } catch (failure) {
+      return { done, sent, failure };
+    }
+  }
+  return { done, sent };
+}
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/**
+ * Runs a Bulk after the person's yes, stopping at the first failure or an abort. `restore` takes back every batch it
+ * sent, even one whose outcome is unknown, so a BulkStep must be safe to run on items the Bulk never changed.
+ */
+export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void } = {}):
+  Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction }> {
+  const ids = strings(bulk.ids);
+  const { done, sent, failure } = await batches(run, bulk, ids, options);
+  const receipt = `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}${sent.length > done ? ` (${fmt(sent.length - done)} more unconfirmed)` : ""}`;
+  const sentSet = new Set(sent);
+  const restore: AppAction | undefined = bulk.undo?.length && sent.length ? {
+    tool: REMY_BULK_UNDO,
+    arguments: {
+      app: bulk.app, noun: bulk.noun, receipt,
+      steps: bulk.undo.map((step) => ({ ...step, ids: step.ids ? strings(step.ids).filter((id) => sentSet.has(id)) : sent })),
+    },
+  } : undefined;
+  const back = restore ? " Say undo to take it back." : "";
+  if (failure !== undefined) {
+    const unsure = unknownOutcome(failure);
+    console.error(JSON.stringify({ event: "bulk_failed", app: bulk.app, tool: bulk.tool, done, of: ids.length, unsure }));
+    const rest = unsure ? "the app stopped answering, so some of the rest may have gone through too" : "the app refused the rest";
+    return { ok: done > 0, ...(unsure ? { unsure } : {}), done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}, then ${rest}.${back}`, receipt, restore };
+  }
+  if (done < ids.length) return { ok: done > 0, done, text: `I stopped after ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}.${back}`, receipt, restore };
+  return { ok: true, done, text: `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}.${back}`, receipt, restore };
+}
+
+/** Runs a REMY_BULK_UNDO's steps in order; throws at the first failure, and running it again is safe. */
+export async function undoBulk(run: Execute, restore: Record<string, unknown>, options: { progress?: (done: number, of: number) => void } = {}): Promise<{ ok: boolean; text: string }> {
+  const steps = (Array.isArray(restore.steps) ? restore.steps : []) as BulkStep[];
+  const of = steps.reduce((sum, step) => sum + strings(step.ids).length, 0);
+  let offset = 0;
+  for (const step of steps) {
+    const ids = strings(step.ids);
+    const { failure } = await batches(run, step, ids, { progress: options.progress, offset, of });
+    if (failure !== undefined) throw failure;
+    offset += ids.length;
+  }
+  const count = Math.max(0, ...steps.map((step) => strings(step.ids).length));
+  return { ok: true, text: `Put ${fmt(count)} ${String(restore.noun ?? "items")} back as they were.` };
+}
+
+/** Stops the run on `plan` as its one question; the person's yes runs `bulk`. */
+export function askBulk(turn: Turn, appName: string, plan: string, bulk: Bulk): never {
+  turn.consent = plan;
+  turn.consentAction = bulkAction(bulk);
+  turn.consentApp = appName;
+  turn.abort.abort();
+  throw new Error("needs consent");
+}
+
+/** Whether `action` is a bulk change or its undo, which the home runs itself and receipts itself. */
+export const isBulk = (action: AppAction) => action.tool === REMY_BULK || action.tool === REMY_BULK_UNDO;

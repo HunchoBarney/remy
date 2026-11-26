@@ -69,7 +69,7 @@ function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
   )
 }
 
-function Thread({ item, container, open }: { item: FeedItem } & CardProps) {
+function Thread({ item, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
   const { apps, errors, features } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
@@ -154,7 +154,7 @@ function Thread({ item, container, open }: { item: FeedItem } & CardProps) {
           {drafting ? (
             <div className="grid min-h-28 place-items-start rounded-card border px-3 py-2.5"><TextShimmer as="span" duration={1.4} className="text-body">Drafting</TextShimmer></div>
           ) : (
-            <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={setText} maybeSent={item.maybe_sent} placeholder="Reply" />
+            <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={setText} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
           {!drafting && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" onClick={() => { setDrafting(true); client.send({ type: "feed.draft", items: [item.id] }, "drafts") }}>
@@ -357,7 +357,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   if (!detail) return null
   if (detail.kind === "feed") {
     const item = feed.find((f) => f.id === detail.id)
-    return item ? <Thread key={item.id} item={item} container={container} open={open} /> : null
+    return item ? <Thread key={item.id} item={item} container={container} open={open} caret={detail.caret} /> : null
   }
   if (detail.kind === "suggestion") {
     const s = suggestions.find((x) => x.id === detail.id)
