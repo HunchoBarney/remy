@@ -124,7 +124,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
       </div>
       {stuck && (
         <div className="mt-2 ml-[30px] flex flex-wrap gap-1.5">
-          <Button size="xs" variant="pill" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
+          <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
           <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.ask(`Try another way: ${run.title}`)}>Try another way</Button>
           <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" onClick={() => client.send({ type: "stop", run: run.id }, target)}>Stop</Button>
         </div>

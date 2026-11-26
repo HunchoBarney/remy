@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { type MouseEvent, useEffect, useRef, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
@@ -139,7 +139,6 @@ const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() +
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
 function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const client = useClient()
-  const [open, setOpen] = useState(false)
   const asked = useRef(false)
   const to = item.from?.name ?? name
   useEffect(() => {
@@ -155,22 +154,30 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
     client.send({ type: "feed.act", item: item.id, action: "snooze", until: tomorrowAt9() }, `feed-${item.id}`)
     toast("Snoozed until tomorrow 9 AM")
   }
+  const edit = (caret = item.draft?.length) => openDetail({ kind: "feed", id: item.id, caret })
+  const editAt = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    const at = document.caretRangeFromPoint?.(e.clientX, e.clientY)
+    edit(at && e.currentTarget.contains(at.startContainer) && at.startContainer.nodeType === Node.TEXT_NODE ? at.startOffset : undefined)
+  }
   return (
     <>
-      <div className="mt-2 w-full rounded-lg bg-muted/60 px-2.5 py-1.5" aria-live="polite">
-        {item.draft === undefined ? (
+      {item.draft === undefined ? (
+        <div className="mt-2 w-full rounded-lg bg-muted/60 px-2.5 py-1.5" aria-live="polite">
           <TextShimmer as="p" duration={1.6} className="text-small">Drafting…</TextShimmer>
-        ) : (
-          <RowActions className="block">
-            <button onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`Draft to ${to}: ${item.draft}`} className={cn("w-full text-left text-small text-foreground/85 outline-none focus-visible:ring-2 focus-visible:ring-ring/50", !open && "line-clamp-2")}>{item.draft}</button>
-          </RowActions>
-        )}
+        </div>
+      ) : (
+        <button onClick={editAt} aria-label={`Edit the draft to ${to}: ${item.draft}`} className="mt-2 w-full cursor-text rounded-lg bg-muted/60 px-2.5 py-1.5 text-left text-small text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+          <span className="line-clamp-2">{item.draft}</span>
+        </button>
+      )}
+      <div className="mt-auto flex w-full justify-end pt-2">
+        <RowActions>
+          <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" onClick={later}>Not now</Button>
+          <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={item.draft === undefined} onClick={() => edit()}>Edit</Button>
+          <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={item.draft === undefined} onClick={send}>Send</Button>
+        </RowActions>
       </div>
-      <RowActions className="mt-auto flex w-full items-center justify-end gap-1 pt-2">
-        <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" onClick={later}>Not now</Button>
-        <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={item.draft === undefined} onClick={() => openDetail({ kind: "feed", id: item.id })}>Edit</Button>
-        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={item.draft === undefined} onClick={send}>Send</Button>
-      </RowActions>
     </>
   )
 }
@@ -325,9 +332,9 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards
         <span className="flex items-center gap-2 text-small text-muted-foreground">
           {tab === "you" && drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>Draft all {drafts.length}</Button>}
           {loaded.feed && waiting.length > 0 ? (
-            <ToggleGroup type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} aria-label="Direction" className="btn-frost rounded-full p-0.5">
-              <ToggleGroupItem value="you" className="h-6 gap-1.5 rounded-full px-2.5 text-[12px] text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-white/85 data-[state=on]:text-foreground data-[state=on]:shadow-[0_1px_2px_rgb(15_20_30/0.08)] dark:data-[state=on]:bg-white/15">For you <span className="tabular opacity-60"><NumberFlow value={count} /></span></ToggleGroupItem>
-              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 rounded-full px-2.5 text-[12px] text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-white/85 data-[state=on]:text-foreground data-[state=on]:shadow-[0_1px_2px_rgb(15_20_30/0.08)] dark:data-[state=on]:bg-white/15">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
+            <ToggleGroup type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
+              <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><NumberFlow value={count} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
           ) : loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
         </span>

@@ -231,7 +231,7 @@ function Starters({ go }: { go: (view: View) => void }) {
       <p className="px-0.5 text-small text-muted-foreground">Say “Hey Remy” anytime, or tap one to try it.</p>
       <div className="mt-2 flex flex-wrap gap-2">
         {asks.map((a) => (
-          <Button key={a} size="sm" variant="pill" className="h-8 rounded-full px-3.5 text-[13px] active:scale-[0.97]" onClick={() => { client.ask(a); go("chat") }}>
+          <Button key={a} size="sm" variant="pill" className="btn-frost h-8 rounded-full px-3.5 text-[13px] active:scale-[0.97]" onClick={() => { client.ask(a); go("chat") }}>
             Hey Remy, {a[0].toLowerCase() + a.slice(1)}
           </Button>
         ))}

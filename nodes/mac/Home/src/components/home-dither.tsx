@@ -30,8 +30,8 @@ function useAwake() {
 }
 
 /**
- * The website's dither behind all of Home. Only the band under the title bar is live; below it a still of the same
- * dither covers the rest, so nothing recomposites the whole window. The band's first paint is a still too, and the
+ * The website's dither as a band across the top of the whole window, sidebar included, fading out under the title.
+ * The band's first paint is a still, and the
  * live effect fades in once the window is idle. It draws at most 12 frames a second, stops while the window is hidden
  * or in the background, and stays still under Reduce Motion.
  */
@@ -56,7 +56,6 @@ export function HomeDither({ still, theme: forced, scale = 3.2 }: { still?: bool
   }, [on])
   return (
     <div aria-hidden className="home-dither" data-live={(live && !reduce) || undefined} data-theme={theme}>
-      {!still && <div className="home-dither-floor" />}
       <div className={cn("home-dither-band", still && "home-dither-raw")}>
       {((on && !reduce) || still) && (
         <Suspense fallback={null}>

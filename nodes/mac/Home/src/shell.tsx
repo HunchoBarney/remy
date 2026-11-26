@@ -111,8 +111,10 @@ function Sidebar({ view, go, native, collapsed }: { view: View; go: (view: View)
       animate={{ width: collapsed ? RAIL : WIDE }}
       transition={{ ...m.width, delay: collapsed && m.hide.duration ? 0.06 : 0 }}
       data-collapsed={collapsed || undefined}
-      className="material flex shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar/85 backdrop-blur-2xl"
+      data-band={view === "home" || undefined}
+      className="material relative flex shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar/85 backdrop-blur-2xl"
     >
+      {view === "home" && <span aria-hidden className="absolute inset-0 -z-20 bg-sidebar" />}
       <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
       <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px]">
         <RemyMark size={26} className="shrink-0" />
@@ -133,7 +135,7 @@ function Sidebar({ view, go, native, collapsed }: { view: View; go: (view: View)
                 view === v && "text-sidebar-foreground"
               )}
             >
-              {view === v && <span className="absolute inset-0 rounded-lg bg-sidebar-accent" />}
+              {view === v && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
               <Icon className="relative size-4 shrink-0" strokeWidth={1.75} />
               <motion.span {...label} className="relative flex-1 text-left whitespace-nowrap">{name}</motion.span>
               {count ? <motion.span {...label} className="relative text-[11px] text-muted-foreground tabular"><NumberFlow value={count} /></motion.span> : null}
@@ -198,7 +200,8 @@ export function Shell({ native }: { native: boolean }) {
   const run = (fn: () => void) => { setPalette(false); setQuery(""); fn() }
 
   return (
-    <div ref={setRoot} className="relative flex h-full min-h-0 bg-background text-foreground">
+    <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
+      {view === "home" && <HomeDither />}
       <Sidebar view={view} go={setView} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
@@ -214,7 +217,6 @@ export function Shell({ native }: { native: boolean }) {
         <TooltipContent side="bottom">{sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} <Kbd className="ml-1">⌃⌘S</Kbd></TooltipContent>
       </Tooltip>
       <main className="relative isolate flex min-w-0 flex-1 flex-col">
-        {view === "home" && <HomeDither />}
         <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
           <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
