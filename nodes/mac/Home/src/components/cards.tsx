@@ -79,7 +79,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
   const minutes = run.started_at ? Math.max(1, Math.round((currentTime() - run.started_at) / 60_000)) : undefined
   const [big, setBig] = useState(false)
   return (
-    <div className={cn("flex gap-3 rounded-xl border border-l-[3px] bg-card px-3 transition-colors duration-200", dense ? "py-1.5" : "py-2", run.frame && !finished && "pl-2", stuck && "border-coral/40")} style={{ borderLeftColor: color }}>
+    <div className={cn("flex gap-3 rounded-xl border bg-card px-3", dense ? "py-1.5" : "py-2", run.frame && !finished && "pl-2")}>
       {run.frame && !finished && (
         <>
           <button onClick={() => setBig(true)} aria-label={`Watch ${run.app}`} className={cn("relative shrink-0 overflow-hidden rounded-[7px] border bg-muted outline-none", "transition-transform duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/50", dense ? "h-[28px] w-[44px] self-center" : "h-[44px] w-[70px]")}>
