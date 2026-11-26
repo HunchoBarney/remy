@@ -37,7 +37,7 @@ const VERBS = new Set(("find look search book reserve order buy get grab open ch
   + "download upload email text message call price shop browse").split(" "));
 const BREAK = new Set("at on in for to from by with near before after under over about tonight today tomorrow and or but while when then than so".split(" "));
 
-const words = (text: string) => text.toLowerCase().replace(/[’']/g, "'").split(/[^a-z0-9']+/).filter(Boolean).map((word) => word.replace(/'s$/, ""));
+const words = (text: string) => text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}']+/u).filter(Boolean).map((word) => word.replace(/'s$/, ""));
 
 /** A word's rough stem, so "booking", "booked" and "book" match. */
 export function stem(word: string): string {
@@ -60,7 +60,7 @@ const PLACE = new Set("window windows document doc file tab app titled called na
  */
 export function runLabel(text: string, apps: string[] = []): string {
   const app = new Set(apps.flatMap((name) => words(name)));
-  const all = text.toLowerCase().replace(/[’']/g, "'").split(/[^a-z0-9'-]+/).map((word) => word.replace(/^-+|-+$/g, "").replace(/'s$/, "")).filter(Boolean);
+  const all = text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}'-]+/u).map((word) => word.replace(/^-+|-+$/g, "").replace(/'s$/, "")).filter(Boolean);
   const kept: string[] = [];
   for (let i = 0; i < all.length; i++) {
     if (["titled", "called", "named"].includes(all[i])) i++;
