@@ -22,6 +22,8 @@ test("reads run at once; sends, posts, deletes and every other change ask first"
     assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION", { query }), true, query);
   }
   assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION"), true);
+  assert.equal(asksFirst("GITHUB_RUN_GRAPHQL_QUERY", { query: "mutation { closeIssue(input: { issueId: \"1\" }) { clientMutationId } }" }), true);
+  assert.equal(asksFirst("GITHUB_RUN_GRAPHQL_QUERY", { query: "query { viewer { login } }" }), false);
 });
 
 test("the consent question names the app, the action and its details", () => {

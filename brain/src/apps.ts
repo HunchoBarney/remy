@@ -181,8 +181,8 @@ const READ_TOO = /_WHO_AM_I$/;
 /** Music playback: playing, pausing or skipping changes nothing of his, so it never waits for a yes. */
 const PLAYBACK = /^SPOTIFY_(START_RESUME_PLAYBACK|PAUSE_PLAYBACK|SKIP_[A-Z_]*(NEXT|PREVIOUS)[A-Z_]*|SEEK_TO_POSITION|SET_PLAYBACK_VOLUME|TOGGLE_PLAYBACK_SHUFFLE|SET_REPEAT_MODE)$/;
 
-/** A tool that runs any GraphQL, such as LINEAR_RUN_QUERY_OR_MUTATION: a read only when its query is plainly a query. */
-const GRAPHQL = /_MUTATION(_|$)/;
+/** A tool that runs any GraphQL, such as LINEAR_RUN_QUERY_OR_MUTATION or a GitHub GraphQL query tool: a read only when its query is plainly a query. */
+const GRAPHQL = /_(MUTATION|GRAPHQL)(_|$)/;
 
 /** Whether a tool must be approved first: everything that isn't plainly a read or music playback. */
 export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
