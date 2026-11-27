@@ -56,6 +56,7 @@ test("reads never wait on a yes or a question; changes that are ambiguous still 
   assert.match(DATA_GUIDE, /Reading needs no yes/);
   assert.match(DATA_GUIDE, /not Gmail's Spam folder/);
   assert.match(DATA_GUIDE, /say exactly what you covered/);
+  assert.match(DATA_GUIDE, /resultSizeEstimate is only an estimate/);
   assert.match(DATA_GUIDE, /one yes-or-no question/);
   const agent = buildAgent({} as any, "gpt-6.2-sol", new Turn({ device: "mac", tools: [], screen: false, status() {}, call: async () => ({ ok: true }) } as unknown as NodeLink, "hi"), {} as any, "UTC", new SqlMemory(memorySql()));
   assert.ok(String(agent.instructions).includes(DATA_GUIDE));
