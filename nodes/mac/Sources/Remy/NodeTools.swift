@@ -72,10 +72,11 @@ final class NodeTools {
     private var snapshots: Set<String> = []
     /// The app each of those snapshots read, so a token names its app even when its element came without a frame.
     private var snapshotApps: [String: Int32] = [:]
-    /// The read Eyes made of the window he was looking at. Any run may press
-    /// its elements: he chose that element with his eyes, and a press still
-    /// asks first exactly as it would from the run's own read.
-    private static var gazeRead: (state: JSONValue, pid: Int, window: Int)?
+    /// The last few reads Eyes made of the window he was looking at, newest
+    /// last, so a badge he answers after Eyes read again still resolves. Any
+    /// run may press their elements: he chose that element with his eyes, and
+    /// a press still asks first exactly as it would from the run's own read.
+    private static var gazeReads: [(state: JSONValue, pid: Int, window: Int)] = []
     /// Whether the agent cursor shows in the current cua-driver session.
     private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
     /// The consent questions this node asked that haven't been approved yet.
@@ -777,10 +778,12 @@ final class NodeTools {
     /// A token from Eyes' read becomes this run's own, with its labels, so the
     /// usual checks see what it presses.
     private func adoptGazeRead(_ args: [String: JSONValue]) {
-        guard let read = Self.gazeRead, let snapshot = read.state["snapshot_id"]?.string, !snapshots.contains(snapshot) else { return }
         let tokens = ([args["element_token"]?.string] + (args["steps"]?.array ?? []).map { Self.batchStep($0)?.1["element_token"]?.string }).compactMap { $0 }
-        guard tokens.contains(where: { $0.hasPrefix(snapshot + ":") }) else { return }
-        remember(read.state, pid: read.pid, window: read.window)
+        for read in Self.gazeReads {
+            guard let snapshot = read.state["snapshot_id"]?.string, !snapshots.contains(snapshot),
+                  tokens.contains(where: { $0.hasPrefix(snapshot + ":") }) else { continue }
+            remember(read.state, pid: read.pid, window: read.window)
+        }
     }
 
     /// Eyes' read of the window under his gaze: its pressable elements, or,
@@ -790,7 +793,7 @@ final class NodeTools {
     func gazeTargets(pid: Int32, window: Int) async -> [GazeTarget] {
         let target: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "session": .string(session)]
         guard let state = try? await cua().callResult("get_window_state", arguments: target.merging(["include_screenshot": .bool(false)]) { $1 }).structured else { return [] }
-        Self.gazeRead = (state, Int(pid), window)
+        Self.gazeReads = Array((Self.gazeReads + [(state, Int(pid), window)]).suffix(4))
         remember(state, pid: Int(pid), window: window)
         let elements = GazeSnapper.targets(in: state)
         guard elements.count < 3, CGPreflightScreenCaptureAccess() else { return elements }
