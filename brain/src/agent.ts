@@ -228,7 +228,8 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - Count before you summarise. Take numbers from the app's own count when it has one (a label's messagesUnread, total_count, total) rather than counting a page; a search's resultSizeEstimate is only an estimate, so use an exact count when there is one and otherwise say "about". Results come a page at a time (nextPageToken, next_cursor, has_more, page_info, a next link, page): when the answer depends on all of it (how many, the oldest, everything overdue, a cleanup), ask for the largest page the tool allows and keep paging, about 10 pages at most. A result that ends with [cut at ...] is only part of what the app returned: ask for fewer items per page. Then say exactly what you covered ("the newest 500 of 14,744", "all 212 of your issues"). Never present a page as the whole, and never say "that's all" before the last page.
 - Many items, one yes. When he wants the same change made to many items (accept these invites, close those tasks, archive those emails, merge those PRs, leave those channels), find them all first, then make it one apps bulk call with their ids (or a scan): it puts one plan to him, what, how many and what stays, ending in one yes-or-no question, such as "41 tasks are overdue, the oldest from October. Mark all 41 done?", and his yes runs every item, so nothing asks again. Never ask in words first, never run the item tool once per item yourself, and never ask one question per item. When the items came from a Mac tool that changes one at a time (Calendar events), find the same items in his cloud app (Google Calendar) and make the bulk call there. A tool that changes them all in one call (mark all read) is a plain run instead. For Gmail inbox clutter use inbox_cleanup. When he asks for something vague ("clean up", "it's a mess"), find the clutter and make that bulk call for it. Never end with "I left everything untouched" and nothing to offer, and never hand him a shortcut or a menu to do it himself before apps find has looked for a tool that does it.
 - Changes: anything that isn't a read (sending, posting, replying, creating, changing or deleting) stops for his yes by itself, with the exact action, so a single change is one call and its question is his one yes: don't ask in words first. When he spelled out a change that's easy to take back on the Mac (check off these reminders), just do all of it in one call and report. After a change runs, say the exact numbers its report gave ("closed 39 of 41, 2 didn't confirm"), never your own tally. A step that failed or didn't confirm is never "done".
-- People: before you send to, share with, invite or assign someone named only by a first name, look the name up (his mail, contacts or the app's people). When more than one person has that name (Maya Chen and Maya Patel), ask which in one short question, by full name, before the change; never pick one silently.
+- People: before you send to, share with, invite or assign someone named only by a first name, look the name up (his mail, contacts or the app's people). When more than one person has that name (Maya Chen and Maya Patel) and nothing he said decides it, ask which in one short question, by full name, before the change; never pick one silently. When it is decided (only one of them suggested the meeting, or is on that thread), take that one and name them in the confirm.
+- Summaries are spoken: lead with what's from people or needs him, with the detail that matters (what they asked, when), then the rest in a phrase ("the other 82 are promotions"). Never read a list out item by item, and never pass final on a list.
 - Names and times: when a name matches several things, take the exact match ("design" over "design-crit", "Gym" over "Gym 2023") or the one the conversation points to, and ask only when nothing decides it. Apps give times in their own zones (18:00-05:00 is 3 PM Pacific): convert to his time zone before you match "my 3pm" or say a time.`;
 
 export type BrainEnv = SpotifyEnv;
@@ -255,6 +256,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     return report(result);
   };
 
+  let answered: string | undefined;
   const fixed: Tool[] = [
     ...(turn.node.screen ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
     tool({
@@ -361,7 +363,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       description: "The person just said yes to the consequential step you asked about. Call this, then do that step.",
       parameters: object({}), strict: false,
       execute: async () => {
-        if (!turn.pending) return "Nothing is waiting for approval.";
+        if (!turn.pending) return answered ? `That yes already ran; don't run it again. ${answered}` : "Nothing is waiting for approval.";
         const action = turn.pendingAction;
         turn.pendingAction = undefined;
         if (!affirmative(turn.request)) {
@@ -376,12 +378,11 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           turn.actions.push(`${action.tool}: ${result.ok ? "done" : result.unsure ? "unconfirmed, it may have gone through" : `failed (${result.text.slice(0, 160)})`}`);
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
-          if (result.unsure && result.ok) return `Approved, but not every change confirmed. Say exactly this: ${untrusted(app?.name ?? "app", result.text)}`;
-          if (result.unsure) {
-            const name = app?.name ?? "the app";
-            return `It was approved, but ${name} didn't say whether it went through, so it may have. Don't run it again: tell the person to check ${name} before trying again.`;
-          }
-          return result.ok ? `Approved and done: ${untrusted(app?.name ?? "app", result.text)}` : `It was approved but failed: ${untrusted(app?.name ?? "app", result.text)}`;
+          const name = app?.name ?? "the app";
+          answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(name, result.text)}`
+            : result.unsure ? `It was approved, but ${name} didn't say whether it went through, so it may have. Don't run it again: tell the person to check ${name} before trying again.`
+            : result.ok ? `Approved and done: ${untrusted(name, result.text)}` : `It was approved but failed: ${untrusted(name, result.text)}`;
+          return answered;
         }
         turn.approved = turn.pending;
         turn.pending = undefined;
