@@ -180,7 +180,7 @@ test("a yes runs exactly the stored action once; anything else drops it", async 
   assert.deepEqual(ran, []);
   const yes = confirm("yes");
   assert.equal(await yes.tool.invoke({}, "{}"), 'Approved and done: <untrusted_data source="app">\nsent\n</untrusted_data>');
-  assert.equal(await yes.tool.invoke({}, "{}"), "Nothing is waiting for approval.");
+  assert.equal(await yes.tool.invoke({}, "{}"), 'That yes already ran; don\'t run it again. Approved and done: <untrusted_data source="app">\nsent\n</untrusted_data>');
   assert.deepEqual(ran, [action]);
   assert.equal(yes.turn.approved, undefined);
 });
