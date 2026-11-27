@@ -57,6 +57,12 @@ test("a snapped target tells the brain what \"this\" presses, by element token",
   assert.match(note, /<untrusted_data source="screen labels">\ntarget: Send\n/);
 });
 
+test("a target his words named goes through without a pointing word; a window fact alone doesn't", () => {
+  const note = gazeNote("click archive", { ...slack, pid: 812, window_id: 4410, target: { ...send, label: "Archive" } });
+  assert.match(note, /snapped to a button \(element_token s00000042:17\)/);
+  assert.equal(gazeNote("click archive", { ...slack }), "");
+});
+
 test("a text target has no token and says to find the text", () => {
   const note = gazeNote("open that", { ...slack, target: { role: "text", label: "Q3 plan.pdf" } });
   assert.match(note, /a line of text \(no element token/);

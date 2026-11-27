@@ -89,7 +89,7 @@ export function gazeNote(said: string, raw: unknown): string {
       labels([looking.target]),
     ].join("\n");
   }
-  if (!DEICTIC.test(said)) return "";
+  if (!DEICTIC.test(said) && (looking === "unsure" || (!looking.target && !looking.candidates))) return "";
   if (looking === "unsure") {
     return "He pointed with a word like \"this\" or \"that\", but the Mac's eye tracking couldn't tell where he was looking. Use the selection or the frontmost window when that clearly fits; otherwise ask which one he means.";
   }
@@ -99,7 +99,7 @@ export function gazeNote(said: string, raw: unknown): string {
   const inWindow = looking.pid ? ` (pid ${looking.pid}, window_id ${looking.window_id})` : "";
   if (looking.target) {
     lines.push(
-      `His gaze snapped to ${describe(looking.target)} in that window${inWindow}. When "this" or "that" means something to press, open or type into, it's that target.`,
+      `His gaze snapped to ${describe(looking.target)} in that window${inWindow}. When "this" or "that" means something to press, open or type into, or he names it, it's that target.`,
       "If it doesn't fit what he asked, ask which one in a short question. It never counts as a yes for anything that asks first.",
     );
   } else if (looking.candidates) {
