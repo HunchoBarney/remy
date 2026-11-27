@@ -66,11 +66,14 @@ final class BrainLink {
         socket = nil
     }
 
-    func request(id: String, text: String) {
+    /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
+    func request(id: String, text: String, lookingAt: Any? = nil) {
         Self.log.notice("request id=\(id, privacy: .public)")
         RequestLog.shared.write("request", ["id": id, "text": text])
         sentAt[id] = .now
-        send(["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]) { [weak self] in
+        var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
+        if let lookingAt { message["looking_at"] = lookingAt }
+        send(message) { [weak self] in
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false)
         }
     }

@@ -27,6 +27,10 @@ final class HomeLink {
     var stop: ((String?) -> Void)?
     var listen: (() -> Void)?
     var pause: ((Bool) -> Void)?
+    /// Eye tracking's settings, its one toggle and its calibration.
+    var eyes: (() -> [String: Any])?
+    var setEyes: ((Bool) -> Void)?
+    var calibrateEyes: (() -> Void)?
 
     private let brain: BrainLink
     /// Set by the first Home message from the brain: from then on it sends
@@ -194,6 +198,13 @@ final class HomeLink {
         case "pause":
             pause?(message["on"] as? Bool ?? !paused)
             ok(id)
+        case "eyes.settings":
+            setEyes?(message["on"] as? Bool ?? false)
+            settingsChanged()
+            ok(id)
+        case "eyes.calibrate":
+            calibrateEyes?()
+            ok(id)
         case "request":
             guard let text = (message["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
             typed.insert(id)
@@ -223,6 +234,11 @@ final class HomeLink {
             ok(id)
         case "permission.request":
             let app = message["app"] as? String ?? ""
+            if app == "Camera", let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                NSWorkspace.shared.open(pane)
+                ok(id)
+                return
+            }
             Task {
                 if let permission = Permission.allCases.first(where: { $0.title == app }) { await permission.ask() }
                 else if app == "Calendar" || app == "Reminders" { _ = await AppIntegrations.store(for: app == "Calendar" ? .event : .reminder) }
@@ -273,10 +289,16 @@ final class HomeLink {
         var apps = Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
         apps.append(["app": "Calendar", "granted": EKEventStore.authorizationStatus(for: .event) == .fullAccess])
         apps.append(["app": "Reminders", "granted": EKEventStore.authorizationStatus(for: .reminder) == .fullAccess])
-        return [
+        var settings: [String: Any] = [
             "hotkey": "⌃⌥Space",
             "apps": apps,
         ]
+        if let eyes = eyes?() { settings["eyes"] = eyes }
+        return settings
+    }
+
+    func settingsChanged() {
+        window.send(["type": "settings", "settings": settings()])
     }
 
     // MARK: calendar and tasks

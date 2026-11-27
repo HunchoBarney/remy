@@ -16,6 +16,8 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         #if DEBUG
         if CommandLine.arguments.contains("--tool") { Harness.run(CommandLine.arguments) }
         if CommandLine.arguments.contains("--home-shots") { HomeHarness.run(CommandLine.arguments) }
+        if CommandLine.arguments.contains("--gaze-shots") { GazeHarness.shots(CommandLine.arguments) }
+        if CommandLine.arguments.contains("--gaze-check") { GazeHarness.check(CommandLine.arguments) }
         #endif
         let app = NSApplication.shared
         let delegate = RemyApp()
@@ -32,6 +34,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private lazy var home = HomeLink(brain: brain)
     private let nextEvent = NextEventItem()
     private let place = MacPlace()
+    private let eyes = Eyes()
     private var hotKey: HotKey?
     private let diagnostics = Diagnostics()
     private lazy var updates = Updates()
@@ -71,7 +74,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
-        voice.onRequest = { [weak self] id, text in self?.route(id: id, text: text) }
+        voice.onRequest = { [weak self] id, text in self?.route(id: id, text: text, lookingAt: self?.eyes.lookingAt()) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
         voice.onLevel = { [weak self] level in
@@ -90,6 +93,10 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             if run == nil { self?.tools.stopScrolling() }
         }
         home.listen = { [weak self] in self?.voice.listenNow() }
+        home.eyes = { [weak self] in self?.eyes.settings ?? [:] }
+        home.setEyes = { [weak self] on in self?.eyes.setEnabled(on) }
+        home.calibrateEyes = { [weak self] in self?.eyes.calibrate() }
+        eyes.onChange = { [weak self] in self?.home.settingsChanged() }
         home.pause = { [weak self] on in
             guard let self, on != self.paused else { return }
             self.togglePause()
@@ -119,6 +126,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private func show(_ state: RemyState) {
         buddy.state = state
         home.show(state)
+        if !paused { eyes.follow(state) }
         statusLine.title = paused ? "Paused" : state.line
     }
 
@@ -176,6 +184,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             brain.stopRun()
             brain.stop()
             voice.disarm()
+            eyes.pause()
             show(.idle)
         } else {
             brain.start()
@@ -195,13 +204,13 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     /// A short command (scroll, Back, sleep) runs here at once; anything else
     /// goes to the brain. A request can arrive twice when its transcript
     /// trailed the delegation; the second, fuller text wins.
-    private func route(id: String, text: String) {
+    private func route(id: String, text: String, lookingAt: Any? = nil) {
         home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling) else {
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
-            brain.request(id: id, text: text)
+            brain.request(id: id, text: text, lookingAt: lookingAt)
             return
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }
