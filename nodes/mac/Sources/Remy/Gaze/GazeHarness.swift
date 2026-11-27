@@ -200,7 +200,10 @@ final class GazeCheck {
                 let guess = min(2, max(0, Int(fy * 3))) * 3 + min(2, max(0, Int(fx * 3)))
                 let errorPt = hypot(mean.x - (screen.minX + target.x * screen.width), mean.y - (screen.minY + target.y * screen.height))
                 trial["guess"] = guess
-                trial["error_deg"] = (degrees(errorPt) * 10).rounded() / 10
+                trial["right"] = fx >= 0.5
+                trial["bottom"] = fy >= 0.5
+                let error = degrees(errorPt)
+                if error.isFinite { trial["error_deg"] = (error * 10).rounded() / 10 }
                 trial["unsure"] = GazeResolver.resolve(seen, sigma: sigma, screen: screen, windows: []) == nil
             }
             trials.append(trial)
@@ -236,24 +239,24 @@ final class GazeCheck {
         func cellHit(_ row: [String: Any]) -> Bool? { (row["cell"] as? Int).map { $0 == row["guess"] as? Int } }
         func halfHit(_ row: [String: Any]) -> Bool? {
             guard let cell = row["cell"] as? Int, cell % 3 != 1 else { return nil }
-            guard let guess = row["guess"] as? Int else { return false }
-            return guess % 3 != 1 && (guess % 3 == 2) == (cell % 3 == 2)
+            guard let right = row["right"] as? Bool else { return false }
+            return right == (cell % 3 == 2)
         }
         func quadrantHit(_ row: [String: Any]) -> Bool? {
             guard let cell = row["cell"] as? Int, [0, 2, 6, 8].contains(cell) else { return nil }
-            guard let guess = row["guess"] as? Int, guess % 3 != 1, guess / 3 != 1 else { return false }
-            return (guess % 3 == 2) == (cell % 3 == 2) && (guess / 3 == 2) == (cell / 3 == 2)
+            guard let right = row["right"] as? Bool, let bottom = row["bottom"] as? Bool else { return false }
+            return right == (cell % 3 == 2) && bottom == (cell / 3 == 2)
         }
         func region(_ cell: Int) -> String { cell == 4 ? "centre" : [0, 2, 6, 8].contains(cell) ? "corner" : "edge" }
         var summary: [String: Any] = [:]
         for condition in Set(grid.compactMap { $0["condition"] as? String }) {
             let rows = grid.filter { $0["condition"] as? String == condition }
-            let errors = rows.compactMap { $0["error_deg"] as? Double }.sorted()
+            let errors = rows.compactMap { $0["error_deg"] as? Double }.filter(\.isFinite).sorted()
             summary[condition] = [
                 "grid_3x3": rate(rows, cellHit), "quadrants": rate(rows, quadrantHit), "halves": rate(rows, halfHit),
                 "by_region": Dictionary(uniqueKeysWithValues: ["centre", "edge", "corner"].map { name in (name, rate(rows.filter { region($0["cell"] as? Int ?? -1) == name }, cellHit)) }),
                 "unsure": rate(rows) { $0["unsure"] as? Bool ?? true },
-                "median_error_deg": errors.isEmpty ? Double.nan : errors[errors.count / 2],
+                "median_error_deg": errors.isEmpty ? NSNull() : errors[errors.count / 2],
             ] as [String: Any]
         }
         let panelRows = trials.filter { $0["task"] as? String == "panels" }
