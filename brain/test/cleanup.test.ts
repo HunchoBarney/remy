@@ -456,3 +456,25 @@ test("one yes unsubscribes the biggest senders that offer it and says how many t
   const refused = await runUnsubscribe(async () => { throw new Error("no"); }, async () => false, turn.consentAction!.arguments.targets as Unsubscribe[]);
   assert.equal(refused.text, "Unsubscribed from 0 of 2 senders; Hulu and Nike didn't take it. Senders can take a few days to stop.");
 });
+
+test("a one-click link to a private host written with a trailing dot is refused", () => {
+  const oneClick = (link: string) => ({ list_unsubscribe: `<${link}>`, list_unsubscribe_post: "List-Unsubscribe=One-Click" });
+  assert.equal(unsubscribeOf(oneClick("https://localhost./u")), undefined);
+  assert.equal(unsubscribeOf(oneClick("https://metadata.google.internal./u")), undefined);
+  assert.deepEqual(unsubscribeOf(oneClick("https://e.hulu.com./u")), { post: "https://e.hulu.com./u" });
+});
+
+test("one sender's malformed unsubscribe header doesn't stop the offer for the others", async () => {
+  const messages = [
+    ...Array.from({ length: 2 }, (_, n) => mail(`h${n}`, "Hulu <news@hulu.com>", ["CATEGORY_PROMOTIONS"])),
+    mail("b0", "Bad <news@bad.com>", ["CATEGORY_PROMOTIONS"]),
+  ];
+  const fake = gmail(messages);
+  const run = async (tool: string, args: any) => {
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return fake.run(tool, args);
+    const list = args.message_id.startsWith("h") ? "<mailto:u@hulu.com>" : "<mailto:%E0%A4%A@bad.com>";
+    return { payload: { headers: [{ name: "List-Unsubscribe", value: list }] } };
+  };
+  const found = await unsubscribeTargets(run, await scanInbox(run, { now: NOW }));
+  assert.deepEqual([found.targets.map((target) => target.name), found.without], [["Hulu"], ["Bad"]]);
+});

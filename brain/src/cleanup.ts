@@ -216,7 +216,10 @@ export const UNSUBSCRIBE_TOP = 10;
 export interface Unsubscribe { name: string; count: number; post?: string; mailto?: { to: string; subject: string } }
 
 /** A host fit for a POST from the brain: a name with a dot, never an address or localhost. */
-const publicHost = (url: URL) => url.protocol === "https:" && /\./.test(url.hostname) && !/^[\d.]+$|^\[|localhost$|\.local$|\.internal$/i.test(url.hostname);
+const publicHost = (url: URL) => {
+  const host = url.hostname.replace(/\.$/, "");
+  return url.protocol === "https:" && host.includes(".") && !/^[\d.]+$|^\[|localhost$|\.local$|\.internal$/i.test(host);
+};
 
 /**
  * How a message's sender takes an unsubscribe, from its List-Unsubscribe and List-Unsubscribe-Post headers, wherever
@@ -262,7 +265,7 @@ export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSC
   }
   const biggest = [...senders.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, top);
   const read = await Promise.all(biggest.map(([domain, sender]) => run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: sender.sample, format: "metadata" })
-    .then((message) => unsubscribeOf(message), () => undefined)
+    .then((message) => unsubscribeOf(message)).catch(() => undefined)
     .then((how) => ({ name: [...sender.names].sort((a, b) => b[1] - a[1])[0]?.[0] ?? spokenName(undefined, domain), count: sender.count, how }))));
   return {
     targets: read.filter((sender) => sender.how).map((sender) => ({ name: sender.name, count: sender.count, ...sender.how })),
