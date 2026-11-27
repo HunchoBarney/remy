@@ -1,20 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asksFirst, ComposioApps, ComposioError, question } from "../src/apps.ts";
+import { asksFirst, ComposioApps, ComposioError, question, shown } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
 test("reads run at once; sends, posts, deletes and every other change ask first", () => {
-  for (const read of ["GMAIL_FETCH_EMAILS", "GMAIL_LIST_THREADS", "GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_FIND_EVENT", "SLACK_SEARCH_MESSAGES", "NOTION_FETCH_DATA"]) {
+  for (const read of ["GMAIL_FETCH_EMAILS", "GMAIL_LIST_THREADS", "GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_FIND_EVENT", "SLACK_SEARCH_MESSAGES", "NOTION_FETCH_DATA", "SLACK_WHO_AM_I",
+    "SPOTIFY_START_RESUME_PLAYBACK", "SPOTIFY_PAUSE_PLAYBACK", "SPOTIFY_SKIP_TO_NEXT", "SPOTIFY_SKIP_USER_S_PLAYBACK_TO_NEXT_TRACK"]) {
     assert.equal(asksFirst(read), false, read);
   }
   for (const write of ["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_MOVE_TO_TRASH", "GMAIL_CREATE_EMAIL_DRAFT", "GOOGLECALENDAR_CREATE_EVENT",
     "GOOGLECALENDAR_DELETE_EVENT", "SLACK_SEND_MESSAGE", "SLACK_CHAT_POST_MESSAGE", "NOTION_ADD_PAGE_CONTENT", "GMAIL_BATCH_MODIFY_MESSAGES",
-    "GMAIL_FETCH_AND_DELETE", "SLACK_UNKNOWN_THING"]) {
+    "GMAIL_FETCH_AND_DELETE", "SLACK_UNKNOWN_THING", "SPOTIFY_ADD_ITEMS_TO_PLAYLIST", "SPOTIFY_UNFOLLOW_PLAYLIST", "STRIPE_PAUSE_SUBSCRIPTION"]) {
     assert.equal(asksFirst(write), true, write);
   }
+  assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION", { query: "query { issues(first: 50) { nodes { id dueDate } } }" }), false);
+  assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION", { query: "{ viewer { id } }" }), false);
+  for (const query of ["mutation { issueUpdate(id: \"1\", input: { dueDate: \"2026-12-01\" }) { success } }", "query { a } mutation { b }", "", "  issueDelete(id: 1)"]) {
+    assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION", { query }), true, query);
+  }
+  assert.equal(asksFirst("LINEAR_RUN_QUERY_OR_MUTATION"), true);
+  assert.equal(asksFirst("GITHUB_RUN_GRAPHQL_QUERY", { query: "mutation { closeIssue(input: { issueId: \"1\" }) { clientMutationId } }" }), true);
+  assert.equal(asksFirst("GITHUB_RUN_GRAPHQL_QUERY", { query: "query { viewer { login } }" }), false);
 });
 
 test("the consent question names the app, the action and its details", () => {
@@ -25,6 +34,10 @@ test("the consent question names the app, the action and its details", () => {
     "Gmail: send email (user id me; bcc eve@example.com; extra recipients mallory@example.com; subject Hi). Should I go ahead?");
   assert.equal(question({ tool: "LINEAR_CREATE_LINEAR_ISSUE", arguments: { title: "Fix login", team_id: "t1", assignee_id: "u7" } }, { slug: "linear", name: "Linear" }),
     "Linear: create linear issue (title Fix login; team id t1; assignee id u7). Should I go ahead?");
+  const ids = Array.from({ length: 416 }, (_, i) => `18c${i}`);
+  assert.equal(question({ tool: "GMAIL_BATCH_MODIFY_MESSAGES", arguments: { messageIds: ids, removeLabelIds: ["INBOX", "UNREAD"] } }, gmail),
+    "Gmail: batch modify messages (416 message ids; removeLabelIds INBOX,UNREAD). Should I go ahead?");
+  assert.match(question({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "a@x.com", bcc: ["b@x.com", "c@x.com", "d@x.com", "e@x.com"] } }, gmail), /bcc b@x.com,c@x.com,d@x.com,e@x.com/);
 });
 
 const CATALOG = [
@@ -263,4 +276,30 @@ test("a yes whose action times out or fails on Composio's side is unconfirmed, n
   }
   assert.equal(ran.length, 3);
   assert.deepEqual(logged.map((line) => JSON.parse(line)), [{ event: "action_unsure", error: "TimeoutError" }, { event: "action_unsure", error: "Composio answered 504 to /execute" }]);
+});
+
+test("a long result says it was cut, how many items got through and how to page on, instead of passing a part off as the whole", async () => {
+  const messages = Array.from({ length: 100 }, (_, i) => ({ messageId: `m${i}`, subject: "Deals this week ".repeat(6), labelIds: ["INBOX", "CATEGORY_PROMOTIONS", "UNREAD"] }));
+  const text = shown({ messages, nextPageToken: "tok_2", resultSizeEstimate: 14744 });
+  assert.ok(text.length < 9000);
+  const note = text.slice(text.lastIndexOf("\n["));
+  assert.match(note, /cut at 8000 of \d+ characters/);
+  const whole = Number(/(\d+) of the 100 messages it returned are shown whole/.exec(note)?.[1]);
+  assert.ok(whole > 0 && whole < 100);
+  assert.ok(text.includes(JSON.stringify(messages[whole - 1])) && !text.slice(0, 8000).includes(JSON.stringify(messages[whole])));
+  assert.match(note, /"nextPageToken":"tok_2"/);
+  assert.match(note, /"resultSizeEstimate":14744/);
+  const nested = shown({ ok: true, channels: Array.from({ length: 80 }, (_, i) => ({ id: `C${i}`, purpose: { value: "x".repeat(120) } })), response_metadata: { next_cursor: "dXNlcjpVMEc5V0ZYTlo=" } });
+  assert.match(nested, /"next_cursor":"dXNlcjpVMEc5V0ZYTlo="/);
+  const wrapped = shown({ successful: true, error: null, data: { ok: true, channels: Array.from({ length: 80 }, (_, i) => ({ id: `C${i}`, purpose: { value: "x".repeat(120) } })), response_metadata: { next_cursor: "dXNlcjpVMEc5V0ZYTlo=" } } });
+  assert.match(wrapped, /"next_cursor":"dXNlcjpVMEc5V0ZYTlo="/);
+  assert.equal(shown({ messages: [{ id: "a" }], nextPageToken: "t" }), JSON.stringify({ messages: [{ id: "a" }], nextPageToken: "t" }));
+});
+
+test("a run the app reports as unsuccessful is a failure, so a yes never reads it as done", async () => {
+  const send = (async () => Response.json({ result_type: "completed", data: { successful: false, error: "ratelimited", data: {} }, error: null })) as unknown as typeof fetch;
+  const apps = new ComposioApps("key", "owner", { get: async () => "trs_1", put: async () => {} }, send);
+  const ran = await apps.run({ tool: "SLACK_SET_READ_CURSOR_IN_A_CONVERSATION", arguments: { channel: "C1", ts: "1.0" } });
+  assert.equal(ran.ok, false);
+  assert.match(ran.text, /ratelimited/);
 });
