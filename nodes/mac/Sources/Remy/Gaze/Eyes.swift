@@ -131,11 +131,11 @@ final class Eyes {
         trail = trail.filter { sample.time - $0.time <= 2 * Self.lookback } + [(sample.time, point)]
     }
 
-    /// The display the calibration belongs to, in global top-left points.
+    /// The display the calibration belongs to, in global top-left points, or nil once it's gone.
     var screen: CGRect? {
         guard let calibration else { return nil }
         let bounds = CGDisplayBounds(calibration.display)
-        return bounds.isEmpty ? CGDisplayBounds(CGMainDisplayID()) : bounds
+        return bounds.isEmpty ? nil : bounds
     }
 
     /// The last few seconds of gaze in global points, and its error ellipse.

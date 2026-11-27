@@ -118,6 +118,14 @@ struct GazeTests {
         #expect(json.contains("\"wx\"") && !json.contains("image"))
     }
 
+    @Test func aCalibrationForADisplayThatsGoneMapsNowhere() throws {
+        let defaults = try #require(UserDefaults(suiteName: "gaze-tests-\(UUID().uuidString)"))
+        let eyes = Eyes(defaults: defaults, file: FileManager.default.temporaryDirectory.appending(path: "gaze-\(UUID().uuidString).json"))
+        eyes.save(try #require(GazeCalibration.fit(calibrationSamples(), display: 0x7FFF_FFF0)))
+        #expect(eyes.screen == nil)
+        #expect(eyes.recent() == nil)
+    }
+
     /// Recorded frames through the real Vision request: the pupil feature moves with the iris.
     @Test func visionReadsThePupilsInWebcamFrames() throws {
         func features(_ name: String) throws -> [Double] {
