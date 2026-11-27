@@ -1001,11 +1001,9 @@ export class Home extends DurableObject<Env> {
       signal: context.signal, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${bulk.noun}`),
     });
     console.log(JSON.stringify({ event: "bulk_ran", app: bulk.app, tool: bulk.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}) }));
-    if (done.restore) {
-      const item = activity({ app: String(bulk.app), text: done.receipt, undoable: false, afterYes: true, verified: false });
-      this.undos.keep(item.id, done.restore);
-      context.receipt?.(item);
-    }
+    const item = activity({ app: String(bulk.app), text: done.receipt, undoable: false, afterYes: true, verified: false });
+    if (done.restore) this.undos.keep(item.id, done.restore);
+    context.receipt?.(item);
     return { ok: done.ok, text: done.text };
   }
 
@@ -1041,7 +1039,7 @@ export class Home extends DurableObject<Env> {
     for (const line of actions) {
       const tool = /\b([A-Z][A-Z0-9]*_[A-Z0-9_]+): done\b/.exec(line)?.[1];
       if (!tool || !asksFirst(tool)) continue;
-      const app = tool.split("_")[0].toLowerCase();
+      const app = tool === REMY_BULK && asked?.tool === REMY_BULK ? String(asked.arguments.app ?? "") : tool.split("_")[0].toLowerCase();
       if (CALENDAR_APPS[app] || tool === REMY_DELETE_EVENT) what.add("calendar");
       if (CALENDAR_APPS[app]) this.calendar.invalidate(app);
       if (TASK_APPS[app]) {
@@ -1349,7 +1347,7 @@ export class Home extends DurableObject<Env> {
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
-      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: () => this.undoLatest(ws, here, "gmail") } : undefined;
+      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoLatest(ws, here, app || "gmail") } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
     const plans = {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),

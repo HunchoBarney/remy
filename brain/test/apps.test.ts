@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asksFirst, ComposioApps, ComposioError, question, shown } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
+import { remindersTool } from "../src/tools/reminders.ts";
+import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
@@ -178,7 +180,7 @@ test("a yes runs exactly the stored action once; anything else drops it", async 
   assert.deepEqual(ran, []);
   const yes = confirm("yes");
   assert.equal(await yes.tool.invoke({}, "{}"), 'Approved and done: <untrusted_data source="app">\nsent\n</untrusted_data>');
-  assert.equal(await yes.tool.invoke({}, "{}"), "Nothing is waiting for approval.");
+  assert.equal(await yes.tool.invoke({}, "{}"), 'That yes already ran; don\'t run it again. Approved and done: <untrusted_data source="app">\nsent\n</untrusted_data>');
   assert.deepEqual(ran, [action]);
   assert.equal(yes.turn.approved, undefined);
 });
@@ -302,4 +304,107 @@ test("a run the app reports as unsuccessful is a failure, so a yes never reads i
   const ran = await apps.run({ tool: "SLACK_SET_READ_CURSOR_IN_A_CONVERSATION", arguments: { channel: "C1", ts: "1.0" } });
   assert.equal(ran.ok, false);
   assert.match(ran.text, /ratelimited/);
+});
+
+
+/** Apps over a fake Todoist with 120 tasks, 41 overdue, paged 50 at a time by cursor; it records every call. */
+function todoist() {
+  const tasks = Array.from({ length: 120 }, (_, n) => ({ id: `t${n}`, content: `Task ${n}`, due: { date: n < 41 ? "2026-11-01" : "2026-12-30" } }));
+  const calls: { tool: string; args: Record<string, any> }[] = [];
+  const execute = async (tool: string, args: Record<string, any>) => {
+    calls.push({ tool, args });
+    if (tool === "TODOIST_GET_ALL_TASKS") {
+      const at = Number(args.cursor ?? 0);
+      return { results: tasks.slice(at, at + 50), next_cursor: at + 50 < tasks.length ? String(at + 50) : null };
+    }
+    if (tool === "TODOIST_CLOSE_TASK_V1" && args.task_id === "t3") throw new ComposioError(404, "/execute", "Task not found");
+    if (tool === "TODOIST_CLOSE_TASK_V1" && args.task_id === "t7") throw new ComposioError(503, "/execute", "Service Unavailable");
+    return {};
+  };
+  const apps = {
+    connect: async () => ({ refused: "", reason: "unknown" as const }), connected: async () => [], find: async () => "",
+    appOf: async (tool: string) => (tool.startsWith("TODOIST_") ? { slug: "todoist", name: "Todoist" } : undefined),
+    run: async () => ({ ok: true, text: "" }), execute,
+  };
+  return { apps, calls, execute };
+}
+
+test("scan reads every page and filters it; bulk asks once with the count, and nothing changes before the yes", async () => {
+  const { apps, calls } = todoist();
+  const turn = new Turn(node([]), "mark all my overdue todoist tasks done");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  const read = await tool.invoke({}, JSON.stringify({ action: "scan", tool: "TODOIST_GET_ALL_TASKS", arguments: { limit: 50 }, page_arg: "cursor", where: [{ path: "due.date", op: "lt", value: "2026-11-26" }] }));
+  assert.match(read, /^Read 120 over 3 pages, to the last page\. 41 match the conditions\. This is scan 1, ids in id: pass scan 1 to bulk/);
+  assert.deepEqual(calls.map((call) => call.args.cursor), [undefined, "50", "100"]);
+  await tool.invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", scan: 1, noun: "overdue tasks", verb: "closed", plan: "41 tasks are overdue, the oldest from November 1. Mark all 41 done?" }));
+  assert.equal(turn.consent, "41 tasks are overdue, the oldest from November 1. Mark all 41 done?");
+  assert.equal(turn.consentAction?.tool, REMY_BULK);
+  const bulk = turn.consentAction!.arguments as unknown as Bulk;
+  assert.deepEqual([bulk.app, bulk.tool, bulk.idsArg, bulk.batch, bulk.ids.length, bulk.ids[0]], ["todoist", "TODOIST_CLOSE_TASK_V1", "task_id", 1, 41, "t0"]);
+  assert.equal(calls.some((call) => call.tool === "TODOIST_CLOSE_TASK_V1"), false);
+  assert.equal(turn.abort.signal.aborted, true);
+
+  const vague = new Turn(node([]), "close them");
+  await (appsTool(apps, vague, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1", "t2", "t2"], noun: "tasks", verb: "closed", plan: "Close them?" }));
+  assert.equal(vague.consent, "Todoist: close task v1 on 2 tasks. Should I go ahead?");
+  for (const plan of ["Mark all 141 tasks done?", "Close the tasks due before 2026-11-02?", "Close the 2,000 tasks?"]) {
+    const misstated = new Turn(node([]), "close them");
+    await (appsTool(apps, misstated, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1", "t2"], noun: "tasks", verb: "closed", plan }));
+    assert.equal(misstated.consent, "Todoist: close task v1 on 2 tasks. Should I go ahead?", plan);
+  }
+  const reading = new Turn(node([]), "x");
+  assert.match(await (appsTool(apps, reading, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_GET_ALL_TASKS", id_arg: "id", ids: ["t1"] })), /only reads/);
+});
+
+test("one yes runs every item; one failing alone doesn't stop the rest, and the report gives the exact counts", async () => {
+  const { execute, calls } = todoist();
+  const ids = Array.from({ length: 41 }, (_, n) => `t${n}`);
+  const original = console.error;
+  console.error = () => {};
+  try {
+    const done = await runBulk(execute, { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1, ids, noun: "overdue tasks", verb: "closed" });
+    assert.equal(calls.length, 41);
+    assert.deepEqual([done.ok, done.unsure, done.done], [true, true, 39]);
+    assert.equal(done.text, "I closed 39 of 41 overdue tasks: the app refused 1; 1 didn't confirm, so it may have gone through.");
+  } finally {
+    console.error = original;
+  }
+});
+
+test("completing several reminders reports how many of how many, and which failed", async () => {
+  const done: string[] = [];
+  const tool = remindersTool(async (name, args) => {
+    if (args.id === "rem5") return "Failed: [mac] That reminder couldn't be found.";
+    done.push(String(args.id));
+    return "Completed.";
+  }) as any;
+  const report = await tool.invoke({}, JSON.stringify({ action: "complete", ids: ["rem1", "rem5", "rem9"] }));
+  assert.deepEqual(done, ["rem1", "rem9"]);
+  assert.match(report, /^Completed 2 of 3 reminders\. 1 failed: rem5 /);
+});
+
+test("scan never runs a write, and bulk's undo must be the same app's", async () => {
+  const { apps, calls } = todoist();
+  const turn = new Turn(node([]), "close my tasks");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  assert.match(await tool.invoke({}, JSON.stringify({ action: "scan", tool: "TODOIST_CLOSE_TASK_V1", arguments: { task_id: "t1" } })), /^Scan only reads/);
+  assert.deepEqual(calls, []);
+  const crossed = await tool.invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1"], undo: { tool: "GMAIL_DELETE_MESSAGE" } }));
+  assert.equal(crossed, "The undo tool must be the same app's.");
+  assert.equal(turn.consent, undefined);
+});
+
+test("one-at-a-time changes stop after three failures in a row", async () => {
+  const calls: unknown[] = [];
+  const original = console.error;
+  console.error = () => {};
+  try {
+    const done = await runBulk(async (_tool, args) => { calls.push(args.task_id); throw new ComposioError(404, "/execute", "gone"); },
+      { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1, ids: ["a", "b", "c", "d", "e"], noun: "tasks", verb: "closed" });
+    assert.deepEqual(calls, ["a", "b", "c"]);
+    assert.equal(done.ok, false);
+    assert.equal(done.text, "I closed 0 of 5 tasks: the app refused 3; I stopped after 3 failures in a row, so 2 weren't tried.");
+  } finally {
+    console.error = original;
+  }
 });

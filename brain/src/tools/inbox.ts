@@ -10,7 +10,8 @@ export const INBOX_GUIDE = `Gmail cleanup: when the person asks to manage, clean
 /** What the tool needs from the home: a scan of the inbox (undefined when Gmail isn't connected), and the last cleanup undone. */
 export interface Cleanup {
   scan(progress: (step: string) => void, signal: AbortSignal): Promise<Scan | undefined>;
-  undo(): Promise<string>;
+  /** Takes back the newest bulk change, in `app` (a toolkit slug) when given, else the last inbox cleanup. */
+  undo(app?: string): Promise<string>;
 }
 
 /** inbox_cleanup: plan a cleanup of the whole Gmail inbox, which the person's yes runs, or undo the last one. */

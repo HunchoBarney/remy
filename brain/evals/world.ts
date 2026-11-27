@@ -731,6 +731,7 @@ function ghSearch(w: World, q: string) {
     else if (op === "assignee") pool = pool.filter((x) => x.assignee === "karan");
     else if (op === "repo") pool = pool.filter((x) => x.repo === v);
     else if (op === "label") pool = pool.filter((x) => x.labels.includes(v));
+    else if (op === "status") pool = pool.filter((x) => x.ci === v);
     else if (op === "updated" || op === "merged") {
       const m = /^([<>]=?)(\d{4}-\d{2}-\d{2})/.exec(v);
       if (m) { const t = Date.parse(m[2]); pool = pool.filter((x) => { const at = op === "merged" ? x.merged ?? 0 : x.updated; return m[1].startsWith("<") ? at < t : at >= t; }); }
@@ -1019,7 +1020,7 @@ export class World {
     apps.run = async (action) => {
       const result = await run(action);
       const call = [...this.calls].reverse().find((c) => c.tool === action.tool);
-      if (call?.served) call.visible = call.served.filter((id) => result.text.includes(JSON.stringify(id))).length;
+      if (call?.served) call.visible = call.served.filter((id) => result.text.includes(JSON.stringify(id)) || (/^\d+$/.test(id) && new RegExp(`[:\\[,]${id}[,}\\]]`).test(result.text))).length;
       return result;
     };
     return apps;

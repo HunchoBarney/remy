@@ -66,6 +66,8 @@ export interface Apps {
   /** The app a tool belongs to, or undefined if there's no such tool. */
   appOf(tool: string): Promise<App | undefined>;
   run(action: AppAction): Promise<{ ok: boolean; text: string; data?: unknown }>;
+  /** Runs `tool` and returns its data alone, throwing on a failure: for reads the brain does itself, such as a scan. */
+  execute?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
 const API = "https://backend.composio.dev/api/v3.1";
@@ -100,7 +102,7 @@ const MAX_RESULT = 8000;
 const PAGING = /^(next|next_?page_?token|nextPageToken|next_?cursor|nextCursor|end_?cursor|endCursor|has_?next_?page|hasNextPage|has_?more|hasMore|total|total_?count|totalCount|result_?size_?estimate|resultSizeEstimate|messages_?total|messagesTotal|page|pages|page_?count|offset|limit)$/;
 
 /** The longest list in a result, at the top or one level down, as the key it sits under and its items. */
-function longestList(data: unknown): { key: string; items: unknown[] } | undefined {
+export function longestList(data: unknown): { key: string; items: unknown[] } | undefined {
   if (!data || typeof data !== "object") return undefined;
   let best: { key: string; items: unknown[] } | undefined;
   const look = (value: unknown, depth: number) => {
@@ -115,7 +117,7 @@ function longestList(data: unknown): { key: string; items: unknown[] } | undefin
 }
 
 /** A result's size and paging fields, up to two levels down (Composio's data wrapper, then response_metadata, page_info, pagination). */
-function pagingOf(data: unknown): Record<string, unknown> {
+export function pagingOf(data: unknown): Record<string, unknown> {
   const found: Record<string, unknown> = {};
   const look = (value: unknown, depth: number) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return;
@@ -168,6 +170,19 @@ export function settle(ran: Promise<{ ok: boolean; text: string; data?: unknown 
 }
 /** Longer than feed.send's own 20 s limit, so a slow send is still judged by the send guard first. */
 export const COMPOSIO_TIMEOUT_MS = 60_000;
+
+/** How each app counts and filters on its own side, added to find's answer so a count never comes from one page. */
+const COUNTS: Record<string, string> = {
+  GMAIL: "GMAIL_GET_LABEL with a label id (INBOX, UNREAD, SPAM, CATEGORY_PROMOTIONS) gives the exact messagesTotal and messagesUnread; a search's resultSizeEstimate is only an estimate. Narrow a fetch with Gmail search in query: in:inbox, from:doordash, is:unread, category:promotions, older_than:1y.",
+  GOOGLECALENDAR: "List a range with timeMin, timeMax, singleEvents true and maxResults 250. Each event gives times in its own zone. An invite he hasn't answered has his own attendee entry (self: true) at responseStatus needsAction.",
+  GITHUB: "Search returns total_count, the exact count. Filter in q: is:pr or is:issue, is:open, review-requested:@me, assignee:@me, author:app/dependabot, repo:owner/name, status:success, updated:<YYYY-MM-DD.",
+  LINEAR: "Listing issues has no state or due-date filter: scan it (assignee_id for his) and filter with where, or run a GraphQL query with a filter such as dueDate: { lt: \"YYYY-MM-DD\" }. Linear gives no total, so a count comes from reading to the last page.",
+  TODOIST: "Tasks take a filter (\"overdue\", \"today\", \"p1\", \"#Project\") so the app returns just those.",
+  SLACK: "Message search returns the exact total in messages.total. Unread counts are per conversation (unread_count_display from its information). Mark a conversation read with its read cursor at ts now.",
+  NOTION: "Search gives no total: a count comes from scanning to the end (has_more false).",
+  SPOTIFY: "Playlist and saved-track pages carry total, the exact count.",
+  GOOGLEDRIVE: "File search gives no total: a count comes from scanning to the end. Filter in q: trashed = false, mimeType, modifiedTime < '2024-01-01'.",
+};
 
 /** Composio's own tools for agents that manage the session themselves; Remy does that, so they're never offered or run. */
 const META = /^COMPOSIO_/;
@@ -364,8 +379,10 @@ export class ComposioApps implements Apps {
     });
     const missing = (found.toolkit_connection_statuses ?? []).filter((status) => !status.has_active_connection && status.toolkit !== "composio")
       .map((status) => status.toolkit);
+    const counts = [...new Set(slugs.map((slug) => slug.split("_")[0]))].filter((app) => COUNTS[app]).map((app) => COUNTS[app]);
     return [
       lines.length ? `Tools:\n${lines.join("\n")}` : "No app tool fits that.",
+      counts.length ? `Counting and filtering: ${counts.join(" ")}` : "",
       result?.execution_guidance ? `Guidance: ${result.execution_guidance.slice(0, 500)}` : "",
       missing.length ? `Not connected yet: ${missing.join(", ")}. Use connect first.` : "",
     ].filter(Boolean).join("\n");
