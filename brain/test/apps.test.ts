@@ -289,6 +289,8 @@ test("a long result says it was cut, how many items got through and how to page 
   assert.match(note, /"resultSizeEstimate":14744/);
   const nested = shown({ ok: true, channels: Array.from({ length: 80 }, (_, i) => ({ id: `C${i}`, purpose: { value: "x".repeat(120) } })), response_metadata: { next_cursor: "dXNlcjpVMEc5V0ZYTlo=" } });
   assert.match(nested, /"next_cursor":"dXNlcjpVMEc5V0ZYTlo="/);
+  const wrapped = shown({ successful: true, error: null, data: { ok: true, channels: Array.from({ length: 80 }, (_, i) => ({ id: `C${i}`, purpose: { value: "x".repeat(120) } })), response_metadata: { next_cursor: "dXNlcjpVMEc5V0ZYTlo=" } } });
+  assert.match(wrapped, /"next_cursor":"dXNlcjpVMEc5V0ZYTlo="/);
   assert.equal(shown({ messages: [{ id: "a" }], nextPageToken: "t" }), JSON.stringify({ messages: [{ id: "a" }], nextPageToken: "t" }));
 });
 

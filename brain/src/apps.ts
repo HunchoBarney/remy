@@ -114,14 +114,14 @@ function longestList(data: unknown): { key: string; items: unknown[] } | undefin
   return best;
 }
 
-/** A result's size and paging fields, at the top or one level down (response_metadata, page_info, pagination). */
+/** A result's size and paging fields, up to two levels down (Composio's data wrapper, then response_metadata, page_info, pagination). */
 function pagingOf(data: unknown): Record<string, unknown> {
   const found: Record<string, unknown> = {};
   const look = (value: unknown, depth: number) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return;
     for (const [key, inner] of Object.entries(value)) {
       if (PAGING.test(key) && (typeof inner === "number" || typeof inner === "boolean" || (typeof inner === "string" && inner))) found[key] = typeof inner === "string" ? inner.slice(0, 300) : inner;
-      else if (depth < 1) look(inner, depth + 1);
+      else if (depth < 2) look(inner, depth + 1);
     }
   };
   look(data, 0);
