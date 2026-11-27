@@ -379,9 +379,10 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
           if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
           const name = app?.name ?? "the app";
-          answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(name, result.text)}`
+          const source = app?.name ?? "app";
+          answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(source, result.text)}`
             : result.unsure ? `It was approved, but ${name} didn't say whether it went through, so it may have. Don't run it again: tell the person to check ${name} before trying again.`
-            : result.ok ? `Approved and done: ${untrusted(name, result.text)}` : `It was approved but failed: ${untrusted(name, result.text)}`;
+            : result.ok ? `Approved and done: ${untrusted(source, result.text)}` : `It was approved but failed: ${untrusted(source, result.text)}`;
           return answered;
         }
         turn.approved = turn.pending;
