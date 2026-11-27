@@ -443,8 +443,8 @@ test("one yes unsubscribes the biggest senders that offer it and says how many t
   const turn = new Turn(node, "unsubscribe me from all the newsletters");
   const tool = inboxTool({ scan: async () => scan, undo: async () => "", targets: (found) => unsubscribeTargets(run, found) }, turn) as any;
   await tool.invoke({}, JSON.stringify({ action: "unsubscribe" }));
-  assert.equal(turn.consent, "You get newsletters from 3 senders (6 emails). Of the biggest 3, I can unsubscribe you from Hulu (3) and Nike (2). Target doesn't offer one. "
-    + "Their emails stay where they are, and this can't be undone from here. Unsubscribe from those 2? (Gmail: unsubscribe, 2 senders: 1 by one-click link, 1 by email to their list address)");
+  assert.equal(turn.consent, "In all 6 emails in your inbox, newsletters come from 3 senders (6 emails). Of the biggest 3, I can unsubscribe you from Hulu and Nike. Target doesn't offer one. "
+    + "Their emails stay, and it can't be undone. Unsubscribe from those 2? (Gmail: unsubscribe, 2 senders: 1 by one-click link, 1 by email to their list address)");
   assert.equal(turn.consentAction?.tool, REMY_UNSUBSCRIBE);
   assert.equal(fake.executed.some((call) => call.tool === "GMAIL_SEND_EMAIL"), false);
 

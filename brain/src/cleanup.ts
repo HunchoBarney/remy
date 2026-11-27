@@ -252,7 +252,7 @@ export function unsubscribeOf(message: unknown): Pick<Unsubscribe, "post" | "mai
 }
 
 /** The biggest newsletter senders (promotions and forums), each with how it takes an unsubscribe, read from one of its emails. */
-export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSCRIBE_TOP): Promise<{ targets: Unsubscribe[]; without: string[]; senders: number; emails: number }> {
+export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSCRIBE_TOP): Promise<{ targets: Unsubscribe[]; without: string[]; senders: number; emails: number; scanned: number; stopped?: Scan["stopped"] }> {
   const senders = new Map<string, Sender>();
   for (const kind of ["promotions", "forums"] as const) {
     for (const [domain, sender] of scan.kinds[kind].senders) {
@@ -269,21 +269,23 @@ export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSC
     without: read.filter((sender) => !sender.how).map((sender) => sender.name),
     senders: senders.size,
     emails: scan.kinds.promotions.ids.length + scan.kinds.forums.ids.length,
+    scanned: scan.scanned,
+    ...(scan.stopped ? { stopped: scan.stopped } : {}),
   };
 }
 
 /** What he hears before an unsubscribe, ending with the exact action, and the action his yes runs; no action when no sender offers one. */
 export function unsubscribePlan(found: Awaited<ReturnType<typeof unsubscribeTargets>>): { text: string; action?: AppAction } {
-  const head = `You get newsletters from ${counted(found.senders, "sender")} (${counted(found.emails, "email")}).`;
+  const head = `${found.stopped ? `In the newest ${fmt(found.scanned)} emails I read` : `In all ${fmt(found.scanned)} emails in your inbox`}, newsletters come from ${counted(found.senders, "sender")} (${counted(found.emails, "email")}).`;
   const looked = found.targets.length + found.without.length;
   if (!found.targets.length) return { text: `${head} None of the biggest ${fmt(looked)} offer an unsubscribe I can do from here, so it has to be done from a link in one of their emails. I can archive their emails instead.` };
-  const named = listed(found.targets.map((target) => `${target.name} (${fmt(target.count)})`));
+  const named = listed(found.targets.map((target) => target.name));
   const rest = found.without.length ? ` ${listed(found.without)} ${found.without.length === 1 ? "doesn't" : "don't"} offer one.` : "";
   const posts = found.targets.filter((target) => target.post).length;
   const mails = found.targets.length - posts;
   const how = [posts ? `${fmt(posts)} by one-click link` : "", mails ? `${fmt(mails)} by email to their list address` : ""].filter(Boolean).join(", ");
   return {
-    text: `${head} Of the biggest ${fmt(looked)}, I can unsubscribe you from ${named}.${rest} Their emails stay where they are, and this can't be undone from here. Unsubscribe from those ${fmt(found.targets.length)}? (Gmail: unsubscribe, ${counted(found.targets.length, "sender")}: ${how})`,
+    text: `${head} Of the biggest ${fmt(looked)}, I can unsubscribe you from ${named}.${rest} Their emails stay, and it can't be undone. Unsubscribe from those ${fmt(found.targets.length)}? (Gmail: unsubscribe, ${counted(found.targets.length, "sender")}: ${how})`,
     action: { tool: REMY_UNSUBSCRIBE, arguments: { targets: found.targets } },
   };
 }

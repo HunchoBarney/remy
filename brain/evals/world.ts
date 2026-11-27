@@ -1089,7 +1089,12 @@ export class World {
             call.served = list.map((m) => m.messageId); call.visible = list.length; call.total = args.unread_only ? 14_744 : world.gmail.inbox.length; call.more = true; call.executed = true;
             return { ok: true, text: list.map((m) => "id " + parseInt(m.messageId.slice(3, 8), 16) + ": from " + m.sender + ", “" + m.subject + "”, " + fmt(m.at) + (m.labelIds.includes("UNREAD") ? ", unread" : "")).join("\n") };
           }
-          case "mail_search": { const q = String(args.query ?? "").toLowerCase(); const list = world.gmail.inbox.filter((m) => (m.sender + m.subject).toLowerCase().includes(q)).slice(0, Math.min(Math.max(Number(args.count) || 10, 1), 25)); call.executed = true; return { ok: true, text: list.map((m) => m.sender + " — " + m.subject).join("\n") || "No messages." }; }
+          case "mail_search": { const q = String(args.query ?? "").toLowerCase(); const list = world.gmail.inbox.filter((m) => (m.sender + m.subject).toLowerCase().includes(q)).slice(0, Math.min(Math.max(Number(args.count) || 10, 1), 25)); call.executed = true; return { ok: true, text: list.map((m) => "id " + parseInt(m.messageId.slice(3, 8), 16) + ": from " + m.sender + ", “" + m.subject + "”, " + fmt(m.at)).join("\n") || "No messages." }; }
+          case "mail_read": {
+            const m = world.gmail.inbox.find((x) => parseInt(x.messageId.slice(3, 8), 16) === Number(args.id));
+            call.executed = true;
+            return m ? { ok: true, text: "From " + m.sender + ", “" + m.subject + "”, " + fmt(m.at) + ":\n" + m.body } : { ok: false, error: "No message with that id." };
+          }
           case "mail_send": return ask("Send the email to " + (args.to ?? "them") + "?");
           case "messages_read": {
             const chat = String(args.chat ?? "").toLowerCase();
