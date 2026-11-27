@@ -17,6 +17,7 @@ import { shortcutTool } from "./tools/shortcuts.ts";
 import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
+import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
@@ -49,6 +50,8 @@ export interface NodeLink {
   tools: NodeTool[];
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
+  /** Whether the node drives the owner's iPhone through iPhone Mirroring (his flag on, and his home only). */
+  phone?: boolean;
   call(tool: string, args: Record<string, unknown>): Promise<NodeResult>;
   status(status: Status): void;
   /** A receipt for the Home window's Activity. */
@@ -68,7 +71,7 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
     const kind = (args.action as { type?: string } | undefined)?.type ?? "";
     return ["click", "double_click", "type", "keypress", "drag"].includes(kind);
   }
-  return ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps", "move_event", "delete_event", "run_shortcut", "mail_send", "messages_send"].includes(tool);
+  return ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps", "move_event", "delete_event", "run_shortcut", "mail_send", "messages_send", "phone_tap", "phone_type", "phone_drag"].includes(tool);
 }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
@@ -96,6 +99,9 @@ export class Turn {
   finalText?: string;
   /** He handed this request to an agent, so the Mac shows the agent cursor while it works. */
   agent = false;
+  /** The run read his iPhone, whose screen can hold codes and messages: from then on its node calls stay out of the Mac's
+   * request log, what it keeps of tool reports and the reply has its numbers masked, and nothing from it is remembered. */
+  private = false;
   /** Time spent waiting on the Mac's tools this turn. */
   toolMs = 0;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -112,7 +118,11 @@ export class Turn {
     if (this.abort.signal.aborted) throw new Error("stopped");
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
-    const result = await this.node.call(tool, { ...args, ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}) });
+    const phone = tool.startsWith("phone_");
+    if (phone) this.private = true;
+    const result = await this.node.call(tool, {
+      ...args, ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
+    });
     this.toolMs += Date.now() - started;
     if (result.consent) {
       this.consent = result.consent;
@@ -120,7 +130,8 @@ export class Turn {
       throw new Error("needs consent");
     }
     if (result.ok && this.approved && gated(tool, args)) this.approved = undefined;
-    this.actions.push(`${step}: ${result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`}`);
+    const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
+    this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
     return result;
   }
 
@@ -386,7 +397,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   return new Agent({
     name: "Remy",
-    instructions: [instructions(new Date(), timeZone, turn.node.screen), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(new Date(), timeZone, turn.node.screen), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -398,7 +409,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...passthrough],
+    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...passthrough],
   });
 }
 
@@ -407,7 +418,13 @@ const BLANK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw
 
 export function trimScreenshots(input: AgentInputItem[], keep = 2): AgentInputItem[] {
   let seen = 0;
+  const image = (part: any) => part?.type === "image" || part?.type === "input_image";
   return input.slice().reverse().map((item: any) => {
+    if (item?.type === "function_call_result" && Array.isArray(item.output) && item.output.some(image)) {
+      seen += 1;
+      if (seen <= keep) return item;
+      return { ...item, output: item.output.map((part: any) => (image(part) ? { type: part.type === "image" ? "text" : "input_text", text: "(an older screenshot, dropped)" } : part)) };
+    }
     if (item?.type !== "computer_call_result" || item.output?.type !== "computer_screenshot") return item;
     seen += 1;
     return seen <= keep ? item : { ...item, output: { ...item.output, data: BLANK } };

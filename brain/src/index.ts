@@ -19,6 +19,7 @@ import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
+import { masked } from "./tools/phone.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
@@ -55,7 +56,7 @@ interface Env extends KeysEnv, BrainEnv {
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean }
+  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed" }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -101,7 +102,7 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 /** `suggestions`: the window asked for this suggestion shape (`suggestions.get {shape: 2}`), so it gets `suggestion` pushes. */
 /** `runs`: the node runs several agent runs at once, each with its own cursor; without it a new request stops the one in progress. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean; runs?: boolean }
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean; runs?: boolean; phone?: boolean }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
@@ -441,7 +442,7 @@ export class Home extends DurableObject<Env> {
         ws.serializeAttachment({
           ...(ws.deserializeAttachment() as Partial<Attachment> | null),
           device: message.device, timeZone: message.time_zone ?? "America/Los_Angeles",
-          screen: message.screen !== false, runs: message.runs === true,
+          screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true,
         } satisfies Attachment);
         await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
         await this.schedule();
@@ -1163,6 +1164,7 @@ export class Home extends DurableObject<Env> {
       device: attachment.device ?? "mac",
       tools: (await this.ctx.storage.get<NodeTool[]>(NODE_TOOLS)) ?? [],
       screen: attachment.screen ?? true,
+      phone: attachment.phone === true && attachment.home === OWNER,
       call: async (tool, args) => {
         recent.push(`${tool} ${JSON.stringify(args)}`);
         if (recent.length > 3) recent.shift();
@@ -1420,13 +1422,14 @@ export class Home extends DurableObject<Env> {
     if (this.runs.get(id) === run) this.runs.delete(id);
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
-    const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, reply)}` : reply;
+    const kept = turn.private ? masked(reply) : reply;
+    const told = state === "done" && turn.finalText !== undefined ? `I read out what the ${link.device}'s tool reported: ${untrusted(link.device, kept)}` : kept;
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
     if (this.transcript.get(said.id)) {
-      const answered = this.transcript.add({ who: "remy", text: reply, actions: turn.actions });
+      const answered = this.transcript.add({ who: "remy", text: kept, actions: turn.actions });
       ws.send(JSON.stringify({ type: "turn", turn: answered }));
-      if (state === "done" && learning && !deleted && !turn.forgotAll && !turn.forgotten.length) {
+      if (state === "done" && learning && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
       }
@@ -1459,7 +1462,7 @@ export class Home extends DurableObject<Env> {
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
     }));
     if (changes.length) link.finish(changes);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, ...(run.quiet ? { quiet: true } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return { state, deleted };

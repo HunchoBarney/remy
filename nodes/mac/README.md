@@ -11,6 +11,8 @@ Remy asks for nothing upfront that a request doesn't need. If the microphone, Ac
 
 RemyBuddy (`Sources/RemyBuddy`) is the floating Remy on screen; its `BuddyState` (listening, thinking, acting(device, app, step), confirm, done, error) is the app's state API, and its Stop, Approve and Decline go to the brain.
 
+The owner's iPhone, through macOS iPhone Mirroring (`Phone.swift`, `PhoneLive.swift`): the brain's phone tool reads the Mirroring window with Vision and taps, types, swipes, scrolls and drags in it in the background through cua-driver. It's off unless `defaults write com.karanvirkang.remy phone.enabled -bool YES`, and the brain offers it to the owner's home only. Money apps (Wallet, Venmo, Cash App, PayPal, banks) are blocked until he allows one (`phone.allowedApps`); `phone.blockedApps` adds more. A tap whose label or screen sends, pays, buys, deletes, approves or posts asks him first; nothing is typed on password or passcode screens; Face ID, camera and microphone steps go back to him; phone calls stay out of the request log. On macOS 27.3 and later, where background input into Mirroring stops working, it acts only while he's away from the Mac. `scripts/phone-spike/run.sh` is the owner-present check.
+
 Shipping it (hardened runtime, DMG, notarization, Sparkle updates, crash reports, Open at Login, Export Logs, Remove Remy) is in [RELEASE.md](RELEASE.md).
 
 Copied whole from the old app: `CuaDaemonHost`, `CuaConnection`, `CuaDependency`, `JSONValue`, the Vosk wake word, the Live session files, `Consequence`, `CuaPolicy`, `TypedPayloadDeny`, `ScamSignals`, `ScopedGrants`, `AppIntegrations` (the player script) and `scripts/sign-app.sh`. `Support.swift` holds the few small pieces they reach for.
