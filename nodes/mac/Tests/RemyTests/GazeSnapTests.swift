@@ -39,6 +39,20 @@ struct GazeSnapTests {
         #expect(!far.named && far.snap == .none)
     }
 
+    /// The calibration's floor is 5% of the display's height, 72 pt on a
+    /// 1440 pt display: wider than a toolbar button is tall.
+    @Test func aLooseCalibrationStillLandsOnSmallButtons() {
+        let points = (0..<10).map { _ in CGPoint(x: 536, y: 114) }
+        guard case .one(let target, _) = GazeSnapper.snap(toolbar, points: points, sigma: CGSize(width: 12, height: 72)).snap else {
+            Issue.record("expected one winner")
+            return
+        }
+        #expect(target == toolbar[3])
+        let loose = CGSize(width: 58, height: 72)
+        let (snap, named) = GazeSnapper.snap(toolbar, points: points, sigma: loose, said: "click archive")
+        #expect(named && snap == .one(toolbar[3], confidence: 0.9))
+    }
+
     @Test func aSmallButtonInsideABigGroupWinsItsOwnArea() {
         let group = GazeTarget(token: "s1:9", role: "cell", label: "Row", frame: CGRect(x: 380, y: 90, width: 300, height: 50))
         let points = (0..<10).map { _ in CGPoint(x: 456, y: 114) }
@@ -88,6 +102,7 @@ struct GazeSnapTests {
         #expect(GazeSnapper.answer("what's next on my calendar") == nil)
         #expect(GazeSnapper.answer("go to the next tab") == nil)
         #expect(GazeSnapper.answer("press number two please") == .number(2))
+        #expect(GazeSnapper.answer("don't click the second one") == nil)
     }
 
     @Test func pointingWords() {

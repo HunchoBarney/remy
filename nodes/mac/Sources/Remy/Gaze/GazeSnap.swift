@@ -84,23 +84,27 @@ enum GazeSnapper {
     }
 
     /// Snaps the last moment of gaze to the targets. Each gaze point spreads
-    /// over its error ellipse; a sample counts for the smallest target under
-    /// it, so a target's share grows with its size and closeness. Words he
+    /// over its error ellipse (cut at 2 sigma); a target takes the exact
+    /// probability inside its frame, less what smaller targets inside it
+    /// take, so a target's share grows with its size and closeness. Words he
     /// said that name a nearby target ("click send") decide among them.
     /// named is true when his words picked the target.
     static func snap(_ targets: [GazeTarget], points: [CGPoint], sigma: CGSize, said: String = "") -> (snap: GazeSnap, named: Bool) {
         guard !targets.isEmpty, !points.isEmpty, sigma.width > 0, sigma.height > 0 else { return (.none, false) }
-        let steps = [-1.75, -1.25, -0.75, -0.25, 0.25, 0.75, 1.25, 1.75]
-        let weights = steps.map { exp(-$0 * $0 / 2) }
-        let total = weights.reduce(0, +) * weights.reduce(0, +) * Double(points.count)
+        let boxes = targets.map { $0.frame.insetBy(dx: -2, dy: -2) }
+        let area = targets.map { $0.frame.width * $0.frame.height }
+        let inside = targets.indices.map { i in targets.indices.filter { $0 != i && area[$0] < area[i] && boxes[i].contains(boxes[$0]) } }
+        let within2 = erf(2 / 2.0.squareRoot())
+        func mass(_ low: Double, _ high: Double, _ centre: Double, _ s: Double) -> Double {
+            let a = max(low, centre - 2 * s), b = min(high, centre + 2 * s)
+            guard b > a else { return 0 }
+            return (erf((b - centre) / (s * 2.0.squareRoot())) - erf((a - centre) / (s * 2.0.squareRoot()))) / (2 * within2)
+        }
         var share = [Double](repeating: 0, count: targets.count)
-        let order = targets.indices.sorted { targets[$0].frame.width * targets[$0].frame.height < targets[$1].frame.width * targets[$1].frame.height }
         for point in points {
-            for (i, dx) in steps.enumerated() {
-                for (j, dy) in steps.enumerated() {
-                    let p = CGPoint(x: point.x + dx * sigma.width, y: point.y + dy * sigma.height)
-                    if let hit = order.first(where: { targets[$0].frame.insetBy(dx: -2, dy: -2).contains(p) }) { share[hit] += weights[i] * weights[j] / total }
-                }
+            let raw = boxes.map { mass($0.minX, $0.maxX, point.x, sigma.width) * mass($0.minY, $0.maxY, point.y, sigma.height) }
+            for i in targets.indices {
+                share[i] += max(0, raw[i] - inside[i].reduce(0) { $0 + raw[$1] }) / Double(points.count)
             }
         }
         let spoken = words(said).subtracting(filler)
