@@ -1,5 +1,5 @@
 import type { Turn } from "./agent.ts";
-import { type AppAction, ComposioError, unknownOutcome } from "./apps.ts";
+import { type AppAction, ComposioError, question, unknownOutcome } from "./apps.ts";
 import type { Execute } from "./feed.ts";
 
 export type { Execute };
@@ -219,9 +219,18 @@ export async function undoBulk(run: Execute, restore: Record<string, unknown>, o
   return { ok: true, text: `Put ${fmt(count)} ${String(restore.noun ?? "items")} back as they were.` };
 }
 
-/** Stops the run on `plan` as its one question; the person's yes runs `bulk`. */
+/**
+ * The exact change in words built from the call itself, never from the model: "(Todoist: close task, 41 overdue tasks)".
+ * Every bulk question ends with it, so a plan's wording can't hide a delete as an archive.
+ */
+export function actionLine(appName: string, bulk: Bulk): string {
+  const [, what = bulk.tool, detail] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool: bulk.tool, arguments: bulk.args ?? {} }, { slug: bulk.app, name: appName })) ?? [];
+  return `(${appName}: ${what.replace(/ v\d+$/, "")}${detail ? `, ${detail}` : ""}, ${fmt(idsOf(bulk.ids).length)} ${bulk.noun})`;
+}
+
+/** Stops the run on `plan` as its one question, ending with the action line; the person's yes runs `bulk`. */
 export function askBulk(turn: Turn, appName: string, plan: string, bulk: Bulk): never {
-  turn.consent = plan;
+  turn.consent = `${plan} ${actionLine(appName, bulk)}`;
   turn.consentAction = bulkAction(bulk);
   turn.consentApp = appName;
   turn.abort.abort();

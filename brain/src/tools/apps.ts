@@ -248,11 +248,9 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     const noun = String(args.noun ?? "").trim() || "items";
     const verb = String(args.verb ?? "").trim() || "changed";
     const plan: Bulk = { app: app.slug, tool, idsArg: idArg, batch, args: shared, ids, noun, verb, ...(steps ? { undo: steps } : {}) };
-    const [, what = tool, detail] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool, arguments: shared }, app)) ?? [];
     const said = String(args.plan ?? "").trim();
     const counted = new RegExp(`(?<![\\d,.:/-])(?:${fmt(ids.length)}|${ids.length})(?![,.:/-]?\\d)`).test(said);
-    const ask = counted ? (/\?$/.test(said) ? said : `${said} Should I go ahead?`)
-      : `${app.name}: ${what} on ${fmt(ids.length)} ${noun}${detail ? ` (${detail})` : ""}. Should I go ahead?`;
+    const ask = counted ? (/\?$/.test(said) ? said : `${said} Should I go ahead?`) : "Should I go ahead?";
     turn.actions.push(`${app.name}: asked to ${tool} ${ids.length} ${noun}`);
     return askBulk(turn, app.name, ask, plan);
   }

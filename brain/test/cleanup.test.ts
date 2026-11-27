@@ -189,7 +189,7 @@ test("inbox_cleanup reads the whole inbox without asking, then asks once with th
   await tool.invoke({}, JSON.stringify({ action: "plan" }));
   assert.deepEqual(fake.executed.map((call) => call.tool), ["GMAIL_GET_LABEL", "GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS"]);
   assert.deepEqual(steps, ["Reading your inbox", "Reading your inbox: 14 of 14"]);
-  assert.match(turn.consent ?? "", /^Your inbox has 14 emails, 11 unread\. .* Archive those 6 and mark them read\?$/);
+  assert.match(turn.consent ?? "", /^Your inbox has 14 emails, 11 unread\. .* Archive those 6 and mark them read\? \(Gmail: batch modify messages, removeLabelIds INBOX,UNREAD, 6 emails\)$/);
   assert.equal(turn.consentApp, "Gmail");
   assert.equal(turn.consentAction?.tool, REMY_BULK);
   assert.deepEqual((turn.consentAction?.arguments as any).ids, ["p1", "p2", "p3", "s1", "u2", "f1"]);
