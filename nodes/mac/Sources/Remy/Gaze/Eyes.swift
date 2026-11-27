@@ -54,10 +54,7 @@ final class Eyes {
     func setEnabled(_ on: Bool) {
         defaults.set(on, forKey: Self.enabledKey)
         guard on else {
-            calibrator?.cancelOperation(nil)
-            calibrator = nil
-            holds.removeAll()
-            stopCamera()
+            pause()
             onChange?()
             return
         }
@@ -76,10 +73,12 @@ final class Eyes {
         }
     }
 
-    /// Pause Remy: the camera stops now.
+    /// Pause Remy: calibration ends and the camera stops now.
     func pause() {
-        holds.remove("remy")
-        if holds.isEmpty { stopCamera() }
+        calibrator?.cancelOperation(nil)
+        calibrator = nil
+        holds.removeAll()
+        stopCamera()
     }
 
     func hold(_ reason: String) {
