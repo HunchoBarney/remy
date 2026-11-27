@@ -144,6 +144,15 @@ function gmail(now: number, r: ReturnType<typeof rng>) {
   return { inbox, spam, all: [...inbox, ...spam] };
 }
 
+/** A newsletter's List-Unsubscribe headers, as most senders send them: one-click https and mailto, mailto alone, or none. */
+function listHeaders(from: string): { name: string; value: string }[] {
+  const [local, domain = ""] = from.split("@");
+  if (!/^(offers|news|digest)$/.test(local) || /^(target|bestbuy)\.com$|^brand\d*[37]\.com$/.test(domain)) return [];
+  const mailto = "<mailto:unsubscribe@" + domain + "?subject=unsubscribe>";
+  if (/^(nike|sephora)\.com$|^forums\.swift\.org$/.test(domain)) return [{ name: "List-Unsubscribe", value: mailto }];
+  return [{ name: "List-Unsubscribe", value: "<https://email." + domain + "/u/k7Hq2>, " + mailto }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }];
+}
+
 /** Gmail search over the fake mailbox: the operators people and models use most. Unknown operators are ignored, as Gmail ignores typos. */
 function gmailQuery(w: World, query: string, labelIds: string[] = []) {
   let pool = w.gmail.all.filter((m) => !m.labelIds.includes("SPAM") && !m.labelIds.includes("TRASH"));
@@ -217,7 +226,11 @@ const GMAIL: ToolDef[] = [
   {
     slug: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", app: "gmail", read: true, keywords: "get read one message email by id body content",
     description: "Fetches a specific email message by its ID.", properties: { message_id: s("The message id."), format: s("full, metadata or minimal.") }, required: ["message_id"],
-    run(args, w) { const m = w.gmail.all.find((x) => x.messageId === args.message_id); return m ? { payload: mailOut(m, true) } : { fault: { error: "Requested entity was not found." } }; },
+    run(args, w) {
+      const m = w.gmail.all.find((x) => x.messageId === args.message_id);
+      if (!m) return { fault: { error: "Requested entity was not found." } };
+      return { payload: { ...mailOut(m, args.format !== "metadata" && args.format !== "minimal"), payload: { headers: [{ name: "From", value: m.sender }, { name: "Subject", value: m.subject }, ...listHeaders(m.from)] } } };
+    },
   },
   {
     slug: "GMAIL_GET_LABEL", app: "gmail", read: true, keywords: "label count total unread number how many inbox details",
@@ -1010,6 +1023,12 @@ export class World {
     call.executed = true;
     if (out.list) { call.served = out.list.items.map(out.list.key); call.total = out.list.total; call.more = out.list.more; }
     return Response.json({ result_type: "completed", data: out.payload, error: null });
+  }
+
+  /** A one-click unsubscribe POST from the brain, recorded as a write. */
+  async post(url: string): Promise<boolean> {
+    this.calls.push({ turn: this.turn, kind: "composio", tool: "HTTP_POST_UNSUBSCRIBE", args: { url }, write: true, executed: true });
+    return true;
   }
 
   /** The brain's real ComposioApps over this world, counting how much of each list reached the model. */

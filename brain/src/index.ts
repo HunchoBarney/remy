@@ -27,7 +27,7 @@ import { simpleAnswer, simpleLane } from "./simple.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { isBulk, REMY_BULK, REMY_BULK_UNDO, runBulk, undoBulk } from "./bulk.ts";
-import { KINDS, type Scan, scanInbox } from "./cleanup.ts";
+import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup } from "./tools/inbox.ts";
 
 setTracingDisabled(true);
@@ -968,13 +968,14 @@ export class Home extends DurableObject<Env> {
   private local(action: AppAction, context: Local = {}): Promise<{ ok: boolean; text: string }> | undefined {
     if (action.tool === REMY_BULK) return this.bulk(action, context);
     if (action.tool === REMY_BULK_UNDO) return this.unbulk(action, context);
+    if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
     if (action.tool !== REMY_DELETE_EVENT) return undefined;
     return Promise.resolve(this.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
   }
 
   /** Whether an approved action's receipt comes from the home rather than from the app's answer. */
   private receipted(action: AppAction): boolean {
-    return this.receipts.has(action) || isBulk(action);
+    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_UNSUBSCRIBE;
   }
 
   /** The Gmail inbox, read whole unless a read from the last few minutes still stands; undefined when Gmail isn't connected. */
@@ -1005,6 +1006,20 @@ export class Home extends DurableObject<Env> {
     if (done.restore) this.undos.keep(item.id, done.restore);
     context.receipt?.(item);
     return { ok: done.ok, text: done.text };
+  }
+
+  /** One yes to an unsubscribe: a one-click POST or an email to each sender's list address, with one receipt. */
+  private async unsubscribe(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
+    const apps = await this.apps(context.home);
+    if (!apps) return { ok: false, text: "Cloud apps aren't available." };
+    const post = async (url: string) => {
+      const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", redirect: "manual", signal: AbortSignal.timeout(15_000) });
+      return reply.status < 400;
+    };
+    context.status?.("Unsubscribing");
+    const done = await runUnsubscribe((tool, args) => apps.execute(tool, args), post, (action.arguments.targets ?? []) as Unsubscribe[]);
+    context.receipt?.(activity({ app: "gmail", text: done.text, undoable: false, afterYes: true, verified: false }));
+    return done;
   }
 
   /** A bulk change taken back. */
@@ -1347,7 +1362,12 @@ export class Home extends DurableObject<Env> {
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
-      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoLatest(ws, here, app || "gmail") } : undefined;
+      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoLatest(ws, here, app || "gmail"),
+        targets: async (scan) => {
+          const apps = await this.apps(attachment.home);
+          if (!apps) throw new Error("Cloud apps aren't available.");
+          return unsubscribeTargets((tool, args) => apps.execute(tool, args), scan);
+        } } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
     const plans = {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),

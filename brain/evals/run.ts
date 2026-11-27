@@ -16,7 +16,7 @@ import { untrusted } from "../src/untrusted.ts";
 import { spoken } from "../src/tools/web-search.ts";
 import { memorySql } from "../test/sqlite.ts";
 import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
-import { scanInbox } from "../src/cleanup.ts";
+import { REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, type Unsubscribe, unsubscribeTargets } from "../src/cleanup.ts";
 import type { Cleanup } from "../src/tools/inbox.ts";
 import { CASES, type Case } from "./cases.ts";
 import { type Call, TZ, World } from "./world.ts";
@@ -79,9 +79,13 @@ async function play(test: Case): Promise<Result> {
     turn.pendingAction = pending.action;
     pending = {};
     const execute = (tool: string, args: Record<string, unknown>) => apps.execute(tool, args);
-    turn.local = (action) => (action.tool === REMY_BULK ? runBulk(execute, action.arguments as unknown as Bulk, { signal: turn.abort.signal }) : undefined);
-    turn.receipted = (action) => action.tool === REMY_BULK;
-    const cleanup: Cleanup = { scan: (progress, signal) => scanInbox(execute, { signal, progress }), undo: async () => "There's no inbox cleanup from the last week to undo." };
+    turn.local = (action) => action.tool === REMY_BULK ? runBulk(execute, action.arguments as unknown as Bulk, { signal: turn.abort.signal })
+      : action.tool === REMY_UNSUBSCRIBE ? runUnsubscribe(execute, (url) => world.post(url), (action.arguments.targets ?? []) as Unsubscribe[]) : undefined;
+    turn.receipted = (action) => action.tool === REMY_BULK || action.tool === REMY_UNSUBSCRIBE;
+    const cleanup: Cleanup = {
+      scan: (progress, signal) => scanInbox(execute, { signal, progress }), undo: async () => "There's no inbox cleanup from the last week to undo.",
+      targets: (scan) => unsubscribeTargets(execute, scan),
+    };
     const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, TZ, memory, apps, undefined, cleanup);
     const t0 = Date.now();
     const callsBefore = world.calls.length;

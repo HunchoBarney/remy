@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
 import { ComposioError } from "../src/apps.ts";
 import { type Bulk, REMY_BULK, REMY_BULK_UNDO, runBulk, scanAll, undoBulk } from "../src/bulk.ts";
-import { archive, cleanupPlan, isPerson, scanInbox, site } from "../src/cleanup.ts";
+import { archive, cleanupPlan, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, site, type Unsubscribe, unsubscribeOf, unsubscribeTargets } from "../src/cleanup.ts";
 import { inboxTool } from "../src/tools/inbox.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -400,4 +400,59 @@ test("in a home: a spoken undo puts back the newest cleanup", async () => {
   } finally {
     console.log = log;
   }
+});
+
+
+test("an unsubscribe goes by one-click link when the sender offers it, else by email, and never to a private host", () => {
+  const headers = (...pairs: [string, string][]) => ({ payload: { headers: pairs.map(([name, value]) => ({ name, value })) } });
+  assert.deepEqual(unsubscribeOf(headers(["List-Unsubscribe", "<https://email.hulu.com/u/1>, <mailto:u@hulu.com?subject=stop>"], ["List-Unsubscribe-Post", "List-Unsubscribe=One-Click"])), { post: "https://email.hulu.com/u/1" });
+  assert.deepEqual(unsubscribeOf(headers(["List-Unsubscribe", "<https://email.hulu.com/u/1>, <mailto:u@hulu.com?subject=stop>"])), { mailto: { to: "u@hulu.com", subject: "stop" } });
+  assert.deepEqual(unsubscribeOf(headers(["List-Unsubscribe", "<https://10.0.0.1/u>, <mailto:u@nike.com>"], ["List-Unsubscribe-Post", "List-Unsubscribe=One-Click"])), { mailto: { to: "u@nike.com", subject: "unsubscribe" } });
+  assert.deepEqual(unsubscribeOf({ list_unsubscribe: "<https://e.x.com/u>", list_unsubscribe_post: "List-Unsubscribe=One-Click" }), { post: "https://e.x.com/u" });
+  assert.equal(unsubscribeOf(headers(["List-Unsubscribe", "<http://localhost/u>"])), undefined);
+  assert.equal(unsubscribeOf(headers(["From", "Hulu <hello@hulu.com>"])), undefined);
+});
+
+test("mail in Primary from someone who isn't a machine, or a reply, counts as a person and is never offered for archiving", async () => {
+  const messages = [
+    mail("c1", "Dana Wu <dana@acme.co>", ["CATEGORY_PERSONAL"], 600),
+    { ...mail("c2", "Support <support@shop.com>", ["CATEGORY_PERSONAL"], 600), subject: "Re: my order" },
+    mail("c3", "Receipts <receipts@shop.com>", ["CATEGORY_PERSONAL"], 600),
+    mail("c4", "Ana <ana@studio.io>", ["CATEGORY_UPDATES"], 90),
+    { ...mail("c5", "Billing <billing@vendor.com>", ["CATEGORY_UPDATES"], 90), threadId: "sent-thread" },
+  ];
+  const scan = await scanInbox(gmail(messages, { sent: [{ to: "x@y.com", threadId: "sent-thread" }] }).run, { now: NOW });
+  assert.equal(scan.people, 3);
+  assert.deepEqual([scan.kinds.old.ids, scan.kinds.updates.ids], [["c3"], ["c4"]]);
+});
+
+test("one yes unsubscribes the biggest senders that offer it and says how many took it", async () => {
+  const messages = [
+    ...Array.from({ length: 3 }, (_, n) => mail(`h${n}`, "Hulu <news@hulu.com>", ["CATEGORY_PROMOTIONS", "UNREAD"])),
+    ...Array.from({ length: 2 }, (_, n) => mail(`n${n}`, "Nike <news@nike.com>", ["CATEGORY_PROMOTIONS", "UNREAD"])),
+    mail("t0", "Target <news@target.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]),
+  ];
+  const fake = gmail(messages);
+  const run = async (tool: string, args: any) => {
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return fake.run(tool, args);
+    fake.executed.push({ tool, args });
+    const list = args.message_id.startsWith("h") ? "<https://e.hulu.com/u/1>" : args.message_id.startsWith("n") ? "<mailto:u@nike.com>" : "";
+    return { payload: { headers: list ? [{ name: "List-Unsubscribe", value: list }, { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }] : [] } };
+  };
+  const scan = await scanInbox(run, { now: NOW });
+  const turn = new Turn(node, "unsubscribe me from all the newsletters");
+  const tool = inboxTool({ scan: async () => scan, undo: async () => "", targets: (found) => unsubscribeTargets(run, found) }, turn) as any;
+  await tool.invoke({}, JSON.stringify({ action: "unsubscribe" }));
+  assert.equal(turn.consent, "You get newsletters from 3 senders (6 emails). Of the biggest 3, I can unsubscribe you from Hulu (3) and Nike (2). Target doesn't offer one. "
+    + "Their emails stay where they are, and this can't be undone from here. Unsubscribe from those 2? (Gmail: unsubscribe, 2 senders: 1 by one-click link, 1 by email to their list address)");
+  assert.equal(turn.consentAction?.tool, REMY_UNSUBSCRIBE);
+  assert.equal(fake.executed.some((call) => call.tool === "GMAIL_SEND_EMAIL"), false);
+
+  const posted: string[] = [];
+  const sent: any[] = [];
+  const done = await runUnsubscribe(async (tool, args) => { sent.push({ tool, args }); return {}; }, async (url) => { posted.push(url); return url.includes("hulu"); }, turn.consentAction!.arguments.targets as Unsubscribe[]);
+  assert.deepEqual([posted, sent], [["https://e.hulu.com/u/1"], [{ tool: "GMAIL_SEND_EMAIL", args: { recipient_email: "u@nike.com", subject: "unsubscribe", body: "unsubscribe" } }]]);
+  assert.equal(done.text, "Unsubscribed from 2 of 2 senders. Senders can take a few days to stop.");
+  const refused = await runUnsubscribe(async () => { throw new Error("no"); }, async () => false, turn.consentAction!.arguments.targets as Unsubscribe[]);
+  assert.equal(refused.text, "Unsubscribed from 0 of 2 senders; Hulu and Nike didn't take it. Senders can take a few days to stop.");
 });
