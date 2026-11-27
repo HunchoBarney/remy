@@ -298,7 +298,7 @@ function calendar(now: number, r: ReturnType<typeof rng>) {
   // This month so far: 68 events (meetings) before today.
   const first = Date.parse(c.today.slice(0, 8) + "01T00:00:00-08:00");
   const daysSoFar = Math.round((c.midnight - first) / DAY);
-  for (let k = 0; k < 68; k++) add(-1 - (k % daysSoFar), ["09:30", "11:00", "13:00", "14:00", "16:00"][k % 5], 30, r.pick(["Standup", "Sync with Dana", "Hiring loop", "Customer call", "Planning", "1:1 Sam"]), { attendees: guests(["dana@acme.co"]) });
+  for (let k = 0; k < 68; k++) add(-1 - (k % Math.max(1, daysSoFar)), ["09:30", "11:00", "13:00", "14:00", "16:00"][k % 5], 30, r.pick(["Standup", "Sync with Dana", "Hiring loop", "Customer call", "Planning", "1:1 Sam"]), { attendees: guests(["dana@acme.co"]) });
   // Today.
   add(0, "10:00", 30, "Standup", { attendees: guests(["dana@acme.co", "sam@ortiz.dev"]) });
   add(0, "15:00", 60, "Design review", { attendees: guests(["maya@acme.co", "priya.shah@acme.co", "dana@acme.co", "sam@ortiz.dev"]), organizerSelf: true });
