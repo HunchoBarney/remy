@@ -55,7 +55,7 @@ export interface CatalogApp { slug: string; name: string; logo?: string; descrip
 export interface CatalogCategory { id: string; name: string; count: number }
 export interface AppPermission { app: string; granted: boolean }
 /** Eye tracking on this Mac: its one toggle, whether it has calibrated, and the camera permission. */
-export interface EyesSettings { on: boolean; calibrated: boolean; camera: "allowed" | "denied" | "ask" }
+export interface EyesSettings { on: boolean; calibrated: boolean; camera: "allowed" | "denied" | "ask" | "unavailable" }
 export interface Settings { hotkey: string; apps: AppPermission[]; liveMinutes?: { used: number; total: number }; eyes?: EyesSettings }
 
 export type BrainIn =

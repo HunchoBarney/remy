@@ -23,6 +23,8 @@ final class BrainLink {
     var onConnected: ((Bool) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
+    /// The extra features this brain turns on for this Mac, such as "eyes".
+    var onFeatures: (([String]) -> Void)?
     /// The brain's progress on a request, for Home's Working on.
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
@@ -206,6 +208,9 @@ final class BrainLink {
             guard let id = message["id"]?.string else { return }
             finish(id)
             onRunEnded?(id)
+        case "features":
+            onFeatures?((message["types"]?.array ?? []).compactMap(\.string))
+            onHome?(message)
         default:
             onHome?(message)
         }

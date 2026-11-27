@@ -104,7 +104,10 @@ struct GazeTests {
         #expect(!eyes.enabled)
         #expect(eyes.lookingAt() == nil)
         defaults.set(true, forKey: Eyes.enabledKey)
+        #expect(eyes.lookingAt() == nil && eyes.settings == nil)
+        eyes.allowed = true
         #expect(eyes.lookingAt() as? String == "unsure")
+        #expect(eyes.settings?["on"] as? Bool == true)
     }
 
     @Test func aCalibrationIsSavedAsNumbersAndReadBack() throws {

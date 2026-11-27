@@ -28,7 +28,7 @@ final class HomeLink {
     var listen: (() -> Void)?
     var pause: ((Bool) -> Void)?
     /// Eye tracking's settings, its one toggle and its calibration.
-    var eyes: (() -> [String: Any])?
+    var eyes: (() -> [String: Any]?)?
     var setEyes: ((Bool) -> Void)?
     var calibrateEyes: (() -> Void)?
 
@@ -293,7 +293,7 @@ final class HomeLink {
             "hotkey": "⌃⌥Space",
             "apps": apps,
         ]
-        if let eyes = eyes?() { settings["eyes"] = eyes }
+        if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
         return settings
     }
 

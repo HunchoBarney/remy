@@ -48,6 +48,8 @@ service = "jarvis-keys"
 
 [vars]
 MODEL = "gpt-6.2-sol"
+# Eye tracking for testers (the owner always has it): unset for none, "windows" for window- and half-level gaze, "buttons" to add snapping to buttons. Set from the owner's gaze-check results.
+# GAZE = "windows"
 # Ultrafast, in the owner's home, for every call that carries a tool output: the steps of a task on the Mac (3x Standard; 6x from 2027-03-01). A request's first call stays on Standard, except the simple lane's one call, which this tier speeds up too.
 SERVICE_TIER = "ultrafast"
 # The simple-ask lane (src/simple.ts): one short call for a question the home's own data answers, such as the weather here.

@@ -181,7 +181,7 @@ function seed(now: number) {
       { app: "Safari", granted: true },
     ],
     liveMinutes: { used: 212, total: 600 },
-    eyes: { on: false, calibrated: false, camera: "ask" },
+    eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
   }
 
   const logo = (slug: string) => `https://logos.composio.dev/api/${slug}`
