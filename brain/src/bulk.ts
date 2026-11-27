@@ -105,8 +105,11 @@ export async function scanAll<T>(run: Execute, source: Source<T>, options: {
   return result;
 }
 
+/** An item's id as its app takes it: a string, or a number such as a GitHub pull request's. */
+export type Id = string | number;
+
 /** A second change that takes a Bulk back; `ids` defaults to the ids the Bulk sent and is cut down to them. */
-export interface BulkStep { tool: string; idsArg: string; batch?: number; args?: Record<string, unknown>; ids?: string[] }
+export interface BulkStep { tool: string; idsArg: string; batch?: number; args?: Record<string, unknown>; ids?: Id[] }
 
 /** One change to many items, sent `batch` ids at a time in `idsArg` (a batch of 1 sends the id alone, not in an array). */
 export interface Bulk {
@@ -115,7 +118,7 @@ export interface Bulk {
   idsArg: string;
   batch: number;
   args?: Record<string, unknown>;
-  ids: string[];
+  ids: Id[];
   /** For the receipt: "Archived and marked read 1,200 emails". */
   noun: string;
   verb: string;
@@ -124,26 +127,42 @@ export interface Bulk {
 
 export const bulkAction = (bulk: Bulk): AppAction => ({ tool: REMY_BULK, arguments: bulk as unknown as Record<string, unknown> });
 
-const strings = (value: unknown) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && id.length > 0) : []);
+const idsOf = (value: unknown): Id[] => (Array.isArray(value)
+  ? value.filter((id): id is Id => (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id))) : []);
 
-/** Sends `step` over `ids` in batches; `sent` includes a failed batch, whose outcome may be unknown. */
-async function batches(run: Execute, step: BulkStep, ids: string[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number }) {
+/** One-at-a-time changes stop after this many failures in a row, so a broken app isn't asked hundreds of times. */
+const STREAK = 3;
+
+/**
+ * Sends `step` over `ids` in batches; `sent` includes a failed batch, whose outcome may be unknown. A failed batch of
+ * many stops it, since the next would likely fail the same way; one item failing alone doesn't stop the others, short
+ * of STREAK in a row. `refused` and `unsure` count the items whose change the app refused or didn't confirm.
+ */
+async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number }) {
   const size = Math.max(1, Math.floor(step.batch ?? 1));
-  const sent: string[] = [];
+  const sent: Id[] = [];
   let done = 0;
+  let refused = 0;
+  let unsure = 0;
+  let streak = 0;
+  let failure: unknown;
   for (let at = 0; at < ids.length; at += size) {
     if (options.signal?.aborted) break;
-    options.progress?.((options.offset ?? 0) + done, options.of ?? ids.length);
+    options.progress?.((options.offset ?? 0) + at, options.of ?? ids.length);
     const batch = ids.slice(at, at + size);
     sent.push(...batch);
     try {
       await run(step.tool, { ...step.args, [step.idsArg]: size === 1 ? batch[0] : batch });
       done += batch.length;
-    } catch (failure) {
-      return { done, sent, failure };
+      streak = 0;
+    } catch (error) {
+      failure = error;
+      if (unknownOutcome(error)) unsure += batch.length;
+      else refused += batch.length;
+      if (size > 1 || ++streak >= STREAK) return { done, sent, refused, unsure, failure, stopped: true };
     }
   }
-  return { done, sent };
+  return { done, sent, refused, unsure, failure, stopped: false };
 }
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -154,23 +173,32 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
  */
 export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void } = {}):
   Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction }> {
-  const ids = strings(bulk.ids);
-  const { done, sent, failure } = await batches(run, bulk, ids, options);
-  const receipt = `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}${sent.length > done ? ` (${fmt(sent.length - done)} more unconfirmed)` : ""}`;
+  const ids = idsOf(bulk.ids);
+  const { done, sent, refused, unsure, failure, stopped } = await batches(run, bulk, ids, options);
+  const receipt = `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}${unsure ? ` (${fmt(unsure)} more unconfirmed)` : ""}`;
   const sentSet = new Set(sent);
   const restore: AppAction | undefined = bulk.undo?.length && sent.length ? {
     tool: REMY_BULK_UNDO,
     arguments: {
       app: bulk.app, noun: bulk.noun, receipt,
-      steps: bulk.undo.map((step) => ({ ...step, ids: step.ids ? strings(step.ids).filter((id) => sentSet.has(id)) : sent })),
+      steps: bulk.undo.map((step) => ({ ...step, ids: step.ids ? idsOf(step.ids).filter((id) => sentSet.has(id)) : sent })),
     },
   } : undefined;
   const back = restore ? " Say undo to take it back." : "";
   if (failure !== undefined) {
-    const unsure = unknownOutcome(failure);
-    console.error(JSON.stringify({ event: "bulk_failed", app: bulk.app, tool: bulk.tool, done, of: ids.length, unsure }));
-    const rest = unsure ? "the app stopped answering, so some of the rest may have gone through too" : "the app refused the rest";
-    return { ok: done > 0, ...(unsure ? { unsure } : {}), done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}, then ${rest}.${back}`, receipt, restore };
+    console.error(JSON.stringify({ event: "bulk_failed", app: bulk.app, tool: bulk.tool, done, of: ids.length, unsure: unsure > 0, ...(refused ? { refused } : {}) }));
+    const flag = unsure ? { unsure: true } : {};
+    if (Math.max(1, Math.floor(bulk.batch ?? 1)) > 1) {
+      const rest = unsure ? "the app stopped answering, so some of the rest may have gone through too" : "the app refused the rest";
+      return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}, then ${rest}.${back}`, receipt, restore };
+    }
+    const untried = ids.length - sent.length;
+    const missed = [
+      refused ? `the app refused ${fmt(refused)}` : "",
+      unsure ? `${fmt(unsure)} didn't confirm, so ${unsure === 1 ? "it" : "they"} may have gone through` : "",
+      stopped && untried ? `I stopped after ${STREAK} failures in a row, so ${fmt(untried)} weren't tried` : "",
+    ].filter(Boolean);
+    return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore };
   }
   if (done < ids.length) return { ok: done > 0, done, text: `I stopped after ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}.${back}`, receipt, restore };
   return { ok: true, done, text: `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}.${back}`, receipt, restore };
@@ -179,15 +207,15 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
 /** Runs a REMY_BULK_UNDO's steps in order; throws at the first failure, and running it again is safe. */
 export async function undoBulk(run: Execute, restore: Record<string, unknown>, options: { progress?: (done: number, of: number) => void } = {}): Promise<{ ok: boolean; text: string }> {
   const steps = (Array.isArray(restore.steps) ? restore.steps : []) as BulkStep[];
-  const of = steps.reduce((sum, step) => sum + strings(step.ids).length, 0);
+  const of = steps.reduce((sum, step) => sum + idsOf(step.ids).length, 0);
   let offset = 0;
   for (const step of steps) {
-    const ids = strings(step.ids);
+    const ids = idsOf(step.ids);
     const { failure } = await batches(run, step, ids, { progress: options.progress, offset, of });
     if (failure !== undefined) throw failure;
     offset += ids.length;
   }
-  const count = Math.max(0, ...steps.map((step) => strings(step.ids).length));
+  const count = Math.max(0, ...steps.map((step) => idsOf(step.ids).length));
   return { ok: true, text: `Put ${fmt(count)} ${String(restore.noun ?? "items")} back as they were.` };
 }
 
