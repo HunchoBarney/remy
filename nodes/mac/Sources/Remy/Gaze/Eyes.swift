@@ -54,7 +54,7 @@ final class Eyes {
     func setEnabled(_ on: Bool) {
         defaults.set(on, forKey: Self.enabledKey)
         guard on else {
-            calibrator?.close()
+            calibrator?.cancelOperation(nil)
             calibrator = nil
             holds.removeAll()
             stopCamera()
@@ -177,7 +177,10 @@ final class Eyes {
         calibrator = window
         hold("calibration")
         var run: Task<Void, Never>?
+        var finished = false
         let finish = { [weak self] (ok: Bool) in
+            guard !finished else { return }
+            finished = true
             run?.cancel()
             window.close()
             guard let self else { return }
