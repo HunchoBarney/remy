@@ -1,5 +1,5 @@
 #!/bin/sh
-# The owner-present eye-tracking accuracy test, about three minutes.
+# The owner-present eye-tracking accuracy test, about four minutes.
 # Run it only with the owner at the Mac and his go: it turns the camera on.
 #
 #   scripts/gaze-check.sh [out-dir]        (GAZE_DISTANCE_CM=55 by default)
@@ -8,11 +8,15 @@
 # bundle id (com.karanvirkang.remy.gazecheck), so the camera permission macOS
 # asks for belongs to the harness, never to Remy. The owner answers that prompt
 # himself. Steps: five-dot calibration, a 3×3 grid (18 trials of 2 s), the grid
-# again after leaning back, two side-by-side panels (10 trials), then an
-# optional dim-light grid. Space goes on, Esc stops. Results, numbers only, go
-# to <out-dir>/gaze-check.json: hit rates for the grid, quadrants and halves,
-# by centre/edge/corner, the panels, the unsure rate, median error in degrees,
-# fps, CPU and the time to the first readable face.
+# again after leaning back, two side-by-side panels (10 trials), 12 "click
+# this" trials on a toolbar of 8 buttons at real macOS size (look at the button
+# with the dot, press Space; if numbers appear, press the one you meant), then
+# an optional dim-light grid. Space goes on, Esc stops. Results, numbers only,
+# go to <out-dir>/gaze-check.json: hit rates for the grid, quadrants and
+# halves, by centre/edge/corner, the panels, the unsure rate, median error in
+# degrees, the buttons with raw gaze, snapped on the first try and after the
+# numbered badges, fps, CPU and the time to the first readable face. It signs
+# the harness ad hoc (codesign -s -), never with a Keychain identity.
 set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-$HOME/remy-gaze-check/$(date +%Y%m%d-%H%M%S)}"

@@ -5,12 +5,13 @@ import SwiftUI
 
 /// Debug builds only.
 ///
-///     Remy --gaze-shots <dir>       the calibration overlay's states as PNGs, light and dark (no camera)
+///     Remy --gaze-shots <dir>       the calibration overlay's and the button marks' states as PNGs, light and dark (no camera)
 ///     Remy --gaze-check <dir> [--distance-cm 55]
 ///
 /// --gaze-check is the owner-present accuracy test (scripts/gaze-check.sh runs
 /// it under its own bundle id): calibration, a 3×3 grid, the grid again after
-/// leaning back, two side-by-side panels, then an optional dim-light grid. It
+/// leaning back, two side-by-side panels, 12 "click this" trials on a toolbar
+/// of 8 buttons, then an optional dim-light grid. It
 /// writes gaze-check.json (numbers only) and prints a summary.
 @MainActor
 enum GazeHarness {
@@ -39,7 +40,27 @@ enum GazeHarness {
                 try? rep.representation(using: .png, properties: [:])?.write(to: dir.appending(path: "calibration-\(name)-\(dark ? "dark" : "light").png"))
             }
         }
-        print("wrote \(states.count * 2) shots to \(dir.path)")
+        let toolbar: [(String, GazeCheckModel.Phase)] = [
+            ("buttons-1-ring", .toolbar(cue: 5, ring: 5, badges: [], current: nil)),
+            ("buttons-2-badges", .toolbar(cue: 6, ring: nil, badges: [5, 6, 7], current: nil)),
+            ("buttons-3-next", .toolbar(cue: 6, ring: nil, badges: [5, 6, 7], current: 1)),
+        ]
+        for (name, phase) in toolbar {
+            for dark in [false, true] {
+                let model = GazeCheckModel()
+                model.phase = phase
+                let view = NSHostingView(rootView: GazeCheckView(model: model))
+                view.frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+                view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = view
+                view.layoutSubtreeIfNeeded()
+                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appending(path: "\(name)-\(dark ? "dark" : "light").png"))
+            }
+        }
+        print("wrote \((states.count + toolbar.count) * 2) shots to \(dir.path)")
         exit(0)
     }
 
@@ -59,7 +80,11 @@ enum GazeHarness {
 
 @MainActor
 final class GazeCheckModel: ObservableObject {
-    enum Phase: Equatable { case prompt(String), grid(CGPoint), panels(cue: Int), blank }
+    enum Phase: Equatable {
+        case prompt(String), grid(CGPoint), panels(cue: Int), blank
+        /// The toolbar trial: the cued button, the ring's button, and the badged buttons in number order.
+        case toolbar(cue: Int, ring: Int?, badges: [Int], current: Int?)
+    }
     @Published var phase: Phase = .blank
     var onKey: ((UInt16) -> Void)?
 }
@@ -94,12 +119,64 @@ struct GazeCheckView: View {
                         }
                     }
                     .padding(24)
+                case .toolbar(let cue, let ring, let badges, let current):
+                    let origin = GazeToolbar.origin(in: geo.size)
+                    let frames = GazeToolbar.frames.map { $0.offsetBy(dx: origin.x, dy: origin.y) }
+                    GazeToolbarView(cue: cue).frame(width: GazeToolbar.window.width, height: GazeToolbar.window.height)
+                        .position(x: origin.x + GazeToolbar.window.width / 2, y: origin.y + GazeToolbar.window.height / 2)
+                    GazeMarks(model: GazeMarksModel(highlight: ring.map { frames[$0] }, badges: badges.map { frames[$0] }, current: current), reduceMotion: true)
                 case .blank:
                     EmptyView()
                 }
             }
         }
         .ignoresSafeArea()
+    }
+}
+
+/// The owner test's toolbar: eight icon buttons at a real macOS toolbar's
+/// size (32×28 pt, 8 pt apart, in three groups) across an 1100 pt window.
+enum GazeToolbar {
+    static let buttons: [(name: String, symbol: String)] = [
+        ("Back", "chevron.left"), ("Forward", "chevron.right"), ("Sidebar", "sidebar.left"),
+        ("Reply", "arrowshape.turn.up.left"), ("Reply All", "arrowshape.turn.up.left.2"),
+        ("Archive", "archivebox"), ("Trash", "trash"), ("Flag", "flag"),
+    ]
+    static let window = CGSize(width: 1100, height: 640)
+    /// In the window's own top-left points.
+    static let frames: [CGRect] = [84, 124, 164, 514, 554, 972, 1012, 1052].map { CGRect(x: $0, y: 12, width: 32, height: 28) }
+
+    static func origin(in screen: CGSize) -> CGPoint {
+        CGPoint(x: ((screen.width - window.width) / 2).rounded(), y: ((screen.height - window.height) / 2).rounded())
+    }
+}
+
+struct GazeToolbarView: View {
+    var cue: Int
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(scheme == .dark ? Color(white: 0.17) : .white)
+                .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
+            HStack(spacing: 8) {
+                ForEach([Color(red: 1, green: 0.37, blue: 0.34), Color(red: 1, green: 0.74, blue: 0.18), Color(red: 0.16, green: 0.79, blue: 0.25)], id: \.self) {
+                    Circle().fill($0).frame(width: 12, height: 12)
+                }
+            }
+            .offset(x: 20, y: 20)
+            Rectangle().fill(Color.secondary.opacity(0.15)).frame(height: 1).offset(y: 52)
+            ForEach(GazeToolbar.buttons.indices, id: \.self) { i in
+                let frame = GazeToolbar.frames[i]
+                Image(systemName: GazeToolbar.buttons[i].symbol)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(width: frame.width, height: frame.height)
+                    .overlay(alignment: .bottom) { if i == cue { Circle().fill(Color.accentColor).frame(width: 5, height: 5).offset(y: 8) } }
+                    .position(x: frame.midX, y: frame.midY)
+                    .accessibilityLabel(GazeToolbar.buttons[i].name)
+            }
+        }
     }
 }
 
@@ -159,6 +236,7 @@ final class GazeCheck {
             await grid("leaned back")
             if await ask("Two panels next: look at the one with the dot.\nPress Space.") {
                 await panels()
+                if await ask("A toolbar next. Look at the button with the dot under it and press Space: that's your “click this”.\nIf numbers appear, press the number of the one you meant. Space to start.") { await buttons() }
                 if await ask("Dim the lights for one more grid, then press Space.\nEsc finishes here.") { await grid("dim") }
             }
         }
@@ -223,6 +301,72 @@ final class GazeCheck {
         }
     }
 
+    /// Twelve "click this" trials on the toolbar: every button once, four twice.
+    /// The ring follows the snapped button live, as it does while Remy
+    /// listens. Space takes the last 1.5 s of gaze; a tie puts up badges and
+    /// he presses the number he meant.
+    private func buttons() async {
+        guard let screen = eyes.screen else { return }
+        let origin = GazeToolbar.origin(in: screen.size)
+        let targets = GazeToolbar.frames.indices.map { i in
+            GazeTarget(token: "fixture:\(i)", role: "button", label: GazeToolbar.buttons[i].name,
+                       frame: GazeToolbar.frames[i].offsetBy(dx: screen.minX + origin.x, dy: screen.minY + origin.y))
+        }
+        let cues = (Array(0..<8) + Array((0..<8).shuffled().prefix(4))).shuffled()
+        for cue in cues {
+            model.phase = .toolbar(cue: cue, ring: nil, badges: [], current: nil)
+            let ring = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard let self, !Task.isCancelled else { return }
+                    let near = self.points(over: 0.6)
+                    let found: GazeTarget? = if case .one(let t, _) = GazeSnapper.snap(targets, points: near, sigma: self.sigma).snap { t } else { nil }
+                    self.model.phase = .toolbar(cue: cue, ring: found.flatMap { targets.firstIndex(of: $0) }, badges: [], current: nil)
+                }
+            }
+            var code = await nextKey()
+            while code != 49 && code != 53 { code = await nextKey() }
+            ring.cancel()
+            if code == 53 { return }
+            let seen = points(over: 1.5)
+            let mean = seen.isEmpty ? nil : CGPoint(x: seen.map(\.x).reduce(0, +) / Double(seen.count), y: seen.map(\.y).reduce(0, +) / Double(seen.count))
+            var trial: [String: Any] = ["task": "buttons", "cue": GazeToolbar.buttons[cue].name, "samples": seen.count,
+                                        "raw_hit": mean.map { targets[cue].frame.contains($0) } ?? false]
+            switch GazeSnapper.snap(targets, points: seen, sigma: sigma, said: "click this").snap {
+            case .one(let t, _):
+                trial["snap"] = "one"
+                trial["first_try"] = t == targets[cue]
+                trial["after_badges"] = t == targets[cue]
+            case .several(let several):
+                trial["snap"] = "several"
+                trial["badges"] = several.count
+                trial["first_try"] = false
+                model.phase = .toolbar(cue: cue, ring: nil, badges: several.compactMap { targets.firstIndex(of: $0) }, current: nil)
+                var picked: Int?
+                while picked == nil {
+                    let key = await nextKey()
+                    if key == 53 { break }
+                    if let n = [18: 1, 19: 2, 20: 3, 21: 4][key], n <= several.count { picked = n }
+                }
+                trial["after_badges"] = picked.map { several[$0 - 1] == targets[cue] } ?? false
+            case .none:
+                trial["snap"] = "none"
+                trial["first_try"] = false
+                trial["after_badges"] = false
+            }
+            trials.append(trial)
+        }
+    }
+
+    private func nextKey() async -> UInt16 { await withCheckedContinuation { key = $0 } }
+
+    private func points(over seconds: TimeInterval) -> [CGPoint] {
+        guard let screen = eyes.screen else { return [] }
+        let now = ProcessInfo.processInfo.systemUptime
+        return eyes.trail.filter { now - $0.time <= seconds }
+            .map { CGPoint(x: screen.minX + $0.point.x * screen.width, y: screen.minY + $0.point.y * screen.height) }
+    }
+
     /// On-screen points to degrees at the measured distance.
     private func degrees(_ points: Double) -> Double {
         guard let calibration = eyes.calibration, let screen = eyes.screen else { return .nan }
@@ -261,6 +405,16 @@ final class GazeCheck {
         }
         let panelRows = trials.filter { $0["task"] as? String == "panels" }
         summary["panels"] = rate(panelRows) { $0["cue"] as? String == $0["guess"] as? String }
+        let buttonRows = trials.filter { $0["task"] as? String == "buttons" }
+        if !buttonRows.isEmpty {
+            summary["buttons"] = [
+                "raw_gaze": rate(buttonRows) { $0["raw_hit"] as? Bool },
+                "snapped_first_try": rate(buttonRows) { $0["first_try"] as? Bool },
+                "after_badges": rate(buttonRows) { $0["after_badges"] as? Bool },
+                "badges_shown": rate(buttonRows) { ($0["snap"] as? String).map { $0 == "several" } },
+                "no_winner": rate(buttonRows) { ($0["snap"] as? String).map { $0 == "none" } },
+            ] as [String: Any]
+        }
         summary["panels_unsure"] = rate(panelRows) { $0["guess"] as? String == "unsure" }
         summary["fps"] = (Double(frames) / max(wall, 1) * 10).rounded() / 10
         summary["face_frames"] = frames == 0 ? 0 : Double(faces) / Double(frames)
