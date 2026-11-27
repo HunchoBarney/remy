@@ -53,6 +53,23 @@ export function SettingsView() {
         </Row>
       </Group>
 
+      {settings.eyes && (
+        <Group title="Eyes">
+          <Row label="Use my eyes">
+            <Switch checked={settings.eyes.on} onCheckedChange={(on) => client.send({ type: "eyes.settings", on }, "settings")} aria-label="Use my eyes" />
+          </Row>
+          {settings.eyes.on && (settings.eyes.camera === "denied" ? (
+            <Row label="Camera">
+              <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => client.send({ type: "permission.request", app: "Camera" }, "settings")}>Allow…</Button>
+            </Row>
+          ) : (
+            <Row label="Calibration">
+              <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => client.send({ type: "eyes.calibrate" }, "settings")}>{settings.eyes.calibrated ? "Recalibrate" : "Calibrate"}</Button>
+            </Row>
+          ))}
+        </Group>
+      )}
+
       <Group title="Keyboard">
         <Row label="Open Remy">
           <span className="flex gap-1">{["⌃", "⌥", "Space"].map((k) => <Kbd key={k}>{k}</Kbd>)}</span>

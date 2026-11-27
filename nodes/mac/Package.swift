@@ -24,6 +24,6 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .binaryTarget(name: "LiveKitWebRTC", path: "build/vendor/WebRTC/LiveKitWebRTC.xcframework"),
-        .testTarget(name: "RemyTests", dependencies: ["Remy"], path: "Tests/RemyTests"),
+        .testTarget(name: "RemyTests", dependencies: ["Remy"], path: "Tests/RemyTests", resources: [.copy("Fixtures")]),
     ]
 )

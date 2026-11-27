@@ -9,6 +9,7 @@ import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest,
 import { Quick } from "./quick.ts";
 import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
+import { gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
@@ -57,7 +58,7 @@ interface Env extends KeysEnv, BrainEnv {
 /** Node → brain. */
 type Inbound =
   | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean }
-  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed" }
+  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; looking_at?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
   | { type: "stop"; run?: string }
@@ -479,7 +480,7 @@ export class Home extends DurableObject<Env> {
       }
       case "request": {
         const answering = !this.pending;
-        this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via).then((outcome) => {
+        this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via, message.looking_at).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
@@ -1276,7 +1277,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
-  private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed"): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+  private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     let carried: { label: string; slot: number } | undefined;
@@ -1386,7 +1387,7 @@ export class Home extends DurableObject<Env> {
     let state: "done" | "confirm" | "error" = "done";
     try {
       const notes = [
-        facts ? untrusted("memory", facts) : "", weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text),
+        facts ? untrusted("memory", facts) : "", weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt),
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
       ].filter(Boolean).join("\n\n");
       if (simple) reply = spoken(simple);

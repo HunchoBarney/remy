@@ -54,7 +54,9 @@ export interface QuickAction { text: string; count: number; pinned?: boolean }
 export interface CatalogApp { slug: string; name: string; logo?: string; description?: string; categories: string[]; auth: "managed" | "none" | "unavailable"; status?: AppStatus }
 export interface CatalogCategory { id: string; name: string; count: number }
 export interface AppPermission { app: string; granted: boolean }
-export interface Settings { hotkey: string; apps: AppPermission[]; liveMinutes?: { used: number; total: number } }
+/** Eye tracking on this Mac: its one toggle, whether it has calibrated, and the camera permission. */
+export interface EyesSettings { on: boolean; calibrated: boolean; camera: "allowed" | "denied" | "ask" }
+export interface Settings { hotkey: string; apps: AppPermission[]; liveMinutes?: { used: number; total: number }; eyes?: EyesSettings }
 
 export type BrainIn =
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
@@ -139,6 +141,8 @@ export type NodeOut =
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
   | { type: "pause"; id: string; on: boolean }
+  | { type: "eyes.settings"; id: string; on: boolean }
+  | { type: "eyes.calibrate"; id: string }
   | { type: "place.set"; id: string; place: Place }
   | { type: "permission.request"; id: string; app: string }
   | { type: "open"; id: string; target: string }
