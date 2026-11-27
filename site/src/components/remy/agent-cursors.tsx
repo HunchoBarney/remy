@@ -808,10 +808,16 @@ export default function AgentCursors() {
       }
       const th = phone ? 20 : 24;
       const form = button.closest(".h-final-form");
-      const input = form?.querySelector("input");
+      /* Every field on show: the email and, once it opens, the question. */
+      const fields = [...(form?.querySelectorAll("input") ?? [])].filter(
+        (f) => !f.closest(".wl-more:not([data-open])"),
+      );
       const walls: Box[] = [
         grow(r, 3),
-        ...(input ? [grow(input.getBoundingClientRect(), 4)] : []),
+        ...fields.map((f) => grow(f.getBoundingClientRect(), 4)),
+        ...[...(form?.querySelectorAll("label:not(.sr-only)") ?? [])].flatMap(
+          (l) => textOf(l),
+        ),
         ...[...(form?.querySelectorAll("p") ?? [])].flatMap((p) => textOf(p)),
         ...textOf(form?.previousElementSibling, 2),
         ...textOf(form?.parentElement?.querySelector("h2")),
@@ -1202,6 +1208,10 @@ export default function AgentCursors() {
       }
     };
     window.addEventListener("resize", onResize);
+    /* The form grows when its question opens; the four refit around it. */
+    const grew = new ResizeObserver(() => onResize());
+    const signup = document.querySelector(".h-final-form");
+    if (signup) grew.observe(signup);
     document.addEventListener("visibilitychange", visibility);
     raf = requestAnimationFrame(frame);
     return () => {
@@ -1209,6 +1219,7 @@ export default function AgentCursors() {
       timers.forEach((t) => clearTimeout(t));
       watch.disconnect();
       window.removeEventListener("resize", onResize);
+      grew.disconnect();
       document.removeEventListener("visibilitychange", visibility);
       for (const a of crew) {
         unlift(a);

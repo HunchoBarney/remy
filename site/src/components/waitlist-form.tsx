@@ -39,6 +39,10 @@ type Status = "idle" | "sending" | "done" | "error";
 export function WaitlistForm({ source }: { source: string }) {
   const id = useId();
   const [email, setEmail] = useState("");
+  const [wants, setWants] = useState("");
+  /* The question opens once there's an email to send it with, so the form
+     stays one row until someone starts. */
+  const asking = email.trim() !== "" || wants !== "";
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
   const widgetRef = useRef<HTMLDivElement>(null);
@@ -125,6 +129,7 @@ export function WaitlistForm({ source }: { source: string }) {
           email,
           source,
           remy_hp: form.get("remy_hp") ?? "",
+          wants: wants.trim() || undefined,
           turnstileToken: value || undefined,
         }),
       });
@@ -202,6 +207,27 @@ export function WaitlistForm({ source }: { source: string }) {
         >
           {status === "sending" ? "Sending…" : "Request an invite"}
         </button>
+      </div>
+      <div className="wl-more" data-open={asking || undefined} inert={!asking}>
+        <div>
+          <label
+            htmlFor={`${id}-wants`}
+            className="mt-4 block text-sm font-medium text-fg"
+          >
+            Besides your Mac, what would you want Remy to run first?{" "}
+            <span className="font-normal text-fg-muted">Optional</span>
+          </label>
+          <input
+            id={`${id}-wants`}
+            name="wants"
+            type="text"
+            autoComplete="off"
+            maxLength={280}
+            value={wants}
+            onChange={(e) => setWants(e.target.value)}
+            className="mt-2 h-11 w-full rounded-full border border-border bg-bg px-5 text-base focus:border-fg/40"
+          />
+        </div>
       </div>
       <div ref={widgetRef} className="mt-2 empty:hidden" />
       <p id={`${id}-consent`} className="mt-3 text-sm text-fg-muted">

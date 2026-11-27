@@ -1,7 +1,8 @@
 /**
  * The beta waitlist: an email into Cloudflare D1, behind a same-origin JSON
  * check, a size cap, a per-IP rate limit and Turnstile. Nothing but the email,
- * the time, the page it came from and the consent wording's version is kept;
+ * the time, the page it came from, the consent wording's version and the
+ * optional answer to what they'd want Remy to run first is kept;
  * the IP address is used for the rate limit and Turnstile only, never stored.
  */
 import { createFileRoute } from "@tanstack/react-router";
@@ -15,6 +16,11 @@ const schema = z.object({
   email: z.email("Enter a valid email address.").max(254),
   source: z.enum(["home", "download", "pricing"]).catch("download"),
   remy_hp: z.string().max(200).optional(),
+  wants: z
+    .string()
+    .trim()
+    .max(280, "Keep your answer under 280 characters.")
+    .optional(),
   turnstileToken: z.string().max(4096).optional(),
 });
 
@@ -106,7 +112,7 @@ export const Route = createFileRoute("/api/waitlist")({
             400,
           );
         }
-        const { email, source, remy_hp, turnstileToken } = parsed.data;
+        const { email, source, remy_hp, turnstileToken, wants } = parsed.data;
 
         // The hidden field is empty for people. Answer a bot as if it worked.
         if (remy_hp) return json({ ok: true }, 200);
@@ -141,13 +147,14 @@ export const Route = createFileRoute("/api/waitlist")({
           // A repeat signup changes nothing and reads the same, so the form
           // can't be used to find out who is already on the list.
           await env.WAITLIST_DB.prepare(
-            "INSERT INTO waitlist (email, created_at, source, consent_version) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (email) DO NOTHING",
+            "INSERT INTO waitlist (email, created_at, source, consent_version, wants) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (email) DO NOTHING",
           )
             .bind(
               email.trim().toLowerCase(),
               new Date().toISOString(),
               source,
               CONSENT_VERSION,
+              wants || null,
             )
             .run();
         } catch (err) {

@@ -322,3 +322,29 @@ label {
   padding: 0.1em 0.35em;
   font-size: 0.88em;
 }
+
+/* The invite form's optional question: it opens below the email row once
+   there's an email to send it with. A measured-height reveal, no movement. */
+.wl-more {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 240ms var(--ease-out-quint),
+    opacity 200ms var(--ease-out-quint);
+}
+.wl-more[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.wl-more > div {
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 2px 2px;
+  margin: 0 -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wl-more {
+    transition: opacity 200ms ease-out;
+  }
+}
