@@ -347,6 +347,11 @@ test("scan reads every page and filters it; bulk asks once with the count, and n
   const vague = new Turn(node([]), "close them");
   await (appsTool(apps, vague, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1", "t2", "t2"], noun: "tasks", verb: "closed", plan: "Close them?" }));
   assert.equal(vague.consent, "Todoist: close task v1 on 2 tasks. Should I go ahead?");
+  for (const plan of ["Mark all 141 tasks done?", "Close the tasks due before 2026-11-02?", "Close the 2,000 tasks?"]) {
+    const misstated = new Turn(node([]), "close them");
+    await (appsTool(apps, misstated, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1", "t2"], noun: "tasks", verb: "closed", plan }));
+    assert.equal(misstated.consent, "Todoist: close task v1 on 2 tasks. Should I go ahead?", plan);
+  }
   const reading = new Turn(node([]), "x");
   assert.match(await (appsTool(apps, reading, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_GET_ALL_TASKS", id_arg: "id", ids: ["t1"] })), /only reads/);
 });
@@ -376,4 +381,30 @@ test("completing several reminders reports how many of how many, and which faile
   const report = await tool.invoke({}, JSON.stringify({ action: "complete", ids: ["rem1", "rem5", "rem9"] }));
   assert.deepEqual(done, ["rem1", "rem9"]);
   assert.match(report, /^Completed 2 of 3 reminders\. 1 failed: rem5 /);
+});
+
+test("scan never runs a write, and bulk's undo must be the same app's", async () => {
+  const { apps, calls } = todoist();
+  const turn = new Turn(node([]), "close my tasks");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  assert.match(await tool.invoke({}, JSON.stringify({ action: "scan", tool: "TODOIST_CLOSE_TASK_V1", arguments: { task_id: "t1" } })), /^Scan only reads/);
+  assert.deepEqual(calls, []);
+  const crossed = await tool.invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1"], undo: { tool: "GMAIL_DELETE_MESSAGE" } }));
+  assert.equal(crossed, "The undo tool must be the same app's.");
+  assert.equal(turn.consent, undefined);
+});
+
+test("one-at-a-time changes stop after three failures in a row", async () => {
+  const calls: unknown[] = [];
+  const original = console.error;
+  console.error = () => {};
+  try {
+    const done = await runBulk(async (_tool, args) => { calls.push(args.task_id); throw new ComposioError(404, "/execute", "gone"); },
+      { app: "todoist", tool: "TODOIST_CLOSE_TASK_V1", idsArg: "task_id", batch: 1, ids: ["a", "b", "c", "d", "e"], noun: "tasks", verb: "closed" });
+    assert.deepEqual(calls, ["a", "b", "c"]);
+    assert.equal(done.ok, false);
+    assert.equal(done.text, "I closed 0 of 5 tasks: the app refused 3; I stopped after 3 failures in a row, so 2 weren't tried.");
+  } finally {
+    console.error = original;
+  }
 });

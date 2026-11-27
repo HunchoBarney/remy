@@ -238,18 +238,19 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     } else ids = (Array.isArray(args.ids) ? args.ids : []).filter((id: unknown): id is Id => (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id)));
     ids = [...new Set(ids)];
     if (!ids.length) return "Nothing matches, so there's nothing to change.";
+    const batch = Math.min(1000, Math.max(1, Math.floor(Number(args.batch) || 1)));
     let steps: Bulk["undo"];
     if (args.undo?.tool) {
       const back = await apps.appOf(String(args.undo.tool));
       if (back?.slug !== app.slug) return "The undo tool must be the same app's.";
-      steps = [{ tool: String(args.undo.tool), idsArg: String(args.undo.id_arg ?? idArg), batch: Number(args.batch) || 1, args: (args.undo.arguments ?? {}) as Record<string, unknown> }];
+      steps = [{ tool: String(args.undo.tool), idsArg: String(args.undo.id_arg ?? idArg), batch, args: (args.undo.arguments ?? {}) as Record<string, unknown> }];
     }
     const noun = String(args.noun ?? "").trim() || "items";
     const verb = String(args.verb ?? "").trim() || "changed";
-    const plan: Bulk = { app: app.slug, tool, idsArg: idArg, batch: Math.min(1000, Math.max(1, Math.floor(Number(args.batch) || 1))), args: shared, ids, noun, verb, ...(steps ? { undo: steps } : {}) };
+    const plan: Bulk = { app: app.slug, tool, idsArg: idArg, batch, args: shared, ids, noun, verb, ...(steps ? { undo: steps } : {}) };
     const [, what = tool, detail] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool, arguments: shared }, app)) ?? [];
     const said = String(args.plan ?? "").trim();
-    const counted = said.includes(fmt(ids.length)) || said.includes(String(ids.length));
+    const counted = new RegExp(`(?<![\\d,.:/-])(?:${fmt(ids.length)}|${ids.length})(?![,.:/-]?\\d)`).test(said);
     const ask = counted ? (/\?$/.test(said) ? said : `${said} Should I go ahead?`)
       : `${app.name}: ${what} on ${fmt(ids.length)} ${noun}${detail ? ` (${detail})` : ""}. Should I go ahead?`;
     turn.actions.push(`${app.name}: asked to ${tool} ${ids.length} ${noun}`);
