@@ -10,7 +10,7 @@ import os
 final class Eyes {
     static let enabledKey = "eyes.enabled"
     /// The seconds of gaze a request looks back over.
-    static let lookback: TimeInterval = 3
+    nonisolated static let lookback: TimeInterval = 3
     /// Display fractions the calibration dots sit at: centre, then the corners.
     static let targets = [CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.9, y: 0.1), CGPoint(x: 0.9, y: 0.9), CGPoint(x: 0.1, y: 0.9)]
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "eyes")
@@ -33,6 +33,22 @@ final class Eyes {
     var tap: ((FaceSample?, [Double]?) -> Void)?
     /// Settings changed (on, off, calibrated, camera answer).
     var onChange: (() -> Void)?
+    /// Reads a window's pressable targets (pid, window id). RemyApp gives it
+    /// cua-driver's window read; without it, gaze stays at the window level.
+    var read: ((Int32, Int) async -> [GazeTarget])?
+    /// The seconds of gaze a "click this" snaps over.
+    static let snapLookback: TimeInterval = 1.5
+    private let overlay = GazeOverlay()
+    private var watcher: Task<Void, Never>?
+    /// The last read of the window under his gaze.
+    private var targets: (window: Int, at: TimeInterval, targets: [GazeTarget])?
+    /// The target the ring is on, and one his gaze has just moved to.
+    private var shown: GazeTarget?
+    private var pending: (target: GazeTarget?, since: TimeInterval)?
+    /// Numbered badges waiting for his pick.
+    private var choice: (targets: [GazeTarget], current: Int?, json: [String: Any], at: TimeInterval)?
+    /// Answers already given, by request id, since a request can arrive twice.
+    private var answered: [String: GazeReply] = [:]
 
     init(defaults: UserDefaults = .standard,
          file: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Remy/gaze-calibration.json")) {
@@ -68,13 +84,22 @@ final class Eyes {
     /// The camera follows Remy: on while listening, thinking or acting, off three seconds after.
     func follow(_ state: RemyState) {
         switch state {
-        case .listening, .thinking, .acting: hold("remy")
-        default: release("remy", after: 3)
+        case .listening:
+            hold("remy")
+            watch()
+        case .thinking, .acting:
+            hold("remy")
+            stopWatching()
+        default:
+            release("remy", after: 3)
+            stopWatching()
         }
     }
 
     /// Pause Remy: calibration ends and the camera stops now.
     func pause() {
+        stopWatching()
+        clearChoice()
         calibrator?.cancelOperation(nil)
         calibrator = nil
         holds.removeAll()
@@ -138,19 +163,145 @@ final class Eyes {
     }
 
     /// The last few seconds of gaze in global points, and its error ellipse.
-    func recent(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (points: [CGPoint], sigma: CGSize)? {
+    func recent(over lookback: TimeInterval = Eyes.lookback, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (points: [CGPoint], sigma: CGSize)? {
         guard let calibration, let screen else { return nil }
-        let points = trail.filter { now - $0.time <= Self.lookback }
+        let points = trail.filter { now - $0.time <= lookback }
             .map { CGPoint(x: screen.minX + $0.point.x * screen.width, y: screen.minY + $0.point.y * screen.height) }
         return points.isEmpty ? nil : (points, CGSize(width: calibration.sigmaX * screen.width, height: calibration.sigmaY * screen.height))
     }
 
-    /// What a voice request carries: the coarse fact, "unsure", or nothing when eyes are off.
-    func lookingAt() -> Any? {
+    /// What a voice request carries: the coarse fact, "unsure", or nothing
+    /// when eyes are off. When he points with a word ("click this") or names
+    /// a target near his gaze, it also carries the target his gaze snapped
+    /// to, or puts numbered badges on the few it fell between.
+    func lookingAt(_ text: String = "") -> Any? {
         guard enabled else { return nil }
+        clearChoice()
+        let windows = Self.windows()
         guard let recent = recent(), let screen,
-              let found = GazeResolver.resolve(recent.points, sigma: recent.sigma, screen: screen, windows: Self.windows()) else { return "unsure" }
-        return found.json
+              let found = GazeResolver.resolve(recent.points, sigma: recent.sigma, screen: screen, windows: windows) else { return "unsure" }
+        var json = found.json
+        guard let near = self.recent(over: Self.snapLookback), let cached = targets, cached.window == found.windowID,
+              let window = windows.first(where: { $0.id == cached.window }) else { return json }
+        let (snap, named) = GazeSnapper.snap(cached.targets, points: near.points, sigma: near.sigma, said: text)
+        guard named || GazeSnapper.points(text) else { return json }
+        json["pid"] = Int(window.pid)
+        json["window_id"] = window.id
+        switch snap {
+        case .one(let target, let confidence):
+            json["target"] = target.json().merging(["confidence": confidence]) { $1 }
+        case .several(let several):
+            json["candidates"] = several.enumerated().map { $1.json($0 + 1) }
+            let at = ProcessInfo.processInfo.systemUptime
+            choice = (several, nil, json, at)
+            showMarks()
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(30))
+                if self?.choice?.at == at { self?.clearChoice() }
+            }
+        case .none:
+            break
+        }
+        return json
+    }
+
+    /// His answer while the numbered badges are up: "next" steps the ring on
+    /// (answered here, never sent to the brain); a number, or "this one"
+    /// after stepping, picks that target for the request he made.
+    func reply(id: String, text: String) -> GazeReply? {
+        if let done = answered[id] { return done }
+        guard var choice else { return nil }
+        let answer = GazeSnapper.answer(text) ?? (choice.current != nil && GazeSnapper.pointsAlone(text) ? .number(choice.current! + 1) : nil)
+        if answered.count > 20 { answered.removeAll() }
+        switch answer {
+        case .next?:
+            let current = ((choice.current ?? -1) + 1) % choice.targets.count
+            choice.current = current
+            self.choice = choice
+            showMarks()
+            let label = choice.targets[current].label.prefix(40)
+            let reply = GazeReply.next(label.isEmpty ? "Number \(current + 1)." : "Number \(current + 1): \(label).")
+            answered[id] = reply
+            return reply
+        case .number(let n)? where choice.targets.indices.contains(n - 1):
+            var json = choice.json
+            json.removeValue(forKey: "candidates")
+            json["target"] = choice.targets[n - 1].json(n)
+            json["picked"] = n
+            clearChoice()
+            answered[id] = .pick(json)
+            return .pick(json)
+        default:
+            return nil
+        }
+    }
+
+    // MARK: snapping while he speaks
+
+    private func watch() {
+        guard watcher == nil, enabled, calibration != nil, read != nil else { return }
+        watcher = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled else { return }
+                await self.tick()
+            }
+        }
+    }
+
+    private func stopWatching() {
+        watcher?.cancel()
+        watcher = nil
+        shown = nil
+        pending = nil
+        showMarks()
+    }
+
+    /// Reads the window under his gaze when it changes (or every 10 s), and
+    /// moves the ring to the target his last moment of gaze snaps to.
+    private func tick() async {
+        guard let near = recent(over: 0.6) else { return mark(nil) }
+        let mean = CGPoint(x: near.points.map(\.x).reduce(0, +) / Double(near.points.count), y: near.points.map(\.y).reduce(0, +) / Double(near.points.count))
+        guard let window = Self.windows().first(where: { $0.frame.contains(mean) }) else { return mark(nil) }
+        if targets?.window != window.id || ProcessInfo.processInfo.systemUptime - (targets?.at ?? 0) > 10, let read {
+            let found = await read(window.pid, window.id)
+            targets = (window.id, ProcessInfo.processInfo.systemUptime, found)
+            guard watcher != nil else { return }
+        }
+        guard case .one(let target, _) = GazeSnapper.snap(targets?.targets ?? [], points: near.points, sigma: near.sigma).snap else { return mark(nil) }
+        mark(target)
+    }
+
+    /// The ring changes only after the gaze holds a new target (or nothing)
+    /// for 0.3 s, so it doesn't flicker between neighbours.
+    private func mark(_ target: GazeTarget?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if target == shown {
+            pending = nil
+        } else if let waiting = pending, waiting.target == target {
+            guard now - waiting.since >= 0.3 else { return }
+            shown = target
+            pending = nil
+        } else {
+            pending = (target, now)
+            return
+        }
+        showMarks()
+    }
+
+    private func showMarks() {
+        guard let display = calibration?.display else { return }
+        if let choice {
+            overlay.show(highlight: nil, badges: choice.targets.map(\.frame), current: choice.current, on: display)
+        } else {
+            overlay.show(highlight: watcher == nil ? nil : shown?.frame, on: display)
+        }
+    }
+
+    private func clearChoice() {
+        guard choice != nil else { return }
+        choice = nil
+        showMarks()
     }
 
     /// On-screen app windows, front to back, other than Remy's own.
@@ -161,7 +312,8 @@ final class Eyes {
             guard (info[kCGWindowLayer] as? Int) == 0, (info[kCGWindowOwnerPID] as? Int32) != own, (info[kCGWindowAlpha] as? Double ?? 1) > 0,
                   let id = info[kCGWindowNumber] as? Int, let bounds = info[kCGWindowBounds] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds), frame.width > 40, frame.height > 40 else { return nil }
-            return GazeWindow(id: id, app: info[kCGWindowOwnerName] as? String ?? "", title: info[kCGWindowName] as? String ?? "", frame: frame)
+            return GazeWindow(id: id, app: info[kCGWindowOwnerName] as? String ?? "", title: info[kCGWindowName] as? String ?? "", frame: frame,
+                              pid: info[kCGWindowOwnerPID] as? Int32 ?? 0)
         }
     }
 

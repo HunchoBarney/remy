@@ -190,6 +190,7 @@ struct GazeWindow: Equatable {
     var app: String
     var title: String
     var frame: CGRect
+    var pid: Int32 = 0
 }
 
 /// The coarse fact a voice request carries: which window and which part of
