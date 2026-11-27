@@ -133,18 +133,32 @@ enum GazeSnapper {
         text.range(of: #"\b(this|that|these|those|here|there)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
+    /// "this one", "that": pointing and nothing else, so after "next" it picks
+    /// the badge the ring is on, and a full request like "close that window" doesn't.
+    static func pointsAlone(_ text: String) -> Bool {
+        points(text) && words(text).subtracting(answerFiller).subtracting(["here", "there", "yes", "yeah"]).isEmpty
+    }
+
     /// His answer to the numbered badges: a number, or "next" to step on.
     enum Answer: Equatable { case number(Int), next }
+
+    /// Words an answer to the badges may carry besides its number, so an
+    /// ordinary request that happens to hold one ("set a timer for 3 minutes",
+    /// "what's next on my calendar") isn't taken as a pick.
+    private static let answerFiller: Set<String> = [
+        "the", "one", "number", "click", "press", "tap", "pick", "choose", "select", "go", "with", "please", "um", "uh", "ok", "okay",
+        "it", "is", "s", "this", "that",
+    ]
 
     static func answer(_ text: String) -> Answer? {
         let all = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
         guard all.count <= 6 else { return nil }
         var said = Set(all)
-        if said.contains("next"), said.isDisjoint(with: ["page", "song", "track", "tab", "week", "month"]) { return .next }
+        if said.contains("next") { return said.subtracting(answerFiller).subtracting(["next"]).isEmpty ? .next : nil }
         let numbers: [(Int, Set<String>)] = [(1, ["1", "one", "first"]), (2, ["2", "two", "second"]), (3, ["3", "three", "third"]), (4, ["4", "four", "fourth"])]
         if !said.isDisjoint(with: ["this", "that", "other", "2", "two", "second", "3", "three", "third", "4", "four", "fourth"]) { said.remove("one") }
         let hits = numbers.filter { !$0.1.isDisjoint(with: said) }
-        if hits.count == 1 { return .number(hits[0].0) }
+        if hits.count == 1 { return said.subtracting(numbers.flatMap(\.1)).subtracting(answerFiller).isEmpty ? .number(hits[0].0) : nil }
         let alone = said.subtracting(["number", "the", "um", "uh", "click", "press"])
         if alone == ["to"] || alone == ["too"] { return .number(2) }
         if alone == ["for"] { return .number(4) }

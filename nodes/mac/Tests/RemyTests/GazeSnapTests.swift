@@ -82,10 +82,22 @@ struct GazeSnapTests {
         #expect(GazeSnapper.answer("send it to two people at the office now") == nil)
     }
 
+    @Test func anOrdinaryRequestWhileTheBadgesAreUpIsNoAnswer() {
+        #expect(GazeSnapper.answer("set a timer for 3 minutes") == nil)
+        #expect(GazeSnapper.answer("open two new tabs") == nil)
+        #expect(GazeSnapper.answer("what's next on my calendar") == nil)
+        #expect(GazeSnapper.answer("go to the next tab") == nil)
+        #expect(GazeSnapper.answer("press number two please") == .number(2))
+    }
+
     @Test func pointingWords() {
         #expect(GazeSnapper.points("click this"))
         #expect(GazeSnapper.points("what's that"))
         #expect(!GazeSnapper.points("thistle"))
         #expect(!GazeSnapper.points("click send"))
+        #expect(GazeSnapper.pointsAlone("this one"))
+        #expect(GazeSnapper.pointsAlone("click that"))
+        #expect(!GazeSnapper.pointsAlone("close that window"))
+        #expect(!GazeSnapper.pointsAlone("one"))
     }
 }

@@ -211,7 +211,7 @@ final class Eyes {
     func reply(id: String, text: String) -> GazeReply? {
         if let done = answered[id] { return done }
         guard var choice else { return nil }
-        let answer = GazeSnapper.answer(text) ?? (choice.current != nil && GazeSnapper.points(text) ? .number(choice.current! + 1) : nil)
+        let answer = GazeSnapper.answer(text) ?? (choice.current != nil && GazeSnapper.pointsAlone(text) ? .number(choice.current! + 1) : nil)
         if answered.count > 20 { answered.removeAll() }
         switch answer {
         case .next?:
