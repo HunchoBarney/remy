@@ -163,15 +163,16 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
         return refuse(503, "audit_unavailable");
       }
     }
+    let done: Awaited<ReturnType<Run>>;
     try {
-      const { reply, detail, target } = await found.run(input);
-      if (found.name !== "passkey.options") await log("ok", detail, target ?? found.target);
-      return json(reply, 200);
+      done = await found.run(input);
     } catch (error) {
       const known = error instanceof SourceError;
-      await log(known && error.status < 500 ? "refused" : "failed", known ? error.code : "error");
+      await log(known && error.status < 500 ? "refused" : "failed", known ? error.code : "error").catch(() => {});
       return known ? refuse(error.status, error.code) : refuse(502, "unavailable");
     }
+    if (found.name !== "passkey.options") await log("ok", done.detail, done.target ?? found.target).catch(() => {});
+    return json(done.reply, 200);
   }
 
   if (request.method !== "GET") return refuse(405, "method_not_allowed");

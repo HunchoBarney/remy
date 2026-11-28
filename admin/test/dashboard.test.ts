@@ -230,3 +230,23 @@ test("the request detail holds the words only when the tester attached it to fee
   assert.equal(typeof ((await get(`/api/requests/${attached.id}`)) as { text?: string }).text, "string");
   assert.equal(((await get(`/api/requests/${plain.id}`)) as { text?: string }).text, undefined);
 });
+
+test("the audit is written before acting: a failed start write stops the action, a failed outcome write doesn't undo it", async () => {
+  const { deps, store, log } = setup();
+  let calls = 0;
+  const source = { ...deps.source, invite: async (name?: string) => (calls++, deps.source.invite(name)) };
+  const failing = (on: (entry: Omit<AuditEntry, "id" | "at">) => boolean) => ({ ...store, record: async (entry: Omit<AuditEntry, "id" | "at">) => { if (on(entry)) throw new Error("audit down"); log.push(entry); } });
+
+  store.allow("invite.issue");
+  const stopped = await handle(await post("/api/invites"), { ...deps, source, store: failing((entry) => entry.outcome === "started") });
+  assert.equal(stopped.status, 503);
+  assert.equal(((await stopped.json()) as { error: string }).error, "audit_unavailable");
+  assert.equal(calls, 0);
+
+  store.allow("invite.issue");
+  const done = await handle(await post("/api/invites"), { ...deps, source, store: failing((entry) => entry.outcome !== "started") });
+  assert.equal(done.status, 200);
+  assert.match(((await done.json()) as { code: string }).code, /^REMY-/);
+  assert.equal(calls, 1);
+  assert.deepEqual(log.map((entry) => entry.outcome), ["started"]);
+});
