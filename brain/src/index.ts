@@ -112,7 +112,7 @@ interface Attachment { device: string; timeZone: string; screen: boolean; home?:
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
-interface Local { home?: string; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
+interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -1037,9 +1037,9 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The Gmail inbox, read whole unless a read from the last few minutes still stands; undefined when Gmail isn't connected. */
-  private async readInbox(home: string | undefined, progress: (step: string) => void, signal: AbortSignal): Promise<Scan | undefined> {
+  private async readInbox(home: string | undefined, progress: (step: string) => void, signal: AbortSignal, recorded?: ComposioApps): Promise<Scan | undefined> {
     if (this.inboxScan && Date.now() - this.inboxScan.at < SCAN_FRESH_MS) return this.inboxScan.scan;
-    const apps = await this.apps(home);
+    const apps = recorded ?? await this.apps(home);
     if (!apps || !(await apps.connected()).some((app) => app.slug === "gmail")) return undefined;
     const scan = await scanInbox((tool, args) => apps.execute(tool, args), { signal, progress });
     console.log(JSON.stringify({
@@ -1052,7 +1052,7 @@ export class Home extends DurableObject<Env> {
 
   /** One yes to a bulk change (src/bulk.ts): it runs in batches, the home keeps its undo, and its receipt goes to the run, whose Undo takes it back. */
   private async bulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
-    const apps = await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const bulk = action.arguments as unknown as Parameters<typeof runBulk>[1];
     this.inboxScan = undefined;
@@ -1068,7 +1068,7 @@ export class Home extends DurableObject<Env> {
 
   /** One yes to an unsubscribe: a one-click POST or an email to each sender's list address, with one receipt. */
   private async unsubscribe(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
-    const apps = await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const post = async (url: string) => {
       const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", redirect: "manual", signal: AbortSignal.timeout(15_000) });
@@ -1082,7 +1082,7 @@ export class Home extends DurableObject<Env> {
 
   /** A bulk change taken back. */
   private async unbulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
-    const apps = await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     this.inboxScan = undefined;
     return undoBulk((tool, args) => apps.execute(tool, args), action.arguments, {
@@ -1445,18 +1445,14 @@ export class Home extends DurableObject<Env> {
       if (step.app) turn.working?.(step.app);
     });
     const here: Local = {
-      home: attachment.home, signal: turn.abort.signal, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
+      home: attachment.home, apps: cloud, signal: turn.abort.signal, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
     };
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
-      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
-        targets: async (scan) => {
-          const apps = await this.apps(attachment.home);
-          if (!apps) throw new Error("Cloud apps aren't available.");
-          return unsubscribeTargets((tool, args) => apps.execute(tool, args), scan);
-        } } : undefined;
+      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal, cloud), undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
+        targets: (scan) => unsubscribeTargets((tool, args) => cloud.execute(tool, args), scan) } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
     const plans = {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
