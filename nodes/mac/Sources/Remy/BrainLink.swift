@@ -99,9 +99,11 @@ final class BrainLink {
                 self.socket = socket
                 socket.resume()
                 let tools = await self.tools.describeTools()
-                send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
-                      "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
-                      "tv": TVSettings(.standard).enabled])
+                var hello: [String: Any] = ["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
+                                            "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
+                                            "tv": TVSettings(.standard).enabled]
+                if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
+                send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
                 let pinger = Task { [weak socket] in
                     while !Task.isCancelled {
