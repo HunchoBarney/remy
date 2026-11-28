@@ -163,3 +163,32 @@ test("private web billing consumes a handoff once and cannot select another acco
   assert.equal((await site.fetch(redeem(next))).status, 410);
   assert.equal((await worker.fetch(redeem(next), env as never)).status, 404);
 });
+
+test("manual top-up refreshes the paid grant even with no cached billing state", async () => {
+  const sql = memorySql();
+  const accounts = new Accounts(sql);
+  const { account } = await accounts.invite({});
+  const install = "c".repeat(64);
+  accounts.join(install, account.id, "mac");
+  let reads = 0;
+  let topups = 0;
+  const env = {
+    ENVIRONMENT: "staging", BILLING_TEST: "on",
+    KEYS_ADMIN: {
+      fetch: async () => {
+        reads++;
+        return Response.json(billed({ account: account.id, paid_through: iso(Date.now() + DAY) }));
+      },
+      addTopup: async () => { topups++; return { ok: true }; },
+    },
+    HOME: { idFromName: () => "", get: () => ({ usageChanged: async () => {} }) },
+  };
+  const directory = new Directory({ storage: { sql }, waitUntil() {} } as never, env as never);
+  const res = await directory.admin(new Request(`https://brain.internal/admin/accounts/${account.id}/topup`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "fixture-1" }),
+  }), "binding");
+  assert.equal(res.status, 200);
+  assert.equal(reads, 1);
+  assert.equal(topups, 1);
+  assert.equal((await res.json() as { usage: { topups: number } }).usage.topups, 1);
+});

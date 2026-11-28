@@ -51,7 +51,7 @@ export interface ApiDeps {
    * Records one "Add more this month" for an account under the idempotency key `id` (src/spend.ts topup); why not
    * when there's no such account or it's on no plan.
    */
-  topup?(account: string, id: string): { month: string; usage: unknown } | "not_found" | "no_plan";
+  topup?(account: string, id: string): Promise<{ month: string; usage: unknown } | "not_found" | "no_plan">;
   /** Has an account's Home push its usage to its windows, once a top-up has reached jarvis-keys. */
   usageChanged?(account: string): void;
   /** The request log for the dashboard (src/requests.ts): the rollup here, each home's own rows on demand, and spend per day. */
@@ -583,7 +583,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const id = typeof body.id === "string" ? body.id : crypto.randomUUID();
     const installs = deps.accounts.installs(topup[1]).map((row) => row.install);
     if (!installs.length && deps.accounts.list().some((row) => row.id === topup[1])) return error(409, "no_installs");
-    const added = deps.topup(topup[1], id);
+    const added = await deps.topup(topup[1], id);
     if (added === "not_found") return error(404, "not_found");
     if (added === "no_plan") return error(409, "no_plan");
     const admission = deps.admission;

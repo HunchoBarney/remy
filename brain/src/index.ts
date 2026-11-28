@@ -681,11 +681,14 @@ export class Directory extends DurableObject<Env> {
       },
       planOf: (id) => this.spend.plan(id),
       trialEndsOf: (id) => this.spend.trialEnds(id),
-      topup: (account, id) => {
+      topup: async (account, id) => {
         if (!this.accounts.list().some((row) => row.id === account)) return "not_found";
-        if (!this.spend.plan(account)) return "no_plan";
-        const { month } = this.spend.topup(account, id);
-        return { month, usage: this.spend.planUsage(account)! };
+        await this.syncBilling(account, true);
+        if (this.accounts.revoked(account)) return "not_found";
+        const now = Date.now();
+        if (!this.spend.planUsage(account, now)) return "no_plan";
+        const { month } = this.spend.topup(account, id, now);
+        return { month, usage: this.spend.planUsage(account, now)! };
       },
       usageChanged: (account) => {
         const usage = this.spend.planUsage(account);
