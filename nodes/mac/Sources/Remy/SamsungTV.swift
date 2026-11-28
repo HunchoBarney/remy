@@ -216,17 +216,15 @@ enum SamsungTV {
             try active()
             try await tv.prepareText()
             let submit = args["submit"]?.bool == true
-            if submit, let ask = confirm("The Samsung TV doesn’t show me what Enter will choose. Type the text and press Enter?",
+            try active()
+            if submit, let ask = confirm("The Samsung TV doesn’t show me what submitting will do. Type the text and submit it?",
                                         "submit|\(SHA256.hash(data: Data(text.utf8)))") { return ask }
-            try active()
             try await tv.text(text)
-            try active()
-            try await tv.endText()
             if submit {
                 try active()
-                try await tv.key("KEY_ENTER")
+                try await tv.endText()
             }
-            return NodeResult(text: submit ? "Sent the text and Enter to the Samsung TV." : "Sent the text to the Samsung TV.")
+            return NodeResult(text: submit ? "Sent the text and asked the Samsung TV to submit it. I can’t confirm it submitted." : "Sent the text to the Samsung TV.")
         case "tv_volume":
             guard let action = args["action"]?.string, action == "up" || action == "down" else {
                 return .failed("Use volume up or down. This Samsung remote doesn’t report volume or mute state.")

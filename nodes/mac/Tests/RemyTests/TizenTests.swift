@@ -91,13 +91,14 @@ struct TizenTests {
         }
         #expect(pending.consent != nil)
         #expect(await link.sent.isEmpty)
-        _ = try await SamsungTV.command("tv_type", args, tv: &remote, active: {}) { _, _ in nil }
+        let submitted = try await SamsungTV.command("tv_type", args, tv: &remote, active: {}) { _, _ in nil }
+        #expect(submitted.text?.contains("can’t confirm") == true)
         let sent = await link.sent
-        #expect(sent.count == 3)
+        try #require(sent.count == 2)
         #expect(sent[0]["params"]?["Cmd"]?.string == "Y2Fmw6k=")
         #expect(sent[0]["params"]?["DataOfCmd"]?.string == "base64")
+        #expect(sent[0]["params"]?["TypeOfRemote"]?.string == "SendInputString")
         #expect(sent[1]["params"]?["TypeOfRemote"]?.string == "SendInputEnd")
-        #expect(sent[2]["params"]?["DataOfCmd"]?.string == "KEY_ENTER")
         var noField = TizenRemote(link: FakeTizen([Self.connected]))
         _ = try await noField.authorize(token: "00000000")
         do {
@@ -106,6 +107,19 @@ struct TizenTests {
         } catch {
             #expect((error as? TizenError) == .noKeyboard)
         }
+    }
+
+    @Test func typingWithoutSubmitKeepsTheKeyboardOpen() async throws {
+        let link = FakeTizen([Self.connected, #"{"event":"ms.remote.imeStart"}"#])
+        var remote = TizenRemote(link: link)
+        _ = try await remote.authorize(token: "00000000")
+        _ = try await SamsungTV.command("tv_type", ["text": .string("hello")], tv: &remote, active: {}) { _, _ in
+            Issue.record("Typing without submit asked for approval")
+            return .failed("Unexpected approval")
+        }
+        let sent = await link.sent
+        try #require(sent.count == 1)
+        #expect(sent[0]["params"]?["TypeOfRemote"]?.string == "SendInputString")
     }
 
     @Test func selectRequiresApprovalAndAppLaunchDoesNotClaimSuccess() async throws {
