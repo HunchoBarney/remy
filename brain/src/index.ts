@@ -2278,7 +2278,7 @@ export class Home extends DurableObject<Env> {
             if (turn.consent || turn.abort.signal.aborted || (!turn.screenFailed && (retried || turn.actions.length || !transient(error)))) throw error;
           }
         }
-        if (turn.screenFailed) {
+        if (turn.screenFailed && turn.finalText === undefined) {
           turn.screenless = true;
           answer = await attempt(buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup),
             [...input, system(screenlessNote(turn, screenTrouble(turn.screenFailed)))]);

@@ -86,6 +86,13 @@ test("KAR-320: a screenshot that fails twice reruns the request without the scre
   assert.deepEqual([reply.text, reply.state], ["Opened Safari.", "done"]);
 });
 
+test("KAR-320: a run a direct tool already finished after a failed screenshot isn't run again without the screen", async () => {
+  const { reply, bodies } = await request("open Safari", (n) => (n === 1 ? look : n === 2 ? open({ app: "Safari", final: true }) : said("Opening Safari again.")),
+    (tool) => (tool === "computer" ? { ok: false, error: CUA_DOWN } : { ok: true, text: "Opened Safari." }));
+  assert.equal(bodies.length, 2, "no fallback run");
+  assert.deepEqual([reply.text, reply.state], ["Opened Safari.", "done"]);
+});
+
 test("KAR-320: a screenshot that fails twice with no other way through says the screen helper didn't start, never the node's words", async () => {
   const { reply, bodies } = await request("click the blue button", (n) => (n === 1 ? look : n === 2 ? said("Done.") : 502),
     () => ({ ok: false, error: CUA_DOWN }));
