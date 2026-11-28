@@ -27,6 +27,10 @@ struct GoogleTVRemote: Sendable {
     private(set) var volume: Volume?
     private var imeCounter: UInt64?
     private var fieldCounter: UInt64?
+    private var hasAppCounter = false
+    private var hasFieldCounter = false
+
+    var canType: Bool { features.contains(.ime) && imeCounter != nil && fieldCounter != nil }
 
     init(link: any GoogleTVFramedLink, checkActive: @escaping @MainActor @Sendable () throws -> Void = {}) {
         self.link = link
@@ -40,7 +44,18 @@ struct GoogleTVRemote: Sendable {
         }
     }
 
+    mutating func waitForState(timeout: Duration = .seconds(1), until ready: (Self) -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !ready(self) {
+            do { try await receive(until: deadline) }
+            catch ADBError.timedOut { return false }
+        }
+        return true
+    }
+
     mutating func receive(until deadline: ContinuousClock.Instant) async throws {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline else { throw ADBError.timedOut }
         let message = try await link.receive(until: deadline)
         if let cfg = try message.message(1) {
             let requested: Features = [.ping, .key, .ime, .power, .volume, .appLink]
@@ -60,15 +75,18 @@ struct GoogleTVRemote: Sendable {
         if let injection = try message.message(20) {
             let appInfo = try injection.message(1)
             app = appInfo?.string(12).flatMap { $0.isEmpty ? nil : $0 }
-            imeCounter = appInfo?.integer(1)
-            fieldCounter = try injection.message(2)?.integer(1)
+            imeCounter = appInfo.map { $0.integer(1) ?? 0 }
+            fieldCounter = try injection.message(2).map { $0.integer(1) ?? 0 }
+            hasAppCounter = (imeCounter ?? 0) != 0
+            hasFieldCounter = (fieldCounter ?? 0) != 0
         }
         if let show = try message.message(22), let field = try show.message(2) {
             fieldCounter = field.integer(1) ?? 0
+            hasFieldCounter = true
         }
         if let edit = try message.message(21) {
-            imeCounter = imeCounter ?? edit.integer(1)
-            fieldCounter = fieldCounter ?? edit.integer(2)
+            if !hasAppCounter { imeCounter = edit.integer(1) ?? 0 }
+            if !hasFieldCounter { fieldCounter = edit.integer(2) ?? 0 }
         }
     }
 

@@ -70,7 +70,7 @@ struct GoogleTVTests {
     }
 
     @Test func unreadableSelectAndSubmitRequireConsentBeforeAWrite() async throws {
-        let link = FakeGoogleTVLink([Message.bytes(1, Message.integer(1, 0xffff)), Message.bytes(40, Message.integer(1, 1))])
+        let link = FakeGoogleTVLink(Self.startedWithIME)
         var remote = GoogleTVRemote(link: link)
         try await remote.start()
         let confirm: (String, GoogleTV.ConfirmedAction) -> NodeResult? = { question, _ in
@@ -87,7 +87,7 @@ struct GoogleTVTests {
     }
 
     @Test func approvalOnlyReleasesTheSameTVAndRemoteAction() async throws {
-        let link = FakeGoogleTVLink([Message.bytes(1, Message.integer(1, 0xffff)), Message.bytes(40, Message.integer(1, 1))])
+        let link = FakeGoogleTVLink(Self.startedWithIME)
         var remote = GoogleTVRemote(link: link)
         try await remote.start()
         let consent = LocalConsent()
@@ -114,6 +114,36 @@ struct GoogleTVTests {
         #expect(await link.sent.count == 1)
     }
 
+    @Test func typingReadsStateAfterStartAndAcceptsOmittedZeroCounters() async throws {
+        let link = FakeGoogleTVLink(Self.startedWithIME)
+        var remote = GoogleTVRemote(link: link)
+        try await remote.start()
+        #expect(!remote.canType)
+
+        let result = try await GoogleTV.command("tv_type", ["text": "A📺"], remote: &remote) { _, _ in nil }
+        #expect(result.ok)
+        let last = try #require(await link.sent.last)
+        let batch = try #require(try Message(last).message(21))
+        #expect(batch.integer(1) == 0)
+        #expect(batch.integer(2) == 0)
+        let field = try batch.message(3)?.message(2)
+        #expect(field?.integer(1) == 3)
+        #expect(field?.string(3) == "A📺")
+    }
+
+    @Test func statusAndMuteReadStateThatArrivesAfterStart() async throws {
+        let volume = Message.bytes(50, Message.integer(6, 30) + Message.integer(8, 1))
+        let link = FakeGoogleTVLink(Self.startedWithIME + [volume])
+        var remote = GoogleTVRemote(link: link)
+        try await remote.start()
+
+        let status = try await GoogleTV.command("tv_status", [:], remote: &remote) { _, _ in nil }
+        #expect(status.text?.contains("YouTube") == true)
+        let mute = try await GoogleTV.command("tv_volume", ["action": "mute"], remote: &remote) { _, _ in nil }
+        #expect(mute.text?.contains("already muted") == true)
+        #expect(await link.sent.count == 1)
+    }
+
     @Test func anEndedRunDoesNotSendMoreKeysInABatch() async throws {
         let link = FakeGoogleTVLink([Message.bytes(1, Message.integer(1, 0xffff)), Message.bytes(40, Message.integer(1, 1))])
         let gate = WriteGate()
@@ -136,4 +166,10 @@ struct GoogleTVTests {
             writes += 1
         }
     }
+
+    private static let startedWithIME = [
+        Message.bytes(1, Message.integer(1, 0xffff)),
+        Message.bytes(40, Message.integer(1, 1)),
+        Message.bytes(20, Message.bytes(1, Message.string(12, "com.google.android.youtube.tv")) + Message.bytes(2, Data())),
+    ]
 }

@@ -131,6 +131,10 @@ enum GoogleTV {
         case "tv_setup": return NodeResult(text: "Remy connected to your paired Google TV.")
         case "tv_status":
             guard remote.on == true else { return NodeResult(text: "The Google TV is in standby.") }
+            if remote.features.contains(.ime) {
+                _ = try await remote.waitForState(timeout: .milliseconds(400)) { $0.app != nil }
+            }
+            guard remote.on == true else { return NodeResult(text: "The Google TV is in standby.") }
             let app = remote.app.map { " It’s \(TV.place($0))." } ?? ""
             return NodeResult(text: "The Google TV is on." + app)
         case "tv_open":
@@ -170,6 +174,11 @@ enum GoogleTV {
             let submit = args["submit"]?.bool == true
             guard !text.isEmpty, text.utf16.count <= 200, !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { return .failed("Say up to 200 characters to type.") }
+            guard remote.features.contains(.ime) else { return .failed("The Google TV didn’t offer remote typing.") }
+            if submit && !remote.features.contains(.key) { return .failed("The Google TV didn’t offer remote buttons.") }
+            guard try await remote.waitForState(until: { $0.canType }) else {
+                return .failed("Put the cursor in a text field on the Google TV first.")
+            }
             if submit, let ask = confirm("Google TV doesn’t show what Enter will choose. Type the text and press Enter?", .submit(text)) { return ask }
             guard try await remote.type(text) else { return .failed("Put the cursor in a text field on the Google TV first.") }
             if submit { try await remote.key(66) }
@@ -183,7 +192,9 @@ enum GoogleTV {
             case "up", "down":
                 for _ in 0..<steps { try await remote.key(args["action"]?.string == "up" ? 24 : 25) }
             case "mute", "unmute":
-                guard let muted = remote.volume?.muted else { return .failed("The Google TV didn’t report whether it’s muted.") }
+                guard try await remote.waitForState(until: { $0.volume != nil }), let muted = remote.volume?.muted else {
+                    return .failed("The Google TV didn’t report whether it’s muted.")
+                }
                 if muted == (args["action"]?.string == "mute") { return NodeResult(text: "The volume is already \(muted ? "muted" : "unmuted").") }
                 try await remote.key(164)
             case "set":
