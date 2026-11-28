@@ -53,6 +53,8 @@ final class BrainLink {
     private var ended: Set<String> = []
     /// Runs still ending their cua-driver session. Calls wait for it, since a run that carries on another's label and slot has the same session name.
     private(set) var ending: Task<Void, Never>?
+    /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
+    private var askers: [String: (tools: NodeTools, at: ContinuousClock.Instant)] = [:]
 
     init(tools: NodeTools) {
         self.tools = tools
@@ -74,13 +76,15 @@ final class BrainLink {
 
     /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
     /// Every request is what he said or typed on this Mac, so a clear yes in one approves the question waiting for it.
-    func request(id: String, text: String, lookingAt: Any? = nil) {
+    /// `aside`: what was said in the room just before, not to Remy: background for this request only, never acted on or remembered.
+    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "") {
         Self.log.notice("request id=\(id, privacy: .public)")
         LocalConsent.shared.heard(text, run: id)
-        RequestLog.shared.write("request", ["id": id, "text": text])
+        RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
         sentAt[id] = .now
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
         if let lookingAt { message["looking_at"] = lookingAt }
+        if !aside.isEmpty { message["aside"] = aside }
         send(message) { [weak self] in
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false, [])
         }
@@ -168,16 +172,7 @@ final class BrainLink {
         case "call":
             guard let id = message["id"]?.string, let tool = message["tool"]?.string else { return }
             let args = message["args"]?.object ?? [:]
-            let tools = message["run"]?.string.map { run in
-                runs[run] ?? {
-                    let slot = message["slot"]?.integer ?? 0
-                    takeSlot(slot, for: run)
-                    let made = NodeTools(run: AgentRun(id: run, label: message["label"]?.string ?? "Agent", slot: slot, taken: sessions))
-                    sessions.insert(made.run!.session)
-                    runs[run] = made
-                    return made
-                }()
-            } ?? self.tools
+            let tools = message["run"]?.string.map { runs[$0] ?? start($0, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent") } ?? self.tools
             if let acting { onStatus?(.acting(device: acting.device, app: tools.targetApp(tool, args) ?? "", step: acting.step)) }
             Task {
                 await self.ending?.value
@@ -230,6 +225,17 @@ final class BrainLink {
         }
     }
 
+    /// A new agent run's tools. A run that carries the person's yes to an ended run's question takes that run's window
+    /// reads, so it can press the element the question was about.
+    func start(_ run: String, slot: Int, label: String) -> NodeTools {
+        takeSlot(slot, for: run)
+        let made = NodeTools(run: AgentRun(id: run, label: label, slot: slot, taken: sessions))
+        sessions.insert(made.run!.session)
+        runs[run] = made
+        if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) { asked.tools.handOff(to: made) }
+        return made
+    }
+
     /// The link dropped: every run's cursor leaves and its windows are free.
     private func finishRuns() {
         for run in Array(runs.keys) { finish(run) }
@@ -240,6 +246,9 @@ final class BrainLink {
     private func finish(_ run: String) {
         ended.insert(run)
         guard let tools = runs.removeValue(forKey: run) else { return }
+        let now = ContinuousClock.now
+        askers = askers.filter { now - $0.value.at < LocalConsent.questionLifetime }
+        if tools.asked { askers[run] = (tools, now) }
         let previous = ending
         ending = Task {
             await previous?.value

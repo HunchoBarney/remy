@@ -9,7 +9,8 @@ protocol TVShell: AnyObject, Sendable {
     /// The screen as a PNG.
     func screencap() async throws -> Data
     /// Connects to \`host\` (or the saved or discovered TV when nil) and remembers it; returns what the TV calls itself.
-    func setup(host: String?, promptWait: Duration) async throws -> String
+    /// \`replacing\` takes the Fire TV at the saved address even when it isn't the one pinned there, once he said yes.
+    func setup(host: String?, promptWait: Duration, replacing: Bool) async throws -> String
     /// Sends Wake-on-LAN to a TV that doesn't answer and waits for it to come back.
     func wake() async throws
 }
@@ -23,6 +24,7 @@ enum TVError: LocalizedError, Equatable {
     case localNetwork
     case lost
     case tls
+    case notTheTV(String)
 
     init(_ error: Error, host: String) {
         switch error {
@@ -31,6 +33,7 @@ enum TVError: LocalizedError, Equatable {
         case ADBError.notAllowed: self = .allowPrompt
         case ADBError.localNetworkDenied: self = .localNetwork
         case ADBError.tlsRequired: self = .tls
+        case ADBError.unauthenticated: self = .notTheTV(host)
         case ADBError.unreachable, ADBError.timedOut: self = .off(host)
         default: self = .lost
         }
@@ -45,6 +48,7 @@ enum TVError: LocalizedError, Equatable {
         case .localNetwork: "macOS keeps Remy off the local network. Allow Remy in System Settings, Privacy & Security, Local Network."
         case .lost: "The connection to the TV dropped. Ask again."
         case .tls: "This TV only takes wireless debugging with a pairing code, which Remy doesn't support."
+        case .notTheTV(let host): "What answers at \(host) isn't the Fire TV Remy was set up with, so Remy won't use it. If the TV changed, set it up again with its address."
         }
     }
 }
@@ -74,8 +78,9 @@ struct TVSettings {
 }
 
 /// The owner's Fire TV (an Insignia Fire TV Edition set) through adb over Wi-Fi: apps by package and intent, remote
-/// keys, typing, volume, power and a screenshot. Viewing control just runs; a select on something that buys, rents or
-/// subscribes, or anything chosen in Settings, asks him first. Nothing here installs, uninstalls or resets.
+/// keys, typing, volume, power and a screenshot. Viewing control just runs. A select on something that buys, rents,
+/// subscribes, installs or deletes, anything chosen in Settings or the Appstore, and a select on a screen it can't read
+/// ask him first. It never runs an install, uninstall or reset command itself.
 @MainActor
 enum TV {
     static let names: Set<String> = ["tv_status", "tv_open", "tv_key", "tv_type", "tv_volume", "tv_power", "tv_look", "tv_setup"]
@@ -118,6 +123,11 @@ enum TV {
     static let settingsPackages: Set<String> = ["com.amazon.tv.settings.v2", "com.amazon.tv.settings", "com.android.settings"]
     /// The Fire TV home screen.
     static let launchers: Set<String> = ["com.amazon.tv.launcher", "com.amazon.firehomestarter"]
+    /// The Amazon Appstore, where one select installs an app or buys one.
+    static let stores: Set<String> = ["com.amazon.venezia"]
+    /// Apps that draw their own screen, so uiautomator reads nothing in them, and that sell nothing on the TV: a select
+    /// there runs without the purchase check (the owner's call, 2026-11-27). On any other screen it can't read, it asks.
+    static let unreadable: Set<String> = ["com.amazon.firetv.youtube", "com.google.android.youtube.tv", "com.netflix.ninja"]
 
     /// Remote buttons by name, as Android key codes.
     static let keys: [String: Int] = [
@@ -137,15 +147,25 @@ enum TV {
         do {
             switch tool {
             case "tv_status": return NodeResult(text: try await status(tv))
-            case "tv_open": return try await open(args, tv: tv)
+            case "tv_open": return try await open(args, tv: tv, confirm: confirm)
             case "tv_key": return try await press(args, tv: tv, confirm: confirm)
             case "tv_type": return try await type(args, tv: tv, confirm: confirm)
             case "tv_volume": return try await volume(args, tv: tv)
             case "tv_power": return try await power(args["action"]?.string ?? "", tv: tv)
             case "tv_look": return try await look(tv)
             case "tv_setup":
-                let wait = Double(args["wait"]?.integer ?? 20)
-                let name = try await tv.setup(host: args["host"]?.string.flatMap(cleanHost), promptWait: .seconds(min(max(wait, 5), 120)))
+                let said = args["host"]?.string.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+                let host = said.flatMap(cleanHost)
+                if said != nil, host == nil { return .failed("The TV has to be on this Wi-Fi: give its address, like 192.168.1.20.") }
+                if let host, let saved = settings.host, host != saved, let ask = confirm("Switch the TV from \(saved) to \(host)?") { return ask }
+                let wait = Duration.seconds(min(max(Double(args["wait"]?.integer ?? 20), 5), 120))
+                let name: String
+                do {
+                    name = try await tv.setup(host: host, promptWait: wait, replacing: false)
+                } catch TVError.notTheTV(let at) where host != nil && host == settings.host && at == host {
+                    if let ask = confirm("What answers at \(at) isn't the Fire TV Remy was set up with. Set it up as your TV now?") { return ask }
+                    name = try await tv.setup(host: host, promptWait: wait, replacing: true)
+                }
                 return NodeResult(text: "Connected to \(name). Remy will find it again from now on.")
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -156,10 +176,18 @@ enum TV {
         }
     }
 
-    /// An IPv4 address or a host name he said, without spaces or a port; nil when it's neither.
-    static func cleanHost(_ text: String) -> String? {
+    /// An address on his own network, without spaces or a port: a private or link-local IPv4 address, or a .local name.
+    /// Nil for anything else, so the TV link never reaches past the home network.
+    nonisolated static func cleanHost(_ text: String) -> String? {
         let host = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: #":5555$"#, with: "", options: .regularExpression)
-        return host.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9.\-]{0,252}/#) != nil ? host : nil
+        guard host.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9.\-]{0,252}/#) != nil else { return nil }
+        if host.lowercased().hasSuffix(".local") { return host }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+        guard parts.count == 4 else { return nil }
+        switch (parts[0], parts[1]) {
+        case (10, _), (172, 16...31), (192, 168), (169, 254): return parts.map(String.init).joined(separator: ".")
+        default: return nil
+        }
     }
 
     // MARK: status
@@ -213,8 +241,9 @@ enum TV {
                 if !parts.isEmpty { found[found.count - 1].title = parts.joined(separator: ", ") }
             }
         }
-        guard let best = found.first(where: { $0.active && $0.state == 3 && $0.title != nil })
-                ?? found.first(where: { $0.active && $0.state == 2 && $0.title != nil }) else { return nil }
+        let titled = found.filter { $0.title != nil }
+        guard let best = titled.first(where: { $0.active && $0.state == 3 }) ?? titled.first(where: { $0.active && $0.state == 2 })
+                ?? titled.first(where: { $0.state == 3 }) else { return nil }
         return (best.package, best.state == 3, best.title!)
     }
 
@@ -243,7 +272,7 @@ enum TV {
         })
     }
 
-    static func open(_ args: [String: JSONValue], tv: TVShell) async throws -> NodeResult {
+    static func open(_ args: [String: JSONValue], tv: TVShell, confirm: (String) -> NodeResult?) async throws -> NodeResult {
         let name = args["app"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
         if ["home", "home screen", "the home screen"].contains(name.lowercased()) {
             _ = try await tv.shell("input keyevent 3")
@@ -259,6 +288,8 @@ enum TV {
         let url = args["url"]?.string?.trimmingCharacters(in: .whitespaces) ?? ""
         let link = !url.isEmpty ? url : apps.first(where: { $0.packages.contains(package) })?.search
             .flatMap { search in query.isEmpty ? nil : search + (query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? query) }
+        if stores.contains(package) || link.map(isStoreLink) == true,
+           let ask = confirm("Open the Appstore on the TV? One select there can install or buy an app.") { return ask }
         var note = ""
         if let link {
             guard let command = deepLink(link, package: package) else { return .failed("That isn't a link the TV can open.") }
@@ -298,6 +329,13 @@ enum TV {
         return "am start -a android.intent.action.VIEW -d \(quoted(link)) \(package)"
     }
 
+    /// An Amazon Appstore page: amzn://apps links and amazon.com app pages (gp/mas).
+    static func isStoreLink(_ link: String) -> Bool {
+        guard let url = URL(string: link), let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "amzn" { return true }
+        return (url.host?.lowercased().contains("amazon.") ?? false) && url.path.lowercased().contains("/gp/mas/")
+    }
+
     static func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
     // MARK: keys and typing
@@ -325,18 +363,22 @@ enum TV {
         return NodeResult(text: "Pressed \(said)\(times > 1 ? " \(times) times" : "") on the TV. It's \(front.map(place) ?? "showing something I can't name").")
     }
 
-    /// The question to ask before a select, or nil: anything chosen in Settings, and a focused control that buys,
-    /// rents, subscribes, uninstalls or resets. When nothing on screen is focused but it offers a purchase, it asks too.
+    /// The question to ask before a select, or nil: anything chosen in Settings or the Appstore, a focused control that
+    /// buys, rents, subscribes, installs, uninstalls or resets, and a screen it can't read outside the apps that never
+    /// have one. When nothing on screen is focused but it offers a purchase, it asks too.
     static func pressCheck(_ tv: TVShell) async throws -> String? {
         let out = try await tv.shell("dumpsys window | grep -m1 -E 'mCurrentFocus=|mFocusedApp='; timeout 6 uiautomator dump /data/local/tmp/remy-ui.xml >/dev/null 2>&1; cat /data/local/tmp/remy-ui.xml 2>/dev/null; rm -f /data/local/tmp/remy-ui.xml")
         let nodes = uiNodes(out)
         let focused = focusedLabel(nodes)
-        if let front = foreground(out), settingsPackages.contains(front) {
-            return "Select\(focused.map { " “\($0)”" } ?? "") in the TV's Settings? Settings changes need your yes."
-        }
+        let named = focused.map { " “\(shown($0))”" } ?? ""
+        let front = foreground(out)
+        if let front, settingsPackages.contains(front) { return "Select\(named) in the TV's Settings? Settings changes need your yes." }
+        if let front, stores.contains(front) { return "Select\(named) in the Appstore? It can install or buy an app." }
+        if nodes.isEmpty, !unreadable.contains(front ?? "") { return "I can't read the TV's screen to check what select chooses. Press it?" }
         if let focused {
-            if focused.contains(money) { return "Select “\(focused)” on the TV? It may buy, rent or subscribe." }
-            if focused.contains(danger) { return "Select “\(focused)” on the TV?" }
+            if focused.contains(money) { return "Select\(named) on the TV? It may buy, rent or subscribe." }
+            if focused.wholeMatch(of: button) != nil { return "Select\(named) on the TV? It may install or buy something." }
+            if focused.contains(danger) { return "Select\(named) on the TV?" }
             return nil
         }
         if nodes.contains(where: { $0.label.contains(money) }) {
@@ -346,7 +388,17 @@ enum TV {
     }
 
     static let money = #/(?i)\b(buy|rent|rental|purchase|subscribe|subscription|free trial|start (your )?(free )?trial|sign up|upgrade|pay|checkout|check out|place (your )?order|add to cart|join prime|1-click)\b|[$€£]\s?\d/#
-    static let danger = #/(?i)\b(uninstall|factory|reset|erase|clear data|clear storage|delete|remove|sign out|log out|deregister)\b/#
+    static let danger = #/(?i)\b(install|uninstall|factory|reset|erase|clear data|clear storage|delete|remove|sign out|log out|deregister)\b/#
+    /// A button whose whole label gets, downloads, confirms or orders, as on Appstore and checkout screens, also when its
+    /// text and description both say it ("Get Get").
+    static let button = #/(?i)\s*(?:(?:get(?: it| app)?|download(?: app)?|confirm(?: purchase)?|order(?: now)?|continue to checkout)\s*)+/#
+
+    /// A screen label as Remy quotes it in a question: one line, at most 40 characters.
+    static func shown(_ label: String) -> String {
+        let plain = String(String.UnicodeScalarView(label.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : $0 }))
+        let line = plain.replacingOccurrences(of: #"[“”"]"#, with: "'", options: .regularExpression).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return line.count > 40 ? String(line.prefix(39)) + "…" : line
+    }
 
     struct UINode: Equatable {
         var label: String
@@ -467,16 +519,27 @@ enum TV {
 
     static func look(_ tv: TVShell) async throws -> NodeResult {
         let front = foreground(try await tv.shell("dumpsys window | grep -m1 -E 'mCurrentFocus=|mFocusedApp='"))
-        let png = try await tv.screencap()
+        let png = pngOnly(try await tv.screencap())
         guard let (small, dark) = shrunk(png) else { return .failed("The TV's screenshot didn't come through.") }
         let shown = front.map(place) ?? "showing an app I can't name"
         if dark { return NodeResult(text: "The TV is \(shown), but its picture is protected or black, so the screenshot shows nothing.") }
         return NodeResult(text: "The TV is \(shown). Its screen is attached.", image: small.base64EncodedString())
     }
 
+    /// The PNG in screencap's output: Fire OS prints a line ("Init wrapper ...") before it.
+    static func pngOnly(_ data: Data) -> Data {
+        data.firstRange(of: Data([0x89, 0x50, 0x4e, 0x47])).map { data[$0.lowerBound...] } ?? data
+    }
+
     /// The screenshot at most \`edge\` pixels wide or tall, as a PNG, and whether it's all but black (protected video).
+    /// Only a PNG whose header says at most 8192 pixels a side reaches the decoder.
     static func shrunk(_ png: Data, edge: Int = 1280) -> (Data, Bool)? {
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+        let head = [UInt8](png.prefix(24))
+        guard head.count == 24, head.prefix(16) == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52] else { return nil }
+        let (width, height) = (head[16..<20].reduce(0) { $0 << 8 | Int($1) }, head[20..<24].reduce(0) { $0 << 8 | Int($1) })
+        guard (1...8192).contains(width), (1...8192).contains(height),
+              let source = CGImageSourceCreateWithData(png as CFData, [kCGImageSourceTypeIdentifierHint: "public.png"] as CFDictionary),
+              CGImageSourceGetType(source) as String? == "public.png",
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                                                           kCGImageSourceThumbnailMaxPixelSize: edge] as CFDictionary) else { return nil }
         let out = NSMutableData()

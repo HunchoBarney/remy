@@ -174,7 +174,7 @@ function build(now: number): State {
     const row = requests.find((request) => request.app === app && request.reason === reason && !request.attached);
     if (!row) continue;
     Object.assign(row, { attached: true, text, feedbackId: feedback[Number(index)].id });
-    Object.assign(feedback[Number(index)], { requests: 1, requestIds: [row.id], person: row.person });
+    Object.assign(feedback[Number(index)], { requests: 1, requestIds: [row.id], person: row.person, home: row.home });
   }
   const journeys = new Map<string, Funnel["people"][number]>();
   for (const invite of invites) {
@@ -254,8 +254,8 @@ export function demoSource(): Source {
         && (!filter.home || row.home === filter.home) && (!filter.since || row.at >= filter.since))
         .slice(0, 200).map(({ stepList: _, text: __, feedbackId: ___, ...row }) => row);
     },
-    async request(id) {
-      const row = s.requests.find((request) => request.id === id);
+    async request(id, home) {
+      const row = s.requests.find((request) => request.id === id && (!home || request.home === home));
       if (!row) throw new SourceError(404, "not_found");
       return row;
     },
