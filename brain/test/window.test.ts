@@ -2001,6 +2001,33 @@ test("usage.get and the usage notice carry the install's Live minutes from jarvi
   }
 });
 
+test("a paid home's reply doesn't wait for jarvis-keys' Live minutes", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const said = { type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] };
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const KEYS = { fetch: async (request: Request) => {
+    if (new URL(request.url).pathname === "/v1/usage") {
+      await held;
+      return Response.json({ metering: true, liveSeconds: 3600, liveSecondsLimit: 3600 });
+    }
+    return Response.json({ id: "r", object: "response", status: "completed", output: [said], usage });
+  } };
+  const shared = directory();
+  shared.spend.setPlan(PAID_PRO, "pro");
+  const { sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_PRO, install: "install-token-slow" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  sent.length = 0;
+  const asked = say({ type: "request", id: "r1", text: "what do you remember about me", via: "voice" });
+  for (let tries = 0; tries < 200 && !sent.some((message) => message.type === "reply"); tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(sent.some((message) => message.type === "reply" && message.id === "r1"), "the reply is sent while the Live read is still out");
+  assert.ok(!sent.some((message) => message.type === "usage.notice"));
+  release();
+  await asked;
+  assert.ok(sent.some((message) => message.type === "usage.notice"), "the notice still follows once Live answers");
+});
+
 test("a paid home's yes in the Home window tells its windows usage.paused once its budget is used", async () => {
   const shared = directory();
   shared.spend.setPlan(PAID_STANDARD, "standard");
