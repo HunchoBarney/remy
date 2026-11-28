@@ -537,3 +537,16 @@ test("JARA-148-01: the question says every recipient, label and nested grant in 
   assert.equal(tooLarge({ messageIds: Array.from({ length: 5000 }, (_, i) => `m${i}`), attendees: team.map((email) => ({ email })) }), false);
 });
 
+test("a single change can lead with his words, and the exact action still follows in brackets", async () => {
+  const drive = { connect: async () => ({ refused: "", reason: "unknown" as const }), connected: async () => [], find: async () => "", run: async () => ({ ok: true, text: "" }),
+    appOf: async (tool: string) => tool.startsWith("GOOGLEDRIVE_") ? { slug: "googledrive", name: "Google Drive" } : undefined };
+  const action = { tool: "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE", arguments: { file_id: "1Dr25jq", email_address: "maya@acme.co", role: "reader", type: "user" } };
+  const led = new Turn(node([]), "share the offsite doc with maya");
+  await (appsTool(drive, led, async () => "") as any).invoke({}, JSON.stringify({ action: "run", ...action, plan: "Share “Offsite 2026 plan” with Maya Chen, who commented on it today?" })).catch(() => undefined);
+  assert.equal(led.consent, "Share “Offsite 2026 plan” with Maya Chen, who commented on it today? (Google Drive: add file sharing preference (email address maya@acme.co; role reader; file id 1Dr25jq; type user))");
+  assert.deepEqual([led.consentAction, led.consentApp], [action, "Google Drive"]);
+  const plain = new Turn(node([]), "share it");
+  await (appsTool(drive, plain, async () => "") as any).invoke({}, JSON.stringify({ action: "run", ...action })).catch(() => undefined);
+  assert.equal(plain.consent, "Google Drive: add file sharing preference (email address maya@acme.co; role reader; file id 1Dr25jq; type user). Should I go ahead?");
+});
+
