@@ -1489,7 +1489,7 @@ export class Home extends DurableObject<Env> {
     };
     const plan = await this.plan(attachment.home);
     const ultrafast = attachment.home === OWNER ? OWNER_ULTRAFAST : plan ? PLANS[plan].ultrafast : "never";
-    const tier = via !== "typed" && ultrafast === "first" ? this.env.SERVICE_TIER : undefined;
+    const tier = via !== "typed" && !handoff && ultrafast === "spoken" ? this.env.SERVICE_TIER : undefined;
     const steps = () => before + turn.actions.length;
     const client = keysClient(this.env, attachment.install, model, tier, this.budget(attachment.home, plan ? { steps, handoff: HANDOFF_IS_TASK && handoff } : undefined));
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);

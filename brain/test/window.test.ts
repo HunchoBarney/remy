@@ -873,9 +873,9 @@ test("a learned memory whose text Supermemory couldn't confirm still drops the m
   assert.deepEqual(stored.get("history"), []);
 });
 
-test("SERVICE_TIER runs only the first call of a spoken request, in the owner's home and on plans that allow it; every other call is Standard", async () => {
+test("SERVICE_TIER runs every call of a spoken request in the owner's home and on plans that allow it; typed requests, agent handoffs and other homes stay Standard", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
-  const tiers = async (name: string, via?: string) => {
+  const tiers = async (name: string, via?: string, text = "what do you remember about me") => {
     const bodies: Record<string, unknown>[] = [];
     const shared = directory();
     shared.spend.setPlan(PAID_STANDARD, "standard");
@@ -890,13 +890,14 @@ test("SERVICE_TIER runs only the first call of a spoken request, in the owner's 
     const { say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", SERVICE_TIER: "ultrafast", DIRECTORY: shared });
     await say({ type: "hello", device: "mac", tools: [] });
     ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: name });
-    await say({ type: "request", id: "r", text: "what do you remember about me", ...(via ? { via } : {}) });
+    await say({ type: "request", id: "r", text, ...(via ? { via } : {}) });
     return bodies.map((body) => body.service_tier ?? "standard");
   };
-  assert.deepEqual(await tiers("owner", "voice"), ["ultrafast", "standard"]);
-  assert.deepEqual(await tiers("owner"), ["ultrafast", "standard"]);
+  assert.deepEqual(await tiers("owner", "voice"), ["ultrafast", "ultrafast"]);
+  assert.deepEqual(await tiers("owner"), ["ultrafast", "ultrafast"]);
   assert.deepEqual(await tiers("owner", "typed"), ["standard", "standard"]);
-  assert.deepEqual(await tiers(PAID_PRO, "voice"), ["ultrafast", "standard"]);
+  assert.deepEqual(await tiers("owner", "voice", "have an agent find what you remember about me in the background"), ["standard", "standard"]);
+  assert.deepEqual(await tiers(PAID_PRO, "voice"), ["ultrafast", "ultrafast"]);
   assert.deepEqual(await tiers(PAID_STANDARD, "voice"), ["standard", "standard"]);
   assert.deepEqual(await tiers("acct_" + "3".repeat(20), "voice"), ["standard", "standard"]);
   assert.deepEqual(await tiers(`install:${"a".repeat(64)}`, "voice"), ["standard", "standard"]);

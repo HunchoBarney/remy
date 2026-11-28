@@ -9,8 +9,11 @@
 /** A paid plan, by the tier names src/runs.ts already uses: standard is the $30 plan, pro the $100 plan. */
 export type Plan = "standard" | "pro";
 
-/** When a call may run on Ultrafast: never, or only on the first call of a spoken request, where the person is waiting. */
-export type Ultrafast = "never" | "first";
+/**
+ * When a call may run on Ultrafast: never, or on every call of a spoken request the person is waiting on (the owner,
+ * 2026-11-28: speed is a hard requirement). A request handed to a background agent runs on Standard.
+ */
+export type Ultrafast = "never" | "spoken";
 
 export interface PlanLimits {
   /** Multi-step tasks a month (UTC calendar month). */
@@ -25,11 +28,11 @@ export interface PlanLimits {
 /** PLACEHOLDER (KAR-263): DECISIONS 2026-11-21 sets the task counts; the budgets, guards and Ultrafast policy are proposals. */
 export const PLANS: Record<Plan, PlanLimits> = {
   standard: { tasks: 60, monthCents: 1200, dayCents: 240, ultrafast: "never" },
-  pro: { tasks: 300, monthCents: 4500, dayCents: 900, ultrafast: "first" },
+  pro: { tasks: 300, monthCents: 4500, dayCents: 900, ultrafast: "spoken" },
 };
 
 /** PLACEHOLDER (KAR-263): Ultrafast in the owner's home, which has no plan. */
-export const OWNER_ULTRAFAST: Ultrafast = "first";
+export const OWNER_ULTRAFAST: Ultrafast = "spoken";
 
 /**
  * PLACEHOLDER (KAR-263): a task is one request that takes at least this many steps, counted once however many it

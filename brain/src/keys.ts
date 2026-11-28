@@ -31,9 +31,9 @@ export interface KeysEnv {
   /** The brain's own install token, billed for nodes that connect without one (the owner's Mac before its update). */
   KEYS_TOKEN: string;
   /**
-   * The processing tier, such as "ultrafast", for the first call of a spoken
-   * request, where the person is waiting, in the homes whose plan allows it
-   * (src/plans.ts). Every other call runs on Standard.
+   * The processing tier, such as "ultrafast", for every call of a spoken
+   * request the person is waiting on, in the homes whose plan allows it
+   * (src/plans.ts). Typed requests and background agent runs stay on Standard.
    */
   SERVICE_TIER?: string;
 }
@@ -122,11 +122,10 @@ export interface ModelStats { calls: number; ms: number; tiered: number }
 
 /**
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
- * brain's own. `tier` runs the client's first call only, unless that call asks for another tier.
+ * brain's own. Its calls run on `tier`, unless a call asks for another tier.
  */
 export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget): OpenAI {
   const send = keysFetch(env);
-  let first = true;
   const shaped: typeof fetch = async (input, init) => {
     const refused = await budget?.check();
     if (refused) return refusal(refused);
@@ -140,8 +139,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
       const asked = parsed.service_tier;
       delete parsed.service_tier;
-      if (tier && first && (asked === undefined || asked === tier)) parsed.service_tier = tier;
-      first = false;
+      if (tier && (asked === undefined || asked === tier)) parsed.service_tier = tier;
       if (stats && parsed.service_tier) stats.tiered++;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       body = JSON.stringify(parsed);
