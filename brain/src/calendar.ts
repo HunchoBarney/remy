@@ -485,11 +485,18 @@ export class Calendar {
     return (named ?? cloud.find((calendar) => calendar.default) ?? cloud[0])?.id ?? REMY;
   }
 
-  /** Adds `event` to its calendar. `byRemy` is true for the voice tool: an event Remy made itself is deleted without asking. */
+  /**
+   * Adds `event` to its calendar. `byRemy` is true for the voice tool: an event Remy made itself is deleted without asking.
+   * From the voice tool, an event with the same title and start already in that calendar isn't added again (KAR-319).
+   */
   async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false): Promise<ActivityItem> {
     const made = checked(event);
     const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
+    const already = (app: string) => activity({ app, undoable: false, verified: true,
+      text: `"${made.title}" is already on your calendar for ${when(made.start, timeZone, made.all_day, this.now())}` });
+    const same = (found: { title?: string; start: number }) => found.start === made.start && found.title?.trim().toLowerCase() === made.title.toLowerCase();
     if (made.calendar === REMY) {
+      if (byRemy && this.own(made.start, made.start + 1).some(same)) return already(REMY);
       const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_events (id, title, start_at, end_at, all_day, place, link, notes, by_remy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, made.title, made.start, made.end, made.all_day ? 1 : 0, made.place ?? null, made.link ?? null, made.notes ?? null, byRemy ? 1 : 0);
@@ -499,6 +506,8 @@ export class Calendar {
       return created;
     }
     const app = await this.writable(made.calendar, apps, run);
+    const there = byRemy ? await CALENDAR_APPS[app].events(run!, native(made.calendar), made.start, made.start + 1, timeZone).catch(() => []) : [];
+    if (there.some(same)) return already(app);
     const written = await CALENDAR_APPS[app].create(run!, native(made.calendar), made, timeZone);
     this.cache.drop(`cal:${app}:events:`);
     console.log(JSON.stringify({ event: "calendar_write", app, op: "create" }));
@@ -540,45 +549,3 @@ export class Calendar {
       if (!row) throw new Refusal("That event has gone; refresh the calendar.");
       if (Number(row.by_remy) === 1) {
         this.deleteOwn(gone.id);
-        return activity({ app: REMY, text: said, undoable: false, verified: true });
-      }
-      return { prompt: prompt("Remy"), app: "Remy", action: { tool: REMY_DELETE_EVENT, arguments: { id: gone.id } }, receipt: { app: REMY, text: said, undoable: false, afterYes: true, verified: true } };
-    }
-    const app = gone.calendar.split(":")[0];
-    if (!CALENDAR_APPS[app] || !gone.id.startsWith(`${app}:`)) throw new Refusal("That event isn't on that calendar.");
-    const guests = this.cache.values<CalEvent[]>(`cal:${app}:events:`).flat().find((cached) => cached.id === gone.id)?.guests;
-    return {
-      prompt: prompt(CALENDAR_APPS[app].name, guests ? " Outlook will tell its guests it's cancelled." : ""), app: CALENDAR_APPS[app].name, action: CALENDAR_APPS[app].remove(native(gone.calendar), native(gone.id)),
-      receipt: { app, text: said, undoable: false, afterYes: true, verified: false },
-    };
-  }
-
-  /** Deletes one of Remy's own events; false if it had gone. */
-  deleteOwn(id: string): boolean {
-    const there = this.sql.exec("SELECT id FROM remy_events WHERE id = ?", id).toArray().length > 0;
-    this.sql.exec("DELETE FROM remy_events WHERE id = ?", id);
-    console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "delete" }));
-    return there;
-  }
-
-  show(id: string, shown: boolean): void {
-    if (id !== REMY && !CALENDAR_APPS[id.slice(0, Math.max(id.indexOf(":"), 0))]) throw new Refusal("Remy can't show or hide that calendar.");
-    this.sql.exec("INSERT OR REPLACE INTO calendar_shown (id, shown) VALUES (?, ?)", id, shown ? 1 : 0);
-  }
-
-  /** Forgets one app's cached reads, or every app's, and the prep threads when Gmail may have changed. */
-  invalidate(app?: string): void {
-    this.cache.drop(app ? `cal:${app}:` : "cal:");
-    if (!app || app === "gmail") this.sql.exec("DELETE FROM calendar_prep");
-  }
-
-  private async writable(calendar: string, apps: string[], run?: Execute): Promise<string> {
-    const app = calendar.split(":")[0];
-    if (!CALENDAR_APPS[app]) throw new Refusal("Remy can't reach that calendar.");
-    if (!run || !apps.includes(app)) throw new Refusal(`Connect ${CALENDAR_APPS[app].name} first.`);
-    const found = (await this.calendars(apps, run)).find((source) => source.id === calendar);
-    if (!found) throw new Refusal("That calendar has gone; refresh the calendar.");
-    if (!found.writable) throw new Refusal(`You can't change the "${found.name}" calendar.`);
-    return app;
-  }
-}

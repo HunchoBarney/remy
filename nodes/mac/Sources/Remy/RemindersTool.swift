@@ -35,7 +35,7 @@ enum RemindersTool {
                 let whenText = due.map { ", due \(CalendarTool.when($0, allDay: false))" } ?? ""
                 return NodeResult(text: "Added “\(title)” to \(list?.title ?? store.defaultCalendarForNewReminders()?.title ?? "Reminders")\(whenText).")
             case .denied: return .failed("Remy isn't allowed to use Reminders.")
-            case .failed: return .failed("Reminders didn't save it.")
+            case .failed, .exists: return .failed("Reminders didn't save it.")
             }
         default:
             let ref = args["id"]?.string ?? ""
