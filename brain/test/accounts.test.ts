@@ -258,6 +258,8 @@ test("KAR-296: an Add more this month is binding-only, applies once per id, and 
   const pushed: number[] = [];
   deps.usageChanged = () => void pushed.push(keys.calls.length);
   const sam = await invite();
+  assert.deepEqual(await call("POST", `/admin/accounts/${sam.account.id}/topup`, ADMIN, { id: "early" }), { status: 409, body: { error: "no_installs" } });
+  assert.equal(given.size, 0, "a top-up for an account with no Mac isn't recorded, so its Live minutes aren't lost");
   await call("POST", "/v1/account/redeem", install(1), { code: sam.code });
   deps.accounts.bind(await sha256(install(2)), sam.account.id);
   await keys.admin.setTier({ tokenHash: await sha256(install(2)) }, "member", undefined, { account: sam.account.id });

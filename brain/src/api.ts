@@ -402,6 +402,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (body.id !== undefined && (typeof body.id !== "string" || !TOPUP_ID.test(body.id))) return error(400, "invalid");
     const id = typeof body.id === "string" ? body.id : crypto.randomUUID();
     const installs = deps.accounts.installs(topup[1]).map((row) => row.install);
+    if (!installs.length && deps.accounts.list().some((row) => row.id === topup[1])) return error(409, "no_installs");
     const added = deps.topup(topup[1], id);
     if (added === "not_found") return error(404, "not_found");
     if (added === "no_plan") return error(409, "no_plan");
