@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import Content, { frontmatter } from "../../../content/help/whats-included.mdx";
 import { Prose, proseComponents } from "@/components/prose";
-import { buildPageSeo } from "@/lib/seo";
+import { buildPageSeo, pricingImage } from "@/lib/seo";
 
 export const Route = createFileRoute("/_site/whats-included")({
   head: () =>
@@ -9,6 +9,7 @@ export const Route = createFileRoute("/_site/whats-included")({
       title: frontmatter.title,
       description: frontmatter.description,
       path: "/whats-included",
+      image: pricingImage,
     }),
   component: WhatsIncluded,
 });

@@ -26,7 +26,11 @@ import {
 import { Marquee } from "@/components/ui/marquee";
 import { WaitlistForm } from "@/components/waitlist-form";
 import { faqs } from "@/lib/content";
-import { buildPageSeo } from "@/lib/seo";
+import {
+  buildPageSeo,
+  buildSoftwareApplicationJsonLd,
+  jsonLdScripts,
+} from "@/lib/seo";
 import { siteConfig } from "@/site.config";
 import homeCss from "@/styles/home.css?url";
 
@@ -35,14 +39,14 @@ export const Route = createFileRoute("/")({
     const seo = buildPageSeo({
       title: `${siteConfig.name}: say “Hey Remy” and your Mac does the work`,
       titleSuffix: null,
-      description:
-        "Say “Hey Remy” and your Mac does the work, and Remy keeps track of what’s due, what you’re waiting on and what you promised, so nothing slips.",
+      description: siteConfig.description,
       path: "/",
     });
     return {
       ...seo,
       meta: [...seo.meta, { name: "theme-color", content: "#ffffff" }],
       links: [...seo.links, { rel: "stylesheet", href: homeCss }],
+      scripts: jsonLdScripts(buildSoftwareApplicationJsonLd()),
     };
   },
   component: () => (

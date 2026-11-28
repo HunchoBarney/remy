@@ -19,7 +19,7 @@ declare module "*.mdx" {
 
   export const frontmatter: {
     title: string;
-    description?: string;
+    description: string;
     [key: string]: unknown;
   };
 

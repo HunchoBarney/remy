@@ -1,6 +1,14 @@
 import { siteConfig } from "@/site.config";
 
-const SOCIAL_IMAGE_PATH = "/og-image.png";
+const homeImage = {
+  path: "/og-image.png",
+  alt: "Remy for Mac, with a preview of its Home window showing email and calendar work.",
+};
+
+export const pricingImage = {
+  path: "/og-pricing.png",
+  alt: "The Remy, Remy Pro and Remy Max plans on the Remy pricing page.",
+};
 
 export const SITE_URL = siteConfig.url.replace(/\/+$/, "");
 
@@ -13,6 +21,59 @@ function toCanonicalPath(path: string): string {
 
 export function toCanonicalUrl(path: string): string {
   return new URL(toCanonicalPath(path), `${SITE_URL}/`).href;
+}
+
+export function buildSoftwareApplicationJsonLd() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "@id": `${toCanonicalUrl("/")}#app`,
+    name: siteConfig.name,
+    url: toCanonicalUrl("/"),
+    description: siteConfig.description,
+    image: toCanonicalUrl(homeImage.path),
+    applicationCategory: "UtilitiesApplication",
+    operatingSystem: `${siteConfig.macOS} or later`,
+  };
+}
+
+export function buildPricingJsonLd(
+  plans: ReadonlyArray<{
+    name: string;
+    price: { monthly: number };
+    yearly?: { total: number };
+  }>,
+) {
+  const url = toCanonicalUrl("/pricing");
+  function offer(name: string, price: number, period: "month" | "year") {
+    const priceCurrency = "USD";
+    return {
+      "@type": "Offer",
+      name: `${name} (${period === "month" ? "monthly" : "yearly"})`,
+      url,
+      price,
+      priceCurrency,
+      priceSpecification: {
+        "@type": "UnitPriceSpecification",
+        price,
+        priceCurrency,
+        unitCode: period === "month" ? "MON" : "ANN",
+        unitText: period,
+      },
+    };
+  }
+
+  return {
+    "@context": "https://schema.org",
+    "@type": "Product",
+    name: `${siteConfig.name} subscription`,
+    url,
+    image: toCanonicalUrl(pricingImage.path),
+    offers: plans.flatMap(({ name, price, yearly }) => [
+      offer(name, price.monthly, "month"),
+      ...(yearly ? [offer(name, yearly.total, "year")] : []),
+    ]),
+  };
 }
 
 export function buildFaqJsonLd(
@@ -45,11 +106,11 @@ export function jsonLdScripts(...blocks: Array<object>) {
 type BuildSeoParams = {
   title: string;
   path: string;
-  description?: string;
+  description: string;
   /** Appended as "Title - Suffix". Defaults to the site name; pass null for none. */
   titleSuffix?: string | null;
   ogType?: "website" | "article";
-  imageAlt?: string;
+  image?: { path: string; alt: string };
 };
 
 export function buildPageSeo({
@@ -58,35 +119,31 @@ export function buildPageSeo({
   description,
   titleSuffix = siteConfig.name,
   ogType = "website",
-  imageAlt = `${siteConfig.name} preview`,
+  image = homeImage,
 }: BuildSeoParams) {
   const fullTitle = titleSuffix ? `${title} - ${titleSuffix}` : title;
   const canonicalUrl = toCanonicalUrl(path);
-  const socialImageUrl = toCanonicalUrl(SOCIAL_IMAGE_PATH);
+  const socialImageUrl = toCanonicalUrl(image.path);
 
   return {
     meta: [
       { title: fullTitle },
-      ...(description ? [{ name: "description", content: description }] : []),
+      { name: "description", content: description },
       { property: "og:site_name", content: siteConfig.name },
       { property: "og:type", content: ogType },
       { property: "og:title", content: fullTitle },
-      ...(description
-        ? [{ property: "og:description", content: description }]
-        : []),
+      { property: "og:description", content: description },
       { property: "og:url", content: canonicalUrl },
       { property: "og:image", content: socialImageUrl },
-      { property: "og:image:alt", content: imageAlt },
+      { property: "og:image:alt", content: image.alt },
       { property: "og:image:type", content: "image/png" },
       { property: "og:image:width", content: "1200" },
       { property: "og:image:height", content: "630" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "twitter:title", content: fullTitle },
-      ...(description
-        ? [{ name: "twitter:description", content: description }]
-        : []),
+      { name: "twitter:description", content: description },
       { name: "twitter:image", content: socialImageUrl },
-      { name: "twitter:image:alt", content: imageAlt },
+      { name: "twitter:image:alt", content: image.alt },
     ],
     links: [{ rel: "canonical", href: canonicalUrl }],
   };

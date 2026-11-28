@@ -1,15 +1,26 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { OdometerPricing, type Plan } from "@/components/blocx/OdometerPricing";
-import { buildFaqJsonLd, buildPageSeo, jsonLdScripts } from "@/lib/seo";
+import {
+  buildFaqJsonLd,
+  buildPageSeo,
+  buildPricingJsonLd,
+  jsonLdScripts,
+  pricingImage,
+} from "@/lib/seo";
 import { siteConfig } from "@/site.config";
 
-const plans: Plan[] = [
+const remyYearlyPrice = 300;
+const plans: Array<Plan & { yearly?: { total: number } }> = [
   {
     id: "remy",
     name: "Remy",
     tagline: "For everyday life on your Mac.",
-    price: { monthly: 30, yearly: 25 },
-    yearly: { billed: "Billed $300 yearly", badge: "2 months free" },
+    price: { monthly: 30, yearly: remyYearlyPrice / 12 },
+    yearly: {
+      total: remyYearlyPrice,
+      billed: `Billed $${remyYearlyPrice} yearly`,
+      badge: "2 months free",
+    },
     popular: true,
     features: [
       "Say \u201cHey Remy\u201d and talk, hands\u2011free",
@@ -77,8 +88,9 @@ export const Route = createFileRoute("/_site/pricing")({
       description:
         "Remy is $30 a month, or $300 a year. Remy Pro is about 4\u00d7 Remy for $100 a month, and Remy Max about 8\u00d7 for $200. Try it free for 7 days.",
       path: "/pricing",
+      image: pricingImage,
     }),
-    scripts: jsonLdScripts(buildFaqJsonLd(faqs)),
+    scripts: jsonLdScripts(buildPricingJsonLd(plans), buildFaqJsonLd(faqs)),
   }),
   component: Pricing,
 });
