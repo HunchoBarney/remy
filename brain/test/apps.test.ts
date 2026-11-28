@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { asksFirst, ComposioApps, ComposioError, question, shown } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
-import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
+import { type Bulk, REMY_BULK, runBulk, undoBulk } from "../src/bulk.ts";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
@@ -407,4 +407,41 @@ test("one-at-a-time changes stop after three failures in a row", async () => {
   } finally {
     console.error = original;
   }
+});
+
+test("one bulk with groups gives each group its own arguments under one yes, and its undo takes each group back its own way", async () => {
+  const { apps } = todoist();
+  const turn = new Turn(node([]), "close everything in the backlog");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  await tool.invoke({}, JSON.stringify({
+    action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", noun: "backlog issues", verb: "canceled", plan: "3 backlog issues in 2 teams. Cancel all 3?",
+    groups: [{ label: "ENG", ids: ["t1", "t2"], arguments: { state_id: "eng_canceled" }, undo_arguments: { state_id: "eng_backlog" } }, { label: "DES", ids: ["t2", "t3"], arguments: { state_id: "des_canceled" }, undo_arguments: { state_id: "des_backlog" } }],
+    undo: { tool: "TODOIST_REOPEN_TASK" },
+  })).catch(() => undefined);
+  assert.match(String(turn.consent), /^3 backlog issues in 2 teams\. Cancel all 3\? \(Todoist: .*, 3 backlog issues: ENG 2 \(state id eng_canceled\), DES 1 \(state id des_canceled\)\)$/);
+  const bulk = turn.consentAction?.arguments as unknown as Bulk;
+  assert.deepEqual(bulk.ids, ["t1", "t2", "t3"]);
+  assert.deepEqual(bulk.groups, [{ args: { state_id: "eng_canceled" }, ids: ["t1", "t2"], label: "ENG" }, { args: { state_id: "des_canceled" }, ids: ["t3"], label: "DES" }]);
+
+  const calls: Record<string, unknown>[] = [];
+  const done = await runBulk(async (_tool, args) => { calls.push(args); return {}; }, bulk);
+  assert.deepEqual(calls, [{ state_id: "eng_canceled", task_id: "t1" }, { state_id: "eng_canceled", task_id: "t2" }, { state_id: "des_canceled", task_id: "t3" }]);
+  assert.equal(done.text, "Canceled 3 backlog issues. Say undo to take it back.");
+  assert.deepEqual((done.restore?.arguments.steps as any[]).map((step) => [step.args.state_id, step.ids]), [["eng_backlog", ["t1", "t2"]], ["des_backlog", ["t3"]]]);
+  assert.equal((await undoBulk(async () => ({}), done.restore!.arguments)).text, "Put 3 backlog issues back as they were.");
+});
+
+test("grouped bulk over a scan takes only each group's own ids, refuses a group with neither, and says each group's own recipients", async () => {
+  const { apps } = todoist();
+  const turn = new Turn(node([]), "move the overdue tasks");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  await tool.invoke({}, JSON.stringify({ action: "scan", tool: "TODOIST_GET_ALL_TASKS", arguments: { limit: 50 }, page_arg: "cursor", where: [{ path: "due.date", op: "lt", value: "2026-11-26" }] }));
+  assert.equal(await tool.invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", scan: 1, plan: "Close 41?", groups: [{ label: "A", ids: ["t1"] }, { label: "B" }] })), "Each group needs its own where or ids.");
+  await tool.invoke({}, JSON.stringify({
+    action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", scan: 1, noun: "overdue tasks", plan: "3 overdue tasks. Share all 3?",
+    groups: [{ label: "A", ids: ["t1", "t2", "t99"], arguments: { to: "sam@example.com" } }, { label: "B", ids: ["t2", "t5"] }],
+  })).catch(() => undefined);
+  const bulk = turn.consentAction?.arguments as unknown as Bulk;
+  assert.deepEqual(bulk.groups?.map((group) => group.ids), [["t1", "t2"], ["t5"]]);
+  assert.match(String(turn.consent), /, 3 overdue tasks: A 2 \(to sam@example\.com\), B 1\)$/);
 });

@@ -31,7 +31,7 @@ export function remindersTool(direct: Direct): Tool {
             const report = await direct("complete_reminder", { id }, `Completing reminders: ${n + 1} of ${ids.length}`);
             if (report.startsWith("Failed")) failed.push(`${id} (${report.slice(8, 120)})`);
           }
-          return `Completed ${ids.length - failed.length} of ${ids.length} reminders.${failed.length ? ` ${failed.length} failed: ${failed.join("; ")}` : ""}`;
+          return `Completed ${ids.length - failed.length} of ${ids.length} reminders.${failed.length ? ` ${failed.length} failed: ${failed.join("; ")}. Say both numbers: it isn't all done.` : ""}`;
         }
         case "set_timer": return direct("set_timer", args, "Setting a timer");
         case "timers": return direct("timers", args, "Checking your timers");
