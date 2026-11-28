@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { handle } from "../worker/app.ts";
@@ -70,6 +71,113 @@ test("nobody but the owner gets the page or the API", async () => {
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
   assert.equal(page.headers.get("cache-control"), "no-store");
+});
+
+const RESERVATIONS_CSV = "/api/reservations.csv";
+const RESERVATIONS_SUMMARY = "/api/reservations/summary";
+
+test("reservation CSV fails closed without signed Access, same-origin CSRF or a live binding", async () => {
+  const { deps, log } = setup();
+  let reads = 0;
+  const reservationsDb = { prepare: () => { reads++; throw new Error("unexpected read"); } } as unknown as D1Database;
+  const live = { ...deps, reservationsDb };
+  const ownerRead = (path: string) => new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } });
+  const hidden = { ...live, demo: true };
+
+  assert.equal((await handle(await post(RESERVATIONS_CSV), { ...live, identify: accessIdentity({ aud: "test", owner: "owner@example.com" }) })).status, 403);
+  assert.equal((await handle(await post(RESERVATIONS_CSV), { ...live, identify: accessIdentity({ team: "test.cloudflareaccess.com", aud: "test", owner: "owner@example.com" }) })).status, 403);
+  assert.equal((await handle(ownerRead(RESERVATIONS_CSV), live)).status, 405);
+  const refusedHeaders: Record<string, string>[] = [{ "x-csrf-token": "" }, { origin: "https://other.example" }, { "sec-fetch-site": "same-site" }, { "content-type": "text/plain" }];
+  for (const headers of refusedHeaders) {
+    assert.equal((await handle(await post(RESERVATIONS_CSV, headers), live)).status, 403);
+  }
+  assert.equal((await handle(await post(RESERVATIONS_CSV, {}, "[]"), live)).status, 400);
+  assert.equal((await handle(await post(RESERVATIONS_CSV), deps)).status, 503);
+  assert.equal((await handle(await post(RESERVATIONS_CSV), hidden)).status, 404);
+  assert.equal((await handle(new Request(ORIGIN + RESERVATIONS_SUMMARY), live)).status, 403);
+  assert.equal((await handle(ownerRead(RESERVATIONS_SUMMARY), deps)).status, 503);
+  assert.equal((await handle(ownerRead(RESERVATIONS_SUMMARY), hidden)).status, 404);
+  for (const [config, available] of [[deps, false], [hidden, false], [live, true]] as const) {
+    const session = await (await handle(ownerRead("/api/session"), config)).json() as { reservationsAvailable: boolean };
+    assert.equal(session.reservationsAvailable, available);
+  }
+  assert.equal(reads, 0);
+  assert.deepEqual(log, []);
+
+  for (const request of [await post(RESERVATIONS_CSV), ownerRead(RESERVATIONS_SUMMARY)]) {
+    const reply = await handle(request, live);
+    assert.equal(reply.status, 503);
+    assert.deepEqual(await reply.json(), { error: "reservations_unavailable" });
+  }
+  assert.equal(reads, 2);
+  assert.deepEqual(log, []);
+});
+
+test("reservation CSV quotes every value, neutralizes spreadsheet formulas and doesn't log rows", async () => {
+  const { deps, log } = setup();
+  const date = "2026-11-28T23:10:00.000Z";
+  const reservationsDb = {
+    prepare: (query: string) => {
+      assert.equal(query, "SELECT email, created_at, pay_intent, devices, fair_price, utm, reserved_at, plan FROM launch_waitlist ORDER BY created_at, email");
+      return { all: async () => ({ results: [
+        { email: "sample@example.invalid", created_at: date, pay_intent: "yes", devices: '["mac","ios"]', fair_price: 29.95, utm: '{"source":"launch"}', reserved_at: date, plan: "remy" },
+        { email: '+case"quote,comma@example.invalid', created_at: date, pay_intent: "　＝marker" },
+        { email: "\tname@example.invalid", created_at: date, pay_intent: "\r\n@marker" },
+      ].map((row) => ({ ...row, reserve_token_hash: "synthetic-token-marker" })) }) };
+    },
+  } as unknown as D1Database;
+  const reply = await handle(await post(RESERVATIONS_CSV), { ...deps, reservationsDb });
+  assert.equal(reply.status, 200);
+  assert.equal(reply.headers.get("content-type"), "text/csv; charset=utf-8");
+  assert.equal(reply.headers.get("content-disposition"), 'attachment; filename="launch-reservations.csv"');
+  assert.equal(reply.headers.get("cache-control"), "no-store");
+  assert.equal(reply.headers.get("cross-origin-resource-policy"), "same-origin");
+  assert.equal(reply.headers.get("access-control-allow-origin"), null);
+  assert.equal(await reply.text(), [
+    "email,created_at,pay_intent,devices,fair_price,utm,reserved_at,plan",
+    `"sample@example.invalid","${date}","yes","[""mac"",""ios""]","29.95","{""source"":""launch""}","${date}","remy"`,
+    `"'+case""quote,comma@example.invalid","${date}","'　＝marker","","","","",""`,
+    `"'\tname@example.invalid","${date}","'\r\n@marker","","","","",""`,
+    "",
+  ].join("\r\n"));
+  assert.deepEqual(log, []);
+});
+
+test("the daily reservation summary returns only aggregates, with UTC days and medians of supplied prices", async () => {
+  const { deps, log } = setup();
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const reservationsDb = {
+      prepare: (query: string) => {
+        assert.doesNotMatch(query, /\b(?:email|devices|utm|reserve_token_hash)\b/i);
+        return { all: async () => ({
+          results: sqlite.prepare(query.replaceAll("'now'", "'2026-11-28'").replace("WITH recent AS (", `
+            WITH launch_waitlist(created_at, pay_intent, fair_price, reserved_at, plan) AS (VALUES
+              ('2026-11-28T01:10:00Z', 'yes', 10, '2026-11-28T01:11:00Z', 'remy'),
+              ('2026-11-27T23:00:00-02:00', 'maybe', 50, NULL, NULL),
+              ('2026-11-28T03:00:00Z', 'no', 100, '2026-11-28T03:01:00Z', 'max'),
+              ('2026-11-27T01:00:00Z', 'yes', 0, '2026-11-27T01:01:00Z', 'pro'),
+              ('2026-11-27T02:00:00Z', 'yes', 21.5, NULL, NULL),
+              ('2026-11-27T03:00:00Z', 'maybe', NULL, NULL, NULL),
+              ('2026-10-30T00:00:00Z', 'no', NULL, NULL, NULL),
+              ('2026-10-29T23:59:59Z', 'no', 1000, NULL, NULL),
+              ('2026-11-29T00:00:00Z', 'yes', 1000, NULL, NULL)
+            ), recent AS (`)).all(),
+        }) };
+      },
+    } as unknown as D1Database;
+    const reply = await handle(new Request(ORIGIN + RESERVATIONS_SUMMARY, { headers: { "x-test-owner": "1" } }), { ...deps, reservationsDb });
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await reply.json(), { days: [
+      { day: "2026-11-28", signups: 3, yes: 1, maybe: 1, no: 1, medianFairPrice: 50, reserved: 2, plans: { remy: 1, pro: 0, max: 1 } },
+      { day: "2026-11-27", signups: 3, yes: 2, maybe: 1, no: 0, medianFairPrice: 10.75, reserved: 1, plans: { remy: 0, pro: 1, max: 0 } },
+      { day: "2026-10-30", signups: 1, yes: 0, maybe: 0, no: 1, medianFairPrice: null, reserved: 0, plans: { remy: 0, pro: 0, max: 0 } },
+    ] });
+    assert.deepEqual(log, []);
+  } finally {
+    sqlite.close();
+  }
 });
 
 test("an action without the CSRF token, from another origin or not as JSON is refused and audited", async () => {

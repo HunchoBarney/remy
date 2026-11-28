@@ -46,6 +46,12 @@ export async function post<T>(path: string, body: unknown = {}): Promise<T> {
 }
 
 async function send<T>(path: string, body: unknown): Promise<T> {
+  const reply = await postResponse(path, body);
+  if (reply.headers.get("x-audit") === "incomplete") toast.warning("Done, but its audit entry is incomplete");
+  return read<T>(reply);
+}
+
+async function postResponse(path: string, body: unknown): Promise<Response> {
   const send = async (fresh: boolean) =>
     fetch(path, {
       method: "POST",
@@ -55,8 +61,19 @@ async function send<T>(path: string, body: unknown): Promise<T> {
     });
   let reply = await send(false);
   if (reply.status === 403 && (await reply.clone().json().catch(() => ({}))).error === "csrf") reply = await send(true);
-  if (reply.headers.get("x-audit") === "incomplete") toast.warning("Done, but its audit entry is incomplete");
-  return read<T>(reply);
+  return reply;
+}
+
+export async function downloadReservations() {
+  const reply = await postResponse("/api/reservations.csv", {});
+  if (!reply.ok) await read(reply);
+  if (!/^text\/csv\b/i.test(reply.headers.get("content-type") ?? "")) throw new ApiError(503, "reservations_unavailable");
+  const url = URL.createObjectURL(await reply.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "launch-reservations.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 export function useResource<T>(path: string) {
@@ -105,6 +122,7 @@ const MESSAGES: Record<string, string> = {
   revoke_incomplete: "Some devices weren't signed out, revoke again",
   not_deleted: "Revoked, but this brain can't delete data yet",
   keys_unavailable: "Couldn't reach jarvis-keys, try again",
+  reservations_unavailable: "Launch reservations are unavailable",
   unavailable: "Brain unavailable",
 };
 export const describe = (error: unknown) => (error instanceof ApiError ? (MESSAGES[error.code] ?? error.code) : "Something went wrong");
