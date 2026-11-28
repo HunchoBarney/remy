@@ -1,4 +1,5 @@
 import type { Accounts } from "./accounts.ts";
+import { fingerprint } from "./approval-keys.ts";
 import { deviceOf, type Kind } from "./devices.ts";
 import { sha256 } from "./homes.ts";
 import type { Sql } from "./memory.ts";
@@ -24,17 +25,20 @@ export function linkCode(code: string): string | null {
   return typed.length === LINK_CHARS && [...typed].every((char) => LINK_ALPHABET.includes(char)) ? typed : null;
 }
 
-/** A join the minting device is asked to allow: the link (its code's SHA-256), who minted it, the home, the new install and what it says it is. */
-export interface JoinAsk { link: string; by: string; home: string; install: string; kind?: Kind; name: string; expires: number }
+/**
+ * A join the minting device is asked to allow: the link (its code's SHA-256), who minted it, the home, the new install,
+ * what it says it is, and its device key's fingerprint, which the new device shows too.
+ */
+export interface JoinAsk { link: string; by: string; home: string; install: string; kind?: Kind; name: string; fingerprint: string; expires: number }
 
 export type Claimed =
   | { home: string }
-  | { waiting: true; expires: number; ask?: JoinAsk }
+  | { waiting: true; expires: number; fingerprint: string; ask?: JoinAsk }
   | { status: 409 | 410; error: "already_bound" | "used_up" };
 
 export class Links {
   constructor(private readonly sql: Sql, private readonly accounts: Accounts) {
-    sql.exec("CREATE TABLE IF NOT EXISTS link_codes (code TEXT PRIMARY KEY, home TEXT NOT NULL, by_install TEXT NOT NULL, expires INTEGER NOT NULL, at INTEGER NOT NULL, claimed_by TEXT, kind TEXT, name TEXT, decided TEXT)");
+    sql.exec("CREATE TABLE IF NOT EXISTS link_codes (code TEXT PRIMARY KEY, home TEXT NOT NULL, by_install TEXT NOT NULL, expires INTEGER NOT NULL, at INTEGER NOT NULL, claimed_by TEXT, kind TEXT, name TEXT, decided TEXT, device_key TEXT, key_sha TEXT)");
   }
 
   /** A new code for the device `by` to show, bound to its home; it replaces that device's unused code. */
@@ -53,15 +57,16 @@ export class Links {
   }
 
   /**
-   * A new install redeeming a code: undefined when it isn't one, so the invite path counts it as a wrong code. The
-   * first redeem claims the code and asks the minting device; until that device allows it, every redeem by the same
-   * install waits, and it's in once allowed.
+   * A new install redeeming a code with the device key its proof checked out for: undefined when it isn't a code, so the
+   * invite path counts it as a wrong code. The first redeem claims the code and asks the minting device; until that
+   * device allows it, every redeem by the same install with the same key waits, and it's in once allowed. The key is
+   * registered only on the Allow, so a join that's denied or expires leaves none behind.
    */
-  async claim(install: string, code: string, device: unknown, now = Date.now()): Promise<Claimed | undefined> {
+  async claim(install: string, code: string, device: unknown, key: string | null, now = Date.now()): Promise<Claimed | { status: 401; error: "device_key_required" | "device_proof_invalid" } | undefined> {
     const plain = linkCode(code);
     if (!plain) return undefined;
     const hash = await sha256(plain);
-    const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided FROM link_codes WHERE code = ?", hash).toArray()[0];
+    const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, device_key FROM link_codes WHERE code = ?", hash).toArray()[0];
     if (!row) return undefined;
     const home = row.home as string;
     const bound = this.accounts.home(install);
@@ -69,12 +74,17 @@ export class Links {
     if (row.decided !== null || (row.claimed_by !== null && row.claimed_by !== install) || Number(row.expires) < now
       || this.accounts.home(row.by_install as string) !== home) return { status: 410, error: "used_up" };
     if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
-    if (row.claimed_by === install) return { waiting: true, expires: Number(row.expires) };
+    if (!key) return { status: 401, error: "device_key_required" };
+    const keySha = await sha256(key);
+    if (row.claimed_by === install) {
+      return row.device_key === key ? { waiting: true, expires: Number(row.expires), fingerprint: fingerprint(keySha) } : { status: 401, error: "device_proof_invalid" };
+    }
     const said = device === undefined ? undefined : deviceOf(device);
     const name = said && typeof (device as { name?: unknown } | null)?.name === "string" ? said.name : "New device";
-    this.sql.exec("UPDATE link_codes SET claimed_by = ?, kind = ?, name = ? WHERE code = ?", install, said?.kind ?? null, name, hash);
+    this.sql.exec("UPDATE link_codes SET claimed_by = ?, kind = ?, name = ?, device_key = ?, key_sha = ? WHERE code = ?", install, said?.kind ?? null, name, key, keySha, hash);
     console.log(JSON.stringify({ event: "link_claimed", by: (row.by_install as string).slice(0, 12), install: install.slice(0, 12) }));
-    return { waiting: true, expires: Number(row.expires), ask: { link: hash, by: row.by_install as string, home, install, ...(said ? { kind: said.kind } : {}), name, expires: Number(row.expires) } };
+    const shown = fingerprint(keySha);
+    return { waiting: true, expires: Number(row.expires), fingerprint: shown, ask: { link: hash, by: row.by_install as string, home, install, ...(said ? { kind: said.kind } : {}), name, fingerprint: shown, expires: Number(row.expires) } };
   }
 
   /**
@@ -82,8 +92,8 @@ export class Links {
    * not expired, and only while it's still in the home. An allowed install is bound to the home beside its other devices,
    * pinned to the kind it said. Null when there's nothing to decide.
    */
-  decide(link: string, by: string, allowed: boolean, now = Date.now()): { install: string; home: string; kind?: Kind; name: string } | null {
-    const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, kind, name FROM link_codes WHERE code = ?", link).toArray()[0];
+  decide(link: string, by: string, allowed: boolean, now = Date.now()): { install: string; home: string; kind?: Kind; name: string; key: string } | null {
+    const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, kind, name, device_key FROM link_codes WHERE code = ?", link).toArray()[0];
     if (!row || row.by_install !== by || row.claimed_by === null || row.decided !== null || Number(row.expires) < now) return null;
     const home = row.home as string;
     if (this.accounts.home(by) !== home) return null;
@@ -92,12 +102,12 @@ export class Links {
     console.log(JSON.stringify({ event: allowed ? "device_linked" : "link_denied", by: by.slice(0, 12), install: install.slice(0, 12) }));
     const kind = (row.kind as Kind | null) ?? undefined;
     if (allowed) this.accounts.join(install, home, kind ?? null, now);
-    return { install, home, ...(kind ? { kind } : {}), name: row.name as string };
+    return { install, home, ...(kind ? { kind } : {}), name: row.name as string, key: row.device_key as string };
   }
 
   /** The joins waiting on device `by`'s answer, so a device that was offline when they came in is asked when it connects. */
   asks(by: string, now = Date.now()): JoinAsk[] {
-    return this.sql.exec("SELECT code, home, claimed_by, kind, name, expires FROM link_codes WHERE by_install = ? AND claimed_by IS NOT NULL AND decided IS NULL AND expires >= ?", by, now).toArray()
-      .map((row) => ({ link: row.code as string, by, home: row.home as string, install: row.claimed_by as string, ...(row.kind ? { kind: row.kind as Kind } : {}), name: row.name as string, expires: Number(row.expires) }));
+    return this.sql.exec("SELECT code, home, claimed_by, kind, name, key_sha, expires FROM link_codes WHERE by_install = ? AND claimed_by IS NOT NULL AND decided IS NULL AND expires >= ?", by, now).toArray()
+      .map((row) => ({ link: row.code as string, by, home: row.home as string, install: row.claimed_by as string, ...(row.kind ? { kind: row.kind as Kind } : {}), name: row.name as string, fingerprint: fingerprint(row.key_sha as string), expires: Number(row.expires) }));
   }
 }

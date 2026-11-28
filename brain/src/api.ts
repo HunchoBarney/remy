@@ -195,26 +195,24 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const code = typeof body.code === "string" ? body.code : "";
       if (deps.links && linkCode(code)) {
         if (deps.accounts.limited(install)) return error(429, "rate_limited");
-        const claimed = await deps.links.claim(install, code, body.device);
+        const deviceKey = deps.devices.key(install) ?? (fresh ? checked.unregistered : undefined) ?? null;
+        const claimed = await deps.links.claim(install, code, body.device, deviceKey);
         if (claimed) {
           if ("status" in claimed) return error(claimed.status, claimed.error);
-          const registered = Boolean(checked.unregistered && fresh);
-          if (registered && !deps.devices.register(install, checked.unregistered!)) return error(401, "device_proof_invalid");
-          const key = registered ? { device_key: "registered" } : {};
           if ("waiting" in claimed) {
-            const sent = registered && claimed.ask && body.approval_key && typeof body.approval_key === "object" ? body.approval_key as Record<string, unknown> : undefined;
+            const sent = claimed.ask && body.approval_key && typeof body.approval_key === "object" ? body.approval_key as Record<string, unknown> : undefined;
             const held = sent && claimed.ask
-              ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deps.devices.key(install))
+              ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deviceKey)
               : undefined;
             if (claimed.ask) await Promise.resolve(deps.askJoin?.(claimed.ask)).catch(() => console.error(JSON.stringify({ event: "join_ask_failed" })));
-            return json({ waiting: true, expires_at: claimed.expires, ...key, ...(sent ? { approval_key: held ? "pending" : "invalid" } : {}) }, 202);
+            return json({ waiting: true, expires_at: claimed.expires, fingerprint: claimed.fingerprint, ...(sent ? { approval_key: held ? "pending" : "invalid" } : {}) }, 202);
           }
           const grant = grantFor(deps, claimed.home);
           if (!(await setTier(deps.admission, token, grant))) {
             console.error(JSON.stringify({ event: "admit_failed" }));
             return error(503, "unavailable");
           }
-          return json({ account: deps.accounts.account(install) ?? { id: claimed.home }, ...key });
+          return json({ account: deps.accounts.account(install) ?? { id: claimed.home }, ...(deps.devices.key(install) ? { device_key: "registered" } : {}) });
         }
       }
       const redeemed = await deps.accounts.redeem(install, code);

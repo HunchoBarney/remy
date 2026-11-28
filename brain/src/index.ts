@@ -76,8 +76,6 @@ interface Env extends KeysEnv, BrainEnv {
   RUN_LIMITS?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
   DEVICE_KEYS?: string;
-  /** "on" lets a device-link Allow endorse the new install's approval key (D-1). Off by default. */
-  APPROVAL_KEYS?: string;
 }
 
 /** Node → brain. */
@@ -170,7 +168,7 @@ type JoinOffer = JoinAsk & { approval?: { nonce: string; expires: number; key_sh
 type HomeDevice = { id: string; kind?: Kind; name: string; linked_at: number; online: boolean; seen_at?: number; this?: true };
 const mine = (devices: HomeDevice[], node: string | undefined) => devices.map((device) => (device.id === node ? { ...device, this: true as const } : device));
 const joinMessage = (ask: JoinOffer) => ({
-  type: "devices.join", join: ask.link, device: { id: ask.install, name: ask.name, ...(ask.kind ? { kind: ask.kind } : {}) }, expires_at: ask.expires,
+  type: "devices.join", join: ask.link, device: { id: ask.install, name: ask.name, ...(ask.kind ? { kind: ask.kind } : {}), fingerprint: ask.fingerprint }, expires_at: ask.expires,
   ...(ask.approval ? { approval: ask.approval } : {}),
 });
 /**
@@ -183,6 +181,8 @@ const OPEN_WINDOW = new Set<string>([
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "devices.list",
 ]);
+/** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
+const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove"]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 /** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -336,14 +336,16 @@ export class Directory extends DurableObject<Env> {
   }
 
   /**
-   * The minting device's Allow or Deny for a join; null when there's nothing to decide. With APPROVAL_KEYS on, an Allow
-   * that carries the minting device's endorsement trusts the new install's pending approval key (D-1); without one the
-   * key stays pending, never trusted on first use.
+   * The minting device's Allow or Deny for a join; null when there's nothing to decide. An Allow registers the device key
+   * the new install claimed with, and one that carries the minting device's endorsement trusts its pending approval key
+   * (D-1); without one the key stays pending, never trusted on first use.
    */
   async linkDecide(link: string, by: string, allowed: boolean, endorse?: { nonce?: unknown; signature?: unknown }): Promise<{ install: string; home: string; kind?: Kind; name: string; endorsed: boolean } | null> {
-    const decided = this.links.decide(link, by, allowed);
-    if (!decided) return null;
-    const pending = allowed && endorse && this.env.APPROVAL_KEYS === "on" ? this.approvals.pending(decided.install) : null;
+    const found = this.links.decide(link, by, allowed);
+    if (!found) return null;
+    const { key, ...decided } = found;
+    if (allowed && !this.devices.register(decided.install, key)) console.error(JSON.stringify({ event: "link_key_not_registered", install: decided.install.slice(0, 12) }));
+    const pending = allowed && endorse ? this.approvals.pending(decided.install) : null;
     const endorsed = pending?.home === decided.home
       && (await this.approvals.endorse(by, decided.home, { install: decided.install, key_sha256: pending.keySha, nonce: endorse!.nonce, signature: endorse!.signature })) !== null;
     return { ...decided, endorsed };
@@ -355,11 +357,11 @@ export class Directory extends DurableObject<Env> {
   }
 
   /**
-   * A join as the minting device is asked it: with APPROVAL_KEYS on, a device that holds a trusted approval key also
-   * gets an endorse nonce and the new install's pending key to sign over with its Allow (D-1).
+   * A join as the minting device is asked it: a device that holds a trusted approval key also gets an endorse nonce and
+   * the new install's pending key to sign over with its Allow (D-1).
    */
   private offer(ask: JoinAsk, now = Date.now()): JoinOffer {
-    if (this.env.APPROVAL_KEYS !== "on" || !this.approvals.trusted(ask.by, ask.home)) return ask;
+    if (!this.approvals.trusted(ask.by, ask.home)) return ask;
     const pending = this.approvals.pending(ask.install, now);
     if (pending?.home !== ask.home) return ask;
     const issued = this.approvals.nonce(ask.by, "endorse", Math.max(ask.expires - now, 1), now);
@@ -1126,7 +1128,7 @@ export class Home extends DurableObject<Env> {
     const open = OPEN_WINDOW.has(message.type)
       || (message.type === "feed.act" && message.action !== "done")
       || (message.type === "run.review" && message.keep !== false);
-    if (!open && !this.mayApprove(ws)) {
+    if ((!open && !this.mayApprove(ws)) || (KEYED_ALWAYS.has(message.type) && attached(ws).keyed !== true)) {
       console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
       return send({ type: "error", id: (message as { id?: unknown }).id, error: "device_key_required" });
     }
@@ -1541,6 +1543,10 @@ export class Home extends DurableObject<Env> {
         send({ type: "devices.join.cleared", id: message.id, join: message.join, outcome, ...(decided.endorsed ? { approval_key: "trusted" } : {}) });
         if (!message.allow) return;
         await this.deviceAdded(decided.install, decided.kind ?? null, decided.name);
+        if (decided.endorsed) {
+          const item: ActivityItem = { id: `approval:${decided.install.slice(0, 12)}`, at: Date.now(), app: "remy", text: `Approval key added on ${decided.name}.`, undoable: false };
+          for (const other of this.ctx.getWebSockets()) if (attached(other).kind) this.activity(other, item);
+        }
         return this.pushDevices();
       }
       case "device.remove": {

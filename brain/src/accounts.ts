@@ -99,9 +99,10 @@ export class Accounts {
     if (ACCOUNT.test(home)) this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
   }
 
-  /** Whether an install has tried as many wrong codes as an hour allows. */
+  /** Whether an install, or every install together, has tried as many wrong codes as an hour allows. */
   limited(install: string, now = Date.now()): boolean {
-    return Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", install, Math.floor(now / HOUR)).toArray()[0]?.count ?? 0) >= TRIES_PER_HOUR;
+    const tries = (key: string) => Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", key, Math.floor(now / HOUR)).toArray()[0]?.count ?? 0);
+    return tries(install) >= TRIES_PER_HOUR || tries(ALL) >= ALL_TRIES_PER_HOUR;
   }
 
   /** Every bound install, by its token's SHA-256, with its home: one home's, or all of them. */
