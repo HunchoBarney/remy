@@ -27,11 +27,6 @@ for script in "$here"/*.sh; do [ "$script" = "$here/test-release-scripts.sh" ] |
 if grep -nE '^[^#]*\b(npx|dlx)\b' "${scripts[@]}"; then fail "npx or dlx in a release script"; fi
 pass "no npx or dlx in release scripts"
 
-# The public-key check publish-update relies on (RFC 8032, test 1).
-public="$(printf 'nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A=' | xcrun swift "$here/ed25519-public.swift")"
-[ "$public" = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=" ] || fail "ed25519-public.swift printed $public"
-pass "ed25519-public.swift derives the RFC 8032 public key"
-
 # The live appcast is built on only when its signature verifies.
 openssl rand -base64 32 > "$work/key"
 openssl rand -base64 32 > "$work/other"

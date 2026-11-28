@@ -28,10 +28,8 @@ flowchart LR
 3. `make publish-update` signs the DMG and the appcast with the EdDSA key,
    uploads the DMG to R2, checks the public URL serves every byte, uploads
    the signed appcast, and deletes archives the appcast no longer lists (it
-   keeps 5). The key comes from `REMY_SPARKLE_KEY_FILE` when set (the
-   offline copy, mounted only for the publish), otherwise from the login
-   Keychain through `generate_keys`; either way it must match
-   `SUPublicEDKey`. It builds only on a live appcast whose signature
+   keeps 5). The key comes from the login Keychain through
+   `generate_keys` and must match `SUPublicEDKey`. It builds only on a live appcast whose signature
    verifies with that key, and `generate_keys` and `sign_update` are
    checked against pinned SHA-256s right before use. The upload uses the R2
    API token when it's in the Keychain, otherwise the wrangler pinned in
@@ -78,11 +76,10 @@ r2.dev URL is no longer used.
   move it into a password manager or onto an offline drive, then delete the
   folder. Every update and appcast must be signed with this key
   (`SURequireSignedFeed`), so losing it strands installed copies until
-  people download Remy again. Whether the key leaves this Mac's login
-  Keychain (where agents run, and where `generate_keys` exports it without
-  a prompt) is the owner's call (KAR-253). If it does: delete the item with
-  `security delete-generic-password -s https://sparkle-project.org -a remy`
-  and publish with `REMY_SPARKLE_KEY_FILE=<offline copy> make publish-update`.
+  people download Remy again. The key is to leave this Mac (where agents
+  run, and where `generate_keys` exports it without a prompt) for an
+  owner-approved signing workflow (KAR-250); until that exists, publishing
+  still reads it from the login Keychain.
 - **The signing certificate.** Until the Developer ID build, every beta
   build must be signed by the same self-signed "Jev Voice Local Dev"
   certificate (valid to 2036), or testers lose their permissions on the next
