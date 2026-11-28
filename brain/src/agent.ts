@@ -19,7 +19,7 @@ import { type Plans, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
-import { screenWrite, type Write } from "./done.ts";
+import { consequentialPress, screenWrite, type Write } from "./done.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
@@ -116,6 +116,8 @@ export class Turn {
   private = false;
   /** The last screen write nothing has confirmed, which a reply saying done is checked against (done.ts). */
   unverified?: Write;
+  /** This turn ran a step he said yes to, or pressed a send, pay or delete control, so a failed done check never retries. */
+  consequential = false;
   /** The window the run last read, where a write by element_token alone went (its tokens come from the run's own reads). */
   private read?: { pid?: unknown; window_id?: unknown };
   /** Time spent waiting on the Mac's tools this turn. */
@@ -154,6 +156,8 @@ export class Turn {
       this.abort.abort();
       throw new Error("needs consent");
     }
+    const consented = this.approved !== undefined && gated(tool, args);
+    if (result.ok && screenWrite(tool, args) && (consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
     if (result.ok && this.approved && gated(tool, args)) this.approved = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
     if (result.ok && screenWrite(tool, args)) {

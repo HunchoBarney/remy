@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type AgentInputItem, system, user } from "@openai/agents";
 import { type NodeLink, type NodeResult, Turn } from "../src/agent.ts";
-import { checkedRun, claimsDone, goal, type Ran, screenWrite, UNCONFIRMED, windowCheck } from "../src/done.ts";
+import { checkedRun, claimsDone, consequentialPress, goal, type Ran, screenWrite, UNCONFIRMED, windowCheck } from "../src/done.ts";
 
 /** Node results shaped as cua-driver 0.38.0 reports them (platform-macos click.rs, set_value.rs), with `effect` forwarded from structuredContent. */
 const CLICKED: NodeResult = { ok: true, text: "Pressed AXButton \"Subtitles/closed captions (c)\".", effect: "unverifiable" };
@@ -10,9 +10,9 @@ const SET: NodeResult = { ok: true, text: "Set AXTextField value.", effect: "con
 const OUTLINE = "- AXButton \"Subtitles/closed captions (c)\" value=on";
 const BUTTON = { pid: 501, window_id: 77, element_token: "s1:4" };
 
-function mac(screen = false) {
+function mac(screen = false, click: NodeResult = CLICKED) {
   const calls: { tool: string; args: Record<string, unknown> }[] = [];
-  const results: Record<string, NodeResult> = { click: CLICKED, set_value: SET, get_window_state: { ok: true, text: OUTLINE } };
+  const results: Record<string, NodeResult> = { click, set_value: SET, get_window_state: { ok: true, text: OUTLINE } };
   const node: NodeLink = {
     device: "mac", tools: [], screen,
     call: async (tool, args) => {
@@ -60,6 +60,7 @@ test("a false done over an unconfirmed click is checked, and the failed check se
   assert.equal(inputs.length, 2);
   assert.equal(bodies.length, 1);
   assert.match(JSON.stringify(inputs[1].at(-1)), /Not done: a fresh look at the window/);
+  assert.match(JSON.stringify(inputs[1].at(-1)), /Read the window first with get_window_state\. Never repeat a step whose effect is already visible/);
   assert.match(JSON.stringify(inputs[1].at(-1)), /still reads on/);
   assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state", "press_key", "get_window_state"]);
   assert.deepEqual(calls[1].args, { pid: 501, window_id: 77 });
@@ -216,4 +217,31 @@ test("a done that names a state turned off is still a claim, and gets checked", 
   assert.equal(claimsDone("Done, the video isn\u2019t playing anymore."), true);
   assert.equal(claimsDone("Captions didn't show up again, they're off."), true);
   for (const hedged of ["That didn't work.", "I wasn't able to find it.", "It isn't working.", "I did not find the button."]) assert.equal(claimsDone(hedged), false, hedged);
+});
+
+test("a failed check after a step he said yes to never retries it: a second press could send twice", async () => {
+  const { node, calls } = mac();
+  const turn = new Turn(node, "yes");
+  turn.approved = "Send \"see you at 6\" to Maya?";
+  const { client, bodies } = model({ achieved: false, evidence: "the draft still shows in the field" });
+  const { run, inputs } = agent(turn, { steps: [["click", BUTTON]], reply: "Sent." });
+  assert.equal(await checkedRun(turn, run, [user("yes")], windowCheck(client, "sol", turn, "yes")), UNCONFIRMED);
+  assert.equal(inputs.length, 1);
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
+  assert.equal(calls[0].args.approved, "Send \"see you at 6\" to Maya?");
+});
+
+test("a failed check after a press on a Send, Pay or Delete control never retries, even with no yes", async () => {
+  const { node, calls } = mac(false, { ok: true, text: "Pressed AXButton \"Pay now\".", effect: "unverifiable" });
+  const turn = new Turn(node, "pay the invoice");
+  const { client } = model({ achieved: false, evidence: "the invoice still reads unpaid" });
+  const { run, inputs } = agent(turn, { steps: [["click", BUTTON]], reply: "Paid." });
+  assert.equal(await checkedRun(turn, run, [user("pay the invoice")], windowCheck(client, "sol", turn, "pay the invoice")), UNCONFIRMED);
+  assert.equal(inputs.length, 1);
+  assert.equal(calls.filter((call) => call.tool === "click").length, 1);
+  assert.equal(consequentialPress("click", { name: "Delete" }, ""), true);
+  assert.equal(consequentialPress("computer", { action: { type: "click", x: 1, y: 2 } }, "Clicked."), false);
+  assert.equal(consequentialPress("click", BUTTON, CLICKED.text!), false);
+  assert.equal(consequentialPress("type_text", { text: "send me the deck" }, ""), false);
 });

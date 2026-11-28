@@ -18,6 +18,16 @@ export function screenWrite(tool: string, args: Record<string, unknown>): boolea
   return ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps"].includes(tool);
 }
 
+/** A control that sends, pays, deletes or publishes: pressing it again would do it twice. */
+const CONSEQUENTIAL = /\b(send|pay|payment|buy|purchase|order|checkout|check out|delete|remove|trash|erase|post|publish|share|submit|reply|forward|transfer|book|confirm|unsubscribe|donate|tip)\b/i;
+
+/** A press, menu item or batch on such a control, by what its args name or what the driver reported it pressed. */
+export function consequentialPress(tool: string, args: Record<string, unknown>, report: string): boolean {
+  const press = ["click", "double_click", "invoke_menu", "run_steps"].includes(tool)
+    || (tool === "computer" && ["click", "double_click"].includes((args.action as { type?: string } | undefined)?.type ?? ""));
+  return press && CONSEQUENTIAL.test(`${JSON.stringify(args)} ${report}`);
+}
+
 /** The last screen write nothing has confirmed yet, which the check looks at. */
 export interface Write {
   tool: string;
@@ -49,7 +59,11 @@ export function claimsDone(reply: string): boolean {
   return !said.endsWith("?") && !HEDGED.test(said);
 }
 
-/** Runs the agent; when its reply says done over a write nothing confirmed, checks once, and on a miss sends it back once. */
+/**
+ * Runs the agent; when its reply says done over a write nothing confirmed, checks once, and on a miss sends it back once.
+ * A turn that ran a step the person said yes to, or pressed a send, pay or delete control, is never sent back: a wrong
+ * "not done" could do it twice, so a miss is spoken as not confirmed.
+ */
 export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => Promise<Ran>, input: AgentInputItem[], check: Check): Promise<string> {
   let result = await run(input);
   for (let retried = false; ; retried = true) {
@@ -58,9 +72,11 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
     if (!write || turn.finalText !== undefined || !claimsDone(reply)) return reply;
     const verdict = await check(write);
     if (verdict?.achieved) return reply;
-    if (!verdict || retried) return UNCONFIRMED;
+    if (!verdict || retried || turn.consequential) return UNCONFIRMED;
     turn.unverified = write;
-    result = await run([...result.history, system(`Not done: a fresh look at the window doesn't show what the person asked for (${untrusted(turn.node.device, verdict.evidence)}). Fix it, and check with get_window_state; if you can't, say plainly what you did and that it isn't done.`)]);
+    result = await run([...result.history, system(`Not done: a fresh look at the window doesn't show what the person asked for (${untrusted(turn.node.device, verdict.evidence)}). `
+      + "Read the window first with get_window_state. Never repeat a step whose effect is already visible there: if what he asked for shows, say so. "
+      + "Otherwise do only what's missing, and check with get_window_state; if you can't, say plainly what you did and that it isn't done.")]);
   }
 }
 
