@@ -83,6 +83,7 @@ final class PhoneVoice {
     func end() {
         latched = false
         hearing = false
+        transport?.hears = false
         let closing = session
         session = nil
         transport = nil
