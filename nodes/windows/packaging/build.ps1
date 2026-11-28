@@ -91,6 +91,10 @@ Set-Content -LiteralPath (Join-Path $App "remy_windows\build_info.py") -Encoding
     '"""Stamped by packaging/build.ps1."""', "", ('VERSION = "' + $Version + '"'), ('CHANNEL = "' + $Channel + '"'),
     ('COMMIT = "' + $Commit + '"'))
 
+Step "Brand images (from the pinned mark)"
+$Brand = Join-Path $Build "brand"
+Run uv @("run", "--project", $Root, "python", "-I", (Join-Path $PSScriptRoot "brand_assets.py"), "images", $Brand)
+
 $Python = Join-Path $App "python.exe"
 Step "Wake-word model (pinned zip and files)"
 $env:REMY_VOSK_MODEL = Join-Path $Cache $ModelName
@@ -110,7 +114,8 @@ $lines = Get-ChildItem -LiteralPath $App -Recurse -File | Sort-Object FullName |
 Set-Content -LiteralPath (Join-Path $App "BUNDLE.sha256") -Encoding ascii -Value $lines
 
 Step "Inno Setup $IsccVersion"
-Run $Iscc @("/Q", "/DAppVersion=$Version", "/DSourceDir=$App", "/DModelDir=$Model", "/DModelName=$ModelName", "/O$Dist",
+Run $Iscc @("/Q", "/DAppVersion=$Version", "/DSourceDir=$App", "/DModelDir=$Model", "/DModelName=$ModelName",
+            "/DBrandDir=$Brand", "/O$Dist",
             (Join-Path $PSScriptRoot "remy.iss"))
 $setup = Join-Path $Dist "RemySetup-$Version.exe"
 $item = Get-Item $setup

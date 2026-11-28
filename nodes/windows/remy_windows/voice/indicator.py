@@ -15,12 +15,11 @@ from PySide6.QtCore import QObject, QRectF, QSignalBlocker, Qt, QTimer, Signal, 
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
+from .. import theme
 from ..ui import LISTEN_LABEL
 from .voice import View
 
-COLORS = {"listening": "#3c8cff", "thinking": "#f4b242", "speaking": "#3ccf6e", "error": "#e85262",
-          "idle": "#9a9aa2", "off": "#9a9aa2"}
-TEXT = {"listening": "Listening", "thinking": "Working on it", "speaking": "Speaking", "idle": "Standby",
+TEXT = {"listening": "Listening for you", "thinking": "Working on it", "speaking": "Speaking", "idle": "Standby",
         "error": "Voice problem", "unavailable": "Voice unavailable"}
 TRAY = {"listening": "listening", "thinking": "working", "speaking": "speaking", "idle": "say \u201cHey Remy\u201d",
         "error": "voice problem", "off": "Not listening", "unavailable": "voice unavailable",
@@ -28,6 +27,8 @@ TRAY = {"listening": "listening", "thinking": "working", "speaking": "speaking",
 
 
 class Pill(QWidget):
+    MARGIN = 12
+
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool | Qt.WindowType.WindowTransparentForInput
@@ -35,7 +36,7 @@ class Pill(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.font_ = QFont("Segoe UI Semibold", 11)
+        self.font_ = theme.ui_font(10.5, QFont.Weight.DemiBold)
         self.view = View()
         self.pulse = 0
         self.timer = QTimer(self, interval=60)
@@ -57,10 +58,10 @@ class Pill(QWidget):
             self.timer.stop()
             self.hide()
             return
-        width = QFontMetrics(self.font_).horizontalAdvance(self.label()) + 64
-        self.resize(width, 40)
+        width = QFontMetrics(self.font_).horizontalAdvance(self.label()) + 2 * self.MARGIN + 62 + (24 if view.mic_live else 0)
+        self.resize(width, 44 + 2 * self.MARGIN)
         screen = QApplication.primaryScreen().availableGeometry()
-        self.move(screen.center().x() - width // 2, screen.bottom() - 56)
+        self.move(screen.center().x() - width // 2, screen.bottom() - 44 - 2 * self.MARGIN - 8)
         if not self.timer.isActive():
             self.timer.start()
         self.show()
@@ -68,22 +69,26 @@ class Pill(QWidget):
         self.update()
 
     def paintEvent(self, _event) -> None:
+        palette = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        painter.setPen(QColor(255, 255, 255, 60))
-        painter.setBrush(QColor(24, 24, 27, 235))
+        rect = QRectF(self.MARGIN, self.MARGIN - 4, self.width() - 2 * self.MARGIN, 44)
+        theme.paint_shadow(painter, rect, rect.height() / 2, palette, spread=8)
+        painter.setPen(theme.qcolor(palette.line2))
+        painter.setBrush(QColor(palette.raised))
         painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-        dot = QColor("#ff3b30") if self.view.mic_live else QColor(COLORS.get(self.view.state, "#9a9aa2"))
-        if self.view.mic_live:
-            dot.setAlphaF(0.55 + 0.45 * abs(12 - self.pulse) / 12)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(dot)
-        painter.drawEllipse(QRectF(16, rect.center().y() - 6, 12, 12))
+        painter.drawPixmap(QRectF(rect.left() + 12, rect.center().y() - 11, 22, 22), theme.mark_pixmap(22, palette.dark),
+                           QRectF(0, 0, 44, 44))
         painter.setFont(self.font_)
-        painter.setPen(QColor("#f2f2f2"))
-        painter.drawText(QRectF(38, 0, self.width() - 48, self.height()),
-                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.label())
+        painter.setPen(QColor(palette.danger if self.view.state == "error" else palette.fg))
+        text = QRectF(rect.left() + 42, rect.top(), rect.width() - 50, rect.height())
+        painter.drawText(text, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.label())
+        if self.view.mic_live:
+            dot = QColor(theme.MIC_LIVE)
+            dot.setAlphaF(0.55 + 0.45 * abs(12 - self.pulse) / 12)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(dot)
+            painter.drawEllipse(QRectF(rect.right() - 24, rect.center().y() - 5, 10, 10))
 
 
 class VoiceIndicator(QObject):
@@ -138,4 +143,5 @@ class VoiceIndicator(QObject):
             return
         self.pill.show_view(view)
         self.listen.setEnabled(self.enabled and view.state in ("idle", "listening", "thinking", "speaking", "error"))
-        self.surface.set_voice(TRAY.get(view.state, view.state) + (" (mic on)" if view.mic_live else ""))
+        self.surface.set_voice(TRAY.get(view.state, view.state) + (" (mic on)" if view.mic_live else ""),
+                               "mic" if view.mic_live else "off" if view.state == "off" else "")
