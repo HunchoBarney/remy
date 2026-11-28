@@ -23,6 +23,11 @@ struct AddressedTests {
         #expect(Addressed.split(afterRemy, offsetMs: 4500, liveSpoke: [2400]) == ("and turn the lights down", "is she coming tonight"))
     }
 
+    @Test func wordsBegunWhileRemyWasStillTalkingStayInTheRequest() {
+        let interrupted = heard([("is she coming", 0, 900), (" Open", 1800, 2200), (" Safari", 2200, 2600)])
+        #expect(Addressed.split(interrupted, offsetMs: 3000, liveSpoke: [1200, 2000]) == ("Open Safari", "is she coming"))
+    }
+
     @Test func aRequestAcrossAShortPauseStaysWholeAndLaterSpeechWaits() {
         let request = heard([("Open Safari", 0, 900), (" and search for flights to Denver", 2600, 4800), (" mom, one sec", 5600, 6400)])
         #expect(Addressed.split(request, offsetMs: 5200, liveSpoke: [9000]) == ("Open Safari and search for flights to Denver", ""))

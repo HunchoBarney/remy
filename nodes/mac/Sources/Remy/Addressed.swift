@@ -18,7 +18,10 @@ enum Addressed {
     static func split(_ fragments: [LiveTranscriptDelta], offsetMs: Int, liveSpoke: [Int]) -> (request: String, aside: String) {
         let before = fragments.filter { belongs($0, to: offsetMs) }
         guard let last = before.last else { return ("", "") }
-        var cut = liveSpoke.filter { $0 <= last.startMs }.max() ?? Int.min
+        var cut = Int.min
+        if let spoke = liveSpoke.filter({ $0 <= last.startMs }).max(), let first = before.first(where: { $0.endMs > spoke }) {
+            cut = first.startMs
+        }
         for (earlier, later) in zip(before, before.dropFirst()) where later.startMs - earlier.endMs >= pauseMs {
             cut = max(cut, later.startMs)
         }
