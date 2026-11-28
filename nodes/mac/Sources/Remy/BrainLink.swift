@@ -17,7 +17,8 @@ final class BrainLink {
 
     var onStatus: ((RemyState) -> Void)?
     /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
-    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool) -> Void)?
+    /// `brain`: the reply's model calls, each with its input, cached, cache_write and output tokens and ms.
+    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [[String: Int]]) -> Void)?
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
@@ -29,6 +30,9 @@ final class BrainLink {
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
     var onFrame: ((String, String?) -> Void)?
+    /// The brain refused the connection with 403: this install isn't
+    /// signed in, or its account moved to another Mac.
+    var onRefused: (() -> Void)?
     private(set) var connected = false
 
     private let tools: NodeTools
@@ -76,7 +80,7 @@ final class BrainLink {
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
         if let lookingAt { message["looking_at"] = lookingAt }
         send(message) { [weak self] in
-            self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false)
+            self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false, [])
         }
     }
 
@@ -98,9 +102,11 @@ final class BrainLink {
                 self.socket = socket
                 socket.resume()
                 let tools = await self.tools.describeTools()
-                send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
-                      "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
-                      "tv": TVSettings(.standard).enabled])
+                var hello: [String: Any] = ["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
+                                            "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
+                                            "tv": TVSettings(.standard).enabled]
+                if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
+                send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
                 let pinger = Task { [weak socket] in
                     while !Task.isCancelled {
@@ -123,6 +129,7 @@ final class BrainLink {
                 try await receive(on: socket)
             } catch {
                 Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
+                if (socket?.response as? HTTPURLResponse)?.statusCode == 403 { onRefused?() }
             }
             guard generation == self.generation else { return }
             finishRuns()
@@ -204,7 +211,8 @@ final class BrainLink {
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
                                               "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
             finish(id)
-            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false)
+            let brain = (message["model"]?.array ?? []).compactMap { $0.object?.compactMapValues(\.integer) }
+            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
         case "ended":
             guard let id = message["id"]?.string else { return }
             finish(id)

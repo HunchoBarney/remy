@@ -148,6 +148,7 @@ export type NodeOut =
   | { type: "open"; id: string; target: string }
   | { type: "window.close"; id: string }
   | { type: "window.drag"; id: string }
+  | { type: "feedback.send"; id: string; text: string }
 
 export type Outbound = BrainOut | NodeOut
 

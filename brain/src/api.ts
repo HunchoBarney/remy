@@ -1,6 +1,7 @@
 import type { Accounts } from "./accounts.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
+import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
 
 /** Largest bodies each route reads. */
 const JSON_BYTES = 16 * 1024;
@@ -11,22 +12,24 @@ export interface ApiDeps {
   checkInstall(token: string): Promise<number>;
   accounts: Accounts;
   inbox: Inbox;
-  /** The admin command's bearer token (the ADMIN_TOKEN secret); without it there are no admin routes. */
-  adminToken?: string;
+  /** admin.mjs's bearer token on the public URL (the CLI_TOKEN secret); without it the public URL has no admin routes. */
+  cliToken?: string;
   /** Today's spend counter (src/spend.ts). */
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** The request log for the dashboard (src/requests.ts): the rollup here, each home's own rows on demand, and spend per day. */
+  requests?: {
+    stats: RequestStats;
+    list(home: string, filter: TurnFilter): Promise<TurnSummary[]>;
+    get(home: string, id: string): Promise<TurnRow | null>;
+    spend(since: number): { home: string; day: string; cents: number }[];
+  };
   /** Signs out a removed account's home and deletes its apps, memory and storage. */
   wipe?(home: string): Promise<void>;
   /**
-   * Whether the owner may re-issue an account's code (ADMIN_REISSUE = "on"). A reissue hands the account's home to
-   * whoever redeems the new code, so it stays off until admin calls leave the public URL (KAR-269).
-   */
-  reissue?: boolean;
-  /**
    * Whether the admin command may put a Mac in the owner's home, by owner code or by hash (ADMIN_OWNER_GRANT = "on").
-   * Off by default, so ADMIN_TOKEN alone can't grant the owner's home: turning it on needs the Cloudflare account.
+   * Off by default, so the dashboard alone can't grant the owner's home: turning it on needs the Cloudflare account.
    */
   ownerGrant?: boolean;
   /** jarvis-keys' InstallAdmin, which admits installs; without it (local runs) nothing is admitted there. */
@@ -34,6 +37,8 @@ export interface ApiDeps {
 }
 
 const HASH = /^[0-9a-f]{64}$/;
+/** InstallAdmin calls the backfill keeps in flight at once: jarvis-keys' RPC drops some when every install is sent together. */
+const ADMIT_AT_ONCE = 4;
 
 /** Sets an install's tier at jarvis-keys; false when it refused or couldn't be reached. */
 async function setTier(admission: InstallAdmin | undefined, install: InstallRef, tier: InstallTier): Promise<boolean> {
@@ -51,6 +56,11 @@ async function revokeAll(admission: InstallAdmin | undefined, installs: string[]
   const results = await Promise.all(installs.map((tokenHash) => admission.revoke({ tokenHash }).then((state) => state.ok || state.error === "unknown_install", () => false)));
   return results.filter((ok) => !ok).length;
 }
+
+const DAY_MS = 86_400_000;
+const OUTCOMES = new Set(["ok", "failed", "stopped"]);
+const LABEL = /^[\p{L}\p{N} ._-]{1,40}$/u;
+const REQUEST = /^[A-Za-z0-9_-]{1,64}$/;
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const error = (status: number, code: string) => json({ error: code }, status);
@@ -88,7 +98,6 @@ async function readJSON(request: Request, limit: number): Promise<Record<string,
 export async function api(request: Request, deps: ApiDeps): Promise<Response | null> {
   const { pathname } = new URL(request.url);
   const method = request.method;
-  if (pathname.startsWith("/admin/")) return admin(request, pathname, method, deps);
   const route = `${method} ${pathname}`;
   if (!["GET /v1/account", "POST /v1/account/redeem", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
   const token = bearer(request);
@@ -134,6 +143,75 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   }
 }
 
+/** The feedback that attached each request, by request id. */
+function attachments(inbox: Inbox): Map<string, { id: string; text: string }> {
+  const attached = new Map<string, { id: string; text: string }>();
+  for (const note of inbox.feedbackList(500)) for (const id of note.requests) if (!attached.has(id)) attached.set(id, { id: note.id, text: note.text });
+  return attached;
+}
+
+/** The dashboard's request routes; null for any other path. No route returns what was said, apart from the feedback a tester attached a request to. */
+async function requestRoutes(pathname: string, query: URLSearchParams, limit: number, requests: NonNullable<ApiDeps["requests"]>, inbox: Inbox): Promise<Response | null> {
+  const now = Date.now();
+  if (pathname === "/admin/requests") {
+    const home = query.get("home") ?? undefined;
+    const since = query.has("since") ? Number(query.get("since")) : now - 7 * DAY_MS;
+    const outcome = query.get("outcome") ?? undefined;
+    const app = query.get("app") ?? undefined;
+    const reason = query.get("reason") ?? undefined;
+    if ((home !== undefined && !isHome(home)) || !Number.isFinite(since) || (outcome !== undefined && !OUTCOMES.has(outcome))
+      || [app, reason].some((value) => value !== undefined && !LABEL.test(value))) return error(400, "invalid");
+    const filter: TurnFilter = { since, limit, ...(outcome ? { outcome } : {}), ...(app ? { app } : {}), ...(reason ? { reason } : {}) };
+    const homes = home ? [home] : requests.stats.homesSince(since);
+    const rows = (await Promise.all(homes.map(async (name) => (await requests.list(name, filter)).map((row) => ({ ...row, home: name })))))
+      .flat().sort((a, b) => b.at - a.at).slice(0, limit);
+    const attached = attachments(inbox);
+    return json({ requests: rows.map((row) => ({ ...row, attached: attached.has(row.id) })) });
+  }
+  const one = /^\/admin\/requests\/([^/]+)$/.exec(pathname);
+  if (one) {
+    const [, id] = one;
+    const named = query.get("home") ?? undefined;
+    if ((named !== undefined && !isHome(named)) || !REQUEST.test(id)) return error(400, "invalid");
+    let found: { home: string; row: TurnRow } | undefined;
+    for (const home of named ? [named] : requests.stats.homesSince(now - 30 * DAY_MS)) {
+      const row = await requests.get(home, id);
+      if (row) {
+        found = { home, row };
+        break;
+      }
+    }
+    if (!found) return error(404, "not_found");
+    const { home, row } = found;
+    const feedback = attachments(inbox).get(id);
+    return json({ ...row, home, attached: !!feedback, ...(feedback ? { feedback } : {}) });
+  }
+  if (pathname === "/admin/failures") {
+    const days = Number(query.get("days") ?? 7);
+    if (!Number.isInteger(days) || days < 1 || days > 14) return error(400, "invalid");
+    return json({ groups: requests.stats.failures(days, now) });
+  }
+  if (pathname === "/admin/funnel") return json({ homes: requests.stats.funnel() });
+  if (pathname === "/admin/live") return json({ runs: requests.stats.live(now) });
+  if (pathname === "/admin/overview") {
+    const overview = requests.stats.overview(14, now);
+    const spent = requests.spend(now - 31 * DAY_MS);
+    const month = new Date(now).toISOString().slice(0, 7);
+    const days = overview.days.map((day) => {
+      const that = spent.filter((row) => row.day === day.day);
+      const sum = (rows: typeof that) => Math.round(rows.reduce((total, row) => total + row.cents, 0) * 100) / 100;
+      return { ...day, testerCents: sum(that.filter((row) => row.home !== OWNER)), ownerCents: sum(that.filter((row) => row.home === OWNER)) };
+    });
+    const homes: Record<string, { lastRequest?: number; requestsWeek?: number; centsMonth?: number }> = { ...overview.homes };
+    for (const row of spent.filter((entry) => entry.day.startsWith(month))) {
+      const home = (homes[row.home] ??= {});
+      home.centsMonth = Math.round(((home.centsMonth ?? 0) + row.cents) * 100) / 100;
+    }
+    return json({ ...overview, days, homes });
+  }
+  return null;
+}
+
 /**
  * The backfill: puts every install the brain knows at its tier in jarvis-keys, so turning anonymous access off
  * there leaves no admitted Mac behind. A bound install gets its home's tier (the owner's developer, an account's
@@ -148,7 +226,10 @@ async function admit(deps: ApiDeps, dry: boolean) {
   for (const account of deps.accounts.list()) {
     for (const install of deps.accounts.strays(account.id)) wanted.set(install, account.revoked ? "revoked" : "none");
   }
-  const rows = await Promise.all([...wanted].map(async ([install, want]) => {
+  const entries = [...wanted];
+  const rows: { install: string; want: InstallTier | "revoked"; ok: boolean }[] = [];
+  let next = 0;
+  const one = async ([install, want]: [string, InstallTier | "revoked"]) => {
     const tokenHash = install;
     try {
       if (!dry) await (want === "revoked" ? admission.revoke({ tokenHash }) : admission.setTier({ tokenHash }, want));
@@ -158,13 +239,41 @@ async function admit(deps: ApiDeps, dry: boolean) {
     } catch {
       return { install: install.slice(0, 12), want, error: "unreachable", ok: false };
     }
+  };
+  await Promise.all(Array.from({ length: Math.min(ADMIT_AT_ONCE, entries.length) }, async () => {
+    while (next < entries.length) {
+      const at = next++;
+      rows[at] = await one(entries[at]);
+    }
   }));
   return { dry, total: rows.length, ok: rows.filter((row) => row.ok).length, installs: rows };
 }
 
-async function admin(request: Request, pathname: string, method: string, deps: ApiDeps): Promise<Response> {
-  if (!deps.adminToken) return new Response("Not found\n", { status: 404 });
-  if ((await sha256(bearer(request))) !== (await sha256(deps.adminToken))) return error(401, "unauthorized");
+/**
+ * Where an admin call came from: the owner's dashboard over the brain's BrainAdmin service binding, which no request
+ * from the internet can reach, or admin.mjs on the public URL with CLI_TOKEN.
+ */
+export type AdminVia = "binding" | "cli";
+
+/**
+ * What admin.mjs may do on the public URL: read accounts, usage and installs, and run the backfill. Feedback, crash
+ * reports, inviting, reissuing, revoking, wiping and granting the owner's home are the dashboard's, over the binding,
+ * and so is every route added later.
+ */
+const CLI_ROUTES = /^(GET \/admin\/(accounts|usage|installs)|POST \/admin\/admit)$/;
+
+/** The owner's admin routes (`/admin/*`), for the dashboard over the binding or the narrower set admin.mjs may call. */
+export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  const method = request.method;
+  if (via === "cli") {
+    if (!deps.cliToken) return new Response("Not found\n", { status: 404 });
+    if ((await sha256(bearer(request))) !== (await sha256(deps.cliToken))) {
+      console.error(JSON.stringify({ event: "admin_unauthorized" }));
+      return error(401, "unauthorized");
+    }
+    if (!CLI_ROUTES.test(`${method} ${pathname}`)) return error(403, "binding_only");
+  }
   const limit = Math.min(Math.max(Number(new URL(request.url).searchParams.get("limit")) || 50, 1), 500);
   if (method === "POST" && pathname === "/admin/invites") {
     const body = await readJSON(request, JSON_BYTES);
@@ -178,7 +287,6 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
   const reissue = /^\/admin\/accounts\/([^/]+)\/code$/.exec(pathname);
   if (method === "POST" && reissue) {
-    if (!deps.reissue) return error(403, "reissue_off");
     if (!reissue[1].startsWith("acct_")) return error(404, "not_found");
     const holders = deps.accounts.installs(reissue[1]).map((row) => row.install);
     const demoted = await Promise.all(holders.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")));
@@ -201,6 +309,7 @@ async function admin(request: Request, pathname: string, method: string, deps: A
     } catch {
       return error(502, "wipe_failed");
     }
+    deps.requests?.stats.forget(id);
     return json({ id, revoked: true, installs: installs.length - failed, failed });
   }
   if (method === "GET" && pathname === "/admin/installs") {
@@ -248,6 +357,10 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
   if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));
   if (method === "GET" && pathname === "/admin/feedback") return json({ feedback: deps.inbox.feedbackList(limit) });
+  if (deps.requests && method === "GET") {
+    const found = await requestRoutes(pathname, new URL(request.url).searchParams, limit, deps.requests, deps.inbox);
+    if (found) return found;
+  }
   if (method === "GET" && pathname === "/admin/crashes") return json({ crashes: deps.inbox.crashList(limit) });
   const crash = /^\/admin\/crashes\/([^/]+)$/.exec(pathname);
   if (method === "GET" && crash) {

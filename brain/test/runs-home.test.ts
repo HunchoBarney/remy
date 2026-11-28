@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
@@ -33,7 +33,7 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
     models.push(request);
     return new Promise<Response>((_, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason)));
   };
-  const directory = { spendCheck: async () => undefined, spendCharge: async () => {} };
+  const directory = { spendCheck: async () => undefined, spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) };
   const home = new Home(ctx as never, {
     KEYS: { fetch: hang }, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test",
     DIRECTORY: { idFromName: () => "directory", get: () => directory }, ...env,

@@ -6,7 +6,7 @@ import { SqlMemory } from "../src/memory.ts";
 import { masked, phoneCall } from "../src/tools/phone.ts";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: "data:text/javascript," + encodeURIComponent(WORKERS), shortCircuit: true }
@@ -77,12 +77,19 @@ test("nothing is remembered from a run that read the phone", async () => {
   assert.equal(turn.remembered.length, 0);
 });
 
-test("older phone screenshots are dropped from the model's input like computer ones", () => {
+test("older phone screenshots are dropped from the model's input like computer ones, a batch at a time", () => {
   const shot = (n: number) => ({ type: "function_call_result", output: [{ type: "input_text", text: "read " + n }, { type: "input_image", image: "data:" + n }] });
-  const out = trimScreenshots([shot(1), shot(2), shot(3)] as any, 2) as any[];
-  assert.equal(out[0].output[1].type, "input_text");
-  assert.equal(out[1].output[1].image, "data:2");
-  assert.equal(out[2].output[1].image, "data:3");
+  const computer = (n: number) => ({ type: "computer_call_result", output: { type: "computer_screenshot", data: "data:" + n } });
+  const kept = (items: any[]) => items.map((item) => (item.type === "computer_call_result" ? (item.output.data.startsWith("data:image/png") ? "dropped" : item.output.data) : item.output[1].image ?? "dropped"));
+  const shots = (n: number) => Array.from({ length: n }, (_, i) => (i % 2 ? computer(i + 1) : shot(i + 1)));
+  assert.deepEqual(kept(trimScreenshots(shots(7) as any) as any[]), ["data:1", "data:2", "data:3", "data:4", "data:5", "data:6", "data:7"]);
+  const eight = kept(trimScreenshots(shots(8) as any) as any[]);
+  assert.deepEqual(eight.slice(6), ["data:7", "data:8"]);
+  assert.deepEqual(eight.slice(0, 6), Array(6).fill("dropped"));
+  const thirteen = trimScreenshots(shots(13) as any) as any[];
+  assert.deepEqual(thirteen.slice(0, 8), trimScreenshots(shots(8) as any).slice(0, 8), "the blanked prefix stays the same until the next batch");
+  assert.deepEqual(kept(thirteen).slice(6), ["data:7", "data:8", "data:9", "data:10", "data:11", "data:12", "data:13"]);
+  assert.deepEqual(kept(trimScreenshots(shots(14) as any) as any[]).slice(10), ["dropped", "dropped", "data:13", "data:14"]);
 });
 
 test("only the owner's home gets the phone, and only when his Mac's flag is on", async () => {

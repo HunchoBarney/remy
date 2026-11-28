@@ -46,7 +46,7 @@ say "Building the read-only helper"
 
 # Remy's own cua-driver daemon (Remy's permissions) when Remy has one running,
 # else the CuaDriver app's daemon.
-SOCKET="$(ls -t "${TMPDIR:-/tmp}"/jarvis-cua-*/*.sock /tmp/jarvis-cua-*/*.sock 2>/dev/null | head -1)"
+SOCKET="$(ls -t "$TMPDIR"/jarvis-cua-*/*.sock 2>/dev/null | head -1)"
 if [ -z "$SOCKET" ] && ! "$DRIVER" status >/dev/null 2>&1; then
   echo "No cua-driver daemon is running. Ask Remy to do anything on the screen once (or open CuaDriver), then run this again."
   exit 1
