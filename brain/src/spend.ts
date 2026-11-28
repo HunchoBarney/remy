@@ -87,7 +87,7 @@ export function caps(env: { BETA_HOME_DAILY_CENTS?: string; BETA_DAILY_CENTS?: s
  * crosses its cap still finishes, so a day can end a few cents over.
  */
 export class Spend {
-  constructor(private readonly sql: Sql, private readonly billingMode = false) {
+  constructor(private readonly sql: Sql, private readonly billingAccounts: readonly string[] | null = null) {
     sql.exec("CREATE TABLE IF NOT EXISTS spend (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
     sql.exec("CREATE TABLE IF NOT EXISTS calls (home TEXT NOT NULL, day TEXT NOT NULL, service TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (home, day, service))");
     sql.exec("CREATE TABLE IF NOT EXISTS plans (account TEXT PRIMARY KEY, plan TEXT NOT NULL, at INTEGER NOT NULL)");
@@ -96,7 +96,7 @@ export class Spend {
     sql.exec("CREATE TABLE IF NOT EXISTS speed (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
     sql.exec("CREATE TABLE IF NOT EXISTS topups (account TEXT NOT NULL, month TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, trial INTEGER NOT NULL, PRIMARY KEY (account, id))");
     sql.exec("CREATE TABLE IF NOT EXISTS trials (account TEXT PRIMARY KEY, at INTEGER NOT NULL)");
-    if (billingMode) sql.exec("CREATE TABLE IF NOT EXISTS billing_accounts (account TEXT PRIMARY KEY, revision INTEGER NOT NULL, checked INTEGER NOT NULL, access_until INTEGER NOT NULL, snapshot TEXT NOT NULL)");
+    if (billingAccounts) sql.exec("CREATE TABLE IF NOT EXISTS billing_accounts (account TEXT PRIMARY KEY, revision INTEGER NOT NULL, checked INTEGER NOT NULL, access_until INTEGER NOT NULL, snapshot TEXT NOT NULL)");
   }
 
   /** The plan an account's home is on; null for the beta's caps or the owner. */
@@ -105,7 +105,8 @@ export class Spend {
   }
 
   private planRow(home: string, now = Date.now()): { plan: Plan; at: number; ends?: number; paymentDue?: true } | undefined {
-    if (this.billingMode && home !== OWNER) {
+    if (this.billingAccounts && home !== OWNER) {
+      if (!this.billingAccounts.includes(home)) return undefined;
       const row = this.sql.exec("SELECT snapshot FROM billing_accounts WHERE account = ? AND access_until > ?", home, now).toArray()[0];
       if (!row) return undefined;
       const snapshot = JSON.parse(String(row.snapshot)) as BillingSnapshot;
@@ -121,6 +122,7 @@ export class Spend {
   }
 
   syncBilling(snapshot: BillingSnapshot, now = Date.now()): void {
+    if (!this.billingAccounts?.includes(snapshot.account)) return;
     const saved = JSON.stringify(snapshot);
     const end = snapshot.state === "trial" ? snapshot.trial_end :
       snapshot.state === "paid" || snapshot.cancel_at_period_end ? snapshot.paid_through : null;
@@ -132,7 +134,7 @@ export class Spend {
   }
 
   billingView(home: string, now = Date.now()): BillingView | null {
-    if (!this.billingMode) return null;
+    if (!this.billingAccounts?.includes(home)) return null;
     const row = this.sql.exec("SELECT snapshot, access_until FROM billing_accounts WHERE account = ? AND checked > ?", home, now - BILLING_FRESH_MS).toArray()[0];
     if (!row) return null;
     const { revision, plan, interval, state, trial_end, paid_through, cancel_at_period_end } = JSON.parse(String(row.snapshot)) as BillingSnapshot;
@@ -181,7 +183,7 @@ export class Spend {
     const used = this.planUsage(home, now);
     const refused = this.refusal(home, caps, now, used);
     if (refused) return { refused };
-    const light = used ? landed(used) : this.billingMode && this.sql.exec(
+    const light = used ? landed(used) : this.billingAccounts?.includes(home) && this.sql.exec(
       "SELECT 1 FROM billing_accounts WHERE account = ? AND json_extract(snapshot, '$.state') = 'past_due'", home,
     ).toArray().length > 0;
     if (light && handoff) return { refused: "plan_big_job" };
@@ -209,8 +211,9 @@ export class Spend {
       if (used.ends_at !== undefined && now >= used.ends_at) return "trial_ended";
       return used.budget.cents >= (used.budget.limit * CEILING_PERCENT) / 100 ? "plan_monthly_limit" : undefined;
     }
-    const paid = this.billingMode ? "SELECT account FROM billing_accounts WHERE access_until > ?" : "SELECT account FROM plans";
-    const all = Number(this.sql.exec(`SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE day = ? AND home != ? AND home NOT IN (${paid})`, day, OWNER, ...(this.billingMode ? [now] : [])).toArray()[0]?.cents ?? 0);
+    const paid = this.billingAccounts ? "SELECT account FROM billing_accounts WHERE access_until > ? AND account IN (?, ?)" : "SELECT account FROM plans";
+    const binding = this.billingAccounts ? [now, this.billingAccounts[0] ?? null, this.billingAccounts[1] ?? null] : [];
+    const all = Number(this.sql.exec(`SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE day = ? AND home != ? AND home NOT IN (${paid})`, day, OWNER, ...binding).toArray()[0]?.cents ?? 0);
     if (all >= caps.all) return "beta_service_limit";
     const own = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
     return own >= caps.home ? "beta_daily_limit" : undefined;

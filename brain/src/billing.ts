@@ -19,14 +19,19 @@ export interface BillingSnapshot {
 export type BillingView = Pick<BillingSnapshot, "revision" | "plan" | "interval" | "state" | "trial_end" | "paid_through" | "cancel_at_period_end">;
 export type BillingResult = { url: string } | { error: string };
 
-type BillingEnv = { ENVIRONMENT?: string; BILLING_TEST?: string; BILLING_SITE_URL?: string };
+type BillingEnv = { ENVIRONMENT?: string; BILLING_TEST?: string; BILLING_TEST_ACCOUNTS?: string; BILLING_SITE_URL?: string };
 export const billingEnabled = (env: BillingEnv) => env.ENVIRONMENT === "staging" && env.BILLING_TEST === "on";
+export function billingAccounts(env: BillingEnv): string[] {
+  if (!billingEnabled(env) || !env.BILLING_TEST_ACCOUNTS) return [];
+  const ids = [...new Set(env.BILLING_TEST_ACCOUNTS.split(",").map((id) => id.trim()))];
+  return ids.length <= 2 && ids.every((id) => ACCOUNT.test(id)) ? ids : [];
+}
 const CODE = /^[A-Za-z0-9_-]{43}$/;
 const HANDOFF_MS = 5 * 60_000;
 export const BILLING_FRESH_MS = 30_000;
 
 export function billingSite(env: BillingEnv): URL | null {
-  if (!billingEnabled(env) || !env.BILLING_SITE_URL) return null;
+  if (!billingAccounts(env).length || !env.BILLING_SITE_URL) return null;
   try {
     const url = new URL(env.BILLING_SITE_URL);
     return url.protocol === "https:" && url.pathname === "/billing" && !url.port && !url.username &&

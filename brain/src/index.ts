@@ -14,7 +14,7 @@ import { Accounts } from "./accounts.ts";
 import { cloudLabel, pays, remoteConfirm, remoteYes, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
-import { billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
+import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
 import { admin, type AdminVia, api, type ApiDeps, relinkOpen, revokeAll } from "./api.ts";
@@ -90,6 +90,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   /** "staging" on remy-brain-staging; unset in production. */
   ENVIRONMENT?: string;
   BILLING_TEST?: string;
+  BILLING_TEST_ACCOUNTS?: string;
   BILLING_SITE_URL?: string;
   /** The home's daily screen minutes, over src/screens.ts's DAILY_MINUTES. */
   SCREENS_DAILY_MINUTES?: string;
@@ -427,7 +428,8 @@ export class Directory extends DurableObject<Env> {
   private readonly passkeys = new OwnerPasskeys(this.sql);
   private readonly links = new Links(this.sql, this.accounts, this.devices);
   private readonly inbox = new Inbox(this.sql);
-  private readonly spend = new Spend(this.sql, billingEnabled(this.env));
+  private readonly billingAllowed = billingAccounts(this.env);
+  private readonly spend = new Spend(this.sql, billingEnabled(this.env) ? this.billingAllowed : null);
   private readonly billingHandoffs = billingSite(this.env) ? new BillingHandoffs(this.sql) : undefined;
   private readonly billingReads = new Map<string, Promise<void>>();
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
@@ -443,7 +445,7 @@ export class Directory extends DurableObject<Env> {
 
   private async syncBilling(account: string, fresh = false): Promise<void> {
     const binding = this.env.KEYS_ADMIN;
-    if (!billingEnabled(this.env) || !binding || !ACCOUNT.test(account) || this.accounts.revoked(account)) return;
+    if (!binding || !this.billingAllowed.includes(account) || this.accounts.revoked(account)) return;
     const reading = this.billingReads.get(account);
     if (reading) return reading;
     if (!fresh && this.spend.billingChecked(account, Date.now() - 5_000)) return;
@@ -461,7 +463,7 @@ export class Directory extends DurableObject<Env> {
 
   async openBilling(install: string, action: BillingAction | { action: "site" }): Promise<BillingResult> {
     const account = this.accounts.account(install)?.id;
-    if (!billingEnabled(this.env) || !account || !ACCOUNT.test(account) || this.home(install) !== account) return { error: "billing_unavailable" };
+    if (!account || !this.billingAllowed.includes(account) || this.home(install) !== account) return { error: "billing_unavailable" };
     if (action.action !== "site") {
       return this.env.KEYS_ADMIN ? billingSession(this.env.KEYS_ADMIN, account, action) : { error: "billing_unavailable" };
     }
@@ -474,7 +476,7 @@ export class Directory extends DurableObject<Env> {
 
   async redeemBilling(code: unknown, action: BillingAction): Promise<BillingResult> {
     const entry = await this.billingHandoffs?.take(code);
-    if (!entry || this.home(entry.install) !== entry.account || this.accounts.revoked(entry.account)) return { error: "expired" };
+    if (!entry || !this.billingAllowed.includes(entry.account) || this.home(entry.install) !== entry.account || this.accounts.revoked(entry.account)) return { error: "expired" };
     const install = await this.env.KEYS_ADMIN?.getInstall({ tokenHash: entry.install }).catch(() => null);
     if (!install?.ok || install.revoked || install.account !== entry.account) return { error: "expired" };
     return this.openBilling(entry.install, action);
@@ -1261,7 +1263,7 @@ export class Home extends DurableObject<Env> {
         }
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
-        const billing = billingEnabled(this.env) && this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && ACCOUNT.test(before.home ?? "");
+        const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -1637,13 +1639,13 @@ export class Home extends DurableObject<Env> {
         return send({ type: "quick", id: message.id, items: this.quick.items() });
       case "usage.get": {
         const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-        const staged = home && ACCOUNT.test(home) && billingEnabled(this.env) ? await directory.billingUsage(home) : undefined;
+        const staged = home && billingAccounts(this.env).includes(home) ? await directory.billingUsage(home) : undefined;
         const usage = staged ? staged.usage : (await this.plan(home)) ? (await directory.planUsage(home!)) ?? null : null;
         const live = usage ? await this.live(install) : undefined;
         return send({ type: "usage", id: message.id, usage, ...(staged ? { billing: staged.billing } : {}), ...(live ? { live } : {}) });
       }
       case "billing.open": {
-        if (!billingEnabled(this.env) || !home || !ACCOUNT.test(home) || !install || attached(ws).kind !== "mac" || !(await this.admitted(ws, true))) {
+        if (!home || !billingAccounts(this.env).includes(home) || !install || attached(ws).kind !== "mac" || !(await this.admitted(ws, true))) {
           return send({ type: "error", id: message.id, error: "Test billing isn't available for this account." });
         }
         const action = message.action === "site" ? { action: "site" as const } : billingAction(message);

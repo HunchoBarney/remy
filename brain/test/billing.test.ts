@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
-import { BILLING_FRESH_MS, billingAction, billingEnabled, billingSession, type BillingSnapshot, fetchBilling } from "../src/billing.ts";
+import { BILLING_FRESH_MS, billingAccounts, billingAction, billingEnabled, billingSession, type BillingSnapshot, fetchBilling } from "../src/billing.ts";
 import { PLANS } from "../src/plans.ts";
 import { DEFAULT_CAPS, Spend } from "../src/spend.ts";
 import { memorySql } from "./sqlite.ts";
@@ -30,7 +30,11 @@ test("test billing requires the staging flag; offers allow only Remy monthly/ann
   assert.equal(billingEnabled({ ENVIRONMENT: "production", BILLING_TEST: "on" }), false);
   assert.equal(billingEnabled({ ENVIRONMENT: "staging" }), false);
   assert.equal(billingEnabled({ ENVIRONMENT: "staging", BILLING_TEST: "on" }), true);
-  const spend = new Spend(memorySql(), true);
+  const stage = { ENVIRONMENT: "staging", BILLING_TEST: "on" };
+  assert.deepEqual(billingAccounts(stage), []);
+  assert.deepEqual(billingAccounts({ ...stage, BILLING_TEST_ACCOUNTS: `owner,${ACCT}` }), []);
+  assert.deepEqual(billingAccounts({ ...stage, BILLING_TEST_ACCOUNTS: `${ACCT}, ${OTHER}` }), [ACCT, OTHER]);
+  const spend = new Spend(memorySql(), [ACCT]);
   for (const [revision, [plan, interval, grant]] of ([
     ["remy", "month", "standard"], ["remy", "year", "standard"], ["pro", "month", "pro"], ["max", "month", "max"],
   ] as const).entries()) {
@@ -40,11 +44,12 @@ test("test billing requires the staging flag; offers allow only Remy monthly/ann
   }
   assert.equal(billingAction({ action: "checkout", plan: "max", interval: "year" }), null);
   assert.equal(billingAction({ action: "checkout", plan: "price_custom", interval: "month" }), null);
+  spend.syncBilling(billed({ account: OTHER, plan: "max" }), START);
   assert.equal(spend.planUsage(OTHER, START), undefined);
 });
 
 test("trial uses Stripe's clock, settled payment restores paid caps, and cancellation lasts until paid-through", () => {
-  const spend = new Spend(memorySql(), true);
+  const spend = new Spend(memorySql(), [ACCT]);
   spend.syncBilling(free(0), START);
   assert.equal(spend.planUsage(ACCT, START), undefined);
   const end = START + 7 * DAY;
@@ -69,7 +74,7 @@ test("trial uses Stripe's clock, settled payment restores paid caps, and cancell
 });
 
 test("failed payment forces soft landing below 100%; recovery preserves usage and ignores same-second deliveries", () => {
-  const spend = new Spend(memorySql(), true);
+  const spend = new Spend(memorySql(), [ACCT]);
   spend.syncBilling(billed({ plan: "pro" }), START);
   spend.charge(ACCT, 100, START);
   assert.equal(spend.admit(ACCT, DEFAULT_CAPS, 0, { fast: true }, START).tier, "ultrafast");
@@ -89,7 +94,7 @@ test("failed payment forces soft landing below 100%; recovery preserves usage an
 });
 
 test("a missed refresh cannot restore big jobs or the standard model during payment grace", () => {
-  const spend = new Spend(memorySql(), true);
+  const spend = new Spend(memorySql(), [ACCT]);
   spend.syncBilling(billed({ state: "past_due" }), START);
   const stale = START + BILLING_FRESH_MS;
   assert.equal(spend.planUsage(ACCT, stale), undefined);
@@ -132,9 +137,11 @@ test("private web billing consumes a handoff once and cannot select another acco
   const { account } = await accounts.invite({});
   const install = "c".repeat(64);
   accounts.join(install, account.id, "mac");
+  const otherInstall = "d".repeat(64);
+  accounts.join(otherInstall, (await accounts.invite({})).account.id, "mac");
   const seen: string[] = [];
   const env = {
-    ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_SITE_URL: "https://staging.example.com/billing",
+    ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_TEST_ACCOUNTS: account.id, BILLING_SITE_URL: "https://staging.example.com/billing",
     KEYS_ADMIN: {
       getInstall: async () => ({ ok: true, account: account.id, revoked: false }),
       fetch: async (req: Request) => {
@@ -145,6 +152,8 @@ test("private web billing consumes a handoff once and cannot select another acco
     DIRECTORY: { idFromName: () => "", get: () => directory },
   };
   const directory = new Directory({ storage: { sql } } as never, env as never);
+  assert.deepEqual(await directory.openBilling(otherInstall, { action: "site" }), { error: "billing_unavailable" });
+  assert.deepEqual(await directory.openBilling(otherInstall, { action: "checkout", plan: "max", interval: "month" }), { error: "billing_unavailable" });
   const site = new BillingSite({} as never, env as never);
   const getCode = async () => {
     const link = await directory.openBilling(install, { action: "site" });
@@ -173,7 +182,7 @@ test("manual top-up refreshes the paid grant even with no cached billing state",
   let reads = 0;
   let topups = 0;
   const env = {
-    ENVIRONMENT: "staging", BILLING_TEST: "on",
+    ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_TEST_ACCOUNTS: account.id,
     KEYS_ADMIN: {
       fetch: async () => {
         reads++;
