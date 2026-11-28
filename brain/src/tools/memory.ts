@@ -11,7 +11,7 @@ const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
 const ASKED = /\b(remember|memori[sz]e|don['’]?t forget|do not forget|make a note|note (?:that|this|it|down)|keep (?:(?:that|this|it) )?in mind|save (?:that|this|it))\b/i;
 
 /** The person's own words ask to forget something. */
-const FORGET = /\b(?<!(?:don['’]?t|do not|never|not)\s+)(?:forget|unlearn)\b|\b(?:erase|wipe|delete|remove|clear|drop)\b(?:\s+\S+){0,4}?\s+(?:memor(?:y|ies)|facts?|what you (?:know|remember|learned)|you know|you remember)\b/i;
+const FORGET = /\b(?<!(?:n['’]?t|\bnot|\bnever)\s+)(?:forget|unlearn)\b|\b(?:erase|wipe|delete|remove|clear|drop)\b(?:\s+\S+){0,4}?\s+(?:memor(?:y|ies)|facts?|(?:what|everything|all) you (?:know|remember|learned))\b/i;
 /** The person's own words confirm forgetting everything, as the question asked them to. */
 const FORGET_ALL_YES = /^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|confirm(?:ed)?)\b[\s,.!-]*(?:please\s+)?(?:forget|erase|wipe|delete)\s+(?:it\s+all|everything|all\s+of\s+it)(?:\s+(?:now|please))?[\s.!]*$/i;
 /** What Remy asks before forgetting everything. */
