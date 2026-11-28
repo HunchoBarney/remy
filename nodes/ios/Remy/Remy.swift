@@ -287,9 +287,14 @@ final class Remy {
         if working[id]?.remote == true { working[id] = nil }
     }
 
-    func remove(_ device: Device) {
-        devices.removeAll { $0.id == device.id }
-        link.send(["type": "device.remove", "id": nextID("remove"), "device": device.id])
+    /// The device stays listed until the brain's new `devices` list drops it.
+    @discardableResult
+    func remove(_ device: Device) -> Bool {
+        guard link.send(["type": "device.remove", "id": nextID("remove"), "device": device.id]) else {
+            notice = "Remy isn't connected, so \(device.name) wasn't removed. Try again in a moment."
+            return false
+        }
+        return true
     }
 
     // MARK: the yes
@@ -531,6 +536,11 @@ final class Remy {
             if let id = message["id"]?.string {
                 if id.contains("-send-") { sending.removeAll() }
                 if id.contains("-draft-") { drafting.removeAll() }
+                if id.contains("-remove-") {
+                    notice = "Remy couldn't remove that device, so it's still in your home. Try again in a moment."
+                    link.send(["type": "devices.list", "id": nextID("devices")])
+                    return
+                }
             }
             if ["approval_key_required", "approval_key_invalid"].contains(message["error"]?.string) {
                 UserDefaults.standard.set(false, forKey: "approvalKeyRegistered")

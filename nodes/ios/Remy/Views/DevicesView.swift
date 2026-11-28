@@ -136,7 +136,7 @@ struct DeviceCard: View {
                         Spacer(minLength: 6)
                         Button("Cancel") { withAnimation(.snappy(duration: 0.2)) { removing = false } }
                             .buttonStyle(QuietButtonStyle())
-                        Button("Remove") { remy.remove(device); close() }
+                        Button("Remove") { if remy.remove(device) { close() } }
                             .buttonStyle(RaisedButtonStyle())
                     }
                     .transition(.opacity)
