@@ -232,7 +232,7 @@ class _Mark:
     cuts: QPainterPath
     arms: list[tuple[QPainterPath, QColor]]
     face: QPainterPath
-    eyes: QPainterPath
+    eyes: list[QPainterPath]
     face_color: tuple[QColor, QColor]
     eye_color: tuple[QColor, QColor]
 
@@ -254,24 +254,26 @@ def _mark() -> _Mark:
     cx, cy, r = re.search(r'<circle class="fc" cx="(' + _NUM + ')" cy="(' + _NUM + ')" r="(' + _NUM + ')"', svg).groups()
     face = QPainterPath()
     face.addEllipse(QPointF(float(cx), float(cy)), float(r), float(r))
-    eyes = QPainterPath()
-    for d in re.findall(r'<path d="([^"]+)" class="ey"', svg):
-        eyes.addPath(_svg_path(d))
+    eyes = [_svg_path(d) for d in re.findall(r'<path d="([^"]+)" class="ey"', svg)]
     style = re.search(r"<style>(.*?)</style>", svg, re.S).group(1)
     light_rules, dark_rules = style.split("@media", 1)
 
     def fill(rules: str, cls: str) -> QColor:
         return QColor(re.search(r"\." + cls + r"\{fill:(#[0-9A-Fa-f]{6})\}", rules).group(1))
 
-    if len(arms) != 4 or eyes.isEmpty():
+    if len(arms) != 4 or len(eyes) != 2:
         raise ValueError("remy.svg isn't the mark this code draws")
     return _Mark(clip, cuts, arms, face, eyes, (fill(light_rules, "fc"), fill(dark_rules, "fc")),
                  (fill(light_rules, "ey"), fill(dark_rules, "ey")))
 
 
+SNAP_EYES_AT = 24
+
+
 def mark_image(pixels: int, dark_face: bool, grey: bool = False) -> QImage:
-    """The mark at pixels x pixels: white face and ink eyes on light, black face and paper eyes on dark.
-    grey: the arms in grey, for a Remy that is offline or signed out."""
+    """The mark drawn at pixels x pixels from its geometry, antialiased: white face and ink eyes on light, black
+    face and paper eyes on dark. At 24 px and below the eyes snap to whole pixels, as Brand/Mark/MenuBar does,
+    so they stay two crisp dots. grey: the arms in grey, for a Remy that is offline or signed out."""
     mark = _mark()
     image = QImage(pixels, pixels, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
@@ -293,7 +295,18 @@ def mark_image(pixels: int, dark_face: bool, grey: bool = False) -> QImage:
     painter.fillPath(mark.cuts, QColor("black"))
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
     painter.fillPath(mark.face, mark.face_color[dark_face])
-    painter.fillPath(mark.eyes, mark.eye_color[dark_face])
+    if pixels > SNAP_EYES_AT:
+        for eye in mark.eyes:
+            painter.fillPath(eye, mark.eye_color[dark_face])
+    else:
+        painter.resetTransform()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        for eye in mark.eyes:
+            box = eye.boundingRect()
+            scale = pixels / 100
+            left, right = round(box.left() * scale), round(box.right() * scale)
+            top, bottom = round(box.top() * scale), round(box.bottom() * scale)
+            painter.fillRect(left, top, max(1, right - left), max(2, bottom - top), mark.eye_color[dark_face])
     painter.end()
     return image
 
@@ -318,9 +331,10 @@ def app_icon(dark_face: bool | None = None) -> QIcon:
 def paint_wash(painter: QPainter, rect: QRectF, dark_mode: bool) -> None:
     """The brand's soft Spectrum blooms (the website's --wash), kept to the top corners and faded out well before
     the content they sit behind."""
-    alpha = 0.16 if dark_mode else 0.22
-    for colour, x, y, reach in ((CORAL, 0.02, -0.02, 0.8), (PINK, 0.34, -0.12, 0.42), (BLUE, 1.0, 0.02, 0.78),
-                                (LIME, 0.74, -0.14, 0.38)):
+    for colour, x, y, reach, light, dark in (
+            (CORAL, 0.02, -0.02, 0.80, 0.22, 0.06), (PINK, 0.34, -0.12, 0.42, 0.22, 0.06),
+            (BLUE, 1.00, 0.02, 0.78, 0.22, 0.10), (LIME, 0.74, -0.14, 0.38, 0.22, 0.09)):
+        alpha = dark if dark_mode else light
         centre = QPointF(rect.left() + rect.width() * x, rect.top() + rect.width() * y)
         gradient = QRadialGradient(centre, rect.width() * reach)
         for stop, share in ((0.0, 1.0), (0.3, 0.7), (0.55, 0.35), (0.75, 0.12), (0.9, 0.03), (1.0, 0.0)):

@@ -15,8 +15,8 @@ from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, 
                             Signal, Slot)
 from PySide6.QtCore import QUrl
 from PySide6.QtCore import QSize
-from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter,
-                           QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
+                           QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget)
 
@@ -763,17 +763,27 @@ TRAY_SIZES = (16, 20, 24, 32, 40, 48, 64)
 
 
 def tray_icon(state: str, voice: str = "") -> QIcon:
-    """The mark in the tray, in colour while Remy can use this PC and in grey while it can't. A corner dot says
+    """The mark in the tray, in colour while Remy can use this PC, faded while it connects and in grey while it
+    can't. The face follows the taskbar (SystemUsesLightTheme), not the app theme. A corner dot says
     what needs a look: amber while it waits on you, red when it can't go on, the microphone's red while voice is
-    streaming (voice "mic"), and a ring when "Hey Remy" is off (voice "off")."""
+    streaming (voice "mic"), and an ink or paper ring when "Hey Remy" is off (voice "off")."""
     tone = STATE_TONES.get(state, "idle")
     face = theme.taskbar_dark()
+    connecting = state == "connecting"
     palette = theme.DARK if face else theme.LIGHT
     badge = {"attention": palette.attention, "danger": palette.danger}.get(tone) or (
         theme.MIC_LIVE if voice == "mic" else None)
     icon = QIcon()
     for size in TRAY_SIZES:
-        image = theme.mark_image(size, face, grey=tone != "ready")
+        image = theme.mark_image(size, face, grey=tone != "ready" and not connecting)
+        if connecting:
+            faded = QImage(image.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            faded.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(faded)
+            painter.setOpacity(0.5)
+            painter.drawImage(0, 0, image)
+            painter.end()
+            image = faded
         if badge or voice == "off":
             painter = QPainter(image)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
