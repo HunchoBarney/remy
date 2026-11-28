@@ -81,6 +81,7 @@ test("a reply is drafted, the Mac's question to send it is his one yes, and that
   const asked = new Turn(node, "reply to jordan saying I'm in for saturday");
   await invoke(asked, "mail", { action: "reply", id: 318265, body: "I'm in for Saturday." });
   assert.equal(asked.consent, question);
+  assert.equal(asked.consentApp, "Mail");
   assert.deepEqual(calls.map(([tool, args]) => [tool, args.draft_id]), [["mail_reply", undefined], ["mail_send", 7]]);
 
   const approved = yes(node, asked);

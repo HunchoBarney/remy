@@ -10,7 +10,10 @@ export function mailTool(direct: Direct, turn: Turn): Tool {
     try {
       return await direct("mail_send", send, "Sending the email");
     } catch (error) {
-      if (turn.consent) turn.consentAction = macAction("mail_send", send, "Sending the email");
+      if (turn.consent) {
+        turn.consentAction = macAction("mail_send", send, "Sending the email");
+        turn.consentApp = "Mail";
+      }
       throw error;
     }
   };
