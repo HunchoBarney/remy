@@ -282,6 +282,18 @@ test("revoking an account signs out its Macs and turns its code off", async () =
   assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { revoked: boolean; signedIn: boolean }) => [row.revoked, row.signedIn]), [[true, false]]);
 });
 
+test("revoking an account deletes the feedback it sent and keeps everyone else's", async () => {
+  const { sql, call, invite, signIn } = brain();
+  await signIn(2);
+  const { code, account } = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  assert.equal((await call("POST", "/v1/feedback", install(1), { text: "from the tester" })).status, 201);
+  assert.equal((await call("POST", "/v1/feedback", install(2), { text: "from the owner" })).status, 201);
+  assert.deepEqual(sql.exec("SELECT home FROM feedback ORDER BY home").toArray().map((row) => row.home), [account.id, OWNER].sort());
+  assert.equal((await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN)).status, 200);
+  assert.deepEqual(sql.exec("SELECT text, home FROM feedback").toArray().map((row) => [row.text, row.home]), [["from the owner", OWNER]]);
+});
+
 test("codes are stored only as their hash", async () => {
   const { sql, invite } = brain();
   const { code } = await invite();
@@ -297,7 +309,7 @@ test("unknown installs and an unreachable jarvis-keys are refused before anythin
   assert.deepEqual(await call("POST", "/v1/feedback", install(2), { text: "hi" }), { status: 503, body: { error: "unavailable" } });
 });
 
-test("feedback is stored with nothing that says who sent it, and an email address, phone number or home folder in it is taken out", async () => {
+test("feedback is stored with the home that sent it and nothing else that says who, and an email address, phone number or home folder in it is taken out", async () => {
   const { sql, call, signIn } = brain();
   await signIn(1);
   const sent = await call("POST", "/v1/feedback", install(1), {
@@ -309,7 +321,7 @@ test("feedback is stored with nothing that says who sent it, and an email addres
   assert.deepEqual(row, {
     id: sent.body?.id, day: row.day,
     text: "Mail to [email] failed, call me on [phone]. Log at ~/Library/Logs. Build 2026-11-25 v1.2.3",
-    requests: ["req_1", "req-2"], app: { version: "1.0", build: "42" }, os: "macOS 26.1",
+    requests: ["req_1", "req-2"], app: { version: "1.0", build: "42" }, os: "macOS 26.1", home: OWNER,
   });
   const everything = JSON.stringify(["feedback", "crashes", "sent_today"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()));
   for (const personal of [install(1), "samlee", "example.co.uk", "555"]) assert.equal(everything.includes(personal), false, personal);

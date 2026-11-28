@@ -134,7 +134,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     case "POST /v1/feedback": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
-      const stored = deps.inbox.feedback(install, body);
+      const stored = deps.inbox.feedback(install, body, deps.accounts.home(install));
       return "id" in stored ? json(stored, 201) : error(stored.status, stored.error);
     }
     default: {
@@ -146,10 +146,13 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   }
 }
 
-/** The feedback that attached each request, by request id. */
+/** The feedback that attached each request, by `${home} ${request id}`: a request id only attaches the sender's own request. */
 function attachments(inbox: Inbox): Map<string, { id: string; text: string }> {
   const attached = new Map<string, { id: string; text: string }>();
-  for (const note of inbox.feedbackList(500)) for (const id of note.requests) if (!attached.has(id)) attached.set(id, { id: note.id, text: note.text });
+  for (const note of inbox.feedbackList(500)) {
+    if (!note.home) continue;
+    for (const id of note.requests) if (!attached.has(`${note.home} ${id}`)) attached.set(`${note.home} ${id}`, { id: note.id, text: note.text });
+  }
   return attached;
 }
 
@@ -169,7 +172,7 @@ async function requestRoutes(pathname: string, query: URLSearchParams, limit: nu
     const rows = (await Promise.all(homes.map(async (name) => (await requests.list(name, filter)).map((row) => ({ ...row, home: name })))))
       .flat().sort((a, b) => b.at - a.at).slice(0, limit);
     const attached = attachments(inbox);
-    return json({ requests: rows.map((row) => ({ ...row, attached: attached.has(row.id) })) });
+    return json({ requests: rows.map((row) => ({ ...row, attached: attached.has(`${row.home} ${row.id}`) })) });
   }
   const one = /^\/admin\/requests\/([^/]+)$/.exec(pathname);
   if (one) {
@@ -186,7 +189,7 @@ async function requestRoutes(pathname: string, query: URLSearchParams, limit: nu
     }
     if (!found) return error(404, "not_found");
     const { home, row } = found;
-    const feedback = attachments(inbox).get(id);
+    const feedback = attachments(inbox).get(`${home} ${id}`);
     return json({ ...row, home, attached: !!feedback, ...(feedback ? { feedback } : {}) });
   }
   if (pathname === "/admin/failures") {
@@ -313,6 +316,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
       return error(502, "wipe_failed");
     }
     deps.requests?.stats.forget(id);
+    deps.inbox.forget(id);
     return json({ id, revoked: true, installs: installs.length - failed, failed });
   }
   const plan = /^\/admin\/accounts\/([^/]+)\/plan$/.exec(pathname);

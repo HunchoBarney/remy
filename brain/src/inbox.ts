@@ -62,18 +62,21 @@ export type Stored = { id: string } | { status: 400 | 422 | 429; error: "invalid
 
 /**
  * What testers send the owner: feedback from the menu bar or Home, and
- * MetricKit crash and hang reports. Nothing stored says who sent it: no
- * install, account or address, and feedback text has emails, phone numbers
- * and home-folder names taken out. Only a per-install daily count is kept,
- * to cap how many each Mac sends.
+ * MetricKit crash and hang reports. Feedback keeps the home that sent it, so
+ * the owner can follow up, and it is deleted when that account is revoked.
+ * Crash reports keep no install, account or address. Feedback text has emails,
+ * phone numbers and home-folder names taken out. Only a per-install daily count
+ * is kept, to cap how many each Mac sends.
  */
 export class Inbox {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, day TEXT NOT NULL, text TEXT NOT NULL, requests TEXT NOT NULL, app TEXT NOT NULL, os TEXT, at INTEGER NOT NULL)");
-    try {
-      sql.exec("ALTER TABLE feedback ADD COLUMN gaze TEXT");
-    } catch (error) {
-      if (!/duplicate column/i.test(String(error))) throw error;
+    for (const column of ["gaze TEXT", "home TEXT"]) {
+      try {
+        sql.exec(`ALTER TABLE feedback ADD COLUMN ${column}`);
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error))) throw error;
+      }
     }
     sql.exec("CREATE TABLE IF NOT EXISTS crashes (id TEXT PRIMARY KEY, day TEXT NOT NULL, app TEXT NOT NULL, os TEXT, arch TEXT, payload TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS sent_today (key TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (key, day))");
@@ -97,8 +100,8 @@ export class Inbox {
     return true;
   }
 
-  /** `{text, requests, app: {version, build}, os, gaze?}` from the window. */
-  feedback(install: string, body: Record<string, unknown>, now = Date.now()): Stored {
+  /** `{text, requests, app: {version, build}, os, gaze?}` from the window of `home`. */
+  feedback(install: string, body: Record<string, unknown>, home?: string | null, now = Date.now()): Stored {
     const { text, requests = [], app, os } = body;
     if (typeof text !== "string" || !text.trim() || text.length > FEEDBACK_CHARS) return { status: 400, error: "invalid" };
     if (!Array.isArray(requests) || requests.length > 10 || !requests.every((id) => typeof id === "string" && REQUEST_ID.test(id))) return { status: 400, error: "invalid" };
@@ -106,9 +109,9 @@ export class Inbox {
     const version = app && typeof app === "object" ? app as Record<string, unknown> : {};
     const id = crypto.randomUUID();
     const gaze = gazeDiagnostics(body.gaze);
-    this.sql.exec("INSERT INTO feedback (id, day, text, requests, app, os, gaze, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    this.sql.exec("INSERT INTO feedback (id, day, text, requests, app, os, gaze, home, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id, utcDay(now), redact(printable(text).trim()), JSON.stringify(requests),
-      JSON.stringify({ version: short(version.version), build: short(version.build) }), short(os, 128) ?? null, gaze ? JSON.stringify(gaze) : null, now);
+      JSON.stringify({ version: short(version.version), build: short(version.build) }), short(os, 128) ?? null, gaze ? JSON.stringify(gaze) : null, home ?? null, now);
     return { id };
   }
 
@@ -128,10 +131,15 @@ export class Inbox {
   }
 
   /** The newest feedback first. */
-  feedbackList(limit = 50): { id: string; day: string; text: string; requests: string[]; app: unknown; os?: string; gaze?: unknown }[] {
-    return this.sql.exec("SELECT id, day, text, requests, app, os, gaze FROM feedback ORDER BY at DESC LIMIT ?", limit).toArray()
+  feedbackList(limit = 50): { id: string; day: string; text: string; requests: string[]; app: unknown; os?: string; gaze?: unknown; home?: string }[] {
+    return this.sql.exec("SELECT id, day, text, requests, app, os, gaze, home FROM feedback ORDER BY at DESC LIMIT ?", limit).toArray()
       .map((row) => ({ id: row.id as string, day: row.day as string, text: row.text as string, requests: JSON.parse(row.requests as string), app: JSON.parse(row.app as string),
-        ...(row.os ? { os: row.os as string } : {}), ...(row.gaze ? { gaze: JSON.parse(row.gaze as string) } : {}) }));
+        ...(row.os ? { os: row.os as string } : {}), ...(row.gaze ? { gaze: JSON.parse(row.gaze as string) } : {}), ...(row.home ? { home: row.home as string } : {}) }));
+  }
+
+  /** Deletes the feedback a revoked home sent. */
+  forget(home: string): void {
+    this.sql.exec("DELETE FROM feedback WHERE home = ?", home);
   }
 
   /** Drops crash reports past their 30 days, so none is kept or shown longer, even with no new uploads. */
