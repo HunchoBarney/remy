@@ -9,10 +9,8 @@ export { AdminStore };
 interface Env {
   ASSETS: Fetcher;
   STORE: DurableObjectNamespace<AdminStore>;
-  /** remy-brain, over a service binding; absent in the preview. */
+  /** remy-brain's BrainAdmin entrypoint, the only way to its /admin routes; absent in the preview. */
   BRAIN?: Fetcher;
-  /** The brain's ADMIN_TOKEN, as this Worker's secret. */
-  ADMIN_TOKEN?: string;
   CSRF_SECRET?: string;
   /** The Zero Trust team domain, such as remy.cloudflareaccess.com. */
   ACCESS_TEAM_DOMAIN?: string;
@@ -30,19 +28,21 @@ const DEMO_SECRET = "remy-admin-preview";
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const demo = env.DEMO === "1";
-    if (demo && (env.BRAIN || env.ADMIN_TOKEN)) return new Response("Misconfigured: the preview must not reach the brain\n", { status: 500 });
-    if (!demo && (!env.BRAIN || !env.ADMIN_TOKEN || !env.CSRF_SECRET)) return new Response("Misconfigured\n", { status: 500 });
+    if (demo && env.BRAIN) return new Response("Misconfigured: the preview must not reach the brain\n", { status: 500 });
+    if (!demo && (!env.BRAIN || !env.CSRF_SECRET)) return new Response("Misconfigured\n", { status: 500 });
     const store = env.STORE.get(env.STORE.idFromName("admin"));
     return handle(request, {
       identify: demo ? async () => ({ email: "owner@preview", session: "preview" }) : accessIdentity({ team: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD, owner: env.OWNER_EMAIL }),
       csrfSecret: demo ? DEMO_SECRET : env.CSRF_SECRET!,
-      source: demo ? demoSource() : brainSource(env.BRAIN!, env.ADMIN_TOKEN!),
+      source: demo ? demoSource() : brainSource(env.BRAIN!),
       store: {
         record: async (entry) => store.record(entry),
         list: async (limit) => store.list(limit),
         passkeys: async () => store.passkeys(),
         addPasskey: async (passkey) => store.addPasskey(passkey),
         replacePasskeys: async (passkey) => store.replacePasskeys(passkey),
+        enrollUsed: async (hash) => store.enrollUsed(hash),
+        claimEnroll: async (hash) => store.claimEnroll(hash),
         setCounter: async (id, counter) => store.setCounter(id, counter),
         putChallenge: async (session, pending, expires) => store.putChallenge(session, pending, expires),
         takeChallenge: async (session, now) => store.takeChallenge(session, now),

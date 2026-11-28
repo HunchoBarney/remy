@@ -17,6 +17,7 @@ export class AdminStore extends DurableObject<Record<string, never>> {
     this.sql.exec("CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, counter INTEGER NOT NULL, transports TEXT, at INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS challenges (session TEXT PRIMARY KEY, challenge TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL, expires INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS grants (session TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, body TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (session, action, target))");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS enroll_used (hash TEXT PRIMARY KEY, at INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS marks (kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, id))");
   }
 
@@ -43,6 +44,14 @@ export class AdminStore extends DurableObject<Record<string, never>> {
   addPasskey(passkey: Passkey): void {
     this.sql.exec("INSERT INTO passkeys (id, public_key, counter, transports, at) VALUES (?, ?, ?, ?, ?)",
       passkey.id, passkey.publicKey, passkey.counter, passkey.transports ? JSON.stringify(passkey.transports) : null, passkey.at);
+  }
+
+  enrollUsed(hash: string): boolean {
+    return this.sql.exec("SELECT 1 FROM enroll_used WHERE hash = ?", hash).toArray().length > 0;
+  }
+
+  claimEnroll(hash: string): boolean {
+    return this.sql.exec("INSERT INTO enroll_used (hash, at) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING hash", hash, Date.now()).toArray().length > 0;
   }
 
   replacePasskeys(passkey: Passkey): void {
