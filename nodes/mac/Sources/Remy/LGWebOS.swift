@@ -129,11 +129,18 @@ enum LGWebOS {
         switch tool {
         case "tv_setup": return NodeResult(text: "Remy connected to your paired LG TV.")
         case "tv_status":
-            let power = try? await tv.request("com.webos.service.tvpower/power/getPowerState")
+            let power: [String: JSONValue]?
+            do {
+                power = try await tv.request("com.webos.service.tvpower/power/getPowerState")
+            } catch LGWebOSError.rejected {
+                power = nil
+            }
+            try active()
             if ["Suspend", "Active Standby", "Screen Off"].contains(power?["state"]?.string ?? "") {
                 return NodeResult(text: "The LG TV is in standby or its screen is off.")
             }
             let foreground = try await tv.request("com.webos.applicationManager/getForegroundAppInfo")
+            try active()
             let app = foreground["appId"]?.string ?? ""
             let title = appNames.first(where: { $0.value.contains(app) })?.key
             return NodeResult(text: title.map { "The LG TV is on, in \($0)." } ?? "The LG TV is on.")

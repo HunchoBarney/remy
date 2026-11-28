@@ -144,4 +144,25 @@ struct LGWebOSTests {
         }
         #expect(await link.sent.compactMap { $0["uri"]?.string } == ["ssap://media.controls/play", "ssap://media.controls/pause"])
     }
+
+    @Test func statusFallsBackOnlyWhenTheTVRejectsThePowerStateRequest() async throws {
+        let rejected = FakeLG([
+            #"{"id":"remy_1","type":"error"}"#,
+            #"{"id":"remy_2","type":"response","payload":{"appId":"netflix","returnValue":true}}"#,
+        ])
+        var working = LGWebOSProtocol(link: rejected)
+        let status = try await LGWebOS.command("tv_status", [:], tv: &working, active: {}, confirm: { _, _ in nil }, pointer: { _, _ in })
+        #expect(status.ok)
+        #expect(await rejected.sent.count == 2)
+
+        let timedOut = FakeLG([])
+        var offline = LGWebOSProtocol(link: timedOut)
+        do {
+            _ = try await LGWebOS.command("tv_status", [:], tv: &offline, active: {}, confirm: { _, _ in nil }, pointer: { _, _ in })
+            Issue.record("A timed-out connection returned a status")
+        } catch {
+            #expect((error as? LGWebOSError) == .timedOut)
+        }
+        #expect(await timedOut.sent.count == 1)
+    }
 }
