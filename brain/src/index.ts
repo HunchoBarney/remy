@@ -124,9 +124,9 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; registered?: Kind }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
-/** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket. */
+/** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean; from?: string; node?: string; on: Set<string>; asking?: boolean }
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
@@ -150,6 +150,8 @@ const NODES_SEEN = "nodesSeen";
 /** Each iPhone install's APNs registration, by the SHA-256 of its install token (src/push.ts). */
 const pushKey = (node: string) => `push:${node}`;
 /** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
+/** How long an iPhone's run may go on with none of its install's sockets open before it's stopped. */
+const PHONE_ALONE_MS = 10 * 60 * 1000;
 const PUSH_RATES = { minute: { burst: 10, ms: 60_000 }, hour: { burst: 60, ms: 60 * 60_000 } };
 /** A confirm push's text for a run that read his iPhone, whose prompt can hold codes and messages the lock screen would show. */
 const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
@@ -393,6 +395,7 @@ export class Home extends DurableObject<Env> {
   private wiped = false;
   /** APNs, for an iPhone whose socket has closed (src/push.ts). */
   private push = new Push(this.env);
+  private alone = PHONE_ALONE_MS;
   private memory?: { home: string; store: Memory };
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
@@ -1507,7 +1510,14 @@ export class Home extends DurableObject<Env> {
       this.calls.delete(id);
       call.resolve({ ok: false, error: `The ${KIND[kind ?? "mac"].label} disconnected.` });
     }
-    for (const run of this.runs.values()) if (run.from === conn && registered !== "ios") run.turn.abort.abort();
+    for (const run of this.runs.values()) {
+      if (run.from !== conn) continue;
+      if (registered !== "ios") run.turn.abort.abort();
+      else {
+        clearTimeout(run.alone);
+        run.alone = setTimeout(() => { if (!this.ctx.getWebSockets().some((other) => attached(other).node === run.node)) run.turn.abort.abort(); }, this.alone);
+      }
+    }
   }
 
   /**
@@ -2021,6 +2031,7 @@ export class Home extends DurableObject<Env> {
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
     if (this.runs.get(id) === run) this.runs.delete(id);
+    clearTimeout(run.alone);
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;

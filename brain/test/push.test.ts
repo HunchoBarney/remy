@@ -307,6 +307,28 @@ test("a confirm.answer is acted on only after jarvis-keys admits the install afr
   assert.deepEqual(phone.sent.filter((message) => message.type === "confirm.cleared").map((message) => message.outcome), ["no"]);
 });
 
+test("an iPhone's run with no socket of its install open for the cap is stopped; one whose phone came back goes on", async () => {
+  for (const back of [false, true]) {
+    let phone: Socket;
+    let aborted: boolean | undefined;
+    const setup = await home(async () => {
+      if (aborted === undefined) {
+        const run = [...(setup.instance as any).runs.values()][0];
+        (setup.instance as any).alone = 20;
+        await setup.close(phone);
+        if (back) await setup.connect("phone-2", IOS, "phone-1".padEnd(64, "0"));
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        aborted = run.turn.abort.signal.aborted;
+      }
+      return [say("Done.")];
+    });
+    phone = await setup.connect("phone-1", IOS);
+    await setup.tell(phone, { type: "request", id: "r1", text: "turn on dark mode" });
+    await setup.settled();
+    assert.equal(aborted, !back, back ? "its phone came back" : "alone past the cap");
+  }
+});
+
 test("with any APNs secret missing nothing is sent and push_skipped is logged", async () => {
   const logged: string[] = [];
   const log = console.log;
