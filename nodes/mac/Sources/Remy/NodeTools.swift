@@ -162,6 +162,10 @@ final class NodeTools {
                 let hands = LivePhoneHands(session: session) { [unowned self] in try await self.cua().callResult($0, arguments: $1) }
                 return await Phone.shared.run(tool, args, hands: hands, settings: PhoneSettings(.standard),
                                               confirm: { [unowned self] in self.confirm($0, approved: approved) }, claim: { [unowned self] in try self.claim($0) })
+            case _ where TV.names.contains(tool):
+                if !TV.reads.contains(tool) { try claimTV() }
+                let approved = args["approved"]?.string
+                return await TV.run(tool, args, tv: TVLink.shared, settings: TVSettings(.standard)) { [unowned self] in self.confirm($0, approved: approved) }
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -207,6 +211,7 @@ final class NodeTools {
             return args["bundle_id"]?.string.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }?.deletingPathExtension().lastPathComponent
         case "list_apps", "list_windows", "clipboard_read", "clipboard_write": return nil
         case _ where Phone.names.contains(tool): return "iPhone"
+        case _ where TV.names.contains(tool): return "TV"
         case _ where Self.passthrough.contains(tool): return named(workingPID)
         default: return nil
         }
@@ -250,6 +255,12 @@ final class NodeTools {
     func claim(_ pid: Int32?) throws {
         guard let run, let pid, !finished else { return }
         guard AppLocks.claim(pid, for: run.id) else { throw AppTaken(pid: pid, run: AppLocks.owner(of: pid) ?? "") }
+    }
+
+    /// Claims the TV for this run, so two runs never press its remote at once. A Mac run never waits for it.
+    func claimTV() throws {
+        guard let run, !finished else { return }
+        guard AppLocks.claim(device: "TV", for: run.id) else { throw AppTaken(pid: 0, run: AppLocks.owner(ofDevice: "TV") ?? "", device: "TV") }
     }
 
     /// Claims every app a call, a run_steps batch or one of its steps may act in: its own target, its `wait_for` and

@@ -11,7 +11,7 @@ import UserNotifications
 /// Debug builds only: runs node tools in this process, with Remy's own
 /// permissions, for one real check on the Mac without the installed app.
 ///
-///     open -n -W Remy.app --args --tool steps.json --out result.jsonl [--keep "Remy test"]
+///     open -n -W Remy.app --args --tool steps.json --out result.jsonl [--keep "Remy test"] [--shots dir]
 ///
 /// steps.json is a list of {"tool", "args", "approve"}. A string argument
 /// "$find:<regex>" becomes the regex's first group in the earlier results,
@@ -50,6 +50,7 @@ enum Harness {
             exit(2)
         }
         let keep = value("--keep")
+        let shots = value("--shots")
         MessagesTool.asksForAutomation = false
         FileManager.default.createFile(atPath: outPath, contents: nil)
         let out = FileHandle(forWritingAtPath: outPath)!
@@ -146,6 +147,11 @@ enum Harness {
                     line[key] = redact(text, keep: keep)
                 }
                 line["ok"] = result.ok
+                if let shots, let image = result.image.flatMap({ Data(base64Encoded: $0) }) {
+                    let path = (shots as NSString).appendingPathComponent("\(step.tool)-\(seen.count).png")
+                    FileManager.default.createFile(atPath: path, contents: image)
+                    line["image"] = path
+                }
                 out.write((try! JSONSerialization.data(withJSONObject: line)) + Data("\n".utf8))
             }
             try? out.close()
