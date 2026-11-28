@@ -348,6 +348,23 @@ struct TVLinkTests {
         await #expect(throws: TVError.notFound) { _ = try await link.shell("echo") }
     }
 
+    @Test func aFireTVFoundByBonjourIsSavedOnlyIfItReportsAFireTVModel() async throws {
+        let keys = MemoryTVKeys()
+        _ = keys.save(testKey)
+        for (model, saved) in [("Pixel 9", false), ("AFTDCT31", true)] {
+            let name = suite()
+            let store = defaults(name)
+            let link = TVLink(defaults: defaults(name), keys: keys, dial: { _ in FakeADBDevice(trusting: [SecKeyCopyPublicKey(testKey.privateKey)!], model: model) { _ in "ok" } },
+                              discover: { _ in ("192.168.1.170", "amzn.dmgr:AD5C") }, wakeOnLAN: { _, _ in }, macAddress: { _ in "02:00:00:00:00:01" })
+            if saved {
+                #expect(try await link.shell("echo") == "ok")
+            } else {
+                await #expect(throws: TVError.notTheTV("192.168.1.170")) { _ = try await link.shell("echo") }
+            }
+            #expect(store.string(forKey: "tv.host") == (saved ? "192.168.1.170" : nil))
+        }
+    }
+
     @Test func aPromptLeftUnansweredSaysToAllowIt() async {
         let name = suite()
         let store = defaults(name)

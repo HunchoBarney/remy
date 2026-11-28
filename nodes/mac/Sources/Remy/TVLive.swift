@@ -129,8 +129,8 @@ actor TVLink: TVShell {
     }
 
     /// The TV at its saved address. When nothing answers there and its Bonjour name is known, the TV found by that name,
-    /// but only if its MAC is the one pinned at setup; the new address is saved once that TV has checked Remy's key.
-    /// With no address saved yet, the only Fire TV on the network.
+    /// but only if its MAC is the one pinned at setup; the new address is saved once that TV has checked Remy's key and
+    /// reported a Fire TV model. With no address saved yet, the only Fire TV on the network, saved the same way.
     private func connect(promptWait: Duration) async throws -> ADBSession {
         let settings = TVSettings(defaults)
         var host: String
@@ -155,6 +155,10 @@ actor TVLink: TVShell {
         }
         let (session, mac) = try await handshake(transport, host: host, pinned: settings.mac, promptWait: promptWait)
         if let found {
+            guard Self.model(await session.banner)?.hasPrefix("AFT") == true else {
+                await session.close()
+                throw TVError.notTheTV(host)
+            }
             defaults.set(found.host, forKey: "tv.host")
             defaults.set(found.service, forKey: "tv.service")
         }
