@@ -1,0 +1,59 @@
+import Foundation
+import XCTest
+@testable import Remy
+
+@MainActor
+final class RemoteConfirmationsTests: XCTestCase {
+    private let hash = String(repeating: "a", count: 64)
+
+    private func card(_ id: String = "step", tier: String = "ordinary", expires: Double = 61_000) -> [String: Any] {
+        ["type": "confirm", "remote": true, "id": id, "prompt": "Demo PC: Click Send?",
+         "tier": tier, "action": hash, "expires_at": expires]
+    }
+
+    func testOnlyAnAcceptedPhysicalEventCanEchoTheExactAction() {
+        var physical = false
+        let confirmations = RemoteConfirmations(isTap: { _ in physical })
+        confirmations.presents = false
+        confirmations.now = { Date(timeIntervalSince1970: 1) }
+        var answers = [[String: Any]]()
+        confirmations.send = { answers.append($0) }
+
+        XCTAssertTrue(confirmations.fromBrain(card()))
+        XCTAssertEqual(confirmations.current?.prompt, "Demo PC: Click Send?")
+        confirmations.answer("step", yes: true)
+        XCTAssertTrue(answers.isEmpty)
+        physical = true
+        confirmations.answer("stale", yes: true)
+        XCTAssertTrue(answers.isEmpty)
+        confirmations.answer("step", yes: true)
+        XCTAssertEqual(answers.count, 1)
+        XCTAssertEqual(answers[0]["id"] as? String, "step")
+        XCTAssertEqual(answers[0]["action"] as? String, hash)
+        XCTAssertEqual(answers[0]["source"] as? String, "tap")
+        XCTAssertEqual(answers[0]["yes"] as? Bool, true)
+        XCTAssertTrue(confirmations.fromBrain(card()))
+        XCTAssertNil(confirmations.current)
+    }
+
+    func testPaymentExpiryAndDisconnectNeverAnswerYes() {
+        let confirmations = RemoteConfirmations(isTap: { _ in true })
+        confirmations.presents = false
+        var time = Date(timeIntervalSince1970: 1)
+        confirmations.now = { time }
+        confirmations.send = { _ in XCTFail("An unavailable card cannot be answered") }
+
+        XCTAssertTrue(confirmations.fromBrain(card(tier: "payment")))
+        XCTAssertNil(confirmations.current)
+        XCTAssertTrue(confirmations.fromBrain(card(expires: 1000)))
+        XCTAssertNil(confirmations.current)
+        XCTAssertTrue(confirmations.fromBrain(card()))
+        time = Date(timeIntervalSince1970: 61)
+        confirmations.answer("step", yes: true)
+        XCTAssertNil(confirmations.current)
+        XCTAssertTrue(confirmations.fromBrain(card("second", expires: 120_000)))
+        confirmations.disconnected()
+        confirmations.answer("second", yes: true)
+        XCTAssertNil(confirmations.current)
+    }
+}

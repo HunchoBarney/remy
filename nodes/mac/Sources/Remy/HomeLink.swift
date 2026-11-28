@@ -202,6 +202,8 @@ final class HomeLink {
             if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
             var message = message
             if type == "confirm.answer" {
+                message["action"] = nil
+                message["signature"] = nil
                 let request = "home-" + UUID().uuidString
                 message["request"] = request
                 if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
