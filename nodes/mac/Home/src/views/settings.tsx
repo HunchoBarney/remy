@@ -51,10 +51,15 @@ const linkErrors: Record<DeviceLinkError, string> = {
 /** The devices in this home, and a code to add one: the iPhone scans it, a PC or another Mac types it. The TV sets up in Labs. */
 function Devices({ devices }: { devices: Device[] }) {
   const client = useClient()
-  const { deviceCode } = useRemyState()
+  const { deviceCode, errors } = useRemyState()
   const [adding, setAdding] = useState(false)
   const [joined, setJoined] = useState(devices.length)
   useEffect(() => { if (adding) client.linkDevice() }, [adding, client])
+  useEffect(() => {
+    if (!adding || !deviceCode || !("code" in deviceCode)) return
+    const renew = setTimeout(() => client.linkDevice(), Math.max(deviceCode.expires_at - clock() - 15_000, 5_000))
+    return () => clearTimeout(renew)
+  }, [adding, deviceCode, client])
   useEffect(() => {
     if (adding && devices.length > joined) setAdding(false)
     setJoined(devices.length)
@@ -83,13 +88,14 @@ function Devices({ devices }: { devices: Device[] }) {
               </div>
             </>
           ) : (
-            <p className="flex-1 py-1 text-[12.5px] text-muted-foreground">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : <Skeleton className="h-4 w-40" />}</p>
+            <p className="flex-1 py-1 text-[12.5px] text-muted-foreground">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : errors.devices ?? <Skeleton className="h-4 w-40" />}</p>
           )}
           <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAdding(false)}>Done</Button>
         </div>
       ) : (
         <div className="px-3.5 py-2.5">
           <Button size="sm" variant="outline" className="rounded-full px-3" onClick={() => setAdding(true)}>Add a device…</Button>
+          <InlineError message={errors.devices} onDismiss={() => client.clearError("devices")} />
         </div>
       )}
     </Group>
