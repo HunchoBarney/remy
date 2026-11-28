@@ -236,7 +236,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
             {!person.owner && !person.revoked && (
               <div className="mx-6 mt-2 flex items-center gap-3">
                 <span className="mr-auto text-[12px] text-muted">Wasn't them? Sign out the new device, or make a new code to sign out every device.</span>
-                <Button disabled={busy} onClick={() => setConfirm("reissue")}>New code</Button>
+                <Button className="shrink-0" disabled={busy} onClick={() => setConfirm("reissue")}>New code</Button>
               </div>
             )}
           </>
