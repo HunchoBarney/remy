@@ -166,7 +166,7 @@ test("R-1: a store written in camelCase, text in NFD or full width, and a long r
   for (const prompt of ["Cliquer sur Re\u0301server ?", "\uff22\uff55\uff59 now?", "SATIN AL?"]) assert.equal(pays({ ...press, prompt }), true, prompt);
   const digits = "1,".repeat(8000);
   const started = performance.now();
-  assert.equal(pays({ ...press, prompt: digits, args: { text: digits } }), false);
+  assert.equal(pays({ ...press, app: "Terminal", prompt: digits, args: { text: digits } }), false);
   assert.ok(performance.now() - started < 100, "linear in the prompt's length");
 });
 
