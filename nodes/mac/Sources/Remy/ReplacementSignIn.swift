@@ -23,11 +23,14 @@ struct ReplacementSignIn {
     func signIn(_ code: String) async throws(Account.RedeemError) {
         let typed = code.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
         let plain = typed.count == 12 && typed.hasPrefix("REMY") ? typed.dropFirst(4) : typed[...]
-        guard plain.count == 8, plain.allSatisfy({ "0123456789ABCDEFGHJKMNPQRSTVWXYZOIL".contains($0) }) else { throw .invalid }
+        let invite = String(plain).replacingOccurrences(of: "O", with: "0")
+            .replacingOccurrences(of: "I", with: "1").replacingOccurrences(of: "L", with: "1")
+        guard invite.count == 8, invite.allSatisfy({ "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains($0) }) else { throw .invalid }
         let active = "install-token"
         let pending = "install-token-recovery"
         guard let retired = read(active), await isMoved(retired), read(active) == retired else { throw .unreachable }
-        let prefix = DeviceKey.base64url(Data(SHA256.hash(data: Data(retired.utf8)))) + "."
+        let tag = HMAC<SHA256>.authenticationCode(for: Data(invite.utf8), using: SymmetricKey(data: Data(retired.utf8)))
+        let prefix = DeviceKey.base64url(Data(tag)) + "."
         let saved = read(pending) ?? ""
         let token: String
         if saved.hasPrefix(prefix), saved.dropFirst(prefix.count).hasPrefix("jv1_") {
@@ -38,7 +41,7 @@ struct ReplacementSignIn {
             token = fresh
         }
         do {
-            try await redeem(String(plain), token)
+            try await redeem(invite, token)
         } catch {
             if case .replacementExpired = error, read(pending) == prefix + token {
                 _ = write(pending, "-")

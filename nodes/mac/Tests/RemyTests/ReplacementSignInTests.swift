@@ -13,7 +13,7 @@ final class ReplacementSignInTests: XCTestCase {
             isMoved: { $0 == "retired" },
             mint: { minted += 1; return "jv1_candidate" },
             redeem: { (code, token) async throws(Account.RedeemError) in
-                XCTAssertEqual(code, "23456789")
+                XCTAssertEqual(code, "23056119")
                 XCTAssertEqual(items["install-token"], "retired")
                 XCTAssertTrue(items["install-token-recovery"]?.hasSuffix("." + token) == true)
                 attempts.append(token)
@@ -22,18 +22,48 @@ final class ReplacementSignInTests: XCTestCase {
         )
 
         do {
-            try await recovery.signIn("REMY-2345-6789")
+            try await recovery.signIn("REMY-23O5-6IL9")
             XCTFail("The missing response must not adopt the token")
         } catch {
             guard case .unreachable = error else { return XCTFail("Unexpected recovery error") }
         }
         XCTAssertEqual(items["install-token"], "retired")
-        try await recovery.signIn("  REMY-2345-6789\n")
+        try await recovery.signIn("  remy 2305 6119\n")
         XCTAssertEqual(minted, 1)
         XCTAssertEqual(attempts, ["jv1_candidate", "jv1_candidate"])
         XCTAssertEqual(items["install-token"], "jv1_candidate")
         XCTAssertEqual(items["device-key"], "wrapped-key")
         XCTAssertEqual(items["other-item"], "keep")
+    }
+
+    @MainActor
+    func testReissuedInviteCannotBeSpentOnThePreviouslySignedInCandidate() async throws {
+        var items = ["install-token": "retired"]
+        var minted = 0
+        var signedIn = Set<String>()
+        let recovery = ReplacementSignIn(
+            read: { items[$0] },
+            write: { items[$0] = $1; return true },
+            isMoved: { _ in true },
+            mint: { minted += 1; return "jv1_candidate\(minted)" },
+            redeem: { (code, token) async throws(Account.RedeemError) in
+                XCTAssertEqual(items["install-token"], "retired")
+                XCTAssertTrue(items["install-token-recovery"]?.hasSuffix("." + token) == true)
+                XCTAssertTrue(signedIn.insert(token).inserted, "A reissued invite needs a new token")
+                if code == "23456789" { throw .unreachable }
+                XCTAssertEqual(code, "ABCD1234")
+            }
+        )
+        do {
+            try await recovery.signIn("REMY-2345-6789")
+            XCTFail("The committed redeem lost its reply")
+        } catch {
+            guard case .unreachable = error else { return XCTFail("Unexpected recovery error") }
+        }
+        XCTAssertEqual(items["install-token"], "retired")
+        try await recovery.signIn("REMY-ABCD-1234")
+        XCTAssertEqual(minted, 2)
+        XCTAssertEqual(items["install-token"], "jv1_candidate2")
     }
 
     @MainActor
