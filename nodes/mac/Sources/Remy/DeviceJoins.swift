@@ -191,7 +191,7 @@ struct JoinPrompt: View {
                         .buttonStyle(.borderedProminent)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
-                        .overlay(PhysicalAllow { joins.answer(join: join.id, allow: true, event: $0) }.id(join.id))
+                        .overlay(PhysicalConsentButton(title: "Allow") { joins.answer(join: join.id, allow: true, event: $0) }.id(join.id))
                 }
                 .controlSize(.large)
                 .padding(.top, 4)
@@ -214,12 +214,13 @@ struct JoinPrompt: View {
     }
 }
 
-private struct PhysicalAllow: NSViewRepresentable {
+struct PhysicalConsentButton: NSViewRepresentable {
+    let title: String
     let onAllow: (NSEvent) -> Void
 
     func makeNSView(context: Context) -> DeviceJoinAllowButton {
         let button = DeviceJoinAllowButton(frame: .zero)
-        button.title = "Allow"
+        button.title = title
         button.isTransparent = true
         return button
     }

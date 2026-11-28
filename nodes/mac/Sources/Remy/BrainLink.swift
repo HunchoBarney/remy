@@ -165,7 +165,7 @@ final class BrainLink {
                 self.socket = socket
                 socket.resume()
                 let tools = await self.tools.describeTools()
-                var hello: [String: Any] = ["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
+                var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
                                             "tv": TVSettings(.standard).enabled]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }

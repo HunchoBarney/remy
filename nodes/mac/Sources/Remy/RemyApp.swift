@@ -36,6 +36,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
     /// Other devices asking to join with this Mac's code.
     private let deviceJoins = DeviceJoins()
+    private let remoteConfirmations = RemoteConfirmations()
     /// Sign-in reopens at most once a launch, so closing it doesn't loop.
     private var askedToSignIn = false
     private var movedSignInMessage: String?
@@ -76,7 +77,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onConnected = { [weak self] up in
             self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
             self?.home.connected(up)
-            if !up { self?.deviceJoins.disconnected() }
+            if !up {
+                self?.deviceJoins.disconnected()
+                self?.remoteConfirmations.disconnected()
+            }
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
             if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
             if up, let place = self?.place.cached { self?.reportPlace(place) }
@@ -86,11 +90,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onHome = { [weak self] message in
             guard let self else { return }
             if let object = message.foundation as? [String: Any],
-               self.deviceJoins.fromBrain(object) || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
+               self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object)
+                || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
             self.home.fromBrain(message)
         }
         wireOnboarding()
         deviceJoins.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        remoteConfirmations.send = { [weak self] message in self?.brain.forward(message) {} }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }

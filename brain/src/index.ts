@@ -11,7 +11,7 @@ import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { cloudLabel, pays, remoteConfirm, remoteYes, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
+import { cloudLabel, pays, remoteConfirm, remoteYes, remoteYesHome, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
@@ -40,7 +40,7 @@ import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
-import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
+import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
 import { archiveReply, archiveResult, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
@@ -98,15 +98,16 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   TURN_KEY_ID?: string;
   TURN_KEY_API_TOKEN?: string;
   DEVICE_RELINK_UNTIL?: string;
-  REMOTE_YES?: string;
+  REMOTE_YES_HOMES?: string;
+  REMOTE_YES_SPOKEN?: string;
   APPROVAL_KEYS?: string;
 }
 
 type Asking = { type: "asking"; id: string; prompt?: unknown; kind?: unknown; app?: unknown; host?: unknown };
 type ConfirmAnswer = { type: "confirm.answer"; id: string; yes: boolean; request?: string; action?: unknown; signature?: unknown; source?: unknown; quiet?: unknown; final?: unknown; speaker_verified?: unknown };
 const CLOUD_TARGET = "0".repeat(64);
-const remoteYesSource = (message: ConfirmAnswer) => message.source === undefined || message.source === "tap"
-  || (message.source === "spoken" && trustedSpeech(message) && message.speaker_verified === true);
+const remoteYesSource = (message: ConfirmAnswer, spoken: string | undefined) => message.source === "tap"
+  || (spoken === "on" && message.source === "spoken" && trustedSpeech(message) && message.speaker_verified === true);
 type RemoteOutcome = "yes" | "no" | "expired" | "refused" | "approval_key_required";
 type RemoteHold = {
   step: RemoteStep & RemoteFields;
@@ -125,7 +126,7 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; onboarded?: boolean; screens?: unknown }
+  | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -194,7 +195,7 @@ type ScreenMessage =
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -202,7 +203,7 @@ interface Attachment { device: string; timeZone: string; locationTimeZone?: stri
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
-interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
+interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -490,17 +491,22 @@ export class Directory extends DurableObject<Env> {
     return state.ok && !state.revoked && this.accounts.home(install) === home && this.accounts.pinned(install) === "ios";
   }
 
+  private remoteInHome(step: RemoteStep): boolean {
+    const keyed = (install: string) => this.home(install) === step.home && this.devices.key(install) !== null;
+    return remoteYesHome(this.env.REMOTE_YES_HOMES, step.home)
+      && keyed(step.requester) && (step.target === CLOUD_TARGET || keyed(step.target));
+  }
+
   async prepareRemote(step: RemoteStep): Promise<RemoteFields | null> {
-    if (this.env.REMOTE_YES !== "on" || this.accounts.home(step.requester) !== step.home
-        || (step.target !== CLOUD_TARGET && this.accounts.home(step.target) !== step.home) || (pays(step) && this.env.APPROVAL_KEYS !== "on")) return null;
-    return remoteConfirm(this.approvals, step);
+    if (!this.remoteInHome(step) || (pays(step) && this.env.APPROVAL_KEYS !== "on")) return null;
+    const fields = await remoteConfirm(this.approvals, step);
+    return this.remoteInHome(step) ? fields : null;
   }
 
   async verifyRemote(step: RemoteStep & RemoteFields, signature: unknown): Promise<RemoteYes> {
-    const inHome = () => this.accounts.home(step.requester) === step.home && (step.target === CLOUD_TARGET || this.accounts.home(step.target) === step.home);
-    if (this.env.REMOTE_YES !== "on" || !inHome()) return "refused";
+    if (!this.remoteInHome(step)) return "refused";
     const verdict = await remoteYes(this.approvals, step, signature, this.env.APPROVAL_KEYS === "on");
-    return inHome() ? verdict : "refused";
+    return this.remoteInHome(step) ? verdict : "refused";
   }
 
   /** A device link code for the signed-in install `by` to show (src/links.ts). */
@@ -818,7 +824,7 @@ export class Home extends DurableObject<Env> {
    * The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window.
    * Its calls are metered unless `metered` is false, which only a disconnect uses, so a capped home can still revoke an app.
    */
-  private async apps(home: string | undefined, metered = true): Promise<ComposioApps | undefined> {
+  private async apps(home: string | undefined, metered = true, canDispatch?: () => boolean): Promise<ComposioApps | undefined> {
     if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
     let key = await this.ctx.storage.get<string>("appsKey");
     if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
@@ -826,7 +832,7 @@ export class Home extends DurableObject<Env> {
     return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
-    }, metered ? this.metered("composio", home) : undefined, callback);
+    }, metered ? this.metered("composio", home, canDispatch) : undefined, callback);
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -988,7 +994,7 @@ export class Home extends DurableObject<Env> {
    * the rest take CALL_BLOCK at a time from the Directory.
    * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
    */
-  private metered(service: Service, home: string): typeof fetch {
+  private metered(service: Service, home: string, canDispatch?: () => boolean): typeof fetch {
     const block = billingAccounts(this.env).includes(home) ? 1 : CALL_BLOCK;
     return async (input, init) => {
       if (init?.method === "DELETE") return fetch(input, init);
@@ -996,6 +1002,9 @@ export class Home extends DurableObject<Env> {
         const day = new Date().toISOString().slice(0, 10);
         const held = this.allowances.get(service);
         if (held?.day === day && held.left > 0) {
+          if (canDispatch && init?.method === "POST" && String(input).endsWith("/execute") && !canDispatch()) {
+            throw new Error("Remote approval expired before the step was sent.");
+          }
           held.left--;
           const body = init?.body;
           if (service === "supermemory" && init?.method === "POST" && typeof body === "string" && String(input).endsWith("/document")) {
@@ -1248,6 +1257,7 @@ export class Home extends DurableObject<Env> {
           ...before,
           device: KIND[device.kind].prefix, kind: device.kind, registered: before.install && before.node ? device.kind : undefined, name: device.name, cancels: typeof message.device === "object" && message.device !== null,
           remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
+          remoteRequester: message.remote_requester === true,
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true,
           ...(typeof message.screens === "object" && message.screens !== null
@@ -1695,16 +1705,17 @@ export class Home extends DurableObject<Env> {
         if (cloud) {
           const { step } = cloud;
           if (pending.busy) return;
-          if (message.source === "spoken" && (!remoteYesSource(message) || pays(step))) {
+          if (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || (message.source === "spoken" && pays(step))) {
             return send({ type: "error", id: message.id, error: "tap_required" });
           }
           pending.busy = true;
-          const verdict = action?.tool === step.tool && action.arguments === step.args && attached(ws).keyed === true && message.action === step.action && remoteYesSource(message)
+          const verdict = action?.tool === step.tool && action.arguments === step.args && attached(ws).keyed === true && message.action === step.action
             ? await this.directory().verifyRemote(step, message.signature).catch(() => "refused" as const)
             : "refused";
           if (this.pendingConfirm !== pending) return;
           const now = Date.now();
-          const outcome = verdict !== "ok" ? verdict : step.expires <= now || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) ? "expired"
+          const outcome = verdict !== "ok" ? verdict : step.expires <= now || !remoteYesHome(this.env.REMOTE_YES_HOMES, step.home, now)
+            || attached(ws).home !== step.home || attached(ws).keyed !== true || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) ? "expired"
             : this.remoteUsage.record(step.requester, pays(step), now) ? "yes" : "approval_key_required";
           if (outcome !== "yes") {
             this.clearConfirm();
@@ -1728,16 +1739,18 @@ export class Home extends DurableObject<Env> {
         this.clearConfirm();
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const stop = cloud ? new AbortController() : undefined;
+        const canDispatch = cloud ? () => remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home) : undefined;
         if (cloud && stop) {
           this.remoteWrites.set(cloud, stop);
           this.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
         }
         const { apps, result } = await (async () => {
-          const apps = await this.apps(home);
-          const ran = stop?.signal.aborted ? undefined
-            : this.local(action, { home, signal: stop?.signal, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
+          const apps = await this.apps(home, true, canDispatch);
+          const expired = canDispatch?.() === false;
+          const ran = expired || stop?.signal.aborted ? undefined
+            : this.local(action, { home, apps: cloud ? apps : undefined, signal: stop?.signal, canDispatch, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
-            : { ok: false, text: stop?.signal.aborted ? "Stopped before the step was sent." : "Cloud apps aren't available." };
+            : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stop?.signal.aborted ? "Stopped before the step was sent." : "Cloud apps aren't available." };
           return { apps, result };
         })().finally(() => {
           if (cloud) this.remoteWrites.delete(cloud);
@@ -2158,6 +2171,7 @@ export class Home extends DurableObject<Env> {
     const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const post = async (url: string) => {
+      if (context.canDispatch?.() === false) return false;
       const deadline = AbortSignal.timeout(15_000);
       const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", redirect: "manual", signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline });
       return reply.status < 400;
@@ -2814,11 +2828,11 @@ export class Home extends DurableObject<Env> {
     }
     if (message.yes === false) return hold.finish("no");
     if (message.yes !== true || hold.busy || hold.step.expires <= Date.now()) return;
-    if (message.source === "spoken" && (!trustedSpeech(message) || message.speaker_verified !== true || pays(hold.step))) {
+    if (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || (message.source === "spoken" && pays(hold.step))) {
       ws.send(JSON.stringify({ type: "error", id: message.id, error: "tap_required" }));
       return;
     }
-    if (attached(ws).keyed !== true || message.action !== hold.step.action || !remoteYesSource(message)) return hold.finish("refused");
+    if (attached(ws).keyed !== true || message.action !== hold.step.action) return hold.finish("refused");
     hold.busy = true;
     const [requester, target] = await Promise.all([this.admitted(ws, true), this.admitted(hold.target, true)]);
     if (!requester || !target || !this.remoteLive(hold)) return hold.finish("refused");
@@ -2831,7 +2845,9 @@ export class Home extends DurableObject<Env> {
     hold.finish("yes");
   }
 
-  private remoteActivity(step: RemoteStep, run: string, where: string, now: number): void {
+  private remoteActivity(step: RemoteStep & RemoteFields, run: string, where: string, now: number): void {
+    console.log(JSON.stringify({ event: "remote_yes", requester: step.requester.slice(0, 12),
+      target: step.target === CLOUD_TARGET ? "cloud" : step.target.slice(0, 12), action: step.action, home: step.home }));
     const item = { id: "remote:" + step.confirm, at: now, app: "remy", text: "A remote step was approved " + where + ".", undoable: false, stop: run };
     for (const other of this.ctx.getWebSockets()) {
       if (!attached(other).kind || other.readyState >= 2) continue;
@@ -2863,7 +2879,11 @@ export class Home extends DurableObject<Env> {
 
   private remoteLive(hold: RemoteHold): boolean {
     const sockets = this.ctx.getWebSockets();
-    return this.remoteHolds.get(hold.step.confirm) === hold && hold.step.expires > Date.now()
+    const requester = attached(hold.requester);
+    const target = attached(hold.target);
+    return remoteYesHome(this.env.REMOTE_YES_HOMES, hold.step.home) && requester.home === hold.step.home
+      && target.home === hold.step.home && requester.keyed === true && target.keyed === true
+      && this.remoteHolds.get(hold.step.confirm) === hold && hold.step.expires > Date.now()
       && this.runs.get(hold.run)?.turn.abort.signal.aborted === false
       && sockets.includes(hold.requester) && !(hold.requester.readyState >= 2)
       && sockets.includes(hold.target) && !(hold.target.readyState >= 2);
@@ -2897,9 +2917,14 @@ export class Home extends DurableObject<Env> {
     const requesterConn = requester && attached(requester).conn;
     const origin = requesterConn && this.ctx.getWebSockets().find((socket) => attached(socket).conn === requesterConn);
     const source = origin ? attached(origin) : {};
-    const remote = this.env.REMOTE_YES === "on" && source.keyed === true && source.remote === true && attachment.remote === true && Boolean(source.node && attachment.node && source.home && source.home === attachment.home);
+    const remote = () => remoteYesHome(this.env.REMOTE_YES_HOMES, source.home)
+      && source.keyed === true && attachment.keyed === true && (source.remote === true || source.remoteRequester === true)
+      && attachment.remote === true && Boolean(source.node && attachment.node && source.home === attachment.home);
     const ask = (tool: string, args: Record<string, unknown>) => new Promise<NodeResult>((resolve) => {
-      if (remote && gated(tool, args) && this.env.APPROVAL_KEYS !== "on" && pays({ tool, args, prompt: "", said: "other" }, true)) {
+      if (requester && (!source.home || source.home !== attachment.home)) return resolve({ ok: false, error: "remote step was not approved" });
+      const gatedRemote = requester && gated(tool, args);
+      if (requester && (source.remote !== true || gatedRemote) && !remote()) return resolve({ ok: false, error: "remote step was not approved" });
+      if (gatedRemote && this.env.APPROVAL_KEYS !== "on" && pays({ tool, args, prompt: "", said: "other" }, true)) {
         return resolve({ ok: false, error: "approval_key_required" });
       }
       const call = crypto.randomUUID();
@@ -2956,7 +2981,7 @@ export class Home extends DurableObject<Env> {
               settle({ ok: false, error: outcome === "approval_key_required" ? outcome : "remote step was not approved" });
             };
             const prompt = remoteText(message.prompt, 301);
-            if (!remote) {
+            if (!remote()) {
               console.warn(JSON.stringify({ event: "remote_step_refused", device: attachment.device ?? "mac" }));
               try { ws.send(JSON.stringify({ type: "approval", id: call, yes: false })); }
               finally {
@@ -2965,7 +2990,7 @@ export class Home extends DurableObject<Env> {
               return;
             }
             if (!origin || !going || !prompt) return finish("refused");
-            const shown = "On your " + (attachment.name ?? label) + ": " + prompt;
+            const shown = (attachment.name ?? label) + ": " + prompt;
             if ([...shown].length > 300) return finish("refused");
             const step: RemoteStep = {
               confirm: crypto.randomUUID(), requester: source.node!, target: attachment.node!, home: source.home!,
@@ -3017,7 +3042,7 @@ export class Home extends DurableObject<Env> {
     const node: NodeLink & { close(): void; finish(changes: { app: string; text: string; activity: string }[]): void } = {
       device: attachment.device ?? "mac",
       ...(attachment.node ? { id: attachment.node } : {}),
-      ...(remote ? { remoteYes: true } : {}),
+      ...(remote() ? { remoteYes: true } : {}),
       kind: attachment.kind ?? "mac",
       label,
       tools: (await this.ctx.storage.get<NodeTool[]>(toolsKey(attachment.node))) ?? [],
@@ -3073,10 +3098,11 @@ export class Home extends DurableObject<Env> {
    * hello. Another device is admitted afresh right before each call a request makes to it.
    */
   private devices(): Device[] {
-    const online: { conn: string; kind: Kind; name: string; at: number; remote: boolean }[] = [];
+    const online: (Omit<Device, "prefix" | "label"> & { at: number })[] = [];
     for (const ws of this.ctx.getWebSockets()) {
-      const { conn, kind, name, at, remote } = attached(ws);
-      if (conn && kind) online.push({ conn, kind, name: name ?? KIND[kind].label, at: at ?? 0, remote: remote === true });
+      const { conn, kind, name, at, remote, remoteRequester, keyed, home } = attached(ws);
+      if (conn && kind) online.push({ conn, kind, name: name ?? KIND[kind].label, at: at ?? 0, remote: remote === true, keyed,
+        remoteRequester: remoteRequester === true && keyed === true && remoteYesHome(this.env.REMOTE_YES_HOMES, home) });
     }
     return prefixed(online.sort((a, b) => a.at - b.at));
   }
@@ -3304,7 +3330,8 @@ export class Home extends DurableObject<Env> {
     const elsewhere = devices.filter((device) => device !== me);
     const picked = target(text, me, elsewhere);
     const mentioned = namedDevice(text, [me, ...elsewhere]);
-    const remoteCloud = this.env.REMOTE_YES === "on" && (!sender || sender.kind !== "mac" || (mentioned !== undefined && mentioned !== me));
+    const mentionedKind = namedKind(text);
+    const remoteCloud = attached(ws).kind !== "mac" || (mentioned ? mentioned !== me : mentionedKind !== undefined && mentionedKind !== me.kind);
     const away = await Promise.all((picked ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
       const other = await this.link(socket, id, started, attached(socket).runs ? tag : undefined, ws);
@@ -3483,7 +3510,8 @@ export class Home extends DurableObject<Env> {
     if (!run.replaced && state === "confirm" && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
       const { tool, arguments: args } = turn.consentAction;
-      const step = node && home && keyed === true ? {
+      const enabled = remoteYesHome(this.env.REMOTE_YES_HOMES, home);
+      const step = enabled && node && home && keyed === true ? {
         confirm: confirm.id, requester: node, target: CLOUD_TARGET, home, tool, args,
         prompt: remoteText(reply, 301), expires: confirm.at + CONFIRM_TTL_MS, said: cloudLabel(tool), overLimit: this.remoteUsage.atLimit(node),
       } satisfies RemoteStep : undefined;
@@ -3493,8 +3521,9 @@ export class Home extends DurableObject<Env> {
         reply = step.prompt;
       } else {
         state = "error";
-        failure = keyed === true ? "approval_key_required" : "device_key_required";
-        reply = keyed === true ? "That action needs an approval key. I didn't run it." : "Approve that action on a verified device.";
+        failure = !enabled ? "remote_approval_disabled" : keyed === true ? "approval_key_required" : "device_key_required";
+        reply = !enabled ? "Remote approval isn’t enabled for this home. I didn’t run it."
+          : keyed === true ? "That action needs an approval key. I didn't run it." : "Approve that action on a verified device.";
       }
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
