@@ -56,6 +56,25 @@ export class Accounts {
     } catch (error) {
       if (!/duplicate column/i.test(String(error))) throw error;
     }
+    try {
+      sql.exec("ALTER TABLE homes ADD COLUMN kind TEXT");
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
+  }
+
+  /**
+   * The kind of device an install was registered as: the one bind-owner named, or else what its first hello said, which
+   * every later hello must match. Null when it isn't bound.
+   */
+  kind(install: string, said: string): string | null {
+    this.sql.exec("UPDATE homes SET kind = ? WHERE install = ? AND kind IS NULL", said, install);
+    return (this.sql.exec("SELECT kind FROM homes WHERE install = ?", install).toArray()[0]?.kind as string | null | undefined) ?? null;
+  }
+
+  /** Registers the kind of device a bound install is. */
+  setKind(install: string, kind: string): void {
+    this.sql.exec("UPDATE homes SET kind = ? WHERE install = ?", kind, install);
   }
 
   /** The home an install is bound to, if any. */
