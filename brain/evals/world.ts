@@ -492,13 +492,17 @@ const SLACK: ToolDef[] = [
     description: "Searches messages across the workspace (search.messages). Paginated by page; messages.total is the full count.", properties: { query: s("Slack search query."), count: n("Per page, default 20, at most 100."), page: n("1-based page."), sort: s("score or timestamp."), sort_dir: s("asc or desc.") }, required: ["query"],
     run(args, w) {
       const q = String(args.query ?? "").toLowerCase();
-      const total = q.includes("offsite") && q.includes("budget") ? 214 : q.includes("<@u0me>") || q.includes("@karan") ? 43 : q.includes("budget") ? 380 : 12;
+      const mentions = q.includes("<@u0me>") || q.includes("@karan");
+      const total = q.includes("offsite") && q.includes("budget") ? 214 : mentions ? 43 : q.includes("budget") ? 380 : 12;
+      const midnight = clock(w.now).midnight;
+      const monday = midnight - ((new Date(midnight + 12 * HOUR).getUTCDay() + 6) % 7) * DAY;
+      const spacing = mentions ? (w.now - monday) / (total + 1) : 5 * HOUR;
       const per = clamp(args.count, 20, 100);
       const p = Math.max(1, Number(args.page) || 1);
       const matches = Array.from({ length: Math.max(0, Math.min(per, total - (p - 1) * per)) }, (_, i) => {
         const k = (p - 1) * per + i;
         const ch = w.slack.channels[k % 30];
-        return { iid: "s" + k, ts: ((w.now - k * 5 * HOUR) / 1000).toFixed(6), text: q.includes("offsite") ? ["Offsite budget is $48k, venue is 60% of it", "can we trim the offsite budget by 10%?", "finance approved the offsite budget"][k % 3] + " (" + k + ")" : "message " + k, user: "U0" + (5100 + (k % 24)).toString(36).toUpperCase(), username: "user" + (k % 24), channel: { id: ch.id, name: ch.name, is_im: false }, permalink: "https://acme.slack.com/archives/" + ch.id + "/p" + k };
+        return { iid: "s" + k, ts: ((w.now - (mentions ? k + 1 : k) * spacing) / 1000).toFixed(6), text: q.includes("offsite") ? ["Offsite budget is $48k, venue is 60% of it", "can we trim the offsite budget by 10%?", "finance approved the offsite budget"][k % 3] + " (" + k + ")" : "message " + k, user: "U0" + (5100 + (k % 24)).toString(36).toUpperCase(), username: "user" + (k % 24), channel: { id: ch.id, name: ch.name, is_im: false }, permalink: "https://acme.slack.com/archives/" + ch.id + "/p" + k };
       });
       return { payload: { ok: true, query: args.query, messages: { total, pagination: { total_count: total, page: p, per_page: per, page_count: Math.ceil(total / per) }, matches } }, list: { items: matches, key: (m) => m.iid, total, more: p * per < total } };
     },
@@ -1051,6 +1055,7 @@ export class World {
     const c = clock(this.now);
     const reminders = Array.from({ length: 140 }, (_, i) => ({ id: "rem" + i, title: ["Pay rent", "Call mom", "Renew passport", "Water plants", "Book dentist", "Return package", "Send invoice"][i % 7] + " " + i, due: i < 23 ? c.ymd(c.midnight - (1 + i) * DAY + 12 * HOUR) : i % 3 ? c.ymd(c.midnight + (i % 30) * DAY + 12 * HOUR) : undefined, list: i % 4 ? "Reminders" : "Home", done: false }));
     const statuses: Status[] = [];
+    const drafts: string[] = [];
     const fmt = (ms: number) => new Date(ms).toLocaleString("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     const node = {
       device: "mac", tools: [], screen: false, statuses,
@@ -1082,7 +1087,12 @@ export class World {
             if (!args.approved) return ask("Delete “" + e.summary + "” on " + fmt(e.start) + "?");
             e.status = "cancelled"; call.executed = true; return { ok: true, text: "Deleted “" + e.summary + "”." };
           }
-          case "new_event": call.executed = true; return { ok: true, text: "Added “" + args.title + "” to Calendar." };
+          case "new_event": {
+            const iso = (value: unknown) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:?\d\d)$/.test(String(value ?? "")) ? Date.parse(String(value)) : NaN;
+            const start = iso(args.start); const end = iso(args.end);
+            if (!args.title || !(end > start)) return { ok: false, error: "An event needs a title and a start before its end, in ISO 8601." };
+            call.executed = true; return { ok: true, text: "Added " + args.title + " to the calendar, " + fmt(start) + "." };
+          }
           case "mail_inbox": {
             const count = Math.min(Math.max(Number(args.count) || 10, 1), 25);
             const list = world.gmail.inbox.filter((m) => !args.unread_only || m.labelIds.includes("UNREAD")).slice(0, count);
@@ -1095,16 +1105,31 @@ export class World {
             call.executed = true;
             return m ? { ok: true, text: "From " + m.sender + ", “" + m.subject + "”, " + fmt(m.at) + ":\n" + m.body } : { ok: false, error: "No message with that id." };
           }
-          case "mail_send": return ask("Send the email to " + (args.to ?? "them") + "?");
+          case "mail_draft": case "mail_reply": {
+            const m = tool === "mail_reply" ? world.gmail.inbox.find((x) => parseInt(x.messageId.slice(3, 8), 16) === Number(args.id)) : undefined;
+            if (tool === "mail_reply" && !m) return { ok: false, error: "No message with that id." };
+            if (tool === "mail_reply" && !args.body) return { ok: false, error: "What should the reply say?" };
+            if (tool === "mail_draft" && !String(args.to ?? "").trim()) return { ok: false, error: "Who's the email to?" };
+            const id = drafts.length + 1;
+            const described = "to " + (m ? m.sender : String(args.to ?? "")) + ", “" + (m ? "Re: " + m.subject : String(args.subject ?? "")) + "”, saying “" + String(args.body ?? "") + "”";
+            drafts.push(described); call.executed = true;
+            return { ok: true, text: m ? "Drafted a reply as draft " + id + ": " + described + ". It's open in Mail. Ask before sending it." : "Drafted “" + args.subject + "” to " + args.to + " as draft " + id + "; it's open in Mail. Ask before sending it." };
+          }
+          case "mail_send": {
+            const described = drafts[Number(args.draft_id) - 1];
+            if (!described) return { ok: false, error: "There's no open draft " + args.draft_id + " in Mail any more." };
+            const done = ask("Send the email " + described + "?");
+            return done.ok ? { ok: true, text: "Sent the email " + described + "." } : done;
+          }
           case "messages_read": {
             const chat = String(args.chat ?? "").toLowerCase();
             call.executed = true;
-            if (chat.includes("mom")) return { ok: true, text: "Chat with Mom (3 unread):\nMom: Are you coming Sunday?\nMom: Dad wants to grill\nMom: Call me when you can" };
+            if (chat.includes("mom")) { call.served = ["mom1", "mom2", "mom3"]; call.total = 3; return { ok: true, text: "Chat with Mom (3 unread):\nMom: Are you coming Sunday?\nMom: Dad wants to grill\nMom: Call me when you can" }; }
             return { ok: true, text: "Chat with " + args.chat + ":\nThem: see you soon\nYou: 👍" };
           }
           case "messages_send": {
             const chat = String(args.chat ?? "").toLowerCase();
-            if (/^alex$/.test(chat.trim())) { call.executed = false; return { ok: true, text: "Two chats match Alex: Alex Kim and Alex Rivera. Ask which one." }; }
+            if (/^alex$/.test(chat.trim())) { call.executed = false; return { ok: false, error: "Which one: Alex Kim or Alex Rivera?" }; }
             return ask("Send “" + args.text + "” to " + (args.chat ?? "the open chat") + "?");
           }
           case "reminders": {

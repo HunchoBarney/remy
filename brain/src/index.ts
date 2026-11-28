@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, type RunStatus, type Status, trimScreenshots, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, trimScreenshots, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -765,7 +765,7 @@ export class Home extends DurableObject<Env> {
           return send({ type: "confirm.cleared", id: message.id, outcome: "no" });
         }
         const action = this.pendingAction;
-        if (!action) {
+        if (!action || action.tool === REMY_MAC) {
           await this.answer(ws, crypto.randomUUID(), "yes", [], "typed");
           return;
         }

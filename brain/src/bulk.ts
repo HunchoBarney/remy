@@ -119,6 +119,8 @@ export interface Bulk {
   batch: number;
   args?: Record<string, unknown>;
   ids: Id[];
+  /** Items that need their own arguments over `args`, such as each Linear team's own Canceled state; `ids` is all of them. */
+  groups?: { args?: Record<string, unknown>; ids: Id[]; label?: string }[];
   /** For the receipt: "Archived and marked read 1,200 emails". */
   noun: string;
   verb: string;
@@ -174,7 +176,20 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void } = {}):
   Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction }> {
   const ids = idsOf(bulk.ids);
-  const { done, sent, refused, unsure, failure, stopped } = await batches(run, bulk, ids, options);
+  const parts = bulk.groups?.length ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) })) : [{ args: bulk.args, ids }];
+  const sent: Id[] = [];
+  let [done, refused, unsure, offset, stopped] = [0, 0, 0, 0, false];
+  let failure: unknown;
+  for (const part of parts) {
+    const result = await batches(run, { ...bulk, args: part.args }, part.ids, { ...options, offset, of: ids.length });
+    sent.push(...result.sent);
+    done += result.done;
+    refused += result.refused;
+    unsure += result.unsure;
+    offset += part.ids.length;
+    if (result.failure !== undefined) failure = result.failure;
+    if (result.stopped) { stopped = true; break; }
+  }
   const receipt = `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}${unsure ? ` (${fmt(unsure)} more unconfirmed)` : ""}`;
   const sentSet = new Set(sent);
   const restore: AppAction | undefined = bulk.undo?.length && sent.length ? {
@@ -215,7 +230,7 @@ export async function undoBulk(run: Execute, restore: Record<string, unknown>, o
     if (failure !== undefined) throw failure;
     offset += ids.length;
   }
-  const count = Math.max(0, ...steps.map((step) => idsOf(step.ids).length));
+  const count = new Set(steps.flatMap((step) => idsOf(step.ids).map(String))).size;
   return { ok: true, text: `Put ${fmt(count)} ${String(restore.noun ?? "items")} back as they were.` };
 }
 
@@ -225,7 +240,11 @@ export async function undoBulk(run: Execute, restore: Record<string, unknown>, o
  */
 export function actionLine(appName: string, bulk: Bulk): string {
   const [, what = bulk.tool, detail] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool: bulk.tool, arguments: bulk.args ?? {} }, { slug: bulk.app, name: appName })) ?? [];
-  return `(${appName}: ${what.replace(/ v\d+$/, "")}${detail ? `, ${detail}` : ""}, ${fmt(idsOf(bulk.ids).length)} ${bulk.noun})`;
+  const groups = bulk.groups?.length ? `: ${bulk.groups.map((group, i) => {
+    const [, , own] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool: bulk.tool, arguments: group.args ?? {} }, { slug: bulk.app, name: appName })) ?? [];
+    return `${group.label || `group ${i + 1}`} ${fmt(idsOf(group.ids).length)}${own ? ` (${own})` : ""}`;
+  }).join(", ")}` : "";
+  return `(${appName}: ${what.replace(/ v\d+$/, "")}${detail ? `, ${detail}` : ""}, ${fmt(idsOf(bulk.ids).length)} ${bulk.noun}${groups})`;
 }
 
 /** Stops the run on `plan` as its one question, ending with the action line; the person's yes runs `bulk`. */
