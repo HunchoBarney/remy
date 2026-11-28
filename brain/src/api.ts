@@ -411,10 +411,11 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     if (!(await setTier(deps.admission, { tokenHash: install }, "developer"))) return error(502, "keys_unavailable");
     const current = deps.accounts.home(install);
-    if (current !== bound) {
+    const repinned = kind ? deps.accounts.pinned(install) : null;
+    if (current !== bound || (repinned && repinned !== kind)) {
       const grant = grantFor(deps, current);
       if (!(await setTier(deps.admission, { tokenHash: install }, grant.tier, grant.plan))) console.error(JSON.stringify({ event: "restore_tier_failed", install: install.slice(0, 12) }));
-      return error(409, "already_bound");
+      return error(409, current !== bound ? "already_bound" : "kind_mismatch");
     }
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);

@@ -721,6 +721,20 @@ test("bind-owner never re-kinds an install that's pinned: another kind is 409, t
   assert.deepEqual(deps.accounts.installs(OWNER).map((row) => [row.install.slice(0, 8), row.kind]).sort(), [[mac.slice(0, 8), null], [pc.slice(0, 8), "windows"]].sort());
 });
 
+test("bind-owner is 409 kind_mismatch when a hello pins another kind while it waits on jarvis-keys", async () => {
+  const { deps, call, keys } = brain();
+  const pc = await sha256(install(1));
+  assert.equal((await call("POST", `/admin/installs/${pc}/owner`, ADMIN)).status, 200);
+  const getInstall = keys.admin.getInstall;
+  keys.admin.getInstall = async (ref) => {
+    deps.accounts.kind(pc, "mac");
+    return getInstall(ref);
+  };
+  assert.deepEqual(await call("POST", `/admin/installs/${pc}/owner?kind=windows`, ADMIN), { status: 409, body: { error: "kind_mismatch" } });
+  assert.equal(deps.accounts.pinned(pc), "mac");
+  assert.equal(deps.accounts.home(pc), OWNER);
+});
+
 test("bind-owner leaves the install where it was when jarvis-keys won't set it to developer", async () => {
   const { deps, call, keys } = brain();
   const anonymous = await sha256(install(1));
