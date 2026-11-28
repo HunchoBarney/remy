@@ -32,7 +32,7 @@ enum LGWebOS {
 
     static func answers(_ host: String) async -> Bool {
         guard TV.cleanHost(host) == host,
-              let socket = try? LGWebOSSocket(host: host, trust: .pairing, openTimeout: .seconds(1)) else { return false }
+              let socket = try? TVWebSocket(host: host, port: 3001, trust: .pairing, openTimeout: .seconds(1)) else { return false }
         defer { socket.close() }
         return (try? await LGWebOSProtocol(link: socket).identify(timeout: .seconds(1))) != nil
     }
@@ -40,7 +40,7 @@ enum LGWebOS {
     static func pair(_ tv: TVFound, prompted: @escaping @Sendable () -> Void) async throws {
         guard TV.cleanHost(tv.host) == tv.host else { throw LGWebOSError.notPaired }
         let attempt = await revision
-        let socket = try LGWebOSSocket(host: tv.host, trust: .pairing)
+        let socket = try TVWebSocket(host: tv.host, port: 3001, trust: .pairing)
         defer { socket.close() }
         let key = try await LGWebOSProtocol(link: socket).register(key: nil, prompted: prompted)
         guard let pin = socket.peerPin else { throw LGWebOSError.invalidReply }
@@ -89,7 +89,7 @@ enum LGWebOS {
         }
         do {
             try active()
-            let socket = try LGWebOSSocket(host: host, trust: .pinned(record.pin))
+            let socket = try TVWebSocket(host: host, port: 3001, trust: .pinned(record.pin))
             defer { socket.close() }
             var tv = LGWebOSProtocol(link: socket)
             _ = try await tv.register(key: record.key)
@@ -98,7 +98,7 @@ enum LGWebOS {
                 confirm(question, "lg_tv|\(host)|\(record.pin.base64EncodedString())|\(action)")
             }, pointer: { path, buttons in
                 guard let resource = pointerResource(path, host: host) else { throw LGWebOSError.invalidReply }
-                let pointer = try LGWebOSSocket(host: host, path: resource, trust: .pinned(record.pin))
+                let pointer = try TVWebSocket(host: host, port: 3001, path: resource, trust: .pinned(record.pin))
                 defer { pointer.close() }
                 try await pointer.ready()
                 for button in buttons {
@@ -109,6 +109,8 @@ enum LGWebOS {
         } catch is CancellationError {
             return .failed("The run stopped.")
         } catch let error as LGWebOSError {
+            return .failed(error.localizedDescription)
+        } catch let error as TVWebSocketError {
             return .failed(error.localizedDescription)
         } catch {
             return .failed(LGWebOSError.disconnected.localizedDescription)

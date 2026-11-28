@@ -3,7 +3,25 @@ import Foundation
 import os
 import Security
 
-final class LGWebOSSocket: LGWebOSLink, Sendable {
+protocol TVWebSocketLink: Sendable {
+    func send(_ frame: String) async throws
+    func receive(until deadline: ContinuousClock.Instant) async throws -> Data
+}
+
+enum TVWebSocketError: LocalizedError, Equatable {
+    case disconnected, timedOut, invalidReply, identityChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .disconnected: "The TV didn’t answer. Check that it’s on and connected to this Wi-Fi."
+        case .timedOut: "The TV took too long to respond."
+        case .invalidReply: "The TV sent a reply that Remy couldn’t use."
+        case .identityChanged: "This TV’s identity changed. Set it up again in Remy Home before using it."
+        }
+    }
+}
+
+final class TVWebSocket: TVWebSocketLink, Sendable {
     enum Trust: Sendable {
         case pairing
         case pinned(Data)
@@ -16,17 +34,16 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
 
     var peerPin: Data? { delegate.observedPin.withLock { $0 } }
 
-    init(host: String, path: String = "", trust: Trust, openTimeout: Duration = .seconds(5)) throws {
-        guard path.isEmpty || path.hasPrefix("/resources/") else {
-            throw LGWebOSError.invalidReply
-        }
+    init(host: String, port: Int, path: String = "", query: String? = nil, trust: Trust,
+         openTimeout: Duration = .seconds(5)) throws {
         var address = URLComponents()
         address.scheme = "wss"
         address.host = host
-        address.port = 3001
+        address.port = port
         address.percentEncodedPath = path
-        guard let url = address.url else { throw LGWebOSError.invalidReply }
-        let delegate = PinningDelegate(host: host, trust: trust)
+        address.percentEncodedQuery = query
+        guard let url = address.url else { throw TVWebSocketError.invalidReply }
+        let delegate = PinningDelegate(host: host, port: port, trust: trust)
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -57,7 +74,7 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
     func ready() async throws {
         try await bounded(until: .now + openTimeout) {
             var events = self.delegate.opened.makeAsyncIterator()
-            guard let _ = await events.next() else { throw LGWebOSError.disconnected }
+            guard let _ = await events.next() else { throw TVWebSocketError.disconnected }
         }
     }
 
@@ -66,7 +83,7 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
             switch try await self.task.receive() {
             case .string(let message): Data(message.utf8)
             case .data(let bytes): bytes
-            @unknown default: throw LGWebOSError.invalidReply
+            @unknown default: throw TVWebSocketError.invalidReply
             }
         }
     }
@@ -78,17 +95,17 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
                 group.addTask(operation: body)
                 group.addTask {
                     try await Task.sleep(until: deadline, clock: .continuous)
-                    throw LGWebOSError.timedOut
+                    throw TVWebSocketError.timedOut
                 }
                 defer { group.cancelAll() }
                 do {
-                    guard let result = try await group.next() else { throw LGWebOSError.disconnected }
+                    guard let result = try await group.next() else { throw TVWebSocketError.disconnected }
                     return result
                 } catch {
                     close()
-                    if delegate.pinChanged.withLock({ $0 }) { throw LGWebOSError.identityChanged }
+                    if delegate.pinChanged.withLock({ $0 }) { throw TVWebSocketError.identityChanged }
                     if error is CancellationError { throw error }
-                    throw (error as? LGWebOSError) ?? .disconnected
+                    throw (error as? TVWebSocketError) ?? .disconnected
                 }
             }
         } onCancel: {
@@ -98,14 +115,16 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
 
     private final class PinningDelegate: NSObject, URLSessionWebSocketDelegate, Sendable {
         let host: String
+        let port: Int
         let trust: Trust
         let observedPin = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
         let pinChanged = OSAllocatedUnfairLock(initialState: false)
         let opened: AsyncStream<Void>
         private let event: AsyncStream<Void>.Continuation
 
-        init(host: String, trust: Trust) {
+        init(host: String, port: Int, trust: Trust) {
             self.host = host
+            self.port = port
             self.trust = trust
             (opened, event) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         }
@@ -122,7 +141,7 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
         func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
             -> (URLSession.AuthChallengeDisposition, URLCredential?) {
             let route = challenge.protectionSpace
-            guard route.host.caseInsensitiveCompare(host) == .orderedSame, route.port == 3001,
+            guard route.host.caseInsensitiveCompare(host) == .orderedSame, route.port == port,
                   route.authenticationMethod == NSURLAuthenticationMethodServerTrust,
                   let identity = route.serverTrust, let publicKey = SecTrustCopyKey(identity),
                   let representation = SecKeyCopyExternalRepresentation(publicKey, nil) as Data? else {
