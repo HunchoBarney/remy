@@ -357,7 +357,7 @@ export class Calendar {
   async calendars(apps: string[], run?: Execute, strict = false): Promise<(CalendarSource & { default?: boolean })[]> {
     const read = run ? apps.filter((app) => CALENDAR_APPS[app]) : [];
     const found = await Promise.all(read.map((app) => this.cache.read(`cal:${app}:calendars`, () => CALENDAR_APPS[app].calendars(run!)).catch((error) => {
-      if (strict) throw error;
+      if (strict || error instanceof Refusal) throw error;
       console.error(JSON.stringify({ event: "calendars_failed", app, error: error instanceof Error ? error.name : "error" }));
       return [] as Listed[];
     })));

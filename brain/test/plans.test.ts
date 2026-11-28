@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { type NodeLink, Turn } from "../src/agent.ts";
-import { type Ask, Calendar, PlanCache, REMY_DELETE_EVENT, Undos } from "../src/calendar.ts";
+import { type Ask, Calendar, PlanCache, Refusal, REMY_DELETE_EVENT, Undos } from "../src/calendar.ts";
 import { TASK_APPS, Tasks } from "../src/tasks.ts";
 import { planTools } from "../src/tools/plans.ts";
 import { memorySql } from "./sqlite.ts";
@@ -728,3 +728,8 @@ test("a Google delete Composio says wasn't successful is put back, and a retry a
   });
 });
 
+
+test("JARA-139-07: a metered refusal while listing calendars reaches the window instead of an empty calendar", async () => {
+  const calendar = new Calendar(memorySql(), () => NOW);
+  await assert.rejects(calendar.calendars(["googlecalendar"], (async () => { throw new Refusal("limit"); }) as never), Refusal);
+});
