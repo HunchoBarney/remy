@@ -143,3 +143,17 @@ test("R-3: the brain labels its own cloud steps: send, reply, post and invite ar
   assert.equal(pays({ tool: "GMAIL_SEND_EMAIL", args: { to: "sam@example.com", body: "See you at 6" }, prompt: "Send the email to Sam?", said: cloudLabel("GMAIL_SEND_EMAIL") }), false, "a Gmail send doesn't need Face ID");
 });
 
+test("R-1: a store written in camelCase, text in NFD or full width, and a long run of comma-separated digits", () => {
+  const press = { tool: "press_key", args: { key: "return" }, prompt: "Press Return?", said: "send" };
+  for (const app of ["eBay", "DoorDash", "iTunes", "StubHub", "SeatGeek", "GrubHub"]) assert.equal(pays({ ...press, app }), true, app);
+  for (const prompt of ["Cliquer sur Re\u0301server ?", "\uff22\uff55\uff59 now?", "SATIN AL?"]) assert.equal(pays({ ...press, prompt }), true, prompt);
+  const digits = "1,".repeat(8000);
+  const started = performance.now();
+  assert.equal(pays({ ...press, prompt: digits, args: { text: digits } }), false);
+  assert.ok(performance.now() - started < 100, "linear in the prompt's length");
+});
+
+test("R-3: payroll, sponsorship, pledge, trade, fund, gift card and ad spend tools are pay, and a double underscore keeps the toolkit", () => {
+  for (const tool of ["GUSTO_CREATE_PAYROLL", "GITHUB_CREATE_SPONSORSHIP", "PATREON_CREATE_PLEDGE", "ETRADE_CREATE_TRADE", "WALLET_ADD_FUNDS", "GIFTCARD_SEND_GIFT_CARD", "GOOGLEADS_CREATE_CAMPAIGN", "FACEBOOK_CREATE_AD", "LINKEDIN_UPDATE_BUDGET", "STRIPE__CREATE_PRODUCT"]) assert.equal(cloudLabel(tool), "pay", tool);
+  for (const tool of ["GMAIL_SEND_EMAIL", "GMAIL_ADD_LABEL_TO_EMAIL", "GMAIL_CREATE_EMAIL_DRAFT", "GOOGLECALENDAR_CREATE_EVENT", "NOTION_ADD_PAGE_CONTENT"]) assert.notEqual(cloudLabel(tool), "pay", tool);
+});
