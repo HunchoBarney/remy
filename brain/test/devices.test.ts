@@ -513,7 +513,7 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
     const result: Promise<unknown> = link.call("computer", { action: { type: "click", x: 1, y: 2 } });
     const sent = calls(pc).at(-1);
     assert.ok(sent);
-    await tell(pc, { type: "asking", id: sent.id, kind, prompt, host });
+    await tell(pc, { type: "asking", id: sent.id, kind, prompt, app: host ? "chrome.exe" : "mail.exe", host });
     return { sent, result };
   };
   const waitFor = async (socket: Socket, type: string, id?: string) => {

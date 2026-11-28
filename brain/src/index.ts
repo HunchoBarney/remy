@@ -2252,7 +2252,7 @@ export class Home extends DurableObject<Env> {
     const source = origin ? attached(origin) : {};
     const remote = this.env.REMOTE_YES === "on" && source.keyed === true && source.remote === true && attachment.remote === true && Boolean(source.node && attachment.node && source.home && source.home === attachment.home);
     const ask = (tool: string, args: Record<string, unknown>) => new Promise<NodeResult>((resolve) => {
-      if (remote && gated(tool, args) && this.env.APPROVAL_KEYS !== "on" && pays({ tool, args, prompt: "", said: "other" })) {
+      if (remote && gated(tool, args) && this.env.APPROVAL_KEYS !== "on" && pays({ tool, args, prompt: "", said: "other" }, true)) {
         return resolve({ ok: false, error: "approval_key_required" });
       }
       const call = crypto.randomUUID();

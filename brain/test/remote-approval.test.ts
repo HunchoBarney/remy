@@ -23,7 +23,7 @@ async function trustedRequester() {
 }
 
 const step = (over: Partial<RemoteStep> = {}): RemoteStep => ({
-  confirm: "c1", requester, target, home, tool: "click", args: { x: 10, y: 20 }, prompt: "Click Send in Mail on your Mac?", expires: Date.now() + 60_000, said: "send", ...over,
+  confirm: "c1", requester, target, home, tool: "click", args: { x: 10, y: 20 }, prompt: "Click Send in Mail on your Mac?", app: "com.apple.mail", expires: Date.now() + 60_000, said: "send", ...over,
 });
 
 /** JARA-171's probe of the pay tier on #167: every one of these buys, books, bills or moves money. */
@@ -70,7 +70,7 @@ test("P-1: the pay tier fails closed: all 20 of JARA-171's probe steps are pay, 
 });
 
 test("the target's label: pay, a missing label or an unknown one is pay, and so is a requester over the hourly limit; send, delete and other keep an ordinary step ordinary", () => {
-  const press = { tool: "click", args: { x: 1, y: 2 }, prompt: "Click Send in Mail?" };
+  const press = { tool: "click", args: { x: 1, y: 2 }, prompt: "Click Send in Mail?", app: "mail.exe" };
   assert.equal(pays({ ...press, said: "pay" }), true);
   assert.equal(pays(press), true, "no label from the target");
   assert.equal(pays({ ...press, said: "harmless" }), true, "a label the brain doesn't know");
@@ -97,6 +97,10 @@ test("opaque browser input needs step-up; a send in known webmail does not", () 
   assert.equal(pays(action), true, "the address bar wasn't readable");
   assert.equal(pays({ ...action, app: "com.apple.Safari", host: "example.test" }), true);
   assert.equal(pays({ ...action, app: "", host: "example.test" }), true);
+  assert.equal(pays({ ...action, app: "" }), true, "the target supplied neither app nor host");
+  assert.equal(pays({ ...action, app: "custom.exe", host: "example.test" }), true, "a reported host counts even if the app name is unfamiliar");
+  assert.equal(pays({ ...action, app: "" }, true), false, "preflight can wait for the target's context before deciding");
+  assert.equal(pays({ ...action, app: "", prompt: "Buy now?" }, true), true, "known payments still fail closed before dispatch");
   assert.equal(pays({ ...action, host: "mail.google.com" }), true, "the control is opaque even on webmail");
   const send = { ...action, said: "send", prompt: "Send the message to Sam?" };
   assert.equal(pays({ ...send, app: "mail.exe" }), false);
@@ -137,12 +141,12 @@ test("a pay-tier step from a requester with no trusted key gets no nonce and nee
 });
 
 test("R-1: a store as the target's front app or page host, a store named in the question or args, or a buy word in another language is pay", () => {
-  const press = { tool: "press_key", args: { key: "return" }, prompt: "Press Return?", said: "send" };
+  const press = { tool: "press_key", args: { key: "return" }, prompt: "Press Return?", said: "send", app: "Terminal" };
   assert.equal(pays(press), false);
   for (const where of [{ app: "com.valvesoftware.steam" }, { host: "www.amazon.co.uk" }, { app: "App Store" }, { host: "apps.apple.com" }, { host: "www.etsy.com" }]) assert.equal(pays({ ...press, ...where }), true, JSON.stringify(where));
   for (const prompt of ["Press Return in the Amazon window?", "Confirm on the Steam window?", "Jetzt kaufen klicken?", "¿Hacer clic en Comprar?", "Cliquer sur Acheter ?", "「購入する」をクリックしますか?", "点击立即购买?", "Нажать «Купить»?"]) assert.equal(pays({ ...press, prompt }), true, prompt);
   assert.equal(pays({ ...press, args: { text: "ebay" } }), true, "a store named in the args");
-  assert.equal(pays({ ...press, prompt: "Press Return in Terminal?", host: "github.com", app: "Terminal" }), false);
+  assert.equal(pays({ ...press, prompt: "Press Return in Terminal?", app: "Terminal" }), false);
 });
 
 test("R-3: the brain labels its own cloud steps: send, reply, post and invite are send; delete and archive are delete; money and commerce are pay; anything unmapped is pay", () => {
