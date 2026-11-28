@@ -323,6 +323,9 @@ final class LocalConsentTests: XCTestCase {
         let next = NodeTools(consent: LocalConsent())
         tools.handOff(to: next)
         XCTAssertEqual(next.dropLabel(drag(40, 620), pid: 999_994), "Trash", "the run that carries his yes asks the same question")
+        XCTAssertEqual(tools.stepLabel("drag", drag(40, 620).merging(["element_token": .string("f1:3")]) { $1 }, pid: 999_994), "Trash",
+                       "a token the model gives a drag step never names its drop")
+        XCTAssertEqual(tools.stepLabel("click", ["element_token": .string("f1:3")], pid: 999_994), "report.pdf")
     }
 
     /// JARA-174 gap 12: his yes releases the press of one element, never another control with the same label in that window.

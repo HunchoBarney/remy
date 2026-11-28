@@ -264,7 +264,7 @@ final class NodeTools {
         switch decision {
         case .deny(let why): return .failed(why)
         case .askFirst(.unnamed):
-            guard let shown = near?() ?? readConsequence(pid: pid, window: args["window_id"]?.integer, around: args["element_token"]?.string) else { break }
+            guard let shown = near?() ?? readConsequence(pid: pid, window: args["window_id"]?.integer, around: tool == "drag" ? nil : args["element_token"]?.string) else { break }
             return confirm(Consequence.unnamed.question(target: shown, dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: "unnamed"), approval: approval)
         case .askFirst(let consequence) where consequence != .unnamed:
             return confirm(consequence.question(target: label ?? "", dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: label ?? ""), approval: approval)
@@ -856,6 +856,15 @@ final class NodeTools {
         return under.min { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }.flatMap { labels[$0.key] }
     }
 
+    /// The label a run_steps step's check reads. A drag's is only what its drop point lands on in this run's reads, never
+    /// a token or name the model gave the step, so no argument can make a drop on the Trash harmless.
+    func stepLabel(_ name: String, _ stepArgs: [String: JSONValue], pid: Int32?) -> String? {
+        if name == "drag" { return dropLabel(stepArgs, pid: pid) }
+        return stepArgs["element_token"]?.string.flatMap { labels[$0] }
+            ?? (name == "invoke_menu" ? stepArgs["path"]?.array?.last?.string : nil)
+            ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : Self.selectorLabel(name, stepArgs))
+    }
+
     /// The label a run_steps step's own selector gives its press, only when it names a Send, Pay or Delete: the model
     /// wrote it, so it can add a question but never stand in for what the screen says.
     static func selectorLabel(_ tool: String, _ args: [String: JSONValue]) -> String? {
@@ -937,9 +946,7 @@ final class NodeTools {
                 if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
                 if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
                 if Self.isPasswordManager([pid].compactMap { $0 } + Self.checks(targets).flatMap(apps(of:))) { return .failed(Self.passwordManagerRefusal) }
-                let label = stepArgs["element_token"]?.string.flatMap { labels[$0] }
-                    ?? (name == "invoke_menu" ? stepArgs["path"]?.array?.last?.string : nil)
-                    ?? (name == "drag" ? dropLabel(stepArgs, pid: pid) : Self.focusTools.contains(name) ? focusedLabel(in: pid) : Self.selectorLabel(name, stepArgs))
+                let label = stepLabel(name, stepArgs, pid: pid)
                 if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
                 let keys = CuaPolicy.keyNames(stepArgs)
                 let sends = CuaPolicy.typingTools.contains(name) || !keys.isDisjoint(with: ["return", "enter", "kp_enter", "cmd"])
