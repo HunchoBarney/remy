@@ -181,6 +181,15 @@ struct PhoneTests {
         #expect(await opened.call("phone_go", ["to": "home"]).ok)
     }
 
+    @Test func aSpotlightResultsIconBesideABlockedAppIsNotTapped() async {
+        let fake = FakePhone(["spotlight:venmo": .init(lines: ["Venmo@300,340"])], start: "home")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_go", ["to": "spotlight"]).ok)
+        #expect(await driver.call("phone_type", ["text": "Venmo"]).ok)
+        #expect(await driver.call("phone_tap", ["x": 200, "y": 340]).error?.contains("Spotlight") == true)
+        #expect(!fake.log.contains { $0.hasPrefix("tap") })
+    }
+
     @Test func theAppSwitcherAndTheDockCannotOpenABlockedApp() async {
         let fake = FakePhone(["switcher": .init(lines: ["Venmo@150,300", "Lyft@450,300"]), "home": .init(lines: ["Lyft@150,500", "Maps@450,500"])], start: "home")
         let driver = PhoneDriver(fake)

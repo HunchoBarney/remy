@@ -601,8 +601,8 @@ private struct Step {
         if let label, let blocked = settings.blockedApp(label) { return blockedResult(blocked) }
         let icon = PhoneScreen.iconLabel(below: point, in: shot.texts, size: shot.size)
         if let icon, let blocked = settings.blockedApp(icon) { return blockedResult(blocked) }
-        if phone.place == .switcher, let blocked = shot.texts.lazy.compactMap({ settings.blockedName($0.text) }).first {
-            return .failed("Refused: \(blocked) is in the App Switcher, and it's blocked on his iPhone, so I don't pick cards there. Open apps with phone_open instead.")
+        if phone.place == .switcher || phone.place == .spotlight, let blocked = shot.texts.lazy.compactMap({ settings.blockedName($0.text) }).first {
+            return .failed("Refused: \(blocked) shows in the \(phone.place == .switcher ? "App Switcher" : "Spotlight results"), and it's blocked on his iPhone, so I don't tap there while it does. Open apps with phone_open instead.")
         }
         if phone.place == .home, label == nil, icon == nil {
             return .failed("Refused: that spot on the Home Screen has no app name under it (the Dock or a widget), so I can't tell it isn't a blocked app. Open apps with phone_open instead.")
