@@ -160,13 +160,16 @@ public struct TaskItem: Decodable, Equatable, Sendable, Identifiable {
     public let due: Double?
     public let dueAllDay: Bool?
     public let done: Bool?
+    /// The list it's in, which `tasks.complete` needs to find it; nil is Remy's own list.
+    public let list: String?
 
-    public init(id: String, title: String, due: Double?, dueAllDay: Bool?, done: Bool?) {
+    public init(id: String, title: String, due: Double?, dueAllDay: Bool?, done: Bool?, list: String? = nil) {
         self.id = id
         self.title = title
         self.due = due
         self.dueAllDay = dueAllDay
         self.done = done
+        self.list = list
     }
 }
 

@@ -297,8 +297,10 @@ final class Remy {
     }
 
     func complete(_ task: TaskItem, done: Bool) {
-        tasks = tasks.map { $0.id == task.id ? TaskItem(id: task.id, title: task.title, due: task.due, dueAllDay: task.dueAllDay, done: done) : $0 }
-        link.send(["type": "tasks.complete", "id": nextID("task"), "task": task.id, "done": done])
+        tasks = tasks.map { $0.id == task.id ? TaskItem(id: task.id, title: task.title, due: task.due, dueAllDay: task.dueAllDay, done: done, list: task.list) : $0 }
+        var sent: [String: Any] = ["id": task.id, "title": task.title]
+        if let list = task.list { sent["list"] = list }
+        link.send(["type": "tasks.complete", "id": nextID("task"), "task": sent, "done": done])
     }
 
     /// A run another device started, from its in-app activity or its
