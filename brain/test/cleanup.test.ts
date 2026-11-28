@@ -8,7 +8,7 @@ import { archive, cleanupPlan, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, scanI
 import { inboxTool } from "../src/tools/inbox.ts";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
@@ -307,12 +307,12 @@ function cleanupHome(fake: ReturnType<typeof gmail>) {
       globalThis.fetch = original;
     }
   };
-  return { sent, say };
+  return { sent, say, instance };
 }
 
 test("in a home: the plan is the confirm, one yes archives the batch, the run card's Undo puts it back, and a spoken undo then finds nothing", async () => {
   const fake = gmail(SMALL, { sent: SENT });
-  const { sent, say } = cleanupHome(fake);
+  const { sent, say, instance } = cleanupHome(fake);
   const logged: string[] = [];
   const log = console.log;
   console.log = (line: string) => { logged.push(line); };
@@ -335,6 +335,10 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
     assert.deepEqual(card.changes.map((change: { app: string; text: string }) => [change.app, change.text]), [["gmail", "Archived and marked read 6 emails"]]);
     assert.ok(sent.some((message) => message.type === "status" && message.id === "r2" && /^Working: 0 of 6 emails$/.test(message.step ?? "")));
     assert.equal(sent.find((message) => message.type === "reply" && message.id === "r2").text, "Done.");
+    const scanned = instance.turn("r1");
+    assert.equal(scanned?.app, "Gmail");
+    assert.deepEqual(scanned?.steps.map((step) => step.tool), fake.executed.slice(0, reads).map((call) => call.tool));
+    assert.ok(instance.turn("r2")?.steps.some((step) => step.tool === "GMAIL_BATCH_MODIFY_MESSAGES" && step.app === "Gmail" && step.ok));
 
     sent.length = 0;
     await say({ type: "run.review", id: "k1", run: "r2", keep: false });

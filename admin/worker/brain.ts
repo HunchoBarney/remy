@@ -1,4 +1,5 @@
-import type { Crash, Day, FailureGroup, Feedback, Funnel, Inbox, Install, Invite, Issued, LiveRun, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
+import type { Crash, Day, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
+import { funnelOf } from "./insights.ts";
 import { type Source, SourceError } from "./source.ts";
 
 interface Account { id: string; name?: string; uses: number; used: number; signedIn: boolean; revoked: boolean; at: number }
@@ -8,15 +9,19 @@ interface Usage {
   day: string; caps: { home: number; all: number }; testers: number; owner: number;
   homes: { home: string; cents: number; extraCents?: number; plan?: { plan: Plan | null; percent: number } }[];
 }
-/** GET /admin/overview, which the brain adds after JARA-142's admission PR (stats.ts): per-day counts and per-home figures, no content. */
+/** GET /admin/overview (remy#121, src/requests.ts): per-day counts and per-home figures, no content. */
 interface BrainOverview {
   days: Omit<Day, "feedback" | "crashes">[];
   activeToday: number;
   activeWeek: number;
   latencyMs: { avg: number; p95: number } | null;
   topApps: { app: string; requests: number }[];
-  homes: Record<string, { lastSeen?: number; centsMonth?: number; apps?: number; requestsWeek?: number; installs?: Record<string, { lastSeen?: number; version?: string }> }>;
+  homes: Record<string, { lastSeen?: number; lastRequest?: number; centsMonth?: number; apps?: number; requestsWeek?: number; installs?: Record<string, { lastSeen?: number; version?: string }> }>;
 }
+/** One request as remy#121 keeps it: no words, steps only in the detail, and the feedback text only when a tester attached it. */
+type BrainRequest = Omit<RequestRow, "person">;
+type BrainDetail = Omit<RequestRow, "person" | "steps"> & { steps: RequestDetail["stepList"]; feedback?: { id: string; text: string } };
+interface Milestones { home: string; installed?: number; onboarded?: number; firstRequest?: number; day2?: number; day7?: number }
 
 const OWNER = "owner";
 const DAYS = 14;
@@ -26,12 +31,12 @@ const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10);
 /** Not on this brain yet: a route that isn't deployed answers 404 with plain text. */
 class Missing extends Error {}
 
-/** The brain's /admin routes over the service binding, with the ADMIN_TOKEN it already checks. */
-export function brainSource(brain: Fetcher, token: string): Source {
+/** The brain's /admin routes on its BrainAdmin entrypoint; the service binding is what lets the dashboard in, so there's no token. */
+export function brainSource(brain: Fetcher): Source {
   async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
     const reply = await brain.fetch(`https://remy-brain${path}`, {
       method,
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: body === undefined ? {} : { "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const json = /application\/json/.test(reply.headers.get("content-type") ?? "") ? ((await reply.json()) as Record<string, unknown>) : undefined;
@@ -60,6 +65,7 @@ export function brainSource(brain: Fetcher, token: string): Source {
   const accounts = async () => (await call<{ accounts: Account[] }>("GET", "/admin/accounts")).accounts;
   const installs = async () => (await optional(call<{ installs: BoundInstall[] }>("GET", "/admin/installs")))?.installs;
   const usage = () => call<Usage>("GET", "/admin/usage");
+  const names = async () => new Map<string, string>([[OWNER, "You"], ...(await accounts()).map((row): [string, string] => [row.id, row.name ?? "Unnamed"])]);
   const overview = () => optional(call<BrainOverview>("GET", "/admin/overview"));
   const feedback = async () => (await call<{ feedback: { id: string; day: string; text: string; requests: string[]; app: { version?: string; build?: string }; os?: string; gaze?: Feedback["gaze"] }[] }>("GET", "/admin/feedback?limit=200")).feedback;
   const crashes = async () => (await call<{ crashes: { id: string; day: string; app: { version?: string; build?: string }; os?: string; arch?: string; bytes: number }[] }>("GET", "/admin/crashes?limit=200")).crashes;
@@ -97,7 +103,7 @@ export function brainSource(brain: Fetcher, token: string): Source {
         const tier: Tier | null = owner ? "developer" : revoked ? "none" : signedIn ? "member" : null;
         return {
           id, name, owner, tier, revoked, installs: list,
-          ...(home?.lastSeen ? { lastSeen: home.lastSeen } : {}),
+          ...(home?.lastSeen ?? home?.lastRequest ? { lastSeen: home.lastSeen ?? home.lastRequest } : {}),
           centsToday: spent.homes.find((row) => row.home === id)?.cents ?? 0,
           extraToday: spent.homes.find((row) => row.home === id)?.extraCents ?? 0,
           plan: ((usage) => (usage?.plan ? { name: usage.plan, percent: usage.percent } : null))(spent.homes.find((row) => row.home === id)?.plan),
@@ -151,16 +157,37 @@ export function brainSource(brain: Fetcher, token: string): Source {
       return { code, expires, account: { id: OWNER } };
     },
 
-    // The routes below are proposed for JARA-142 and JARA-151 (KAR-260's per-turn rows); until they exist the page says so.
+    // The request log (remy#121); until the brain has it, the page says so.
     async requests(filter) {
       const query = new URLSearchParams({ limit: "200" });
       for (const [key, value] of Object.entries(filter)) if (value !== undefined) query.set(key, String(value));
-      return (await optional(call<{ requests: RequestRow[] }>("GET", `/admin/requests?${query}`)))?.requests ?? null;
+      const [found, named] = await Promise.all([optional(call<{ requests: BrainRequest[] }>("GET", `/admin/requests?${query}`)), names()]);
+      return found ? found.requests.map((row) => ({ ...row, person: named.get(row.home) ?? "Unknown" })) : null;
     },
-    request: (id) => action(call<RequestDetail>("GET", `/admin/requests/${encodeURIComponent(id)}`)),
+    async request(id) {
+      const [{ steps, feedback: note, ...row }, named] = await Promise.all([action(call<BrainDetail>("GET", `/admin/requests/${encodeURIComponent(id)}`)), names()]);
+      return { ...row, person: named.get(row.home) ?? "Unknown", steps: steps.length, stepList: steps, ...(note ? { text: note.text, feedbackId: note.id } : {}) };
+    },
     failures: async () => (await optional(call<{ groups: FailureGroup[] }>("GET", "/admin/failures?days=7")))?.groups ?? null,
-    funnel: async () => (await optional(call<{ funnel: Funnel }>("GET", "/admin/funnel")))?.funnel ?? null,
-    live: async () => (await optional(call<{ runs: LiveRun[] }>("GET", "/admin/live")))?.runs ?? null,
+    async funnel() {
+      const [found, rows] = await Promise.all([optional(call<{ homes: Milestones[] }>("GET", "/admin/funnel")), accounts()]);
+      if (!found) return null;
+      const now = Date.now();
+      const reached = new Map(found.homes.map((row) => [row.home, row]));
+      return funnelOf(rows.filter((row) => !row.revoked).map((row) => {
+        const at = reached.get(row.id);
+        const first = at?.firstRequest;
+        return {
+          id: row.id, name: row.name ?? "Unnamed", invited: row.at,
+          ...(at?.installed ? { installed: at.installed } : {}), ...(at?.onboarded ? { onboarded: at.onboarded } : {}), ...(first ? { firstRequest: first } : {}),
+          ...(first && now - first > 2 * DAY_MS ? { day2: !!at?.day2 } : {}), ...(first && now - first > 8 * DAY_MS ? { day7: !!at?.day7 } : {}),
+        };
+      }));
+    },
+    async live() {
+      const [found, named] = await Promise.all([optional(call<{ runs: { id: string; home: string; app?: string; startedAt: number }[] }>("GET", "/admin/live")), names()]);
+      return found ? found.runs.map((run) => ({ ...run, app: run.app ?? "Starting", person: named.get(run.home) ?? "Unknown" })) : null;
+    },
     system: async () => (await optional(call<System>("GET", "/admin/version"))) ?? { brain: null, keys: null, poolCents: null, poolCap: null },
     allowance: (home, cents) => action(call<{ extraToday: number }>("POST", `/admin/homes/${home}/allowance`, { cents })),
     async setPlan(account, plan) {

@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts, normalizeCode } from "../src/accounts.ts";
-import { api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
+import { admin, api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
 import { type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
 import { Inbox, redact } from "../src/inbox.ts";
 import { memorySql } from "./sqlite.ts";
 
 const install = (n: number) => `jv1_${String(n).repeat(43).slice(0, 43)}`;
-const ADMIN = "admin-secret";
+/** Stands for the dashboard over the BrainAdmin binding, which needs no token. */
+const ADMIN = "binding";
+/** admin.mjs's CLI_TOKEN on the public URL. */
+const CLI = "cli-secret";
 
 /** jarvis-keys' InstallAdmin, keyed by the token's hash: each install's tier and whether it's revoked, and every call made. */
 function keysAdmin() {
@@ -51,19 +54,20 @@ function brain(statuses: Record<string, number> = {}) {
     checkInstall: async (token) => statuses[token] ?? 200,
     accounts: new Accounts(sql),
     inbox: new Inbox(sql),
-    adminToken: ADMIN,
-    reissue: true,
+    cliToken: CLI,
     ownerGrant: true,
     signOut: async (home) => { signedOut.push(home); },
     wipe: async (home) => { wiped.push(home); },
     admission: keys.admin,
   };
+  /** A call from a Mac with its install token, from admin.mjs with any other token, or from the dashboard with ADMIN. */
   const call = async (method: string, path: string, token: string, body?: unknown, type = "application/json") => {
-    const reply = await api(new Request(`https://brain${path}`, {
+    const request = new Request(`https://brain${path}`, {
       method,
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": type }) },
+      headers: { ...(token === ADMIN ? {} : { authorization: `Bearer ${token}` }), ...(body === undefined ? {} : { "content-type": type }) },
       ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-    }), deps);
+    });
+    const reply = path.startsWith("/admin/") ? await admin(request, deps, token === ADMIN ? "binding" : "cli") : await api(request, deps);
     assert.ok(reply, `${method} ${path} is a route`);
     return { status: reply.status, body: await reply.json().catch(() => null) as Record<string, any> | null };
   };
@@ -215,8 +219,8 @@ test("KAR-243: an account from before single-use codes keeps its Mac, and the in
   assert.equal("account" in await accounts.redeem("mac-e", fresh.code), true);
 });
 
-test("JARA-147-22: a reissue signs out the Mac holding the account, and stays off unless the brain turns it on", async () => {
-  const { deps, call, invite, connect, tier, keys, signedOut } = brain();
+test("JARA-147-22: a reissue signs out the Mac holding the account", async () => {
+  const { call, invite, connect, tier, keys, signedOut } = brain();
   const { code, account } = await invite();
   await call("POST", "/v1/account/redeem", install(1), { code });
   keys.outage(true);
@@ -230,8 +234,6 @@ test("JARA-147-22: a reissue signs out the Mac holding the account, and stays of
   assert.deepEqual(await tier(install(1)), { tier: "none", revoked: false });
   assert.deepEqual(signedOut, [account.id]);
   assert.deepEqual((await call("POST", `/admin/accounts/${account.id}/code`, ADMIN)).body?.signedOut, 0);
-  deps.reissue = false;
-  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/code`, ADMIN), { status: 403, body: { error: "reissue_off" } });
 });
 
 test("JARA-147-22: a reissue for the owner's home or an install's own home is not found and leaves its Macs' tier and binding alone", async () => {
@@ -383,14 +385,33 @@ test("crash reports older than 30 days are gone even when no new report arrives"
   assert.equal(deps.inbox.crashReport(old.id), null);
 });
 
-test("the admin routes need the admin token, and don't exist without one", async () => {
-  const { deps, call } = brain();
+test("KAR-269: on the public URL admin.mjs's token only reads and runs the backfill; inviting, revoking, wiping and the owner's home need the binding", async () => {
+  const { deps, call, invite, wiped } = brain();
+  deps.usage = () => ({ homes: [] });
+  const { account } = await invite();
   assert.equal((await call("GET", "/admin/feedback", "wrong")).status, 401);
   assert.equal((await call("GET", "/admin/feedback", install(1))).status, 401);
+  for (const path of ["/admin/accounts", "/admin/usage", "/admin/installs", "/admin/installs?home=owner"]) {
+    assert.equal((await call("GET", path, CLI)).status, 200, path);
+  }
+  for (const path of ["/admin/feedback", "/admin/crashes", "/admin/crashes/nope"]) {
+    assert.deepEqual(await call("GET", path, CLI), { status: 403, body: { error: "binding_only" } }, path);
+  }
+  assert.equal((await call("POST", "/admin/admit?dry=1", CLI)).status, 200);
+  const mine = await sha256(install(1));
+  for (const path of ["/admin/invites", `/admin/accounts/${account.id}/code`, `/admin/accounts/${account.id}/revoke`, `/admin/installs/${mine}/revoke`, `/admin/installs/${mine}/owner`, "/admin/owner-code"]) {
+    assert.deepEqual(await call("POST", path, CLI, {}), { status: 403, body: { error: "binding_only" } }, path);
+  }
+  assert.deepEqual(await call("GET", "/admin/requests", CLI), { status: 403, body: { error: "binding_only" } });
+  assert.equal(deps.accounts.home(mine), null);
+  assert.deepEqual(wiped, []);
+  assert.equal((await call("GET", "/admin/accounts", CLI)).body?.accounts.length, 1);
   assert.equal((await call("POST", "/admin/invites", ADMIN, { name: 42 })).status, 400);
   assert.equal((await call("POST", "/admin/accounts/acct_nope/revoke", ADMIN)).status, 404);
-  deps.adminToken = undefined;
-  assert.equal((await call("GET", "/admin/feedback", ADMIN)).status, 404);
+  deps.cliToken = undefined;
+  assert.equal((await call("GET", "/admin/accounts", CLI)).status, 404);
+  assert.equal((await call("GET", "/admin/feedback", ADMIN)).status, 200);
+  assert.equal(await api(new Request("https://brain/admin/feedback", { headers: { authorization: `Bearer ${CLI}` } }), deps), null);
 });
 
 test("redaction keeps dates, versions and short numbers", () => {

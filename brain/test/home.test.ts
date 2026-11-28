@@ -6,7 +6,7 @@ import { memorySql } from "./sqlite.ts";
 /** Workers refuses a WebSocket attachment over 16 KB; his Mac's hello, with its computer tools, is about 62 KB. */
 const ATTACHMENT_LIMIT = 16_384;
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
@@ -23,6 +23,7 @@ test("a hello bigger than a WebSocket attachment keeps its tools and readies the
       put: async (key: string, value: unknown) => { stored.set(key, structuredClone(value)); },
     },
     getWebSockets: () => [],
+    waitUntil: () => {},
   };
   let attachment: unknown = { home: "owner" };
   const sent: string[] = [];
@@ -166,8 +167,22 @@ test("a wipe waits for the Supermemory writes still running before it erases the
   }
 });
 
+test("a request still ending after its home's wipe can't write its row back", async () => {
+  const { turnRow } = await import("../src/requests.ts");
+  const sql = memorySql();
+  const ctx = {
+    storage: { sql, get: async () => undefined, put: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => {} },
+    getWebSockets: () => [], waitUntil: () => {},
+  };
+  const name = `acct_${"2".repeat(20)}`;
+  const home = new Home(ctx as never, {} as never);
+  await home.wipe(name);
+  (home as any).recordTurn(name, turnRow("late", Date.now() - 100, [], "ok", undefined, 0));
+  assert.equal(Number(sql.exec("SELECT COUNT(*) AS n FROM turns").toArray()[0].n), 0);
+});
+
 test("a revoke whose Composio account outlives its delete answers 502 wipe_failed through a real Home.wipe, with the home's storage kept", async () => {
-  const { api } = await import("../src/api.ts");
+  const { admin } = await import("../src/api.ts");
   const { Accounts } = await import("../src/accounts.ts");
   const { Inbox } = await import("../src/inbox.ts");
   const asked: string[] = [];
@@ -191,8 +206,8 @@ test("a revoke whose Composio account outlives its delete answers 502 wipe_faile
     const sql = memorySql();
     const accounts = new Accounts(sql);
     const { account } = await accounts.invite({});
-    const reply = await api(new Request(`https://brain/admin/accounts/${account.id}/revoke`, { method: "POST", headers: { authorization: "Bearer admin" } }),
-      { checkInstall: async () => 200, accounts, inbox: new Inbox(sql), adminToken: "admin", wipe: (name) => home.wipe(name) });
+    const reply = await admin(new Request(`https://brain/admin/accounts/${account.id}/revoke`, { method: "POST" }),
+      { checkInstall: async () => 200, accounts, inbox: new Inbox(sql), wipe: (name) => home.wipe(name) }, "binding");
     assert.deepEqual([reply?.status, await reply?.json()], [502, { error: "wipe_failed" }]);
     assert.equal(erased, false);
     assert.ok(asked.includes("DELETE /api/v3.1/connected_accounts/ca_1"), asked.join(", "));

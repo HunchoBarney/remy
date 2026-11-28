@@ -232,3 +232,44 @@ relaunches with every permission still allowed and no Keychain prompt.
   `scripts/remove-remy.sh`, bundled in the app, then deletes preferences,
   logs and caches. Run by hand it asks first; `--reset-permissions` also
   clears the privacy grants.
+
+## Remy for Windows
+
+The Windows installer ships from the same bucket and site as the Mac DMG.
+REMA-2 builds `RemySetup-<X.Y.Z>.exe` and hands over its path on the PC
+and its SHA-256. Then, on this Mac:
+
+```sh
+scripts/release/publish-windows.sh RemySetup-0.1.0.exe <sha256> <minimum Windows version> "One line of notes"
+```
+
+It uploads `windows/RemySetup-<version>.exe`, checks the public URL serves
+exactly those bytes, signs them, and publishes `windows/latest.json`:
+
+```json
+{"version": "0.1.0", "url": "https://updates.heyremy.net/windows/RemySetup-0.1.0.exe",
+ "sha256": "…", "size": 123, "minimum_windows": "10.0.19045", "notes": "…",
+ "published": "2026-12-03T18:00:00Z", "signature": "<base64 Ed25519 over the installer bytes>",
+ "manifest_signature": "<base64 Ed25519 over the manifest below>"}
+```
+
+The manifest is the UTF-8 text
+`remy-windows-update\n<version>\n<url>\n<sha256>\n<size>`, with no trailing newline.
+Remy for Windows checks `manifest_signature` before it shows a notice, and
+shows none when it's missing or wrong. `signature` is for a future updater.
+A version that isn't newer than the published one is refused.
+`/RemySetup.exe` redirects to the installer latest.json names, so the
+download link never changes. Testers download only over HTTPS from
+`https://updates.heyremy.net/RemySetup.exe`.
+
+- **The Windows key** is its own Ed25519 key, never the Mac's Sparkle key:
+  this Mac's login Keychain, service `https://sparkle-project.org`,
+  account `remy-windows`. It was made on 2026-11-28 with no file copy. Its
+  public key, embedded in Remy for Windows, is
+  `Q4nVcnwbWovw9SzDaHpy9WaQV2U1AdzIT0YMdStcayc=`. The owner exports one
+  offline copy straight into his password manager when he moves the Mac
+  key (`generate_keys --account remy-windows -x <file>`, then delete the
+  file). It moves with the Mac key under the KAR-270 plan.
+- **Until the installer is code-signed**, Remy for Windows only says a new
+  version is available and opens the download page. It never downloads
+  or runs an installer itself.
