@@ -14,7 +14,7 @@ import { Accounts } from "./accounts.ts";
 import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
-import { admin, type AdminVia, api, type ApiDeps, revokeAll } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, relinkOpen, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -90,6 +90,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   /** A Cloudflare Realtime TURN key and its API token (secrets); without them screens get STUN alone. */
   TURN_KEY_ID?: string;
   TURN_KEY_API_TOKEN?: string;
+  DEVICE_RELINK_UNTIL?: string;
 }
 
 /** Node → brain. */
@@ -101,6 +102,7 @@ type Inbound =
   | { type: "asking"; id: string; prompt?: string }
   | { type: "stop"; run?: string }
   | { type: "push.register"; token?: unknown; env?: unknown }
+  | { type: "device.relink" }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
@@ -162,7 +164,7 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -226,6 +228,8 @@ const HANDOFF = /\bagents?\b|\bin the background\b/i;
 const BILLING = "x-remy-billing";
 /** Set by the Worker, never by the node: "1" when the connection proved the install's registered device key. */
 const KEYED = "x-remy-device-keyed";
+/** Set only by the Worker: the device key a connection proved that its install hasn't registered, for a re-link (K-02). */
+const PROVEN = "x-remy-device-proven";
 const HOME = "x-remy-home";
 /** Set only by the Worker: the connection's city-level place, from Cloudflare's IP location. */
 const PLACE = "x-remy-place";
@@ -334,6 +338,8 @@ export default {
     headers.set(HOME, found.home);
     headers.delete(KEYED);
     if (found.keyed) headers.set(KEYED, "1");
+    headers.delete(PROVEN);
+    if (found.proven) headers.set(PROVEN, found.proven);
     headers.delete(PLACE);
     const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
     if (cf?.latitude && cf.longitude) {
@@ -377,7 +383,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   home(install: string): string | null {
-    return this.accounts.home(install);
+    return this.accounts.pendingRelink(install) ? null : this.accounts.home(install);
   }
 
   /** A device link code for the signed-in install `by` to show (src/links.ts). */
@@ -437,6 +443,16 @@ export class Directory extends DurableObject<Env> {
   /** The kind of device an install was registered as (src/accounts.ts), or null when it isn't bound; a hello of that kind keeps its name. */
   kindOf(install: string, said: Kind, name?: string): string | null {
     return this.accounts.kind(install, said, name);
+  }
+
+  /**
+   * A one-time re-link code for a keyless install that's signed in, bound to the key its socket proved (K-02): refused
+   * once DEVICE_KEYS is required or when the install has a key already.
+   */
+  relinkCode(install: string, key: string) {
+    if (!relinkOpen(this.env.DEVICE_RELINK_UNTIL, this.env.DEVICE_KEYS === "required")) return { error: "closed" };
+    if (this.devices.key(install) !== null) return { error: "keyed" };
+    return this.accounts.relinkCode(install, key);
   }
 
   /** Checks an install's device proof (src/device-keys.ts). A connect never registers a key. */
@@ -529,6 +545,7 @@ export class Directory extends DurableObject<Env> {
       accounts: this.accounts,
       devices: this.devices,
       deviceKeysRequired: this.env.DEVICE_KEYS === "required",
+      deviceRelinkUntil: this.env.DEVICE_RELINK_UNTIL,
       approvals: this.approvals,
       passkeys: this.passkeys,
       inbox: this.inbox,
@@ -539,7 +556,7 @@ export class Directory extends DurableObject<Env> {
       admission: this.env.KEYS_ADMIN,
       signOut: async (home) => { await this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(); },
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
-      reverify: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install),
+      reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
       links: this.links,
       askJoin: (ask) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(this.offer(ask)),
       setPlan: (id, plan) => {
@@ -700,6 +717,7 @@ export class Home extends DurableObject<Env> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket only\n", { status: 426 });
     const install = request.headers.get(BILLING) ?? undefined;
     const node = install ? await sha256(install) : undefined;
+    if (node && await this.ctx.storage.get(`retiredNode:${node}`)) return new Response("Install moved\n", { status: 403 });
     for (const old of this.ctx.getWebSockets()) {
       if (attached(old).node !== node) continue;
       this.dropped(old);
@@ -707,7 +725,7 @@ export class Home extends DurableObject<Env> {
     }
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1" } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1", proven: request.headers.get(PROVEN) ?? undefined } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
@@ -916,10 +934,12 @@ export class Home extends DurableObject<Env> {
   }
 
   /**
-   * An install's device key was reset: its screens end and its sockets close at once, so none stays marked as keyed without
-   * a key. Revoking TURN credentials comes after, so a slow TURN provider never holds the old socket open.
+   * Closes sockets after a key reset or re-link; a re-link also refuses upgrades the Worker already authorized. The
+   * install's screens end and its sockets close at once, so none stays marked as keyed without a key. Revoking TURN
+   * credentials comes after, so a slow TURN provider never holds the old socket open.
    */
-  async reverify(node: string): Promise<void> {
+  async reverify(node: string, retired = false): Promise<void> {
+    if (retired) await this.ctx.storage.put(`retiredNode:${node}`, true);
     for (const session of [...this.screenSessions.values()]) if (session.source.node === node || session.viewer.node === node) this.screenEnd(session, "reverified");
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
@@ -1139,6 +1159,15 @@ export class Home extends DurableObject<Env> {
         const { conn, node, registered } = attached(ws);
         const asked = (going: Run) => going.from === conn || (registered === "ios" && node !== undefined && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) going.turn.abort.abort();
+        break;
+      }
+      case "device.relink": {
+        const { node, proven, registered } = attached(ws);
+        if (!(await this.admitted(ws, true))) break;
+        const reply = node && proven && registered === "mac"
+          ? await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).relinkCode(node, proven).catch(() => ({ error: "unavailable" }))
+          : { error: "device_proof_required" };
+        ws.send(JSON.stringify({ type: "device.relink", ...reply }));
         break;
       }
       case "push.register": {

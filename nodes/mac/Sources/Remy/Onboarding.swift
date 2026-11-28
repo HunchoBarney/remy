@@ -131,7 +131,9 @@ enum Automation {
 /// run binds the install to its owner's home (JARA-91's /v1/account). The
 /// same code signs in again on a reinstall or another Mac.
 enum Account {
-    enum Status { case signedIn, signedOut, unknown }
+    /// `moved`: this install re-linked to a new token on another device (a copied token raced this Mac's re-link).
+    enum Status: Equatable { case signedIn, signedOut, moved(Date?), unknown }
+    enum RelinkResult { case registered, retry, refused }
 
     enum RedeemError: Error {
         case invalid, usedUp, otherAccount, rateLimited, unreachable
@@ -157,15 +159,38 @@ enum Account {
 
     /// Signed out only when the brain says so. A brain without accounts, or
     /// one out of reach, never holds first run up.
-    static func status() async -> Status {
-        guard let (status, error) = await call("v1/account", method: "GET") else { return .unknown }
+    static func status(token: String? = nil) async -> Status {
+        guard let (status, reply) = await call("v1/account", method: "GET", token: token) else { return .unknown }
         if status == 200 { return .signedIn }
-        return status == 404 && error == "no_account" ? .signedOut : .unknown
+        if status == 410, reply["error"] as? String == "moved" {
+            return .moved((reply["at"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
+        }
+        return status == 404 && reply["error"] as? String == "no_account" ? .signedOut : .unknown
+    }
+
+    /// Whether this install is signed in without a registered device key, so it should re-link (`Relink`); false when unsure.
+    static func keyless(token: String? = nil) async -> Bool {
+        guard let (status, reply) = await call("v1/account", method: "GET", token: token) else { return false }
+        return status == 200 && reply["device_key"] as? String == "none"
     }
 
     static func redeem(_ code: String) async throws(RedeemError) {
         let body = try? JSONSerialization.data(withJSONObject: ["code": code.trimmingCharacters(in: .whitespacesAndNewlines)])
-        guard let (status, _) = await call("v1/account/redeem", method: "POST", body: body) else { throw .unreachable }
+        let proof = (try? await DeviceKey.redeemHeaders()) ?? [:]
+        guard let (status, _) = await call("v1/account/redeem", method: "POST", body: body, headers: proof) else { throw .unreachable }
+        try check(status)
+    }
+
+    /// Signs `token`, a re-link's new install token, in with a re-link code and this Mac's device key; whether its key registered.
+    static func relink(_ code: String, token: String) async -> RelinkResult {
+        guard let proof = try? await DeviceKey.redeemHeaders(token: token),
+              let body = try? JSONSerialization.data(withJSONObject: ["code": code]),
+              let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: proof, token: token) else { return .retry }
+        if status == 200 && reply["device_key"] as? String == "registered" { return .registered }
+        return status >= 500 || status == 429 ? .retry : .refused
+    }
+
+    private static func check(_ status: Int) throws(RedeemError) {
         switch status {
         case 200..<300: return
         case 400: throw .invalid
@@ -176,19 +201,21 @@ enum Account {
         }
     }
 
-    private static func call(_ path: String, method: String, body: Data? = nil) async -> (Int, String?)? {
-        guard let token = try? await Services.installToken() else { return nil }
+    private static func call(_ path: String, method: String, body: Data? = nil, headers: [String: String] = [:], token: String? = nil) async -> (Int, [String: Any])? {
+        var resolved = token
+        if resolved == nil { resolved = try? await Services.installToken() }
+        guard let token = resolved else { return nil }
         var request = URLRequest(url: Services.brain.appending(path: path), timeoutInterval: 6)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let status = (response as? HTTPURLResponse)?.statusCode else { return nil }
-        let error = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-        return (status, error)
+        return (status, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
     }
 }
 
