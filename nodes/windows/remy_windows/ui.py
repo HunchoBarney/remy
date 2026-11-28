@@ -13,8 +13,11 @@ from typing import Callable
 
 from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation,
                             Signal, Slot)
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath,
+                           QPen, QPixmap)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+                               QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import cursor as look
 from .surface import Rect, Surface
@@ -190,7 +193,9 @@ class PromptWindow(PersonOnly):
 
     ARM_S = 0.7
 
-    def __init__(self, prompt: str, label: str, slot: int, answer: Callable[[bool], None]):
+    def __init__(self, prompt: str, label: str, slot: int, answer: Callable[[bool], None], fingerprint: str = "",
+                 yes_text: str = "Yes", no_text: str = "Not now"):
+        """fingerprint: a device-link Allow prompt's key fingerprint, shown large for comparing."""
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -221,15 +226,24 @@ class PromptWindow(PersonOnly):
         text.setFont(QFont("Segoe UI Semibold", 15))
         text.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         text.setTextFormat(Qt.TextFormat.PlainText)
-        hint = QLabel("Click Yes or Not now.")
+        hint = QLabel(f"Click {yes_text} only if the new device shows this same code." if fingerprint
+                      else f"Click {yes_text} or {no_text}.")
         hint.setFont(QFont("Segoe UI", 9))
         row = QHBoxLayout()
         row.addStretch(1)
-        self.no = Choice("Not now", "no", lambda: self.settle(False))
-        self.yes = Choice("Yes", "yes", lambda: self.settle(True))
+        self.no = Choice(no_text, "no", lambda: self.settle(False))
+        self.yes = Choice(yes_text, "yes", lambda: self.settle(True))
         row.addWidget(self.no)
         row.addWidget(self.yes)
-        for widget in (header, text, hint):
+        widgets = [header, text]
+        if fingerprint:
+            self.fingerprint = QLabel(fingerprint, objectName="fingerprint")
+            self.fingerprint.setFont(QFont("Consolas", 22, QFont.Weight.DemiBold))
+            self.fingerprint.setTextFormat(Qt.TextFormat.PlainText)
+            self.fingerprint.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+            self.fingerprint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            widgets.append(self.fingerprint)
+        for widget in (*widgets, hint):
             layout.addWidget(widget)
         layout.addLayout(row)
         self.setFixedWidth(520)
@@ -310,6 +324,252 @@ STATE_TEXT = {"connected": "Connected to Remy", "connecting": "Connecting…", "
               "wrong_device": "Remy knows this install as another kind of device, so it stopped. Reinstall Remy",
               "replaced": "Remy is running somewhere else on this PC",
               "relink_required": "This PC's security key is gone. Sign in to Remy again"}
+STATE_HELP = {
+    "connected": "Remy can use this PC now. Ask on your Mac: “Hey Remy, on my PC…”.",
+    "invite_required": "Sign in with the code from your Remy invite, or a link code from Remy on your other "
+                       "device (Link another device).",
+    "revoked": "To use Remy here again, click Start over, then sign in with a new code.",
+    "relink_required": "Click Start over, then sign in with a new code.",
+    "offline": "Remy will keep trying. Check this PC's internet connection.",
+    "error": "Remy will keep trying.",
+    "connecting": "",
+}
+
+
+def format_fingerprint(fingerprint: str) -> str:
+    return "-".join(fingerprint[i:i + 4] for i in range(0, len(fingerprint), 4)).upper()
+
+
+class HomeWindow(QWidget):
+    """Remy's small window: whether this PC is connected, the sign-in code
+    field when the brain says invite_required, this install's short ID, the
+    update notice, and open-at-sign-in. Closing it only hides it."""
+
+    redeem_requested = Signal(str)
+    link_requested = Signal()
+    sign_out_requested = Signal()
+    autostart_toggled = Signal(bool)
+    brain_chosen = Signal(str)
+
+    def __init__(self, version: str, autostart: bool | None, brains: dict[str, str] | None,
+                 download_url: str):
+        super().__init__(None, Qt.WindowType.Window)
+        self.setWindowTitle("Remy")
+        self.setWindowIcon(_tray_icon(STATE_COLORS["connected"]))
+        self.setFixedWidth(460)
+        self.download_url = download_url
+        self.setStyleSheet(
+            "QWidget { background: #1c1c1f; color: #f2f2f2; font: 10pt 'Segoe UI'; }"
+            "QLineEdit { background: #2a2a2f; border: 1px solid #44444c; border-radius: 8px; padding: 8px;"
+            " font: 13pt 'Segoe UI'; letter-spacing: 2px; }"
+            "QPushButton { background: #507eec; border: none; border-radius: 8px; padding: 8px 16px;"
+            " font: 600 10pt 'Segoe UI'; color: white; }"
+            "QPushButton:disabled { background: #3a3a40; color: #9a9aa2; }"
+            "#quiet { background: #3a3a40; } #muted { color: #9a9aa2; } #warn { color: #f4b242; }"
+            "#card { background: #26262b; border-radius: 12px; }"
+            "QComboBox { background: #2a2a2f; border: 1px solid #44444c; border-radius: 6px; padding: 4px 8px; }")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.setSpacing(12)
+        title = QLabel("Remy")
+        title.setFont(QFont("Segoe UI Semibold", 20))
+        subtitle = QLabel(f"for Windows · {version}", objectName="muted")
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        card = QFrame(objectName="card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(16, 14, 16, 14)
+        row = QHBoxLayout()
+        self.dot = QLabel("●")
+        self.status = QLabel(STATE_TEXT["connecting"])
+        self.status.setFont(QFont("Segoe UI Semibold", 12))
+        row.addWidget(self.dot)
+        row.addWidget(self.status, 1)
+        card_layout.addLayout(row)
+        self.help = QLabel("", wordWrap=True, objectName="muted")
+        card_layout.addWidget(self.help)
+        layout.addWidget(card)
+
+        self.signin = QWidget()
+        signin_layout = QVBoxLayout(self.signin)
+        signin_layout.setContentsMargins(0, 0, 0, 0)
+        signin_layout.addWidget(QLabel("Sign-in code"))
+        code_row = QHBoxLayout()
+        self.code = QLineEdit(placeholderText="XXXX-XXXX-XXXX", maxLength=40)
+        self.code.returnPressed.connect(self._redeem)
+        self.signin_button = QPushButton("Sign in")
+        self.signin_button.clicked.connect(self._redeem)
+        code_row.addWidget(self.code, 1)
+        code_row.addWidget(self.signin_button)
+        signin_layout.addLayout(code_row)
+        self.signin_message = QLabel("", wordWrap=True, objectName="warn")
+        self.signin_message.hide()
+        signin_layout.addWidget(self.signin_message)
+        self.signin.hide()
+        layout.addWidget(self.signin)
+
+        self.link = QWidget()
+        link_layout = QVBoxLayout(self.link)
+        link_layout.setContentsMargins(0, 0, 0, 0)
+        self.link_button = QPushButton("Link another device", objectName="quiet")
+        self.link_button.clicked.connect(self._link)
+        self.link_code = QLabel("", objectName="code")
+        self.link_code.setFont(QFont("Consolas", 22, QFont.Weight.DemiBold))
+        self.link_code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.link_text = QLabel("", wordWrap=True, objectName="muted")
+        for widget in (self.link_button, self.link_code, self.link_text):
+            link_layout.addWidget(widget)
+        self.link_code.hide()
+        self.link_text.hide()
+        self.link.hide()
+        layout.addWidget(self.link)
+        self._link_until = 0.0
+        self._wait_until = 0.0
+        self._wait_fingerprint = ""
+        self._ticker = QTimer(self, interval=1000)
+        self._ticker.timeout.connect(self._tick)
+
+        id_row = QHBoxLayout()
+        id_row.addWidget(QLabel("This PC's ID", objectName="muted"))
+        self.fingerprint = QLabel("…")
+        self.fingerprint.setFont(QFont("Consolas", 12))
+        self.fingerprint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        id_row.addWidget(self.fingerprint, 1)
+        copy = QPushButton("Copy", objectName="quiet")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fingerprint.text()))
+        id_row.addWidget(copy)
+        layout.addLayout(id_row)
+
+        self.update_banner = QWidget()
+        update_row = QHBoxLayout(self.update_banner)
+        update_row.setContentsMargins(0, 0, 0, 0)
+        self.update_text = QLabel("", wordWrap=True)
+        download = QPushButton("Download")
+        download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.download_url)))
+        update_row.addWidget(self.update_text, 1)
+        update_row.addWidget(download)
+        self.update_banner.hide()
+        layout.addWidget(self.update_banner)
+
+        if autostart is not None:
+            self.autostart = QCheckBox("Open Remy when I sign in to Windows", checked=autostart)
+            self.autostart.toggled.connect(self.autostart_toggled.emit)
+            layout.addWidget(self.autostart)
+
+        if brains:
+            layout.addWidget(QLabel("Developer build: brain", objectName="warn"))
+            self.brains = QComboBox()
+            for name, url in brains.items():
+                self.brains.addItem(f"{name}  ({url})", url)
+            self.brains.currentIndexChanged.connect(lambda i: self.brain_chosen.emit(self.brains.itemData(i)))
+            layout.addWidget(self.brains)
+
+        footer = QHBoxLayout()
+        footer.addWidget(QLabel("Remy keeps working from the tray when this window is closed.", objectName="muted"), 1)
+        self.sign_out = QPushButton("Sign out / start over", objectName="quiet")
+        self.sign_out.clicked.connect(self.sign_out_requested.emit)
+        footer.addWidget(self.sign_out)
+        layout.addLayout(footer)
+        self.set_state("connecting", "")
+
+    def _redeem(self) -> None:
+        self.signin_button.setEnabled(False)
+        self.signin_message.setText("Signing in…")
+        self.signin_message.show()
+        self.redeem_requested.emit(self.code.text())
+
+    def _link(self) -> None:
+        self.link_button.setEnabled(False)
+        self.link_text.setText("Making a code…")
+        self.link_text.show()
+        self.link_requested.emit()
+
+    def set_can_link(self, can: bool) -> None:
+        self.link.setVisible(can)
+        if not can:
+            self._link_until = 0.0
+            self.link_code.hide()
+            self.link_text.hide()
+            self.link_button.setEnabled(True)
+        self.adjustSize()
+
+    def show_link_code(self, code: str, seconds: float) -> None:
+        self.link_button.setEnabled(True)
+        self.link_code.setText(f"{code[:3]} {code[3:]}")
+        self.link_code.show()
+        self._link_until = time.monotonic() + seconds
+        self._tick()
+        self._ticker.start()
+
+    def link_failed(self, text: str) -> None:
+        self.link_button.setEnabled(True)
+        self.link_code.hide()
+        self._link_until = 0.0
+        self.link_text.setText(text)
+        self.link_text.show()
+        self.adjustSize()
+
+    def set_waiting(self, fingerprint: str, seconds: float) -> None:
+        """The joining side: approve on the other device, with this PC's key fingerprint to compare."""
+        self._wait_fingerprint = fingerprint
+        self._wait_until = time.monotonic() + seconds
+        self._tick()
+        self._ticker.start()
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        if self._link_until:
+            left = int(self._link_until - now)
+            if left <= 0:
+                self._link_until = 0.0
+                self.link_code.hide()
+                self.link_text.setText("That code ran out. Make a new one if you still need it.")
+            else:
+                self.link_text.setText(f"Type this code in Remy on the new device. It works once, for "
+                                       f"{left // 60}:{left % 60:02d} more. Then check that both devices show "
+                                       f"the same security code before you click Allow here.")
+            self.link_text.show()
+        if self._wait_until:
+            left = int(self._wait_until - now)
+            if left <= 0:
+                self._wait_until = 0.0
+            else:
+                self.signin_message.setText(f"Approve on your other device ({left // 60}:{left % 60:02d} left).\n"
+                                            f"Its prompt should show this PC's code: {self._wait_fingerprint}")
+                self.signin_message.show()
+        if not self._link_until and not self._wait_until:
+            self._ticker.stop()
+        self.adjustSize()
+
+    def set_redeem_result(self, ok: bool, message: str) -> None:
+        self._wait_until = 0.0
+        self.signin_button.setEnabled(True)
+        self.signin_message.setText(message)
+        self.signin_message.show()
+        if ok:
+            self.code.clear()
+
+    def set_state(self, state: str, detail: str) -> None:
+        self.dot.setStyleSheet(f"color: {STATE_COLORS.get(state, '#9a9aa2')}; font-size: 16pt;")
+        self.status.setText(STATE_TEXT.get(state, state))
+        self.help.setText(detail or STATE_HELP.get(state, ""))
+        self.help.setVisible(bool(self.help.text()))
+        self.signin.setVisible(state in ("invite_required", "revoked", "relink_required"))
+        self.adjustSize()
+
+    def set_fingerprint(self, fingerprint: str) -> None:
+        self.fingerprint.setText(format_fingerprint(fingerprint))
+
+    def set_update(self, version: str, notes: str, url: str) -> None:
+        self.download_url = url
+        self.update_text.setText(f"Remy {version} is available." + (f" {notes}" if notes else ""))
+        self.update_banner.show()
+        self.adjustSize()
+
+    def closeEvent(self, event) -> None:
+        event.ignore()
+        self.hide()
 
 
 def _tray_icon(color: str) -> QIcon:
@@ -337,11 +597,29 @@ class QtSurface(QObject, Surface):
     _remote = Signal(str, str)
     _remote_hide = Signal(str)
     _notice = Signal(str)
+    _fingerprint = Signal(str)
+    _ask_join = Signal(str, str, str, str, object)
+    _can_link = Signal(bool)
+    _link_code = Signal(str, float)
+    _link_failed = Signal(str)
+    _waiting = Signal(str, float)
+    _update = Signal(str, str, str)
+    _redeemed = Signal(bool, str)
 
     def __init__(self, on_stop: Callable[..., None], on_quit: Callable[[], None],
-                 on_reconnect: Callable[[], None] = lambda: None):
+                 on_reconnect: Callable[[], None] = lambda: None, home: HomeWindow | None = None):
         """on_stop(run=None): stop that run, or every run on this PC."""
         super().__init__()
+        self.home = home
+        self.last_state = "connecting"
+        self._fingerprint.connect(lambda f: self.home and self.home.set_fingerprint(f))
+        self._ask_join.connect(self._on_ask_join)
+        self._can_link.connect(lambda can: self.home and self.home.set_can_link(can))
+        self._link_code.connect(lambda code, seconds: self.home and self.home.show_link_code(code, seconds))
+        self._link_failed.connect(lambda text: self.home and self.home.link_failed(text))
+        self._waiting.connect(lambda fp, seconds: self.home and self.home.set_waiting(fp, seconds))
+        self._update.connect(self._on_update)
+        self._redeemed.connect(lambda ok, m: self.home and self.home.set_redeem_result(ok, m))
         self.cursors: dict[str, CursorWindow] = {}
         self.prompts: dict[str, PromptWindow] = {}
         self.waiting: list[tuple[str, PromptWindow]] = []
@@ -371,6 +649,12 @@ class QtSurface(QObject, Surface):
         quit_.triggered.connect(on_quit)
         menu.addAction(self.status_action)
         menu.addAction(self.reconnect_action)
+        if home is not None:
+            show = QAction("Show Remy", menu)
+            show.triggered.connect(self.show_home)
+            menu.addAction(show)
+            self.tray.activated.connect(
+                lambda reason: reason == QSystemTrayIcon.ActivationReason.Trigger and self.show_home())
         menu.addSeparator()
         menu.addAction(stop)
         menu.addAction(quit_)
@@ -411,6 +695,43 @@ class QtSurface(QObject, Surface):
     def hide_remote(self, run):
         self._remote_hide.emit(run)
 
+    def set_fingerprint(self, fingerprint: str) -> None:
+        self._fingerprint.emit(fingerprint)
+
+    def ask_join(self, join_id, name, kind, fingerprint, answer):
+        self._ask_join.emit(join_id, name, kind, fingerprint, answer)
+
+    def set_can_link(self, can):
+        self._can_link.emit(can)
+
+    def show_link_code(self, code, seconds):
+        self._link_code.emit(code, float(seconds))
+
+    def link_failed(self, text):
+        self._link_failed.emit(text)
+
+    def waiting(self, fingerprint: str, seconds: float) -> None:
+        self._waiting.emit(fingerprint, float(seconds))
+
+    def set_update(self, version: str, notes: str, url: str) -> None:
+        self._update.emit(version, notes, url)
+
+    def redeemed(self, ok: bool, message: str) -> None:
+        self._redeemed.emit(ok, message)
+
+    @Slot()
+    def show_home(self):
+        if self.home is not None:
+            self.home.show()
+            self.home.raise_()
+            self.home.activateWindow()
+
+    @Slot(str, str, str)
+    def _on_update(self, version, notes, url):
+        if self.home is not None:
+            self.home.set_update(version, notes, url)
+        self.tray.showMessage("Remy", f"Remy {version} is available. Open Remy to download it.")
+
     # Qt thread.
     @Slot(str, int, str, float, float, str)
     def _on_cursor(self, run, slot, label, x, y, action):
@@ -432,14 +753,20 @@ class QtSurface(QObject, Surface):
             window.fade.start()
 
     @Slot(str, str, str, int, object)
-    def _on_ask(self, call_id, prompt, label, slot, answer):
+    def _on_ask(self, call_id, prompt, label, slot, answer, **options):
         def settled(yes: bool) -> None:
             self.prompts.pop(call_id, None)
             self._next_prompt()
             answer(yes)
 
-        self.waiting.append((call_id, PromptWindow(prompt, label, slot, settled)))
+        self.waiting.append((call_id, PromptWindow(prompt, label, slot, settled, **options)))
         self._next_prompt()
+
+    def _on_ask_join(self, join_id, name, kind, fingerprint, answer):
+        """The device-link Allow prompt is the consent prompt itself: hardware taps only, armed after
+        ARM_S, one at a time, out of screen captures, and covered by the guard on Remy's own windows."""
+        self._on_ask(join_id, f"Allow {name} to join your home?", f"new {kind}", 0, answer,
+                     fingerprint=fingerprint, yes_text="Allow", no_text="Don't allow")
 
     def _next_prompt(self) -> None:
         """One question on screen at a time, each armed afresh, so stacked questions can't be answered
@@ -484,6 +811,7 @@ class QtSurface(QObject, Surface):
 
     @Slot(str, str)
     def _on_state(self, state, detail):
+        previous = self.last_state
         self.last_state, self.last_detail = state, detail
         text = STATE_TEXT.get(state, state) + (f" · {detail}" if detail else "")
         if self.voice_text:
@@ -492,3 +820,8 @@ class QtSurface(QObject, Surface):
         self.tray.setToolTip("Remy: " + text)
         self.status_action.setText(text)
         self.reconnect_action.setVisible(state == "replaced")
+        if self.home is not None:
+            self.home.set_state(state, detail)
+            if state in ("invite_required", "revoked", "relink_required") and state != previous:
+                self.show_home()
+        self.last_state = state

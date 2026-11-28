@@ -35,7 +35,7 @@ def test_a_tap_answers_and_echoes_the_action(tap, yes):
         async with session(tap) as (brain, _, surface, _):
             await brain.send(confirm())
             await brain.until(lambda: brain.messages("confirm.answer"))
-            assert answers(brain) == [{"type": "confirm.answer", "id": "k1", "yes": yes, "action": ACTION}]
+            assert answers(brain) == [{"type": "confirm.answer", "id": "k1", "yes": yes, "source": "tap", "action": ACTION}]
             assert surface.asked == [("confirm:k1", "On your Mac: Send the email to Sam?")]
     run(body())
 

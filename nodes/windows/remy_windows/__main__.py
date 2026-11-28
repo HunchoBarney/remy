@@ -1,13 +1,14 @@
 """python -m remy_windows: run Remy's Windows node on this PC.
 
+  app [--startup]                     the installed Remy: tray, window, sign-in, updates, voice
   run --brain wss://<brain>/v1/node   connect to a brain (registers this PC's token on first run)
   fake-demo [--wait-for-answer]       a scripted session against the local fake brain
   register                            register this PC's install token if it has none
   token-hash                          print the token's SHA-256 (never the token)
-  voice-fetch                         download and check the pinned wake-word model
   redeem --brain wss://<brain>/v1/node  sign in with a code, registering this PC's TPM device key
   device-key                          whether this PC has a TPM 2.0 and a device key (never the key)
   relink                              after a lost device key: forget the token and key to sign in again
+  voice-fetch                         download and check the pinned wake-word model
 """
 
 from __future__ import annotations
@@ -23,10 +24,10 @@ DEFAULT_NAME = "Karanvir's PC"
 log = logging.getLogger("remy")
 
 
-def _single_instance() -> bool:
+def _single_instance(name: str = "Local\\RemyWindowsNode") -> bool:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
-    _single_instance.handle = kernel32.CreateMutexW(None, False, "Local\\RemyWindowsNode")
+    _single_instance.handle = kernel32.CreateMutexW(None, False, name)
     return ctypes.get_last_error() != 183
 
 
@@ -108,7 +109,7 @@ def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = Fa
 
 
 def device_key_command(args) -> int:
-    from . import devicekey, token
+    from . import account, devicekey, token
     from .node import check_brain_url
 
     key = devicekey.DeviceKey()
@@ -126,16 +127,20 @@ def device_key_command(args) -> int:
             return 0
         base = devicekey.http_base(check_brain_url(args.brain))
         code = input("Code: ").strip()
-        answer = devicekey.redeem(base, token.install_token(), code, key)
     except devicekey.DeviceKeyError as error:
         print(error, file=sys.stderr)
         return 1
-    if answer.get("device_key") == "registered":
+    result = account.sign_in(base, token.install_token(), code, key, args.name, on_waiting=lambda fingerprint, left: print(
+        f"{account.WAITING} ({int(left) // 60}:{int(left) % 60:02d} left). Its prompt should show: {fingerprint}"))
+    if result.ok:
         print("Signed in. This PC's device key is registered.")
         return 0
-    print("Signed in, but this install token was used before, so its device key isn't registered. "
-          "Run: python -m remy_windows relink, then redeem a new code.", file=sys.stderr)
-    return 2
+    if result.relink:
+        print("Signed in, but this install token was used before, so its device key isn't registered. "
+              "Run: python -m remy_windows relink, then redeem a new code.", file=sys.stderr)
+        return 2
+    print(result.message, file=sys.stderr)
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -143,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="python -m remy_windows", description="Remy's Windows node.")
     commands = parser.add_subparsers(dest="command", required=True)
+    installed = commands.add_parser("app", help="the installed Remy, on the production brain")
+    installed.add_argument("--startup", action="store_true", help="opened at sign-in: start in the tray")
+    commands.add_parser("uninstall-cleanup", help="the uninstaller's step: stop Remy, forget its tokens and keys")
     run = commands.add_parser("run", help="connect to a brain")
     run.add_argument("--brain", required=True, help="the brain's node endpoint, wss://<host>/v1/node")
     run.add_argument("--name", default=DEFAULT_NAME, help=f"this PC's name in the home (default {DEFAULT_NAME!r})")
@@ -154,12 +162,24 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("token-hash", help="print the install token's SHA-256")
     redeem = commands.add_parser("redeem", help="sign in with a code and register this PC's device key")
     redeem.add_argument("--brain", required=True, help="the brain's node endpoint, wss://<host>/v1/node")
+    redeem.add_argument("--name", default=DEFAULT_NAME, help=f"this PC's name in the home (default {DEFAULT_NAME!r})")
     commands.add_parser("device-key", help="whether this PC has a TPM 2.0 and a device key")
     relink = commands.add_parser("relink", help="forget the install token and device key, to sign in again")
     relink.add_argument("--yes", action="store_true", help="don't ask first")
     args = parser.parse_args(argv)
 
     logs.setup()
+    if args.command == "app":
+        from .app import run_app
+
+        return run_app(_single_instance, _time_zone(), startup=args.startup)
+    if args.command == "uninstall-cleanup":
+        from pathlib import Path
+
+        from . import maintenance
+
+        maintenance.uninstall_cleanup(Path(sys.executable).parent)
+        return 0
     if args.command == "register":
         token.install_token()
         print("This PC has an install token in Credential Manager.")
@@ -167,13 +187,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "token-hash":
         print(token.sha256_hex(token.install_token(register=False)))
         return 0
+    if args.command in ("redeem", "device-key", "relink"):
+        return device_key_command(args)
     if args.command == "voice-fetch":
         from .voice import model
 
         print(f"The wake-word model is ready in {model.fetch()}.")
         return 0
-    if args.command in ("redeem", "device-key", "relink"):
-        return device_key_command(args)
     if args.command == "fake-demo":
         return run_node("", DEFAULT_NAME, demo=True, wait_for_answer=args.wait_for_answer)
     return run_node(args.brain, args.name, voice=not args.no_voice)

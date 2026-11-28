@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import struct
 import urllib.error
 import urllib.request
@@ -77,9 +78,16 @@ def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+# The device-link fingerprint (#172 at f96a645): the first FINGERPRINT_BITS of the SHA-256 of the UTF-8
+# X-Remy-Device-Key string, MSB first, as RFC 4648 base32 in groups of FINGERPRINT_GROUP characters.
+FINGERPRINT_BITS = 80
+FINGERPRINT_GROUP = 4
+FINGERPRINT = re.compile("-".join([f"[A-Z2-7]{{{FINGERPRINT_GROUP}}}"] * (FINGERPRINT_BITS // 5 // FINGERPRINT_GROUP)))
+
+
 def fingerprint(public_key: str) -> str:
-    code = base64.b32encode(hashlib.sha256(public_key.encode("utf-8")).digest()[:5]).decode("ascii")
-    return f"{code[:4]}-{code[4:]}"
+    code = base64.b32encode(hashlib.sha256(public_key.encode("utf-8")).digest()[:FINGERPRINT_BITS // 8]).decode("ascii")
+    return "-".join(code[i:i + FINGERPRINT_GROUP] for i in range(0, len(code), FINGERPRINT_GROUP))
 
 
 def proof_message(purpose: str, nonce: str, install: str) -> bytes:
@@ -115,7 +123,7 @@ class DeviceKey:
 
     def fingerprint(self) -> str:
         """The key's short id every screen shows (#172): SHA-256 of the UTF-8 X-Remy-Device-Key string, its first
-        40 bits as 8 RFC 4648 base32 characters, as XXXX-XXXX. Not secret."""
+        80 bits as 16 RFC 4648 base32 characters, as XXXX-XXXX-XXXX-XXXX (see fingerprint). Not secret."""
         return fingerprint(self.public_key())
 
     def proof(self, purpose: str, nonce: str, install: str) -> str:
@@ -208,18 +216,26 @@ def node_headers(base: str, token: str, key: DeviceKey, http: Http = brain_reque
         return {}
 
 
-def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_request) -> dict[str, Any]:
+def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_request,
+           device: dict[str, str] | None = None, renew: bool = True) -> dict[str, Any]:
     """POST /v1/account/redeem with the proof of a key made fresh for this redeem. Answers the
     brain's {account, device_key}; device_key is "registered" for a new install token, or "relink_required"
     when the token already had a home or an account (sign in again with a new token). Raises DeviceKeyError
-    with the brain's error, SignedOut, or NoTpm."""
-    key.renew()
+    with the brain's error, SignedOut, or NoTpm.
+    device: {kind, name}, sent with the code (#172). A link code's join answers 202 {waiting: true, expires_at,
+    fingerprint} until the device that made it allows it; the caller redeems again with renew=False, so the
+    same key that claimed the code keeps proving itself."""
+    if renew:
+        key.renew()
     install = sha256_hex(token)
     for attempt in range(2):
         nonce = challenge(base, token, http)
         if nonce is None:
             raise DeviceKeyError("This brain doesn't accept device keys yet.")
-        status, body = http("POST", f"{base}/v1/account/redeem", token, {"code": code}, key.headers("redeem", nonce, install))
+        payload: dict[str, Any] = {"code": code, **({"device": device} if device else {})}
+        status, body = http("POST", f"{base}/v1/account/redeem", token, payload, key.headers("redeem", nonce, install))
+        if status == 202:
+            return {**body, "waiting": True}
         if status == 200:
             log.info("redeemed; device key %s", body.get("device_key", "not registered"))
             return body
