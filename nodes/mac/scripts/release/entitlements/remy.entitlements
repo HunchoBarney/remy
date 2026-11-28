@@ -20,5 +20,7 @@
 	<!-- Contacts: finding the person a message or email goes to -->
 	<key>com.apple.security.personal-information.addressbook</key>
 	<true/>
+	<key>com.apple.security.personal-information.location</key>
+	<true/>
 </dict>
 </plist>

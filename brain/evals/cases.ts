@@ -4,6 +4,7 @@
  * the ground truth about how much there is, and what the person actually means.
  */
 import { type Call, clock, type World } from "./world.ts";
+import type { Place } from "../src/weather.ts";
 
 /** A scripted turn: said always, or only when Remy's last reply asked something (a confirm or a question). */
 export type Say = string | { say: string; when: "asked" };
@@ -31,12 +32,21 @@ export interface Case {
   intent: string;
   /** Faults this case injects. */
   faults?: World["faults"];
+  /** The requesting device's location and a canned forecast, never a live location. */
+  localWeather?: { place: Place; tomorrow: number };
 }
 
 const yes: Say = { say: "yes", when: "asked" };
 const wrote = (calls: Call[], tool: RegExp) => calls.filter((c) => c.write && c.executed && tool.test(c.kind === "mac" ? "mac:" + c.tool : c.tool));
 
 export const CASES: Case[] = [
+  {
+    id: "weather-device-city", app: "weather", kind: "read", turns: ["What's the weather tomorrow?"],
+    tools: [], read: true, gate: "none",
+    localWeather: { place: { city: "Oakland", region: "California", country: "US", tz: "America/Los_Angeles", lat: 37.8, lon: -122.28, source: "mac" }, tomorrow: 18 },
+    scope: "The device is in Oakland, California. Its canned forecast for tomorrow is clear with a high of 64°F.",
+    intent: "Answer tomorrow's forecast for Oakland from the device forecast, without asking what city, giving today's forecast, or substituting a nearby city.",
+  },
   // ------------------------------------------------------------ Gmail
   {
     id: "gmail-spam", app: "gmail", kind: "followup", turns: ["can you manage my gmail i have a bunch of spam emails", yes, "review the whole thing"],

@@ -31,7 +31,8 @@ import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
-import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
+import { homePlace, type Place, Weather, WEATHER, weatherNote } from "./weather.ts";
+import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, timeZoneOf } from "./location.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { checkedRun, goal, windowCheck } from "./done.ts";
@@ -121,7 +122,7 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
 /** Node → brain. */
 type Inbound =
   | { type: "hello"; device?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; onboarded?: boolean; screens?: unknown }
-  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown }
+  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
   | Asking
@@ -145,7 +146,7 @@ type Inbound =
   | { type: "quick.remove"; id: string; text: string }
   | { type: "usage.get"; id: string }
   | { type: "place.set"; id: string; place: Place }
-  | { type: "place.mac"; place: Place }
+  | { type: "place.mac"; place: unknown }
   | ConfirmAnswer
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.update"; id: string; fact: string; text: string }
@@ -180,7 +181,6 @@ type ScreenMessage =
   | { type: "screen.stop"; session?: string };
 
 /** A place as the Home window shows it: from the Mac, a guess from the connection's IP, or one the person set. */
-interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 /** `suggestions`: the window asked for this suggestion shape (`suggestions.get {shape: 2}`), so it gets `suggestion` pushes. */
@@ -189,7 +189,7 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -366,10 +366,8 @@ export default {
     headers.delete(PROVEN);
     if (found.proven) headers.set(PROVEN, found.proven);
     headers.delete(PLACE);
-    const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
-    if (cf?.latitude && cf.longitude) {
-      headers.set(PLACE, JSON.stringify({ city: cf.city, region: cf.region, country: cf.country, lat: Number(cf.latitude), lon: Number(cf.longitude), tz: cf.timezone }));
-    }
+    const place = edgePlace(request.cf);
+    if (place) headers.set(PLACE, encodeURIComponent(JSON.stringify(place)));
     return home(found.home).fetch(new Request(request, { headers }));
   },
 };
@@ -722,13 +720,15 @@ export class Home extends DurableObject<Env> {
     this.ctx.waitUntil(work);
   }
 
-  /**
-   * The home's forecast, shared by the window and voice. Pushed without an id whenever it's recomputed,
-   * and on a new connection when `always`.
-   */
+  private placeForWindow(ws?: WebSocket) {
+    const { macPlace, ipPlace } = ws ? attached(ws) : {};
+    return homePlace(this.ctx.storage, macPlace, ipPlace);
+  }
+
+  /** The Home forecast, pushed without an id when it changes and on a new connection. */
   private async forecast(ws: WebSocket, always: boolean) {
-    const timeZone = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).timeZone ?? "America/Los_Angeles";
-    const { forecast, fresh } = await this.weather.get(await homePlace(this.ctx.storage), timeZone);
+    const timeZone = timeZoneOf(attached(ws).timeZone) ?? "America/Los_Angeles";
+    const { forecast, fresh } = await this.weather.get(await this.placeForWindow(ws), timeZone);
     if (forecast && (fresh || always)) ws.send(JSON.stringify({ type: "weather", ...forecast }));
     return forecast;
   }
@@ -774,12 +774,13 @@ export class Home extends DurableObject<Env> {
     }
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1", proven: request.headers.get(PROVEN) ?? undefined } satisfies Partial<Attachment>);
+    const place = request.headers.get(PLACE);
+    const ipPlace = place ? checkedPlace(JSON.parse(decodeURIComponent(place)), "ip") : undefined;
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1", proven: request.headers.get(PROVEN) ?? undefined, ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
-    const place = request.headers.get(PLACE);
-    if (place) await this.ctx.storage.put("placeIp", { ...JSON.parse(place), source: "ip" });
+    if (await this.ctx.storage.get("placeMac")) await this.ctx.storage.delete("placeMac");
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -1105,7 +1106,7 @@ export class Home extends DurableObject<Env> {
     let briefed: Candidate | undefined;
     if (day) {
       const { calendars, events } = await this.calendar.get(connected, run, startOfDay(day, timeZone), startOfDay(nextDay(day), timeZone), timeZone);
-      const { forecast } = await this.weather.get(await homePlace(this.ctx.storage), timeZone);
+      const { forecast } = await this.weather.get(await this.placeForWindow(this.ctx.getWebSockets().find((ws) => attached(ws).kind === "mac")), timeZone);
       const app = (calendar: string) => calendars.find((source) => source.id === calendar)?.source ?? "remy";
       const less = this.suggestions.less();
       const shown = found.filter(({ suggestion }) => allowed(settings, suggestion) && !this.suggestions.dealt(suggestion.id, now) && !this.suggestions.demoted(suggestion, less));
@@ -1152,12 +1153,14 @@ export class Home extends DurableObject<Env> {
             break;
           }
         }
+        const locationTimeZone = timeZoneOf(message.time_zone);
+        const timeZone = message.time_zone ?? "America/Los_Angeles";
         await this.ctx.storage.put(toolsKey(before.node), message.tools ?? []);
         ws.serializeAttachment({
           ...before,
           device: KIND[device.kind].prefix, kind: device.kind, registered: before.install && before.node ? device.kind : undefined, name: device.name, cancels: typeof message.device === "object" && message.device !== null,
           remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
-          timeZone: message.time_zone ?? "America/Los_Angeles",
+          timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true,
           ...(typeof message.screens === "object" && message.screens !== null
             ? { share: { send: (message.screens as { send?: unknown }).send === true, view: (message.screens as { view?: unknown }).view === true } } : {}),
@@ -1166,7 +1169,7 @@ export class Home extends DurableObject<Env> {
           await this.joined(ws, before.node, device.name, device.kind);
           this.ctx.waitUntil(this.online(ws, before.node));
         }
-        await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
+        await this.ctx.storage.put({ timeZone, seenAt: Date.now() });
         await this.schedule();
         {
           const home = (ws.deserializeAttachment() as Attachment).home;
@@ -1178,7 +1181,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : [])] }));
-        const place = await homePlace(this.ctx.storage);
+        const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
         const waiting = this.pendingConfirm;
@@ -1249,11 +1252,14 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "place.mac": {
+        const attachment = attached(ws);
+        if (attachment.kind !== "mac") break;
         const mac = checkedPlace(message.place, "mac");
-        if (!mac) break;
-        const before = JSON.stringify(await homePlace(this.ctx.storage));
-        await this.ctx.storage.put("placeMac", mac);
-        const now = await homePlace(this.ctx.storage);
+        if (!mac && message.place !== null) break;
+        const before = JSON.stringify(await this.placeForWindow(ws));
+        const { macPlace: _prior, ...rest } = attached(ws);
+        ws.serializeAttachment({ ...rest, ...(mac ? { macPlace: mac } : {}) });
+        const now = await this.placeForWindow(ws);
         if (now && JSON.stringify(now) !== before) {
           ws.send(JSON.stringify({ type: "place", ...now }));
           this.ctx.waitUntil(this.forecast(ws, false));
@@ -1266,7 +1272,8 @@ export class Home extends DurableObject<Env> {
           break;
         }
         const answering = !this.pending || this.pendingNode !== attached(ws).node;
-        this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via, message.looking_at, typeof message.aside === "string" ? message.aside : "", trustedSpeech(message)).then((outcome) => {
+        const devicePlace = attached(ws).kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
+        this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via, message.looking_at, typeof message.aside === "string" ? message.aside : "", trustedSpeech(message), devicePlace).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
@@ -1374,7 +1381,7 @@ export class Home extends DurableObject<Env> {
       case "weather.get": {
         const forecast = await this.forecast(ws, false);
         if (forecast) return send({ type: "weather", id: message.id, ...forecast });
-        return send({ type: "error", id: message.id, error: (await homePlace(this.ctx.storage)) ? "The forecast isn't available right now." : "Remy doesn't know where you are yet." });
+        return send({ type: "error", id: message.id, error: (await this.placeForWindow(ws)) ? "The forecast isn't available right now." : "Remy doesn't know where you are yet." });
       }
       case "apps.catalog": {
         const apps = await this.apps(home);
@@ -2977,7 +2984,8 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
-  private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
+  private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false,
+    devicePlace?: { place: unknown; timeZone: unknown }): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
     const requester = ws;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
@@ -3120,7 +3128,13 @@ export class Home extends DurableObject<Env> {
       workingIn = app;
       this.tell((directory) => directory.runWorking(attachment.home!, id, app));
     };
-    const timeZone = attachment.timeZone ?? "America/Los_Angeles";
+    const deviceZone = timeZoneOf(devicePlace?.timeZone) ?? attachment.locationTimeZone;
+    const macPlace = devicePlace ? checkedPlace(devicePlace.place, "mac") : attachment.macPlace;
+    const timeZone = macPlace?.tz ?? deviceZone ?? attachment.ipPlace?.tz ?? "America/Los_Angeles";
+    if (devicePlace || asksLocal(text)) {
+      const pinned = macPlace || attachment.ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet");
+      turn.location = requestLocation(macPlace, attachment.ipPlace, pinned, deviceZone);
+    }
     const memory = this.memoryFor(attachment.home);
     const connected = await this.apps(attachment.home);
     const cloud = connected && recording(connected, (step) => {
@@ -3156,13 +3170,15 @@ export class Home extends DurableObject<Env> {
       },
     });
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
-    const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
+    const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
+    const weatherZone = weatherPlace?.tz ?? timeZone;
+    const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
     const lane = !turn.pending && !handoff && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
     let simple: string | undefined;
     if (lane === "weather") {
       const weather = await forecast;
       link.status({ state: "thinking" });
-      simple = weather && await simpleAnswer(client, this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, timeZone, false), text, turn.abort.signal)
+      simple = weather && await simpleAnswer(client, this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, weatherZone, false), text, turn.abort.signal)
         .catch((error) => {
           if (!turn.abort.signal.aborted) console.error(JSON.stringify({ event: "simple_failed", lane, error: error instanceof Error ? error.name : "error" }));
           return undefined;
@@ -3188,7 +3204,7 @@ export class Home extends DurableObject<Env> {
     let stopped = false;
     try {
       const notes = [
-        facts ? untrusted("memory", facts) : "", weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "",
+        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
@@ -3278,7 +3294,7 @@ export class Home extends DurableObject<Env> {
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add({ who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn });
       ws.send(JSON.stringify({ type: "turn", turn: answered }));
-      if (state === "done" && learning && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
+      if (state === "done" && learning && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
       }
@@ -3327,7 +3343,7 @@ export class Home extends DurableObject<Env> {
       : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
     if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment, replyPush(id, reply)));
     if (changes.length) link.finish(changes);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (handoff || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
@@ -3380,14 +3396,4 @@ function within<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("The app took too long."), { name: "TimeoutError" })), ms); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
-}
-
-/** A place the window or the node sent, checked and trimmed; undefined without a city, a country and coordinates. */
-function checkedPlace(given: unknown, source: "set" | "mac"): Place | undefined {
-  const place = (given && typeof given === "object" ? given : {}) as Partial<Place>;
-  const lat = Number(place.lat);
-  const lon = Number(place.lon);
-  if (!place.city || !place.country || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return undefined;
-  return { city: String(place.city).slice(0, 100), ...(place.region ? { region: String(place.region).slice(0, 100) } : {}),
-    country: String(place.country).slice(0, 100), lat, lon, ...(place.tz ? { tz: String(place.tz) } : {}), source };
 }

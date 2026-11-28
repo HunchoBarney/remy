@@ -99,8 +99,17 @@ final class BrainLink {
         }
         if let lookingAt { message["looking_at"] = lookingAt }
         if !aside.isEmpty { message["aside"] = aside }
+        let local = MacPlace.usesLocation(text)
+        if local {
+            message["place"] = MacPlace.shared.cached?.json as Any? ?? NSNull()
+            message["time_zone"] = TimeZone.autoupdatingCurrent.identifier
+        }
         send(message) { [weak self] in
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false, [])
+        }
+        if local, connected {
+            if case .provisional = speech { return }
+            MacPlace.shared.requestPermission()
         }
     }
 
@@ -254,7 +263,7 @@ final class BrainLink {
             acting = nil
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
             Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
-            let quiet = message["private"]?.bool == true
+            let quiet = message["private"]?.bool == true || message["location_context"]?.bool == true
             RequestLog.shared.write("reply", ["id": id, "text": quiet ? "private" : message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
                                               "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])

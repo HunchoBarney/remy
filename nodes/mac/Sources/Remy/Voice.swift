@@ -592,9 +592,10 @@ final class Voice {
         Delegate to the backend when:
         - The person asks the Mac to do anything, asks about what's on their screen, corrects what was just done ("no, not that one", "the other one"), or says stop or cancel.
         - The person answers a question the backend asked (like "yes, send it"). Delegate their answer.
+        - The person asks for current or changing information: weather or forecasts ("What's the weather tomorrow?"), nearby places, time in any location, news, scores, hours, prices, or anything that needs a live lookup. Always delegate these, even if you think you know the answer. For "here" or "near me", delegate the question as asked; the backend can use the device's approximate location. Don't ask for a city or give an estimate yourself.
 
         Do not delegate when:
-        - It's plain conversation or a fact you know. Answer it yourself.
+        - It's plain conversation or a stable fact you know. Answer it yourself.
         - The person is complaining or chatting; respond kindly, and delegate only if they ask for something to be done.
 
         When you delegate, say at most two or three words first, like "On it." Then wait. Never say something is done before the backend's result arrives, and never guess the result.
