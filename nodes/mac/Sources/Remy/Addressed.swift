@@ -24,7 +24,7 @@ enum Addressed {
         }
         var aside = before.filter { $0.startMs < cut }.map(\.text).joined()
         var request = before.filter { $0.startMs >= cut }.map(\.text).joined()
-        if let name = request.ranges(of: /(?i)\b(?:hey|hi|ok|okay)[,\s]+remy\b[,.!?]*/).last {
+        if let name = request.ranges(of: #/(?i)\b(?:hey|hi|ok|okay)[,\s]+remy\b[,.!?]*/#).last {
             aside += request[..<name.lowerBound]
             request = String(request[name.upperBound...])
         }
