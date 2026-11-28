@@ -77,6 +77,11 @@ def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+def fingerprint(public_key: str) -> str:
+    code = base64.b32encode(hashlib.sha256(public_key.encode("utf-8")).digest()[:5]).decode("ascii")
+    return f"{code[:4]}-{code[4:]}"
+
+
 def proof_message(purpose: str, nonce: str, install: str) -> bytes:
     if purpose not in ("node", "redeem"):
         raise ValueError("purpose must be node or redeem")
@@ -109,8 +114,9 @@ class DeviceKey:
         return b64url(point)
 
     def fingerprint(self) -> str:
-        """A short, non-secret id for the key, for status output: the start of its public point's SHA-256."""
-        return hashlib.sha256(self.provider.public_point(self.name)).hexdigest()[:16]
+        """The key's short id every screen shows (#172): SHA-256 of the UTF-8 X-Remy-Device-Key string, its first
+        40 bits as 8 RFC 4648 base32 characters, as XXXX-XXXX. Not secret."""
+        return fingerprint(self.public_key())
 
     def proof(self, purpose: str, nonce: str, install: str) -> str:
         signature = self.provider.sign_digest(self.name, hashlib.sha256(proof_message(purpose, nonce, install)).digest())

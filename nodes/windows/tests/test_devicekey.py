@@ -6,14 +6,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import http.server
-import json
 import logging
 import threading
 
 import pytest
 from conftest import ScriptedSurface, make_toolbox, run
 from devicefakes import DeviceBrain, FakeProvider, unb64
-from p256 import verify
+from p256 import G, verify
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 
@@ -36,6 +35,14 @@ def test_signed_bytes_are_the_brains():
     assert devicekey.proof_message("redeem", "abc", INSTALL).split(b"\n")[1] == b"redeem"
     with pytest.raises(ValueError):
         devicekey.proof_message("approve", "abc", INSTALL)
+
+
+def test_fingerprint_is_172s_format():
+    base_point = b"\x04" + G[0].to_bytes(32, "big") + G[1].to_bytes(32, "big")
+    assert devicekey.fingerprint(devicekey.b64url(base_point)) == "YNRZ-ZXZ7"
+    key = new_key()
+    key.renew()
+    assert key.fingerprint() == devicekey.fingerprint(key.public_key())
 
 
 def test_headers_are_the_wire_shapes():
