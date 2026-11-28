@@ -17,6 +17,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 source "$here/config.sh"
 account="${REMY_WINDOWS_KEY_ACCOUNT:-remy-windows}"
+public_key="${REMY_WINDOWS_PUBLIC_KEY:-Q4nVcnwbWovw9SzDaHpy9WaQV2U1AdzIT0YMdStcayc=}"
 download_base="${REMY_WINDOWS_DOWNLOAD_BASE:-https://updates.heyremy.net}"
 fail() { echo "publish-windows: $1" >&2; exit 1; }
 
@@ -46,6 +47,7 @@ echo "$SHA256  $work/served.exe" | shasum -a 256 -c --status - || fail "$REMY_UP
 
 tools="$root/build/vendor/Sparkle"
 "$here/fetch-sparkle-tools.sh" "$tools" >/dev/null
+[ "$("$tools/bin/generate_keys" --account "$account" -p | tr -d '[:space:]')" = "$public_key" ] || fail "the $account key in the Keychain isn't the one Remy for Windows embeds ($public_key)"
 (umask 077 && mkdir "$work/key")
 "$tools/bin/generate_keys" --account "$account" -x "$work/key/ed25519" >/dev/null
 signature="$("$tools/bin/sign_update" --ed-key-file "$work/key/ed25519" -p "$EXE")"
