@@ -2,7 +2,7 @@ import { CircleDashed, Desktop, DeviceMobile, Laptop, Television } from "@phosph
 import { clsx } from "clsx";
 import { useState } from "react";
 import { toast } from "sonner";
-import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
+import { type RegistrationResponseJSON, startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type { ApprovalKey, Approvals, DeviceKind, Funnel, Issued, Overview, Person, Plan } from "../../shared/types.ts";
 import { ApprovalPasskeys, CeremonySheet } from "../components/approvals.tsx";
 import { CodeReveal, Confirm, Sheet } from "../components/dialog.tsx";
@@ -116,6 +116,8 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
   const approvals = useResource<Approvals | null>("/api/approvals");
   const [trusting, setTrusting] = useState<ApprovalKey>();
   const [adding, setAdding] = useState(false);
+  const [endorsing, setEndorsing] = useState<{ nonce: string; response: RegistrationResponseJSON }>();
+  const [removing, setRemoving] = useState<string>();
   const keyOf = (short: string) => approvals.data?.keys.find((key) => key.home === person.id && key.short === short);
   const close = (next: boolean) => {
     setOpen(next);
@@ -247,7 +249,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         )}
         {person.owner && approvals.data && (
           <ApprovalPasskeys passkeys={approvals.data.passkeys} busy={busy} onAdd={() => setAdding(true)}
-            onRemove={(credential) => void run(async () => (await post("/api/approvals/passkeys/remove", { credential }), approvals.reload(), "Passkey removed"))} />
+            onRemove={setRemoving} />
         )}
         <div className="mt-5 flex justify-end gap-2 border-t border-line px-6 py-4">
           <Button className="mr-auto" onClick={() => go("requests", { home: person.id, outcome: "all" })}>Requests</Button>
@@ -285,25 +287,55 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
       />
       {trusting && (
         <CeremonySheet title="Trust this device's key" button="Trust with Touch ID" onClose={(done) => (setTrusting(undefined), done && approvals.reload())}
-          begin={() => post<{ nonce: string; keySha256: string; options: Parameters<typeof startAuthentication>[0]["optionsJSON"] }>(`/api/approvals/owner/${trusting.short}/options`)}
+          begin={() => post<{ nonce: string; keySha256: string; fingerprint: string; options: Parameters<typeof startAuthentication>[0]["optionsJSON"] }>(`/api/approvals/owner/${trusting.short}/options`)}
           finish={async ({ nonce, keySha256, options }) => {
             const response = await startAuthentication({ optionsJSON: options });
             await post(`/api/approvals/owner/${trusting.short}/trust`, { nonce, keySha256, response });
             return `${trusting.name ?? "The device"} is trusted`;
           }}>
-          <p className="text-center text-[13px] text-muted">Trust it only if {trusting.name ?? `device ${trusting.short}`} shows</p>
-          <p className="font-mono text-[28px] font-semibold tracking-[0.08em]">{trusting.fingerprint}</p>
+          {(ready) => (
+            <>
+              <p className="text-center text-[13px] text-muted">Trust it only if {trusting.name ?? `device ${trusting.short}`} shows</p>
+              <p className="font-mono text-[28px] font-semibold tracking-[0.08em]">{ready?.fingerprint ?? "····-····"}</p>
+              {ready && ready.fingerprint !== trusting.fingerprint && <p className="text-center text-[13px] text-bad">The device's key changed since this page loaded, compare it again</p>}
+            </>
+          )}
         </CeremonySheet>
       )}
       {adding && (
         <CeremonySheet title="Add a passkey" button="Create with Touch ID" onClose={(done) => (setAdding(false), done && approvals.reload())}
-          begin={() => post<{ nonce: string; options: Parameters<typeof startRegistration>[0]["optionsJSON"] }>("/api/approvals/passkey-options")}
-          finish={async ({ nonce, options }) => {
+          begin={() => post<{ nonce: string; endorse: boolean; options: Parameters<typeof startRegistration>[0]["optionsJSON"] }>("/api/approvals/passkey-options")}
+          finish={async ({ nonce, endorse, options }) => {
             const response = await startRegistration({ optionsJSON: options });
+            if (endorse) return void setEndorsing({ nonce, response });
             await post("/api/approvals/passkeys", { nonce, response });
             return "Passkey added";
           }}>
           <p className="text-center text-[13px] text-muted">The brain checks this passkey itself, and only it can trust your devices' approval keys.</p>
+        </CeremonySheet>
+      )}
+      {endorsing && (
+        <CeremonySheet title="Confirm the new passkey" button="Confirm with Touch ID" onClose={(done) => (setEndorsing(undefined), done && approvals.reload())}
+          begin={() => post<{ options: Parameters<typeof startAuthentication>[0]["optionsJSON"] }>("/api/approvals/passkey-endorse-options",
+            { nonce: endorsing.nonce, credential: endorsing.response.id, key: endorsing.response.response.publicKey })}
+          finish={async ({ options }) => {
+            const assertion = await startAuthentication({ optionsJSON: options });
+            await post("/api/approvals/passkeys", { nonce: endorsing.nonce, response: endorsing.response, assertion });
+            return "Passkey added";
+          }}>
+          <p className="text-center text-[13px] text-muted">Approve it with a passkey you already use for trusting devices.</p>
+        </CeremonySheet>
+      )}
+      {removing && (
+        <CeremonySheet title="Remove this passkey" button="Remove with Touch ID" onClose={(done) => (setRemoving(undefined), done && approvals.reload())}
+          begin={() => post<{ nonce: string; options: Parameters<typeof startAuthentication>[0]["optionsJSON"] }>("/api/approvals/passkeys/remove-options", { credential: removing })}
+          finish={async ({ nonce, options }) => {
+            const response = await startAuthentication({ optionsJSON: options });
+            await post("/api/approvals/passkeys/remove", { credential: removing, nonce, response });
+            return "Passkey removed";
+          }}>
+          <p className="text-center text-[13px] text-muted">Sign with any passkey for trusting devices, this one included.</p>
+          <p className="font-mono text-[13px]">{removing.slice(0, 16)}</p>
         </CeremonySheet>
       )}
       <Sheet open={!!issued} onOpenChange={(next) => !next && setIssued(undefined)} title="Add a Mac to your home">

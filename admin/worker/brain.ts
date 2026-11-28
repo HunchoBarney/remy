@@ -1,9 +1,12 @@
 import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
 import { funnelOf } from "./insights.ts";
-import { type Source, SourceError } from "./source.ts";
+import { type Assertion, type Source, SourceError } from "./source.ts";
 
 interface BrainKey { install: string; home: string; fingerprint: string; at: number; kind?: DeviceKind | null; name?: string | null }
 interface BrainPasskey { credential: string; transports?: string[]; at: number }
+/** An assertion in the brain's field names (brain/src/passkeys.ts). */
+const signedBy = ({ credential, authenticatorData, clientDataJson, signature }: Assertion) =>
+  ({ credential, authenticator_data: authenticatorData, client_data_json: clientDataJson, signature });
 interface Account { id: string; name?: string; uses: number; used: number; signedIn: boolean; revoked: boolean; at: number }
 interface BoundInstall { install: string; home: string; at: number; kind?: DeviceKind | null }
 /** `plan` is JARA-153's planUsage (#113); `extraCents` is today's extra allowance (proposed, with POST /admin/homes/:id/allowance). */
@@ -179,19 +182,25 @@ export function brainSource(brain: Fetcher): Source {
     },
 
     async passkeyChallenge() {
-      const { nonce, challenge } = await action(call<{ nonce: string; challenge: string }>("POST", "/admin/passkeys/challenge", {}));
-      return { nonce, challenge };
+      const { nonce, challenge, endorse } = await action(call<{ nonce: string; challenge: string; endorse?: boolean }>("POST", "/admin/passkeys/challenge", {}));
+      return { nonce, challenge, endorse: endorse === true };
     },
 
     async addPasskey(added) {
       await action(call("POST", "/admin/passkeys", {
         nonce: added.nonce, credential: added.credential, key: added.key, authenticator_data: added.authenticatorData,
         client_data_json: added.clientDataJson, transports: added.transports, rp: added.rp, origin: added.origin,
+        ...(added.assertion ? { assertion: signedBy(added.assertion) } : {}),
       }));
     },
 
-    async removePasskey(credential) {
-      await action(call("POST", `/admin/passkeys/${encodeURIComponent(credential)}/remove`, {}));
+    async removeChallenge(credential) {
+      const { nonce, challenge } = await action(call<{ nonce: string; challenge: string }>("POST", `/admin/passkeys/${encodeURIComponent(credential)}/challenge`, {}));
+      return { nonce, challenge };
+    },
+
+    async removePasskey(credential, nonce, assertion) {
+      await action(call("POST", `/admin/passkeys/${encodeURIComponent(credential)}/remove`, { nonce, assertion: signedBy(assertion) }));
     },
 
     async trustChallenge(short) {
@@ -201,8 +210,7 @@ export function brainSource(brain: Fetcher): Source {
 
     async trust(short, signed) {
       const { fingerprint } = await action(call<{ fingerprint: string }>("POST", `/admin/approval-keys/${await pendingInstall(short)}/trust`, {
-        key_sha256: signed.keySha256, nonce: signed.nonce, credential: signed.credential, authenticator_data: signed.authenticatorData,
-        client_data_json: signed.clientDataJson, signature: signed.signature,
+        key_sha256: signed.keySha256, nonce: signed.nonce, ...signedBy(signed),
       }));
       return { fingerprint };
     },

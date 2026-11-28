@@ -3,7 +3,7 @@ import type { AuditOutcome, DeviceKind, Plan } from "../shared/types.ts";
 import { attention, inboxWithMarks } from "./insights.ts";
 import { bodyHash, passkeyOptions, passkeyVerify, site, STEP_UP_ACTIONS } from "./passkey.ts";
 import { csrfRefusal, csrfToken, type Identity, SECURITY_HEADERS } from "./security.ts";
-import { ACCOUNT_ID, MAX_EXTRA_CENTS, NAME_CHARS, SHORT_INSTALL, type Source, SourceError } from "./source.ts";
+import { ACCOUNT_ID, type Assertion, MAX_EXTRA_CENTS, NAME_CHARS, SHORT_INSTALL, type Source, SourceError } from "./source.ts";
 import type { Store } from "./store.ts";
 
 export interface Deps {
@@ -53,12 +53,22 @@ const ids = (input: Record<string, unknown>) => {
 const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro", max: "Max" };
 const KIND_NAMES: Record<string, string> = { mac: "Mac", windows: "PC", ios: "iPhone", tv: "TV" };
 /** POSTs that only fetch a challenge: they change nothing, so they're audited only when refused. */
-const CHALLENGES = new Set(["passkey.options", "approvals.passkey.options", "approvals.key.options"]);
+const CHALLENGES = new Set(["passkey.options", "approvals.passkey.options", "approvals.passkey.endorse.options", "approvals.passkey.remove.options", "approvals.key.options"]);
 /** How long the browser waits on a brain passkey ceremony; the brain's challenge lasts as long. */
 const CEREMONY_MS = 120_000;
 /** The user handle of the brain's passkeys, apart from the dashboard's own so one never replaces the other. */
 const APPROVALS_USER = "cmVteS1hcHByb3ZhbHM";
 const CREDENTIAL = /^[A-Za-z0-9_-]{1,512}$/;
+const digest = async (text: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+const hex = async (text: string) => [...(await digest(text))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+/** The brain's WebAuthn challenge for a message it has a passkey sign: the message's SHA-256, base64url (brain/src/passkeys.ts rootChallenge). */
+const webauthnChallenge = async (message: string) => btoa(String.fromCharCode(...(await digest(message)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+/** A browser's WebAuthn assertion as the brain takes it; refused when a field is missing. */
+function signed(response: unknown): Assertion {
+  const { id, response: made } = (response ?? {}) as Partial<AuthenticationResponseJSON>;
+  if (typeof id !== "string" || typeof made?.authenticatorData !== "string" || typeof made.clientDataJSON !== "string" || typeof made.signature !== "string") throw new SourceError(400, "invalid");
+  return { credential: id, authenticatorData: made.authenticatorData, clientDataJson: made.clientDataJSON, signature: made.signature };
+}
 
 /** What a Touch ID confirmation approves, in words the owner can check: who, which device, how much. */
 async function approval(name: string, target: string, input: Record<string, unknown>, source: Source): Promise<string> {
@@ -84,6 +94,9 @@ async function approval(name: string, target: string, input: Record<string, unkn
 
 function action(path: string, request: Request, who: Identity, deps: Deps): Action | null {
   const { source, store, demo } = deps;
+  const brainPasskeys = async () => ((await source.approvals())?.passkeys ?? []).map(({ credential, transports }) => ({ id: credential, type: "public-key", transports }));
+  /** WebAuthn get options for one of the brain's passkeys to sign `challenge`, user verification required. */
+  const signOptions = async (challenge: string) => ({ challenge, rpId: site(request).rpID, timeout: CEREMONY_MS, userVerification: "required", allowCredentials: await brainPasskeys() });
   if (path === "/api/passkey/options") {
     return {
       name: "passkey.options",
@@ -122,13 +135,22 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
     return {
       name: "approvals.passkey.options",
       run: async () => {
-        const [{ nonce, challenge }, approvals] = await Promise.all([source.passkeyChallenge(), source.approvals()]);
-        return { reply: { nonce, options: {
+        const [{ nonce, challenge, endorse }, passkeys] = await Promise.all([source.passkeyChallenge(), brainPasskeys()]);
+        return { reply: { nonce, endorse, options: {
           challenge, rp: { id: site(request).rpID, name: "Remy approvals" }, user: { id: APPROVALS_USER, name: "owner-approvals", displayName: "Remy owner, approvals" },
-          pubKeyCredParams: [{ type: "public-key", alg: -7 }], timeout: CEREMONY_MS, attestation: "none",
-          excludeCredentials: (approvals?.passkeys ?? []).map(({ credential, transports }) => ({ id: credential, type: "public-key", transports })),
+          pubKeyCredParams: [{ type: "public-key", alg: -7 }], timeout: CEREMONY_MS, attestation: "none", excludeCredentials: passkeys,
           authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
         } } };
+      },
+    };
+  }
+  if (path === "/api/approvals/passkey-endorse-options") {
+    return {
+      name: "approvals.passkey.endorse.options",
+      run: async (input) => {
+        const { nonce, credential, key } = input;
+        if (typeof nonce !== "string" || typeof credential !== "string" || !CREDENTIAL.test(credential) || typeof key !== "string" || !CREDENTIAL.test(key)) throw new SourceError(400, "invalid");
+        return { reply: { options: await signOptions(await webauthnChallenge(`remy-passkey-add-v1\n${credential}\n${await hex(key)}\n${nonce}`)) } };
       },
     };
   }
@@ -141,8 +163,19 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
         if (typeof nonce !== "string" || typeof response?.id !== "string" || !CREDENTIAL.test(response.id) || typeof made?.publicKey !== "string"
           || typeof made.authenticatorData !== "string" || typeof made.clientDataJSON !== "string") throw new SourceError(400, "passkey_unsupported");
         const { rpID, origin } = site(request);
-        await source.addPasskey({ nonce, credential: response.id, key: made.publicKey, authenticatorData: made.authenticatorData, clientDataJson: made.clientDataJSON, transports: made.transports ?? [], rp: rpID, origin });
+        const assertion = input.assertion === undefined ? undefined : signed(input.assertion);
+        await source.addPasskey({ nonce, credential: response.id, key: made.publicKey, authenticatorData: made.authenticatorData, clientDataJson: made.clientDataJSON, transports: made.transports ?? [], rp: rpID, origin, ...(assertion ? { assertion } : {}) });
         return { reply: { added: true }, detail: response.id.slice(0, 12) };
+      },
+    };
+  }
+  if (path === "/api/approvals/passkeys/remove-options") {
+    return {
+      name: "approvals.passkey.remove.options",
+      run: async (input) => {
+        if (typeof input.credential !== "string" || !CREDENTIAL.test(input.credential)) throw new SourceError(400, "invalid");
+        const { nonce, challenge } = await source.removeChallenge(input.credential);
+        return { reply: { nonce, options: await signOptions(challenge) } };
       },
     };
   }
@@ -150,9 +183,10 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
     return {
       name: "approvals.passkey.remove", target: "owner",
       run: async (input) => {
-        if (typeof input.credential !== "string" || !CREDENTIAL.test(input.credential)) throw new SourceError(400, "invalid");
-        await source.removePasskey(input.credential);
-        return { reply: { removed: true }, detail: input.credential.slice(0, 12) };
+        const { credential, nonce } = input;
+        if (typeof credential !== "string" || !CREDENTIAL.test(credential) || typeof nonce !== "string") throw new SourceError(400, "invalid");
+        await source.removePasskey(credential, nonce, signed(input.response));
+        return { reply: { removed: true }, detail: credential.slice(0, 12) };
       },
     };
   }
@@ -163,22 +197,17 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
       return {
         name: "approvals.key.options",
         run: async () => {
-          const [made, approvals] = await Promise.all([source.trustChallenge(short), source.approvals()]);
-          return { reply: { nonce: made.nonce, keySha256: made.keySha256, fingerprint: made.fingerprint, options: {
-            challenge: made.challenge, rpId: site(request).rpID, timeout: CEREMONY_MS, userVerification: "required",
-            allowCredentials: (approvals?.passkeys ?? []).map(({ credential, transports }) => ({ id: credential, type: "public-key", transports })),
-          } } };
+          const made = await source.trustChallenge(short);
+          return { reply: { nonce: made.nonce, keySha256: made.keySha256, fingerprint: made.fingerprint, options: await signOptions(made.challenge) } };
         },
       };
     }
     return {
       name: "approvals.key.trust", target: `owner/${short}`,
       run: async (input) => {
-        const { nonce, keySha256, response } = input as { nonce?: unknown; keySha256?: unknown; response?: AuthenticationResponseJSON };
-        const signed = response?.response;
-        if (typeof nonce !== "string" || typeof keySha256 !== "string" || typeof response?.id !== "string" || typeof signed?.authenticatorData !== "string"
-          || typeof signed.clientDataJSON !== "string" || typeof signed.signature !== "string") throw new SourceError(400, "invalid");
-        const { fingerprint } = await source.trust(short, { nonce, keySha256, credential: response.id, authenticatorData: signed.authenticatorData, clientDataJson: signed.clientDataJSON, signature: signed.signature });
+        const { nonce, keySha256 } = input;
+        if (typeof nonce !== "string" || typeof keySha256 !== "string") throw new SourceError(400, "invalid");
+        const { fingerprint } = await source.trust(short, { nonce, keySha256, ...signed(input.response) });
         return { reply: { fingerprint }, detail: fingerprint };
       },
     };

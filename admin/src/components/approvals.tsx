@@ -13,7 +13,7 @@ import { Button } from "./ui.tsx";
  * the dashboard's own Touch ID step-up as well.
  */
 export function CeremonySheet<T>({ title, button, begin, finish, onClose, children }: {
-  title: string; button: string; begin: () => Promise<T>; finish: (ready: T) => Promise<string>; onClose: (done: boolean) => void; children?: ReactNode;
+  title: string; button: string; begin: () => Promise<T>; finish: (ready: T) => Promise<string | undefined>; onClose: (done: boolean) => void; children?: ReactNode | ((ready?: T) => ReactNode);
 }) {
   const [open, setOpen] = useState(true);
   const [ready, setReady] = useState<T>();
@@ -27,7 +27,8 @@ export function CeremonySheet<T>({ title, button, begin, finish, onClose, childr
     setBusy(true);
     setError(undefined);
     try {
-      toast.success(await finish(ready));
+      const said = await finish(ready);
+      if (said) toast.success(said);
       close(true);
     } catch (failure) {
       setError(failure instanceof ApiError ? describe(failure) : "Touch ID was cancelled");
@@ -41,7 +42,7 @@ export function CeremonySheet<T>({ title, button, begin, finish, onClose, childr
     <Sheet open={open} onOpenChange={(next) => !next && close(false)} title={title} width={400}>
       <div className="flex flex-col items-center gap-4 px-6 pt-5 pb-6">
         <span className="grid size-16 place-items-center rounded-full bg-sunk"><Fingerprint size={34} weight="light" className="text-ok" /></span>
-        {children}
+        {typeof children === "function" ? children(ready) : children}
         {error && <p className="text-center text-[13px] text-bad">{error}</p>}
         <Button variant="primary" className="w-full" disabled={!ready || busy} onClick={press} autoFocus>{button}</Button>
       </div>

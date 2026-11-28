@@ -265,10 +265,14 @@ export function demoSource(): Source {
     approvals: async () => s.approvals,
     passkeyChallenge: async () => {
       const nonce = hex(random, 32);
-      return { nonce, challenge: nonce };
+      return { nonce, challenge: nonce, endorse: s.approvals.passkeys.length > 0 };
     },
     async addPasskey(added) {
       s.approvals.passkeys.push({ credential: added.credential, transports: added.transports, at: Date.now() });
+    },
+    removeChallenge: async () => {
+      const nonce = hex(random, 32);
+      return { nonce, challenge: nonce };
     },
     async removePasskey(credential) {
       s.approvals.passkeys = s.approvals.passkeys.filter((row) => row.credential !== credential);
