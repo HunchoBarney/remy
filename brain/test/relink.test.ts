@@ -65,7 +65,7 @@ function brain() {
     const proof = `${nonce}.${await key.sign(proofMessage("redeem", nonce, await sha256(sent)))}`;
     return call("/v1/account/redeem", sent, { body: { code }, headers: { [DEVICE_KEY]: key.header, [DEVICE_PROOF]: proof } });
   };
-  return { deps, call, redeem, calls, notices, closed, revoked,
+  return { sql, deps, call, redeem, calls, notices, closed, revoked,
     age: (install: string) => sql.exec("UPDATE homes SET at = ?, kind = COALESCE(kind, 'mac') WHERE install = ?", Date.now() - 2 * 86_400_000, install),
     allowRevoke: (allowed: boolean) => { canRevoke = allowed; } };
 }
@@ -357,4 +357,32 @@ test("initial re-link cannot claim a replacement while its owner grant is in fli
   }
   assert.equal((await grant).status, 200);
   assert.equal(deps.accounts.home(fresh), OWNER);
+});
+
+test("the dashboard re-link feed is private, bounded, and filterable even with migration off", async () => {
+  const { sql, deps } = brain();
+  deps.deviceRelinkUntil = undefined;
+  deps.cliToken = "cli";
+  const home = `acct_${"a".repeat(20)}`;
+  const now = Date.now();
+  const add = (n: number, account: string, at: number, finished: number | null = at) => {
+    const from = n.toString(16).padStart(64, "0");
+    const to = (1000 + n).toString(16).padStart(64, "0");
+    sql.exec("INSERT INTO relinks (install, home, key, code, expires, moved_to, at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      from, account, "public-key", from, at, to, at, finished);
+    return { from, to, home: account, at };
+  };
+  const recent = Array.from({ length: 55 }, (_, i) => add(i, home, now - 1000 - i));
+  const owner = add(100, OWNER, now - 400);
+  add(101, OWNER, now - 31 * 86_400_000);
+  add(102, OWNER, now - 200, null);
+
+  const request = (query = "", via: "binding" | "cli" = "binding") =>
+    admin(new Request(`https://brain/admin/relinks${query}`, { headers: { authorization: "Bearer cli" } }), deps, via);
+  assert.deepEqual(await (await request()).json(), { relinks: [owner, ...recent.slice(0, 49)] });
+  assert.deepEqual(await (await request(`?home=${home}`)).json(), { relinks: recent.slice(0, 50) });
+  assert.deepEqual(await (await request("?home=owner")).json(), { relinks: [owner] });
+  assert.deepEqual(await (await request(`?home=acct_${"b".repeat(20)}`)).json(), { relinks: [] });
+  assert.equal((await request("?home=bad")).status, 400);
+  assert.equal((await request("", "cli")).status, 403);
 });

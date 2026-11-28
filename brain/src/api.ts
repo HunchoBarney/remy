@@ -4,7 +4,7 @@ import { type DeviceKeys, sentProof } from "./device-keys.ts";
 import { type OwnerPasskeys, removeMessage, rootChallenge, rootMessage } from "./passkeys.ts";
 import { KIND, type Kind } from "./devices.ts";
 import { type JoinAsk, linkCode, type Links } from "./links.ts";
-import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
+import { ACCOUNT, bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
 import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
@@ -604,7 +604,11 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const home = new URL(request.url).searchParams.get("home") ?? undefined;
     return json({ installs: deps.accounts.installs(home).map((row) => ({ ...row, deviceKey: deps.devices.key(row.install) !== null })) });
   }
-  if (method === "GET" && pathname === "/admin/relinks") return json({ relinks: deps.accounts.relinks() });
+  if (method === "GET" && pathname === "/admin/relinks") {
+    const home = new URL(request.url).searchParams.get("home");
+    if (home !== null && home !== OWNER && !ACCOUNT.test(home)) return error(400, "invalid_home");
+    return json({ relinks: deps.accounts.relinks(home ?? undefined) });
+  }
   if (method === "GET" && pathname === "/admin/approval-keys") {
     const { trusted, pending } = deps.approvals.list(new URL(request.url).searchParams.get("home") ?? undefined);
     const shown = (key: { install: string; home: string; alg: string; keySha: string; at: number }) =>
