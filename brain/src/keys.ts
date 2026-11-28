@@ -37,10 +37,10 @@ export interface KeysEnv {
   /** The brain's own install token, billed for nodes that connect without one (the owner's Mac before its update). */
   KEYS_TOKEN: string;
   /**
-   * The processing tier, such as "ultrafast", for every call of a spoken
-   * request the owner is waiting on in his home, uncapped. Paid homes get
-   * theirs from their day's speed allowance (src/plans.ts), only while this
-   * is set. Typed requests and background agent runs stay on Standard.
+   * The processing tier, such as "ultrafast", for every call the owner is
+   * waiting on in his home (typed or spoken, not an agent run), uncapped.
+   * Paid homes get theirs from their day's speed allowance (src/plans.ts),
+   * only while this is set. Agent runs and other homes stay on Standard.
    */
   SERVICE_TIER?: string;
 }

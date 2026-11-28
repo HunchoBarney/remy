@@ -10,7 +10,7 @@
 //   accounts                   every account, its installs, whether a Mac is signed in and whether it's revoked
 //   usage                      today's spend (UTC): every tester together against the beta's cap, the owner, each home
 //   revoke <account id>        turn a code off, revoke its Macs at jarvis-keys and delete its apps, memory and history
-//   plan <account id> <plan>   put an account on a paid plan (standard, pro) or back on the beta's caps (none)
+//   plan <account id> <plan>   put an account on a paid plan (standard, pro, max) or back on the beta's caps (none)
 //   installs [home]            every signed-in install (its token's SHA-256) and its home: owner, an account, or all
 //   revoke-install <sha256>    unbind one install, the owner's included, revoke it at jarvis-keys and close its socket;
 //                              a unique prefix of the hash will do
@@ -78,7 +78,7 @@ switch (command) {
     const dollars = (cents) => `$${(cents / 100).toFixed(2)}`;
     console.log(`${usage.day}  testers ${dollars(usage.testers)} of ${dollars(usage.caps.all)} (each ${dollars(usage.caps.home)})  owner ${dollars(usage.owner)}`);
     for (const row of usage.homes) {
-      const plan = row.plan ? `\t${row.plan.plan} ${row.plan.percent}% (tasks ${row.plan.tasks.used}/${row.plan.tasks.limit}, month ${dollars(row.plan.budget.cents)} of ${dollars(row.plan.budget.limit)})` : "";
+      const plan = row.plan ? `\t${row.plan.plan} ${row.plan.percent}% (month ${dollars(row.plan.budget.cents)} of ${dollars(row.plan.budget.limit)}, today ${dollars(row.plan.today.cents)} of ${dollars(row.plan.today.guard)} guard, speed ${dollars(row.plan.speed.cents)} of ${dollars(row.plan.speed.allowance)}, ${row.plan.tasks} big jobs)` : "";
       console.log(`  ${row.home}\t${dollars(row.cents)}${plan}`);
     }
     break;
@@ -137,6 +137,6 @@ switch (command) {
     console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
     break;
   default:
-    console.error("Usage: admin.mjs invite [name] | reissue <id> | accounts | usage | revoke <id> | plan <id> <standard|pro|none> | installs [home] | revoke-install <sha256> | owner-code | bind-owner <sha256> | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
+    console.error("Usage: admin.mjs invite [name] | reissue <id> | accounts | usage | revoke <id> | plan <id> <standard|pro|max|none> | installs [home] | revoke-install <sha256> | owner-code | bind-owner <sha256> | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
     process.exit(2);
 }

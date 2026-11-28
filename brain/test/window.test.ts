@@ -4,7 +4,7 @@ import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
 import { type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
-import { PLANS } from "../src/plans.ts";
+import { NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, ULTRAFAST_SHARE } from "../src/plans.ts";
 import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
@@ -21,7 +21,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { Home } = await import("../src/index.ts");
+const { Directory, Home } = await import("../src/index.ts");
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -250,17 +250,18 @@ const TESTER = "acct_" + "1".repeat(20);
 const PAID_STANDARD = "acct_" + "5".repeat(20);
 const PAID_PRO = "acct_" + "6".repeat(20);
 
-/** The Directory as a home sees it: the day's spend, kept in its own SQLite. */
+/** The Directory as a home sees it: the day's spend, kept in its own SQLite, with the Directory's own plan read. */
 function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
   return {
     spend,
     idFromName: (name: string) => name,
     get: () => ({
-      spendCheck: async (home: string, hold?: number, task?: boolean) => spend.check(home, caps, hold, Date.now(), task),
-      taskCheck: async (home: string) => spend.taskCheck(home),
+      spendCheck: async (home: string, hold?: number) => spend.check(home, caps, hold),
+      speedTier: async (home: string) => spend.speedTier(home),
       plan: async (home: string) => spend.plan(home),
-      planFinished: async (home: string, task: boolean) => spend.finished(home, task),
-      spendCharge: async (home: string, cents: number, hold = 0, heldAt = Date.now()) => spend.settle(home, cents, hold, heldAt),
+      planFinished: async (home: string, task: boolean) => Directory.prototype.planFinished.call({ spend } as never, home, task),
+      planUsage: async (home: string) => spend.planUsage(home),
+      spendCharge: async (home: string, cents: number, hold = 0, heldAt = Date.now(), premium = 0) => spend.settle(home, cents, hold, heldAt, Date.now(), premium),
       callsTake: async (home: string, service: Service, count: number) => spend.take(home, service, count, caps),
     }),
   };
@@ -327,7 +328,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "eyes", "eyes.buttons"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -875,13 +876,15 @@ test("a learned memory whose text Supermemory couldn't confirm still drops the m
   assert.deepEqual(stored.get("history"), []);
 });
 
-test("SERVICE_TIER runs every call of a spoken request in the owner's home and on plans that allow it; typed requests, agent handoffs and other homes stay Standard", async () => {
+test("a call a person is waiting on, typed or spoken, runs on SERVICE_TIER in the owner's home and on a paid home's speed allowance; agent runs, beta homes and a home past its daily guard stay Standard", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
-  const tiers = async (name: string, via?: string, text = "what do you remember about me") => {
+  const handoff = "have an agent find what you remember about me in the background";
+  const tiers = async (name: string, { via = "voice", text = "what do you remember about me", serviceTier = "ultrafast", spent = 0 }: { via?: string; text?: string; serviceTier?: string; spent?: number } = {}) => {
     const bodies: Record<string, unknown>[] = [];
     const shared = directory();
     shared.spend.setPlan(PAID_STANDARD, "standard");
     shared.spend.setPlan(PAID_PRO, "pro");
+    shared.spend.charge(name, spent);
     const KEYS = { fetch: async (request: Request) => {
       bodies.push(await request.json());
       const output = bodies.length === 1
@@ -889,20 +892,53 @@ test("SERVICE_TIER runs every call of a spoken request in the owner's home and o
         : [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Nothing yet.", annotations: [] }] }];
       return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", output, usage });
     } };
-    const { say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", SERVICE_TIER: "ultrafast", DIRECTORY: shared });
+    const { say, sent, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", ...(serviceTier ? { SERVICE_TIER: serviceTier } : {}), DIRECTORY: shared });
     await say({ type: "hello", device: "mac", tools: [] });
     ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: name });
-    await say({ type: "request", id: "r", text, ...(via ? { via } : {}) });
+    await say({ type: "request", id: "r", text, via });
+    assert.ok(!sent.some((message) => message.type === "reply" && message.state === "error"), "no tier choice refuses a call");
     return bodies.map((body) => body.service_tier ?? "standard");
   };
-  assert.deepEqual(await tiers("owner", "voice"), ["ultrafast", "ultrafast"]);
   assert.deepEqual(await tiers("owner"), ["ultrafast", "ultrafast"]);
-  assert.deepEqual(await tiers("owner", "typed"), ["standard", "standard"]);
-  assert.deepEqual(await tiers("owner", "voice", "have an agent find what you remember about me in the background"), ["standard", "standard"]);
-  assert.deepEqual(await tiers(PAID_PRO, "voice"), ["ultrafast", "ultrafast"]);
-  assert.deepEqual(await tiers(PAID_STANDARD, "voice"), ["standard", "standard"]);
-  assert.deepEqual(await tiers("acct_" + "3".repeat(20), "voice"), ["standard", "standard"]);
-  assert.deepEqual(await tiers(`install:${"a".repeat(64)}`, "voice"), ["standard", "standard"]);
+  assert.deepEqual(await tiers("owner", { via: "typed" }), ["ultrafast", "ultrafast"]);
+  assert.deepEqual(await tiers("owner", { text: handoff }), ["standard", "standard"]);
+  assert.deepEqual(await tiers("owner", { serviceTier: "" }), ["standard", "standard"]);
+  assert.deepEqual(await tiers(PAID_PRO), ["ultrafast", "ultrafast"]);
+  assert.deepEqual(await tiers(PAID_STANDARD, { via: "typed" }), ["ultrafast", "ultrafast"]);
+  assert.deepEqual(await tiers(PAID_PRO, { text: handoff }), ["standard", "standard"]);
+  assert.deepEqual(await tiers(PAID_PRO, { serviceTier: "" }), ["standard", "standard"]);
+  assert.deepEqual(await tiers(PAID_STANDARD, { spent: PLANS.standard.dayCents }), ["standard", "standard"]);
+  assert.deepEqual(await tiers("acct_" + "3".repeat(20)), ["standard", "standard"]);
+  assert.deepEqual(await tiers(`install:${"a".repeat(64)}`), ["standard", "standard"]);
+});
+
+test("a paid home's waited-on calls pay their premium over Standard from the day's speed allowance: Ultrafast first, then Fast, then Standard", async () => {
+  const usage = { input_tokens: 20_000, output_tokens: 0, total_tokens: 20_000, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const said = { type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Nothing yet.", annotations: [] }] };
+  const bodies: Record<string, unknown>[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    const body = await request.json();
+    bodies.push(body);
+    return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", service_tier: body.service_tier ?? "default", output: [said], usage });
+  } };
+  const shared = directory();
+  shared.spend.setPlan(PAID_PRO, "pro");
+  const { say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", SERVICE_TIER: "ultrafast", DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_PRO });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const { allowance } = shared.spend.planUsage(PAID_PRO)!.speed;
+  const premium = (tier: string) => replyCents("gpt-6.2-sol", { usage, service_tier: tier }) - replyCents("gpt-6.2-sol", { usage });
+  const ran: string[] = [];
+  for (let n = 0; ran.at(-1) !== "standard" && n < 50; n++) {
+    const before = shared.spend.planUsage(PAID_PRO)!.speed.cents;
+    await say({ type: "request", id: `r${n}`, text: "what do you remember about me", via: "voice" });
+    const tier = String(bodies.at(-1)!.service_tier ?? "standard");
+    assert.equal(tier, before < allowance * ULTRAFAST_SHARE ? "ultrafast" : before < allowance ? "fast" : "standard");
+    const added = shared.spend.planUsage(PAID_PRO)!.speed.cents - before;
+    assert.ok(Math.abs(added - (tier === "standard" ? 0 : premium(tier))) < 0.01, `${tier} added ${added}`);
+    ran.push(tier);
+  }
+  assert.match(ran.join(" "), /^(ultrafast )+(fast )+standard$/);
 });
 
 test("a reply carries each model call's input, cached, cache-write and output tokens", async () => {
@@ -1245,6 +1281,46 @@ test("a proactive check pushes each new suggestion once, ranked, and the window 
   }
 });
 
+test("a home's first SPOKEN_ALERTS_PER_DAY suggestions in its local day carry speak, and the rest are only shown", async () => {
+  const now = Date.now();
+  const invites = (count: number) => ({ items: Array.from({ length: count }, (_, n) => ({
+    id: `e${n}`, status: "confirmed", summary: `Review ${n}`, created: new Date(now - DAY).toISOString(), start: { dateTime: new Date(now + (2 + n / 10) * HOUR).toISOString() },
+    organizer: { email: "lee@example.com", displayName: "Lee" }, attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }], htmlLink: `https://calendar.google.com/e${n}`,
+  })) });
+  const events = invites(SPOKEN_ALERTS_PER_DAY + 1);
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca1" } }] });
+    if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: JSON.parse(String(init.body)).tool_slug === "GOOGLECALENDAR_EVENTS_LIST" ? events : {} });
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  const log = console.log;
+  console.log = () => {};
+  try {
+    const { instance, sent, stored, say } = home({ COMPOSIO_API_KEY: "key" });
+    stored.set("homeName", "owner");
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles" });
+    await say({ type: "suggestions.get", id: "g0", shape: 2 });
+    await say({ type: "suggestions.settings", id: "s0", kinds: { brief: false } });
+    const check = async () => {
+      sent.length = 0;
+      stored.set("checkAt", now - 1);
+      await instance.alarm();
+      return sent.filter((message) => message.type === "suggestion").map((message) => message.speak === true);
+    };
+    const today = new Date(now).toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
+
+    stored.set("spokenAlerts", { day: "2000-01-01", count: SPOKEN_ALERTS_PER_DAY });
+    assert.deepEqual(await check(), [...Array(SPOKEN_ALERTS_PER_DAY).fill(true), false], "an earlier day's count starts again");
+    assert.deepEqual(stored.get("spokenAlerts"), { day: today, count: SPOKEN_ALERTS_PER_DAY });
+  } finally {
+    globalThis.fetch = original;
+    console.log = log;
+  }
+});
+
 test("the alarm outlives an unknown time zone and a check that hangs, and keeps checking while the node stays connected", async () => {
   const now = Date.now();
   let hung = false;
@@ -1467,7 +1543,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "eyes", "eyes.buttons"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -1724,40 +1800,28 @@ test("cache writes cost 1.25x input for 30 minutes and 2.5x for 12 hours, and ne
   assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 1_000_000), service_tier: "ultrafast" }, Date.parse("2026-12-01")), 750);
 });
 
-test("a paid home's day, month and tasks are its own limits, and its spend stays out of the beta's all-homes total", () => {
+test("a paid home is refused only once its month's budget is used, its daily guard drops it to Standard speed, and its spend stays out of the beta's all-homes total", () => {
   const spend = new Spend(memorySql());
   const caps = { home: 200, all: 500 };
   const dec1 = Date.parse("2026-12-01T12:00:00Z");
   spend.setPlan(PAID_STANDARD, "standard");
   assert.equal(spend.plan(PAID_STANDARD), "standard");
   assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1), undefined);
-  spend.charge(PAID_STANDARD, PLANS.standard.dayCents - 1, dec1);
-  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1), undefined);
-  spend.charge(PAID_STANDARD, 1, dec1);
-  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1), "plan_daily_limit");
+  assert.equal(spend.speedTier(PAID_STANDARD, dec1), "ultrafast");
+  spend.charge(PAID_STANDARD, PLANS.standard.dayCents, dec1);
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1), undefined, "the daily guard never refuses");
+  assert.equal(spend.speedTier(PAID_STANDARD, dec1), undefined);
+  assert.equal(spend.speedTier(PAID_STANDARD, dec1 + DAY), "ultrafast");
+  spend.charge(PAID_STANDARD, PLANS.standard.monthCents - PLANS.standard.dayCents - 1, dec1 + DAY);
   assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1 + DAY), undefined);
-  const days = Math.ceil(PLANS.standard.monthCents / (PLANS.standard.dayCents - 1));
-  for (let day = 1; day < days; day++) spend.charge(PAID_STANDARD, PLANS.standard.dayCents - 1, dec1 + day * DAY);
-  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1 + days * DAY), "plan_monthly_limit");
+  spend.charge(PAID_STANDARD, 1, dec1 + 2 * DAY);
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1 + 2 * DAY), "plan_monthly_limit");
+  assert.equal(spend.speedTier(PAID_STANDARD, dec1 + 2 * DAY), undefined);
   assert.equal(spend.check(PAID_STANDARD, caps, 0, Date.parse("2027-01-01T00:00:00Z")), undefined);
-
-  const tasks = new Spend(memorySql());
-  tasks.setPlan(PAID_STANDARD, "standard");
-  for (let n = 0; n < PLANS.standard.tasks - 1; n++) tasks.finished(PAID_STANDARD, true, dec1);
-  assert.equal(tasks.check(PAID_STANDARD, caps, 0, dec1, true), undefined);
-  tasks.finished(PAID_STANDARD, true, dec1);
-  assert.equal(tasks.check(PAID_STANDARD, caps, 0, dec1, true), "plan_task_limit");
-  assert.equal(tasks.check(PAID_STANDARD, caps, 0, dec1), undefined);
-  assert.equal(tasks.check(PAID_STANDARD, caps, 0, Date.parse("2027-01-01T00:00:00Z"), true), undefined);
-  assert.equal(tasks.finished(TESTER, true, dec1), undefined);
-  assert.equal(tasks.taskCheck(TESTER, dec1), undefined);
-  const guarded = new Spend(memorySql());
-  guarded.setPlan(PAID_STANDARD, "standard");
-  guarded.charge(PAID_STANDARD, PLANS.standard.dayCents, dec1);
-  assert.equal(guarded.check(PAID_STANDARD, caps, 0, dec1), "plan_daily_limit");
-  assert.equal(guarded.taskCheck(PAID_STANDARD, dec1), undefined, "a step's task check never refuses for money a hold may still be counting");
-  tasks.setPlan(PAID_STANDARD, null);
-  assert.equal(tasks.plan(PAID_STANDARD), null);
+  spend.setPlan(PAID_STANDARD, null);
+  assert.equal(spend.plan(PAID_STANDARD), null);
+  assert.equal(spend.speedTier(PAID_STANDARD, dec1), undefined);
+  assert.equal(spend.finished(PAID_STANDARD, true, dec1), undefined);
 
   const beta = new Spend(memorySql());
   beta.setPlan(PAID_PRO, "pro");
@@ -1768,29 +1832,53 @@ test("a paid home's day, month and tasks are its own limits, and its spend stays
   assert.equal(beta.usage(caps, dec1).testers, caps.all);
 });
 
-test("a paid home's percent is the larger of tasks and budget used, and Remy warns once a month at 80%", () => {
+test("a paid home's speed tier is Ultrafast until ULTRAFAST_SHARE of the day's allowance is spent, then Fast until all of it is, then Standard until the next UTC day", () => {
   const spend = new Spend(memorySql());
   const dec1 = Date.parse("2026-12-01T12:00:00Z");
   spend.setPlan(PAID_PRO, "pro");
+  const allowance = PLANS.pro.speedCents;
+  const first = allowance * ULTRAFAST_SHARE;
+  const premium = (cents: number) => spend.settle(PAID_PRO, 1, 0, dec1, dec1, cents);
+  premium(0);
+  assert.equal(spend.planUsage(PAID_PRO, dec1)!.speed.cents, 0, "a Standard call spends none of it");
+  premium(first - 0.01);
+  assert.equal(spend.speedTier(PAID_PRO, dec1), "ultrafast");
+  premium(0.01);
+  assert.equal(spend.speedTier(PAID_PRO, dec1), "fast");
+  premium(allowance - first - 0.01);
+  assert.equal(spend.speedTier(PAID_PRO, dec1), "fast");
+  premium(0.01);
+  assert.equal(spend.speedTier(PAID_PRO, dec1), undefined);
+  assert.deepEqual(spend.planUsage(PAID_PRO, dec1)!.speed, { cents: allowance, allowance });
+  assert.equal(spend.check(PAID_PRO, DEFAULT_CAPS, 0, dec1), undefined);
+  assert.equal(spend.speedTier(PAID_PRO, dec1 + DAY), "ultrafast");
+});
+
+test("a paid home's month so far reads its budget, today's guard, speed and big jobs, and its notice comes once a month", () => {
+  const spend = new Spend(memorySql());
+  const dec1 = Date.parse("2026-12-01T12:00:00Z");
+  const jan2 = Date.parse("2027-01-02T00:00:00Z");
+  spend.setPlan(PAID_PRO, "pro");
   spend.charge(PAID_PRO, PLANS.pro.monthCents * 0.5, dec1);
-  for (let n = 0; n < PLANS.pro.tasks * 0.79; n++) spend.finished(PAID_PRO, true, dec1);
+  spend.settle(PAID_PRO, 0, 0, dec1, dec1, 3);
+  spend.finished(PAID_PRO, true, dec1);
   assert.deepEqual(spend.planUsage(PAID_PRO, dec1), {
-    plan: "pro", month: "2026-12", tasks: { used: Math.ceil(PLANS.pro.tasks * 0.79), limit: PLANS.pro.tasks },
-    budget: { cents: PLANS.pro.monthCents * 0.5, limit: PLANS.pro.monthCents }, today: { cents: PLANS.pro.monthCents * 0.5, guard: PLANS.pro.dayCents },
-    percent: Math.round(100 * Math.ceil(PLANS.pro.tasks * 0.79) / PLANS.pro.tasks),
+    plan: "pro", month: "2026-12", budget: { cents: PLANS.pro.monthCents * 0.5, limit: PLANS.pro.monthCents },
+    today: { cents: PLANS.pro.monthCents * 0.5, guard: PLANS.pro.dayCents }, speed: { cents: 3, allowance: PLANS.pro.speedCents }, tasks: 1, percent: 50,
   });
-  assert.equal(spend.finished(PAID_PRO, false, dec1)!.warn, false);
-  spend.charge(PAID_PRO, PLANS.pro.monthCents * 0.3, dec1 + DAY);
-  assert.deepEqual(spend.finished(PAID_PRO, false, dec1 + DAY), { percent: 80, warn: true });
-  assert.deepEqual(spend.finished(PAID_PRO, true, dec1 + DAY), { percent: 80, warn: false });
-  assert.equal(spend.finished(PAID_PRO, false, Date.parse("2027-01-02T00:00:00Z"))!.percent, 0);
+  assert.equal(spend.finished(PAID_PRO, false, dec1)!.tasks, 1);
+  assert.equal(spend.notice(PAID_PRO, dec1), true);
+  assert.equal(spend.notice(PAID_PRO, dec1 + DAY), false);
+  assert.equal(spend.notice(PAID_PRO, jan2), true);
+  assert.deepEqual(spend.finished(PAID_PRO, false, jan2)!.budget, { cents: 0, limit: PLANS.pro.monthCents });
+  spend.charge(PAID_PRO, PLANS.pro.monthCents * 2, dec1 + DAY);
+  assert.equal(spend.planUsage(PAID_PRO, dec1 + DAY)!.percent, 100);
   assert.equal(spend.planUsage(TESTER, dec1), undefined);
-  const row = spend.usage(DEFAULT_CAPS, dec1 + DAY).homes.find((home) => home.home === PAID_PRO);
-  assert.equal(row?.plan?.percent, 80);
+  assert.equal(spend.usage(DEFAULT_CAPS, dec1 + DAY).homes.find((home) => home.home === PAID_PRO)?.plan?.percent, 100);
   assert.equal(new Spend(memorySql()).usage(DEFAULT_CAPS).homes.some((home) => "plan" in home), false);
 });
 
-test("a paid home counts a request of two or more steps as one task, and stops the step that would start one when its tasks are used up", async () => {
+test("a paid home's windows hear usage.notice the first time in a month it reaches NOTICE_PERCENT and usage.paused after each request once its budget is used, and usage.get reads its month", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
   const task = (n: number) => ({ type: "function_call", id: `fc${n}`, call_id: `c${n}`, name: "add_task", arguments: JSON.stringify({ title: `Task ${n}` }), status: "completed" });
   const said = (text: string) => ({ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] });
@@ -1801,100 +1889,66 @@ test("a paid home counts a request of two or more steps as one task, and stops t
     return Response.json({ id: `r${calls}`, object: "response", status: "completed", output: script.shift() ?? [said("Done.")], usage });
   } };
   const shared = directory();
-  shared.spend.setPlan(PAID_STANDARD, "standard");
-  const { sent, say, ws, sql } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
-  ws.serializeAttachment({ home: PAID_STANDARD });
+  shared.spend.setPlan(PAID_PRO, "pro");
+  const { sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_PRO });
   await say({ type: "hello", device: "mac", tools: [] });
-  const used = () => shared.spend.planUsage(PAID_STANDARD)!.tasks.used;
-  const reply = (id: string) => sent.find((message) => message.type === "reply" && message.id === id);
-  const rows = () => Number(sql.exec("SELECT COUNT(*) AS n FROM remy_tasks").toArray()[0].n);
+  const today = new Date();
+  const resets_at = Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1);
+  const ask = async (id: string, text = "what do you remember about me") => {
+    sent.length = 0;
+    await say({ type: "request", id, text, via: "voice" });
+    return sent.find((message) => message.type === "reply" && message.id === id);
+  };
+  const events = () => sent.filter((message) => String(message.type).startsWith("usage."));
 
   script = [[task(1)], [task(2)], [said("Added both.")]];
-  await say({ type: "request", id: "two", text: "add two tasks", via: "voice" });
-  assert.equal(reply("two")?.text, "Added both.");
-  assert.equal(used(), 1);
-  script = [[task(3)], [said("Added it.")]];
-  await say({ type: "request", id: "one", text: "add a task", via: "voice" });
-  assert.equal(reply("one")?.text, "Added it.");
-  assert.equal(used(), 1);
+  assert.equal((await ask("two", "add two tasks"))?.text, "Added both.");
+  assert.deepEqual(events(), []);
+  assert.equal(shared.spend.planUsage(PAID_PRO)!.tasks, 1, "a request of TASK_STEPS actions is a big job");
+  await ask("one");
+  assert.equal(shared.spend.planUsage(PAID_PRO)!.tasks, 1);
 
-  for (let n = used(); n < PLANS.standard.tasks; n++) shared.spend.finished(PAID_STANDARD, true);
-  const before = rows();
-  script = [[task(4)], [said("Added it.")]];
-  await say({ type: "request", id: "single", text: "add a task", via: "voice" });
-  assert.equal(reply("single")?.text, "Added it.");
-  assert.equal(rows(), before + 1);
-  script = [[task(5)], [task(6)], [said("Added both.")]];
-  await say({ type: "request", id: "over", text: "add two tasks", via: "voice" });
-  assert.deepEqual([reply("over")?.text, reply("over")?.state], ["You've used this month's tasks. I can still answer and do single things, or you can upgrade for more.", "error"]);
-  assert.equal(rows(), before + 2);
-  script = [[task(7), task(8)], [said("Added both.")]];
-  await say({ type: "request", id: "parallel", text: "add two tasks", via: "voice" });
-  assert.equal(reply("parallel")?.state, "error");
-  assert.equal(rows(), before + 2);
-  const recall = { type: "function_call", id: "fr", call_id: "cr", name: "recall", arguments: JSON.stringify({ query: "groceries" }), status: "completed" };
-  script = [[recall], [task(9)], [said("Added it.")]];
-  await say({ type: "request", id: "recalled", text: "add my usual groceries task", via: "voice" });
-  assert.equal(reply("recalled")?.state, "error", "a step that records no action still counts toward a task");
-  assert.equal(rows(), before + 2);
-  const sent0 = calls;
-  await say({ type: "request", id: "agent", text: "have an agent add a task in the background", via: "voice" });
-  assert.equal(reply("agent")?.state, "error");
-  assert.equal(calls, sent0);
-  assert.equal(used(), PLANS.standard.tasks);
+  shared.spend.charge(PAID_PRO, (PLANS.pro.monthCents * NOTICE_PERCENT) / 100);
+  await ask("notice");
+  assert.deepEqual(events(), [{ type: "usage.notice", usage: shared.spend.planUsage(PAID_PRO), resets_at }]);
+  await ask("again");
+  assert.deepEqual(events(), [], "the notice comes once a month");
+
+  shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
+  const made = calls;
+  const paused = await ask("paused");
+  assert.deepEqual([paused?.text, paused?.state], ["I've paused tasks until your plan renews. You can upgrade in Settings to keep going.", "error"]);
+  assert.equal(calls, made, "no model call once the budget is used");
+  assert.deepEqual(events(), [{ type: "usage.paused", usage: shared.spend.planUsage(PAID_PRO), resets_at }]);
+  await ask("still");
+  assert.deepEqual(events().map((event) => event.type), ["usage.paused"]);
+
+  sent.length = 0;
+  await say({ type: "usage.get", id: "u1" });
+  assert.deepEqual(sent, [{ type: "usage", id: "u1", usage: shared.spend.planUsage(PAID_PRO) }]);
+  ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: TESTER });
+  sent.length = 0;
+  await say({ type: "usage.get", id: "u2" });
+  assert.deepEqual(sent, [{ type: "usage", id: "u2", usage: null }]);
 });
 
-test("a paid home's task count carries a run's steps and handoff across its consent question only when the answer approves it", async () => {
-  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
-  const task = (n: number) => ({ type: "function_call", id: `fc${n}`, call_id: `c${n}`, name: "add_task", arguments: JSON.stringify({ title: `Task ${n}` }), status: "completed" });
-  const said = { type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] };
-  let script: unknown[][] = [];
-  const KEYS = { fetch: async () => Response.json({ id: "r", object: "response", status: "completed", output: script.shift() ?? [said], usage }) };
+test("a paid home's yes in the Home window tells its windows usage.paused once its budget is used", async () => {
   const shared = directory();
   shared.spend.setPlan(PAID_STANDARD, "standard");
-  const { say, ws, instance } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
+  const { sent, say, ws, instance, sql } = home({ DIRECTORY: shared });
   ws.serializeAttachment({ home: PAID_STANDARD });
-  await say({ type: "hello", device: "mac", tools: [] });
-  const used = () => shared.spend.planUsage(PAID_STANDARD)!.tasks.used;
-  const asked = (steps: number, handoff: boolean) => Object.assign(instance as object, { pending: "Send it?", pendingSteps: steps, pendingHandoff: handoff });
-
-  asked(1, false);
-  script = [[task(1)], [said]];
-  await say({ type: "request", id: "yes", text: "yes", via: "voice" });
-  assert.equal(used(), 1);
-  asked(1, false);
-  script = [[task(2)], [said]];
-  await say({ type: "request", id: "other", text: "add a task to call mum instead", via: "voice" });
-  assert.equal(used(), 1);
-  asked(0, true);
-  script = [[task(3)], [said]];
-  await say({ type: "request", id: "approved", text: "yes", via: "voice" });
-  assert.equal(used(), 2);
-});
-
-test("a paid home's yes in the Home window counts the approved app action as a step of the request that asked", async () => {
-  const shared = directory();
-  shared.spend.setPlan(PAID_STANDARD, "standard");
-  const { say, ws, instance, sql } = home({ DIRECTORY: shared });
-  ws.serializeAttachment({ home: PAID_STANDARD });
-  const used = () => shared.spend.planUsage(PAID_STANDARD)!.tasks.used;
-  const asked = (id: string, steps: number, handoff: boolean) => {
+  const yes = async (id: string) => {
     sql.exec("INSERT INTO remy_events (id, title, start_at, end_at, all_day, by_remy) VALUES (?, 'Lunch', 0, 1, 0, 1)", `remy:${id}`);
-    Object.assign(instance as object, {
-      pending: "Delete it?", pendingAction: { tool: "REMY_DELETE_EVENT", arguments: { id: `remy:${id}` } }, pendingConfirm: { id, at: Date.now() },
-      pendingSteps: steps, pendingHandoff: handoff,
-    });
+    Object.assign(instance as object, { pending: "Delete it?", pendingAction: { tool: "REMY_DELETE_EVENT", arguments: { id: `remy:${id}` } }, pendingConfirm: { id, at: Date.now() } });
+    sent.length = 0;
+    await say({ type: "confirm.answer", id, yes: true });
+    return sent.filter((message) => String(message.type).startsWith("usage.")).map((message) => message.type);
   };
 
-  asked("c1", 1, false);
-  await say({ type: "confirm.answer", id: "c1", yes: true });
-  assert.equal(used(), 1);
-  asked("c2", 0, false);
-  await say({ type: "confirm.answer", id: "c2", yes: true });
-  assert.equal(used(), 1);
-  asked("c3", 0, true);
-  await say({ type: "confirm.answer", id: "c3", yes: true });
-  assert.equal(used(), 2);
+  assert.deepEqual(await yes("c1"), []);
+  shared.spend.charge(PAID_STANDARD, PLANS.standard.monthCents);
+  assert.deepEqual(await yes("c2"), ["usage.paused"]);
 });
 
 test("a reply costs what jarvis-keys bills for it: cached input, the tier it ran on and its web searches", () => {
