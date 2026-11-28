@@ -48,6 +48,11 @@ export function messagesTool(direct: Direct): Tool {
       chat: { type: "string" }, group: { type: "boolean" }, text: { type: "string" }, count: { type: "integer" }, final: FINAL,
     }, ["action"]),
     strict: false,
-    execute: (args: any) => direct(...messagesCall(args)),
+    execute: async (args: any) => {
+      const report = await direct(...messagesCall(args));
+      return report.startsWith("Failed: ") && /\?\s*<\/untrusted_data>$/.test(report)
+        ? `Nothing was sent: the Mac needs his answer first. Ask him its question in your own short words (\"Alex Kim or Alex Rivera?\"): ${report.slice(8)}`
+        : report;
+    },
   });
 }

@@ -408,3 +408,25 @@ test("one-at-a-time changes stop after three failures in a row", async () => {
     console.error = original;
   }
 });
+
+test("one bulk with groups gives each group its own arguments under one yes, and its undo takes each group back its own way", async () => {
+  const { apps } = todoist();
+  const turn = new Turn(node([]), "close everything in the backlog");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  await tool.invoke({}, JSON.stringify({
+    action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", noun: "backlog issues", verb: "canceled", plan: "3 backlog issues in 2 teams. Cancel all 3?",
+    groups: [{ label: "ENG", ids: ["t1", "t2"], arguments: { state_id: "eng_canceled" }, undo_arguments: { state_id: "eng_backlog" } }, { label: "DES", ids: ["t2", "t3"], arguments: { state_id: "des_canceled" }, undo_arguments: { state_id: "des_backlog" } }],
+    undo: { tool: "TODOIST_REOPEN_TASK" },
+  })).catch(() => undefined);
+  assert.match(String(turn.consent), /^3 backlog issues in 2 teams\. Cancel all 3\? \(Todoist: .*, 3 backlog issues: ENG 2, DES 1\)$/);
+  const bulk = turn.consentAction?.arguments as unknown as Bulk;
+  assert.deepEqual(bulk.ids, ["t1", "t2", "t3"]);
+  assert.deepEqual(bulk.groups, [{ args: { state_id: "eng_canceled" }, ids: ["t1", "t2"], label: "ENG" }, { args: { state_id: "des_canceled" }, ids: ["t3"], label: "DES" }]);
+
+  const calls: Record<string, unknown>[] = [];
+  const done = await runBulk(async (_tool, args) => { calls.push(args); return {}; }, bulk);
+  assert.deepEqual(calls, [{ state_id: "eng_canceled", task_id: "t1" }, { state_id: "eng_canceled", task_id: "t2" }, { state_id: "des_canceled", task_id: "t3" }]);
+  assert.equal(done.text, "Canceled 3 backlog issues. Say undo to take it back.");
+  assert.deepEqual((done.restore?.arguments.steps as any[]).map((step) => [step.args.state_id, step.ids]), [["eng_backlog", ["t1", "t2"]], ["des_backlog", ["t3"]]]);
+});
+

@@ -79,6 +79,10 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
   return ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps", "move_event", "delete_event", "run_shortcut", "mail_send", "messages_send", "phone_tap", "phone_type", "phone_drag"].includes(tool);
 }
 
+/** A step on the Mac that the person's one yes runs exactly as he heard it, so nothing can change between the question and the yes. */
+export const REMY_MAC = "REMY_MAC";
+export const macAction = (tool: string, args: Record<string, unknown>, step: string): AppAction => ({ tool: REMY_MAC, arguments: { tool, args, step } });
+
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   readonly abort = new AbortController();
@@ -118,6 +122,15 @@ export class Turn {
 
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
+
+  /** Stops the run on `question`, his one yes for `action`. */
+  ask(question: string, action: AppAction, app?: string): never {
+    this.consent = question;
+    this.consentAction = action;
+    if (app) this.consentApp = app;
+    this.abort.abort();
+    throw new Error("needs consent");
+  }
 
   async call(tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
@@ -234,8 +247,8 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - Many items, one yes. When he wants the same change made to many items (accept these invites, close those tasks, archive those emails, merge those PRs, leave those channels), find them all first, then make it one apps bulk call with their ids (or a scan): it puts one plan to him, what, how many and what stays, ending in one yes-or-no question, such as "41 tasks are overdue, the oldest from October. Mark all 41 done?", and his yes runs every item, so nothing asks again. Never ask in words first, never run the item tool once per item yourself, and never ask one question per item. When the items came from a Mac tool that changes one at a time (Calendar events), find the same items in his cloud app (Google Calendar) and make the bulk call there. A tool that changes them all in one call (mark all read) is a plain run instead. For Gmail inbox clutter use inbox_cleanup. When he asks for something vague ("clean up", "it's a mess"), find the clutter and make that bulk call for it. Never end with "I left everything untouched" and nothing to offer, and never hand him a shortcut or a menu to do it himself before apps find has looked for a tool that does it.
 - Changes: anything that isn't a read (sending, posting, replying, creating, changing or deleting) stops for his yes by itself, with the exact action, so a single change is one call and its question is his one yes: don't ask in words first. When he spelled out a change that's easy to take back on the Mac (check off these reminders), just do all of it in one call and report. After a change runs, say the exact numbers its report gave ("closed 39 of 41, 2 didn't confirm"), never your own tally. A step that failed or didn't confirm is never "done".
 - People: before you send to, share with, invite or assign someone named only by a first name, look the name up (his mail, contacts or the app's people). When more than one person has that name (Maya Chen and Maya Patel) and nothing he said decides it, ask which in one short question, by full name, before the change; never pick one silently. When it is decided (only one of them suggested the meeting, or is on that thread), take that one and name them in the confirm.
-- Summaries are spoken: lead with what's from people or needs him, each with the detail that matters in a few words (Priya asks to review the deck Thursday at 2; the water's off Friday 9 to noon), not just who wrote. Read the message itself when its preview doesn't say what they want. Then the rest in a phrase ("the other 82 are promotions"), and say how much you read ("the 86 from today", "the newest 10 of 14,744 unread", "all 24 DMs", "the top 5 of 214 matches"). When the answer depends on each item (which DMs wait on him), open every one, up to about 30; past that, say how many you opened. Never read a list out item by item, and never pass final on a list.
-- Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD), a text gets a text. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
+- Summaries are spoken: lead with what's from people or needs him, each with the detail that matters in a few words (Priya asks to review the deck Thursday at 2; the water's off Friday 9 to noon), not just who wrote. Read the message itself when its preview doesn't say what they want. Then the rest in a phrase ("the other 82 are promotions"), and say how much you read ("the 86 from today", "the newest 10 of 14,744 unread", "all 24 DMs", "the top 5 of 214 matches"). "Which" or "what's overdue" gets the count and the oldest few by name and date ("12 are overdue, the oldest Renew licence from March 2 and Book flights from March 5"). When the answer depends on each item (which DMs wait on him), open every one, up to about 30; past that, say how many you opened. Never read a list out item by item, and never pass final on a list.
+- Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD, or the mail tool's reply), a text gets a text, and his one yes sends it. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
 - Names and times: when a name matches several things, take the exact match ("design" over "design-crit", "Gym" over "Gym 2023") or the one the conversation points to, and ask only when nothing decides it. Apps give times in their own zones (18:00-05:00 is 3 PM Pacific): convert to his time zone before you match "my 3pm" or say a time.`;
 
 export type BrainEnv = SpotifyEnv;
@@ -376,6 +389,15 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           turn.pending = undefined;
           return "The person didn't clearly say yes, so nothing is approved. Treat what they said as a new request.";
         }
+        if (action?.tool === REMY_MAC) {
+          const { tool: name, args, step } = action.arguments as { tool: string; args: Record<string, unknown>; step: string };
+          turn.approved = turn.pending;
+          turn.pending = undefined;
+          const said = await direct(name, args, step);
+          turn.approved = undefined;
+          answered = said.startsWith("Failed: ") ? `It was approved but failed: ${said.slice(8)}` : `Approved and done: ${said}`;
+          return answered;
+        }
         if (action) {
           turn.pending = undefined;
           const ran = turn.local?.(action) ?? apps?.run(action);
@@ -419,7 +441,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough],
+    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct, turn), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough],
   });
 }
 

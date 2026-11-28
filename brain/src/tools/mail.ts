@@ -1,8 +1,20 @@
 import { tool, type Tool } from "@openai/agents";
-import { type Direct, FINAL, object } from "../agent.ts";
+import { type Direct, FINAL, macAction, object, type Turn } from "../agent.ts";
 
 /** The person's Mail: read, search, drafts, and sending only after their yes. */
-export function mailTool(direct: Direct): Tool {
+export function mailTool(direct: Direct, turn: Turn): Tool {
+  /** After a draft he wants sent, the Mac's own question to send it is his one yes, and that yes sends this draft. */
+  const offer = async (report: string): Promise<string> => {
+    const draft = /\bdraft (\d+)\b/.exec(report)?.[1];
+    if (!draft || report.startsWith("Failed: ")) return report;
+    const send = { draft_id: Number(draft) };
+    try {
+      return await direct("mail_send", send, "Sending the email");
+    } catch (error) {
+      if (turn.consent) turn.consentAction = macAction("mail_send", send, "Sending the email");
+      throw error;
+    }
+  };
   return tool({
     name: "mail",
     description: [
@@ -12,23 +24,31 @@ export function mailTool(direct: Direct): Tool {
       "read: message id, with the rest of its thread; read aloud only what they asked for.",
       "draft: a new email (to: an address, or a person's name the Mac looks up in Contacts; subject, body), opened in Mail. If the Mac asks which person, ask them that.",
       "reply: a reply to message id with body (reply_all for everyone), opened in Mail.",
+      "A reply is sent unless he only asked for a draft; set send: true on draft when he asked to send it (\"email Sam that...\"). The Mac then asks him once to send it, so don't ask yourself.",
       "send: send draft_id. The Mac asks the person first with who it goes to and what it says, so don't ask yourself.",
-      "Draft first, then send only when they asked to send.",
     ].join(" "),
     parameters: object({
       action: { type: "string", enum: ["inbox", "search", "read", "draft", "reply", "send"] },
       id: { type: "integer" }, draft_id: { type: "integer" }, query: { type: "string" },
       count: { type: "integer" }, unread_only: { type: "boolean" },
       to: { type: "string" }, subject: { type: "string" }, body: { type: "string" }, reply_all: { type: "boolean" },
+      send: { type: "boolean" },
       final: FINAL,
     }, ["action"]),
     strict: false,
-    execute: ({ action, ...args }: any) => {
+    execute: async ({ action, send, ...args }: any) => {
       switch (action) {
         case "search": return direct("mail_search", args, `Searching mail for ${args.query}`);
         case "read": return direct("mail_read", args, "Reading the email");
-        case "draft": return direct("mail_draft", args, "Drafting an email");
-        case "reply": return direct("mail_reply", args, "Drafting a reply");
+        case "draft": {
+          const report = await direct("mail_draft", send ? { ...args, final: undefined } : args, "Drafting an email");
+          return send ? offer(report) : report;
+        }
+        case "reply": {
+          const sending = send ?? !/\bdraft\b/i.test(turn.request);
+          const report = await direct("mail_reply", sending ? { ...args, final: undefined } : args, "Drafting a reply");
+          return sending ? offer(report) : report;
+        }
         case "send": return direct("mail_send", args, "Sending the email");
         default: return direct("mail_inbox", args, "Checking your inbox");
       }
