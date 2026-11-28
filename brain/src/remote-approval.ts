@@ -53,7 +53,12 @@ const CURRENCY = /[$€£¥₹₩₽₺₪฿₿¢]|(?<![\d,])\d[\d,]*(?:\.\d+)?
 /** A tool's name as the tool patterns read it: no device prefix, camelCase and kebab-case as snake_case. */
 const slug = (tool: string) => tool.replace(/^[a-z0-9]+__/i, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_");
 
-const BROWSER_APP = /\b(?:chrome|chromium|msedge|(?:microsoft[ .]?)?edge|firefox|brave(?:browser)?|opera|vivaldi|arc|safari|librewolf|waterfox|browser|webview)\b/i;
+const NATIVE_APPS = new Set([
+  "mail", "com.apple.mail", "mail.exe", "outlook.exe",
+  "finder", "com.apple.finder", "explorer.exe",
+  "notes", "com.apple.notes", "textedit", "com.apple.textedit", "notepad.exe",
+  "terminal", "com.apple.terminal", "windowsterminal.exe",
+]);
 const SCREEN_INPUT = /^(computer|click|double_click|type_text|set_value|press_key|hotkey|invoke_menu|run_steps)$/i;
 const MAIL_HOSTS = new Set(["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com"]);
 
@@ -62,8 +67,9 @@ export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" 
   if (step.overLimit === true || step.said === undefined || !NOT_PAY.has(step.said)) return true;
   const tool = slug(step.tool);
   const host = (step.host ?? "").toLowerCase().replace(/\.$/, "");
-  const uncertain = !step.app?.trim() || Boolean(host) || BROWSER_APP.test(step.app);
-  if (!awaitingContext && SCREEN_INPUT.test(tool) && uncertain && !(step.said === "send" && MAIL_HOSTS.has(host))) return true;
+  const native = !host && NATIVE_APPS.has((step.app ?? "").normalize("NFKC").trim().toLowerCase());
+  const webmail = step.said === "send" && MAIL_HOSTS.has(host);
+  if (!awaitingContext && SCREEN_INPUT.test(tool) && !native && !webmail) return true;
   let args: string;
   try {
     args = JSON.stringify(step.args) ?? "";

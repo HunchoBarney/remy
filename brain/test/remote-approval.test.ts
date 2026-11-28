@@ -99,6 +99,8 @@ test("opaque browser input needs step-up; a send in known webmail does not", () 
   assert.equal(pays({ ...action, app: "", host: "example.test" }), true);
   assert.equal(pays({ ...action, app: "" }), true, "the target supplied neither app nor host");
   assert.equal(pays({ ...action, app: "custom.exe", host: "example.test" }), true, "a reported host counts even if the app name is unfamiliar");
+  assert.equal(pays({ ...action, app: "custom.exe" }), true, "an unfamiliar executable is not proof of native context");
+  assert.equal(pays({ ...action, app: "notepad.exe" }), false, "a positively recognized native context stays ordinary");
   assert.equal(pays({ ...action, app: "" }, true), false, "preflight can wait for the target's context before deciding");
   assert.equal(pays({ ...action, app: "", prompt: "Buy now?" }, true), true, "known payments still fail closed before dispatch");
   assert.equal(pays({ ...action, host: "mail.google.com" }), true, "the control is opaque even on webmail");
