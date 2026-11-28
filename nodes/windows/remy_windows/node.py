@@ -347,8 +347,7 @@ class Node:
         elif kind == "ended":
             self._end_run(str(message.get("id")))
         elif kind == "features":
-            features = message.get("features")
-            types = features.get("types") if isinstance(features, dict) else None
+            types = message.get("types")
             can = isinstance(types, list) and "devices.link" in types
             if can != self.can_link:
                 self.can_link = can
@@ -431,7 +430,7 @@ class Node:
 
     def _answer_join(self, join: str, offer: tuple[str, asyncio.TimerHandle], allow: bool) -> None:
         def still_offered() -> bool:
-            if self.joins.get(join) is not offer:
+            if self.joins.get(join) is not offer or offer[1].when() <= asyncio.get_running_loop().time():
                 return False
             self.joins.pop(join)
             offer[1].cancel()

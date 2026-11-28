@@ -310,8 +310,10 @@ def test_link_another_device_shows_only_with_devices_link_in_features_and_mints_
     async def body():
         async with session() as (brain, node, surface, _):
             node.link_device()
-            await brain.send({"type": "features", "features": {"types": ["chat"]}})
-            await brain.send({"type": "features", "features": {"types": ["chat", "devices.link"]}})
+            await brain.send({"type": "features", "types": ["chat"], "features": {"types": ["devices.link"]}})
+            await brain.run_call("list_windows")
+            assert not surface.can_link
+            await brain.send({"type": "features", "types": ["chat", "devices.link"]})
             await brain.until(lambda: surface.can_link == [True])
             assert brain.messages("devices.link") == []
             node.link_device()
@@ -337,7 +339,7 @@ def test_link_another_device_shows_only_with_devices_link_in_features_and_mints_
 def test_a_malformed_link_code_is_not_shown(code, expires):
     async def body():
         async with session() as (brain, node, surface, _):
-            await brain.send({"type": "features", "features": {"types": ["devices.link"]}})
+            await brain.send({"type": "features", "types": ["devices.link"]})
             await brain.until(lambda: surface.can_link)
             node.link_device()
             request = (await brain.until(lambda: brain.messages("devices.link")))[0]
