@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { Turn } from "../src/agent.ts";
 import { admin, type ApiDeps } from "../src/api.ts";
-import { DeviceKeys } from "../src/devices.ts";
+import { DeviceKeys } from "../src/device-keys.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
 import { appOf, errorClass, recording, RequestStats, type Step, TurnLog, turnRow } from "../src/requests.ts";

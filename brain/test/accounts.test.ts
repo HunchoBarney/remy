@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts, normalizeCode } from "../src/accounts.ts";
-import { DeviceKeys } from "../src/devices.ts";
+import { DeviceKeys } from "../src/device-keys.ts";
 import { admin, api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
 import { type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
 import { Inbox, redact } from "../src/inbox.ts";

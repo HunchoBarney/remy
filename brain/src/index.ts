@@ -11,7 +11,7 @@ import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { DeviceKeys, type ProofPurpose, type SentProof } from "./devices.ts";
+import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -65,7 +65,7 @@ interface Env extends KeysEnv, BrainEnv {
   BETA_DAILY_CENTS?: string;
   /** Agents at once per tier, as JSON over src/runs.ts's defaults, such as {"standard":4,"pro":6,"max":8,"owner":8}. */
   RUN_LIMITS?: string;
-  /** "required" refuses an install that hasn't registered a device key (src/devices.ts); set it once every node sends one. */
+  /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
   DEVICE_KEYS?: string;
 }
 
@@ -263,7 +263,7 @@ export class Directory extends DurableObject<Env> {
     return this.accounts.home(install);
   }
 
-  /** Checks an install's device proof (src/devices.ts); null admits it. */
+  /** Checks an install's device proof (src/device-keys.ts). A connect never registers a key. */
   deviceProof(install: string, purpose: ProofPurpose, sent: SentProof) {
     return this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
   }

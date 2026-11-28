@@ -1,5 +1,5 @@
 import type { Accounts } from "./accounts.ts";
-import { type DeviceKeys, sentProof } from "./devices.ts";
+import { type DeviceKeys, sentProof } from "./device-keys.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
@@ -13,7 +13,7 @@ export interface ApiDeps {
   /** jarvis-keys' answer for this install token: 200, or the status it refused it with. */
   checkInstall(token: string): Promise<number>;
   accounts: Accounts;
-  /** Each install's device key and challenge (src/devices.ts). */
+  /** Each install's device key and challenge (src/device-keys.ts). */
   devices: DeviceKeys;
   /** Whether redeem refuses an install with no device key (DEVICE_KEYS = "required"). */
   deviceKeysRequired?: boolean;
@@ -123,10 +123,13 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     case "POST /v1/account/redeem": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
-      const refusal = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
-      if (refusal) return error(401, refusal);
+      const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
+      if ("refused" in checked) return error(401, checked.refused);
+      const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
+      if (checked.unregistered && fresh && !deps.devices.register(install, checked.unregistered)) return error(401, "device_proof_invalid");
+      deps.devices.forget(deps.accounts.strays(redeemed.account.id));
       const [admitted, ...demoted] = await Promise.all([
         setTier(deps.admission, token, tierFor(redeemed.account.id)),
         ...deps.accounts.strays(redeemed.account.id).map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")),
@@ -136,10 +139,12 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
         console.error(JSON.stringify({ event: "admit_failed" }));
         return error(503, "unavailable");
       }
-      return json({ account: redeemed.account });
+      return json({ account: redeemed.account, ...(checked.unregistered ? { device_key: fresh ? "registered" : "relink_required" } : {}) });
     }
-    case "POST /v1/device/challenge":
-      return json(deps.devices.challenge(install));
+    case "POST /v1/device/challenge": {
+      const challenge = deps.devices.challenge(install);
+      return challenge ? json(challenge) : error(429, "rate_limited");
+    }
     case "POST /v1/feedback": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
@@ -309,6 +314,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const issued = await deps.accounts.reissue(reissue[1]);
     if (!issued) return error(404, "not_found");
     for (const install of holders) deps.accounts.unbind(install);
+    deps.devices.forget(holders);
     if (holders.length) await deps.signOut?.(issued.account.id);
     return json({ ...issued, signedOut: holders.length }, 201);
   }
@@ -318,6 +324,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const id = revoke[1];
     if (!deps.accounts.revoke(id)) return error(404, "not_found");
     const installs = deps.accounts.strays(id);
+    deps.devices.forget(installs);
     const failed = await revokeAll(deps.admission, installs);
     try {
       await (deps.wipe ?? deps.signOut)?.(id);
@@ -338,7 +345,14 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   }
   if (method === "GET" && pathname === "/admin/installs") {
     const home = new URL(request.url).searchParams.get("home") ?? undefined;
-    return json({ installs: deps.accounts.installs(home) });
+    return json({ installs: deps.accounts.installs(home).map((row) => ({ ...row, deviceKey: deps.devices.key(row.install) !== null })) });
+  }
+  const reset = /^\/admin\/installs\/([^/]+)\/device-key\/reset$/.exec(pathname);
+  if (method === "POST" && reset) {
+    if (!HASH.test(reset[1])) return error(400, "invalid");
+    deps.devices.forget([reset[1]]);
+    console.log(JSON.stringify({ event: "device_key_reset", install: reset[1].slice(0, 12) }));
+    return json({ install: reset[1], deviceKey: false });
   }
   const unbind = /^\/admin\/installs\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && unbind) {
@@ -347,6 +361,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (!deps.accounts.home(install)) return error(404, "not_found");
     if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
     const home = deps.accounts.unbind(install)!;
+    deps.devices.forget([install]);
     await deps.signOut?.(home);
     return json({ install, home, revoked: true });
   }
