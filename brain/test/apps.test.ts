@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { asksFirst, ComposioApps, ComposioError, question, shown } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
-import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
+import { type Bulk, REMY_BULK, runBulk, undoBulk } from "../src/bulk.ts";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
@@ -428,6 +428,7 @@ test("one bulk with groups gives each group its own arguments under one yes, and
   assert.deepEqual(calls, [{ state_id: "eng_canceled", task_id: "t1" }, { state_id: "eng_canceled", task_id: "t2" }, { state_id: "des_canceled", task_id: "t3" }]);
   assert.equal(done.text, "Canceled 3 backlog issues. Say undo to take it back.");
   assert.deepEqual((done.restore?.arguments.steps as any[]).map((step) => [step.args.state_id, step.ids]), [["eng_backlog", ["t1", "t2"]], ["des_backlog", ["t3"]]]);
+  assert.equal((await undoBulk(async () => ({}), done.restore!.arguments)).text, "Put 3 backlog issues back as they were.");
 });
 
 test("grouped bulk over a scan takes only each group's own ids, refuses a group with neither, and says each group's own recipients", async () => {

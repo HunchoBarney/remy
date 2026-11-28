@@ -230,7 +230,7 @@ export async function undoBulk(run: Execute, restore: Record<string, unknown>, o
     if (failure !== undefined) throw failure;
     offset += ids.length;
   }
-  const count = Math.max(0, ...steps.map((step) => idsOf(step.ids).length));
+  const count = new Set(steps.flatMap((step) => idsOf(step.ids).map(String))).size;
   return { ok: true, text: `Put ${fmt(count)} ${String(restore.noun ?? "items")} back as they were.` };
 }
 
