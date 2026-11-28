@@ -24,6 +24,7 @@ final class LocalConsent {
         let question: String
         let step: String
         let asked: ContinuousClock.Instant
+        let by: String?
         var yes: (run: String, at: ContinuousClock.Instant)?
     }
     private var open: [String: Ask] = [:]
@@ -32,12 +33,12 @@ final class LocalConsent {
     /// A clock that never goes back, whatever the Mac's date is set to.
     var now: () -> ContinuousClock.Instant = { .now }
 
-    /// Asks `question` before `step`: returns the token for it.
-    func ask(_ question: String, step: String) -> String {
+    /// Asks `question` before `step`, for run `by`: returns the token for it.
+    func ask(_ question: String, step: String, by run: String? = nil) -> String {
         let now = now()
         open = open.filter { now - $0.value.asked < Self.questionLifetime }
         let token = UUID().uuidString
-        open[token] = Ask(question: question, step: step, asked: now)
+        open[token] = Ask(question: question, step: step, asked: now, by: run)
         return token
     }
 
@@ -65,6 +66,12 @@ final class LocalConsent {
 
     /// The person's own words for request `run`, when this Mac heard or saw them.
     func said(_ run: String?) -> String? { words.last { $0.run == run }?.text }
+
+    /// The run that asked the question the person's yes in request `run` answered, while that yes is fresh.
+    func asker(ofYes run: String) -> String? {
+        let now = now()
+        return open.values.first { ask in ask.yes.map { $0.run == run && now - $0.at < Self.yesLifetime } ?? false }?.by
+    }
 
     /// The person said no, or the question expired: nothing asked so far can be approved.
     func clear() { open.removeAll() }

@@ -41,14 +41,15 @@ type Run = (input: Record<string, unknown>) => Promise<{ reply: unknown; target?
 /** A POST route. Those in STEP_UP_ACTIONS change a person, a code or an allowance, so they need a Touch ID grant for that action and target. */
 type Action = { name: string; target?: string; run: Run };
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const PLANS = new Set<unknown>(["standard", "pro", null]);
+const HOME = /^(owner|acct_[0-9a-f]{20}|install:[0-9a-f]{64})$/;
+const PLANS = new Set<unknown>(["standard", "pro", "max", null]);
 const ids = (input: Record<string, unknown>) => {
   const list = input.ids;
   if (!Array.isArray(list) || list.length > 500 || !list.every((id) => typeof id === "string" && REQUEST_ID.test(id))) throw new SourceError(400, "invalid");
   return list as string[];
 };
 
-const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro" };
+const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro", max: "Max" };
 
 /** What a Touch ID confirmation approves, in words the owner can check: who, which Mac, how much. */
 async function approval(name: string, target: string, input: Record<string, unknown>, source: Source): Promise<string> {
@@ -240,7 +241,9 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
       default: {
         const one = /^\/api\/requests\/([^/]+)$/.exec(pathname);
         if (one && REQUEST_ID.test(one[1])) {
-          const { text, ...detail } = await deps.source.request(one[1]);
+          const home = new URL(request.url).searchParams.get("home") ?? undefined;
+          if (home !== undefined && !HOME.test(home)) return refuse(400, "invalid");
+          const { text, ...detail } = await deps.source.request(one[1], home);
           return json(detail.attached && text ? { ...detail, text } : detail);
         }
         return refuse(404, "not_found");
