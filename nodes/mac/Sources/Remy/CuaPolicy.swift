@@ -133,9 +133,10 @@ enum CuaPolicy {
                                        "email", "mail", "subject", "imessage", "tweet"]
 
     /// The consequential press a dispatch makes, or nil: a labelled
-    /// consequential control; a press with no label (`.unnamed`); or a
-    /// keyboard send, which is ⌘Return anywhere and Return in a compose or
-    /// reply field. A press with no label asks as `.unnamed`, and the
+    /// consequential control (a menu item by its name); a press with no
+    /// label (`.unnamed`); a keyboard send, which is ⌘Return or Mail's ⌘⇧D
+    /// anywhere and Return in a compose or reply field; or ⌘Delete, which
+    /// moves to the Trash or deletes in most apps. A press with no label asks as `.unnamed`, and the
     /// no-op ladder's pixel retry re-presses an element that was already
     /// identified. `coverage` is the control name the person's words must
     /// use to cover it.
@@ -148,11 +149,14 @@ enum CuaPolicy {
         }
         guard tool == "press_key" || tool == "hotkey" else { return nil }
         let raw = [args["key"]?.string].compactMap { $0 } + (args["keys"]?.array ?? []).compactMap(\.string)
+            + (args["modifiers"]?.array ?? []).compactMap(\.string)
         let keys = raw.flatMap { $0.lowercased().split(whereSeparator: { $0 == "+" || $0 == " " }).map(String.init) }
+        let command = !Set(keys).isDisjoint(with: ["cmd", "command", "meta"])
+        if command, Set(keys).isSuperset(of: ["shift", "d"]) { return (.send, "\u{2318}\u{21E7}D", "send") }
+        if command, !Set(keys).isDisjoint(with: ["delete", "backspace", "forward_delete", "forwarddelete"]) { return (.delete, "\u{2318}Delete", "delete") }
         let returns: Set<String> = ["return", "enter", "kp_enter"]
         guard keys.contains(where: returns.contains) else { return nil }
         let modifiers = Set(keys).subtracting(returns)
-        let command = !modifiers.isDisjoint(with: ["cmd", "command", "meta"])
         let field = " " + normalize(label.lowercased()) + " "
         guard command || (modifiers.isEmpty && composeWords.contains { field.contains(" \($0) ") }) else { return nil }
         return (.send, command ? "\u{2318}Return" : "Return", "send")

@@ -186,6 +186,12 @@ final class HomeLink {
         let id = message["id"] as? String ?? ""
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
+            var message = message
+            if type == "confirm.answer" {
+                let request = "home-" + UUID().uuidString
+                message["request"] = request
+                if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+            }
             return brain.forward(message) { [weak self] in
                 guard !Self.loads.contains(type) else { return }
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])

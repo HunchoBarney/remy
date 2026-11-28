@@ -20,13 +20,15 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 
-/** What a node answers for one tool call. `consent` is the question to ask before a consequential step; `busy` names the app
+/** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
+ * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
 export interface NodeResult {
   ok: boolean;
   text?: string;
   image?: string;
   consent?: string;
+  consent_token?: string;
   error?: string;
   busy?: { app: string; run: string };
 }
@@ -83,10 +85,16 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
 export const REMY_MAC = "REMY_MAC";
 export const macAction = (tool: string, args: Record<string, unknown>, step: string): AppAction => ({ tool: REMY_MAC, arguments: { tool, args, step } });
 
+/** Arguments only the brain sets on a node call. A model that writes them could approve its own consent question, act without the
+ * agent cursor or keep its steps out of the Mac's request log, so they're dropped from whatever the model passes. */
+export const RESERVED_ARGS = ["approved", "approval", "agent", "private"] as const;
+
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   readonly abort = new AbortController();
   consent?: string;
+  /** The node's key for the step `consent` asks about. It never reaches the model. */
+  consentToken?: string;
   /** A cloud app action the consent question is about; the brain runs it itself once approved. */
   consentAction?: AppAction;
   /** The app the consent question is about, when it can't be read off the question's start. */
@@ -95,8 +103,12 @@ export class Turn {
   pending?: string;
   /** The cloud app action that question was about, which confirm_pending runs. */
   pendingAction?: AppAction;
+  /** The node's key for that question. */
+  pendingToken?: string;
   /** The approved question, sent once with the next step so the node lets exactly that step through. */
   approved?: string;
+  /** The node's key for the approved question, sent with it as `approval`. Nodes before KAR-246 read only `approved`. */
+  approval?: string;
   actions: string[] = [];
   /** Ids of the facts remembered this turn, so forgetting one later also deletes this exchange. */
   remembered: number[] = [];
@@ -126,6 +138,7 @@ export class Turn {
   /** Stops the run on `question`, his one yes for `action`. */
   ask(question: string, action: AppAction, app?: string): never {
     this.consent = question;
+    this.consentToken = undefined;
     this.consentAction = action;
     if (app) this.consentApp = app;
     this.abort.abort();
@@ -138,16 +151,20 @@ export class Turn {
     const started = Date.now();
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
+    args = Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key)));
     const result = await this.node.call(tool, {
-      ...args, ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
+      ...args,
+      ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
+      ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
     });
     this.toolMs += Date.now() - started;
     if (result.consent) {
       this.consent = result.consent;
+      this.consentToken = result.consent_token;
       this.abort.abort();
       throw new Error("needs consent");
     }
-    if (result.ok && this.approved && gated(tool, args)) this.approved = undefined;
+    if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
     return result;
@@ -386,20 +403,21 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         const action = turn.pendingAction;
         turn.pendingAction = undefined;
         if (!affirmative(turn.request)) {
-          turn.pending = undefined;
+          turn.pending = turn.pendingToken = undefined;
           return "The person didn't clearly say yes, so nothing is approved. Treat what they said as a new request.";
         }
         if (action?.tool === REMY_MAC) {
           const { tool: name, args, step } = action.arguments as { tool: string; args: Record<string, unknown>; step: string };
           turn.approved = turn.pending;
-          turn.pending = undefined;
+          turn.approval = turn.pendingToken;
+          turn.pending = turn.pendingToken = undefined;
           const said = await direct(name, args, step);
-          turn.approved = undefined;
+          turn.approved = turn.approval = undefined;
           answered = said.startsWith("Failed: ") ? `It was approved but failed: ${said.slice(8)}` : `Approved and done: ${said}`;
           return answered;
         }
         if (action) {
-          turn.pending = undefined;
+          turn.pending = turn.pendingToken = undefined;
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
           const result = await settle(ran);
@@ -414,7 +432,8 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           return answered;
         }
         turn.approved = turn.pending;
-        turn.pending = undefined;
+        turn.approval = turn.pendingToken;
+        turn.pending = turn.pendingToken = undefined;
         return `Approved: ${turn.approved} Do that step now.`;
       },
     }),
