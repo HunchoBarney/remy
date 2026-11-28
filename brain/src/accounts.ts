@@ -69,6 +69,17 @@ export class Accounts {
     return this.home(install) ?? home;
   }
 
+  /** Puts an install in a home beside its other devices (a device link), and records it as the account's, so revoking the account revokes it too. */
+  join(install: string, home: string, now = Date.now()): void {
+    this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, home, now);
+    if (ACCOUNT.test(home)) this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
+  }
+
+  /** Whether an install has tried as many wrong codes as an hour allows. */
+  limited(install: string, now = Date.now()): boolean {
+    return Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", install, Math.floor(now / HOUR)).toArray()[0]?.count ?? 0) >= TRIES_PER_HOUR;
+  }
+
   /** Every bound install, by its token's SHA-256, with its home: one home's, or all of them. */
   installs(home?: string): { install: string; home: string; at: number }[] {
     return this.sql.exec(`SELECT install, home, at FROM homes${home ? " WHERE home = ?" : ""} ORDER BY at DESC, install`, ...(home ? [home] : [])).toArray()
