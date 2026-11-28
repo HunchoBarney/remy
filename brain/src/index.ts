@@ -275,6 +275,8 @@ export class Home extends DurableObject<Env> {
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
   private memory?: { home: string; store: Memory };
+  /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
+  private readonly memoryWrites = new Set<Promise<unknown>>();
   /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
   private deletions = 0;
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
@@ -284,9 +286,16 @@ export class Home extends DurableObject<Env> {
   private memoryFor(home: string | undefined): Memory {
     if (!this.env.SUPERMEMORY_API_KEY || !home) return this.facts;
     if (this.memory?.home !== home) {
-      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.ctx.waitUntil(work)) };
+      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)) };
     }
     return this.memory.store;
+  }
+
+  private deferMemory(work: Promise<unknown>): void {
+    this.memoryWrites.add(work);
+    const done = () => { this.memoryWrites.delete(work); };
+    work.then(done, done);
+    this.ctx.waitUntil(work);
   }
 
   /**
@@ -373,7 +382,9 @@ export class Home extends DurableObject<Env> {
     await this.signOut();
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home))?.disconnectAll();
-    if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.ctx.waitUntil(work)).erase();
+    this.memory = undefined;
+    while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
+    if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     console.log(JSON.stringify({ event: "home_wiped" }));

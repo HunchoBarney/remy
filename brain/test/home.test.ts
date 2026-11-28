@@ -135,3 +135,32 @@ test("a recheck that can't reach jarvis-keys or the Directory keeps the connecti
   assert.deepEqual(closed, []);
   assert.equal(attachment.checked, checked, "an unanswered recheck is asked again on the next message");
 });
+
+test("a wipe waits for the Supermemory writes still running before it erases the namespace, so none lands after", async () => {
+  const order: string[] = [];
+  let land!: () => void;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const what = `${init?.method} ${new URL(String(input)).pathname}`;
+    if (what.endsWith("/document")) await new Promise<void>((resolve) => { land = resolve; });
+    order.push(what);
+    return new Response("{}");
+  }) as typeof fetch;
+  try {
+    const ctx = {
+      storage: { sql: memorySql(), get: async () => undefined, put: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => { order.push("deleteAll"); } },
+      getWebSockets: () => [], waitUntil: () => {},
+    };
+    const name = `acct_${"1".repeat(20)}`;
+    const home = new Home(ctx as never, { SUPERMEMORY_API_KEY: "test" } as never);
+    (home as any).memoryFor(name).learn("He takes his coffee black.", "America/Los_Angeles");
+    const wiping = home.wipe(name);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(order, [], "the namespace isn't erased while a write is still out");
+    land();
+    await wiping;
+    assert.deepEqual(order, [`POST /ns/remy:${name}/document`, `DELETE /ns/remy:${name}`, "deleteAll"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
