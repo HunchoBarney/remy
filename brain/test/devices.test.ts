@@ -331,6 +331,15 @@ test("an install is the kind it registered as: a hello that says another kind is
   assert.ok(pc.sent.some((message) => message.type === "ready"));
 });
 
+test("a hello is refused when the Directory can't say what kind its install registered as", async () => {
+  const { tell, directory } = home(() => []);
+  directory.kindOf = async () => { throw new Error("unreachable"); };
+  const ws = socket({ home: "owner", node: "m".repeat(64), conn: "mac-1", at: 1, checked: Date.now(), install: "jv1_" + "m".repeat(43) });
+  await tell(ws, { type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  assert.deepEqual(ws.closed, [4400]);
+  assert.ok(!ws.sent.some((message) => message.type === "ready"));
+});
+
 test("a question the Mac was asked can't be answered or approved from the PC", async () => {
   const { tell, settled, connect, bodies } = home((body) => {
     const seen = outputs(body);
