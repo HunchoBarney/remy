@@ -56,7 +56,10 @@ export interface CatalogCategory { id: string; name: string; count: number }
 export interface AppPermission { app: string; granted: boolean }
 /** Eye tracking on this Mac: its one toggle, whether it has calibrated, and the camera permission. */
 export interface EyesSettings { on: boolean; calibrated: boolean; camera: "allowed" | "denied" | "ask" | "unavailable" }
-export interface Settings { hotkey: string; apps: AppPermission[]; liveMinutes?: { used: number; total: number }; eyes?: EyesSettings }
+export interface Settings { hotkey: string; apps: AppPermission[]; eyes?: EyesSettings }
+export type PlanId = "trial" | "standard" | "pro" | "max"
+/** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
+export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number }
 
 export type BrainIn =
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
@@ -78,6 +81,8 @@ export type BrainIn =
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
+  | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"] }
+  | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
 
 export type NodeIn =
   | { type: "connection"; state: Connection }
@@ -132,6 +137,7 @@ export type BrainOut =
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "confirm.answer"; id: string; yes: boolean }
   | { type: "stop"; id: string; run?: string }
+  | { type: "usage.get"; id: string }
 
 export type NodeOut =
   | { type: "hello"; id: string }
