@@ -297,7 +297,7 @@ export class RemyClient {
         return this.set({ settings: message.settings })
       case "usage":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ usage: message.usage ?? null })
+        return this.set({ usage: message.usage ? { ...message.usage, live: message.live ?? message.usage.live } : null })
       case "usage.notice":
       case "usage.paused": {
         if (!message.usage) return

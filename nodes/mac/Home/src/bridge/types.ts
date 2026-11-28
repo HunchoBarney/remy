@@ -81,7 +81,7 @@ export type BrainIn =
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
-  | { type: "usage"; id?: string; usage: PlanUsage | null }
+  | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"] }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
 
 export type NodeIn =

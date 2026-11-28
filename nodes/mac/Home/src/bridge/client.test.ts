@@ -54,4 +54,13 @@ describe("RemyClient", () => {
     push({ type: "usage", usage: { ...usage, budget: { cents: 6000, limit: 6500 }, percent: 92 } })
     expect(client.state.usage?.percent).toBe(92)
   })
+
+  it("keeps the Live minutes that usage.get carries beside the usage", () => {
+    const { client, push } = harness()
+    const usage = { plan: "pro", month: "2026-11", budget: { cents: 1200, limit: 6000 }, today: { cents: 0, guard: 400 }, speed: { cents: 0, allowance: 100 }, tasks: 2, percent: 20 }
+    push({ type: "usage", id: "u1", usage, live: { seconds: 26_040, limit: 42_000 } })
+    expect(client.state.usage?.live).toEqual({ seconds: 26_040, limit: 42_000 })
+    push({ type: "usage", id: "u2", usage: null })
+    expect(client.state.usage).toBeNull()
+  })
 })
