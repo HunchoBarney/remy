@@ -3,6 +3,7 @@
 # on and ADB debugging on. The first run makes the TV ask "Allow USB
 # debugging?": he ticks "Always allow from this computer" and picks OK on the
 # TV's remote within 2 minutes; if he doesn't, the check stops there. Later runs, and Remy itself, connect without it.
+# The address he gives is his yes to switching the check to it, or to a new TV there.
 #
 #   nodes/mac/scripts/tv-check.sh <tv-ip> [--play] [--power]
 #
@@ -40,7 +41,7 @@ CHECK="$HERE/.build/debug/remy-tv-check"
 cp "$HERE/.build/debug/Remy" "$CHECK"
 
 echo "== Connecting (if the TV asks \"Allow USB debugging?\", tick Always allow and pick OK within 2 minutes)"
-echo "[{\"tool\":\"tv_setup\",\"args\":{\"host\":\"$TV\",\"wait\":120}}]" > "$OUT/setup.json"
+echo "[{\"tool\":\"tv_setup\",\"args\":{\"host\":\"$TV\",\"wait\":120},\"approve\":true,\"approve_if\":\"$TV\"}]" > "$OUT/setup.json"
 "$CHECK" --tool "$OUT/setup.json" --out "$OUT/setup.jsonl" -tv.enabled YES >/dev/null 2>&1
 if ! grep -q '"ok":true' "$OUT/setup.jsonl" 2>/dev/null; then
   echo "FAIL: $(python3 -I -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline()).get("error", "no answer"))' "$OUT/setup.jsonl" 2>/dev/null || echo "the harness didn't run")"
