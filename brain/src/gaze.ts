@@ -25,6 +25,16 @@ export interface LookingAt {
   picked?: number;
 }
 
+/**
+ * Which eye-tracking features a home's Mac gets. The owner always gets both. Testers get what the GAZE var allows:
+ * "windows" (window- and half-level gaze), "buttons" (snapping to buttons too), or nothing by default, so the
+ * owner test's result ships by changing a var, not code.
+ */
+export function gazeFeatures(owner: boolean, mode: string | undefined): string[] {
+  if (owner || mode === "buttons") return ["eyes", "eyes.buttons"];
+  return mode === "windows" ? ["eyes"] : [];
+}
+
 const REGIONS = new Set(["left half", "right half", "top left", "top right", "bottom left", "bottom right"]);
 const DEICTIC = /\b(this|that|these|those|here|there)\b/i;
 

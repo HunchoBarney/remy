@@ -54,6 +54,11 @@ final class Eyes {
          file: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Remy/gaze-calibration.json")) {
         self.defaults = defaults
         self.file = file
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cameraChanged() }
+            }
+        }
         if let data = try? Data(contentsOf: file) {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
@@ -61,9 +66,38 @@ final class Eyes {
         }
     }
 
-    var enabled: Bool { defaults.bool(forKey: Self.enabledKey) }
+    /// Whether this Mac gets eye tracking at all (the brain's "eyes" feature):
+    /// the owner always, testers when the owner test has passed. Without it
+    /// Settings has no Eyes row and nothing runs.
+    var allowed = false {
+        didSet {
+            guard allowed != oldValue else { return }
+            if !allowed { pause() }
+            onChange?()
+        }
+    }
+    /// Snapping to buttons (the brain's "eyes.buttons" feature). Without it,
+    /// gaze stays at the window and half level.
+    var buttons = false {
+        didSet { if !buttons { stopWatching(); clearChoice() } }
+    }
 
-    var settings: [String: Any] { ["on": enabled, "calibrated": calibration != nil, "camera": GazeCamera.status] }
+    var enabled: Bool { allowed && defaults.bool(forKey: Self.enabledKey) }
+
+    /// Nil when this Mac doesn't get eye tracking.
+    var settings: [String: Any]? {
+        allowed ? ["on": defaults.bool(forKey: Self.enabledKey), "calibrated": calibration != nil, "camera": GazeCamera.status] : nil
+    }
+
+    /// What the feedback report carries about eyes: settings and counts, never frames, points or screen text.
+    var diagnostics: [String: Any] {
+        ["allowed": allowed, "buttons": buttons, "on": enabled, "calibrated": calibration != nil, "camera": GazeCamera.status,
+         "sigma": calibration.map { [($0.sigmaX * 1000).rounded() / 1000, ($0.sigmaY * 1000).rounded() / 1000] } ?? [], "counts": counts]
+    }
+    /// Camera sessions, frames, readable faces, calibrations and what requests carried, since launch.
+    private(set) var counts: [String: Int] = [:]
+    /// The last time Remy wanted the camera, there was none to read (no camera, or the lid closed).
+    private var noCamera = false
 
     /// The one toggle. Turning it on is what may ask for the camera, and the
     /// first time it then calibrates.
@@ -79,6 +113,13 @@ final class Eyes {
             onChange?()
             if GazeCamera.authorized, calibration == nil { calibrate() }
         }
+    }
+
+    /// A camera came or went (plugged in, unplugged, the lid opened or
+    /// closed): Settings and the menu show what's there now.
+    func cameraChanged() {
+        if GazeCamera.device != nil { noCamera = false }
+        if allowed { onChange?() }
     }
 
     /// The camera follows Remy: on while listening, thinking or acting, off three seconds after.
@@ -126,7 +167,10 @@ final class Eyes {
 
     private func startCamera() {
         guard !running, GazeCamera.authorized else { return }
+        noCamera = GazeCamera.device == nil
+        guard !noCamera else { return }
         running = true
+        counts["camera_sessions", default: 0] += 1
         startedAt = ProcessInfo.processInfo.systemUptime
         firstFaceMs = nil
         filter.reset()
@@ -148,6 +192,8 @@ final class Eyes {
     func receive(_ sample: FaceSample?) {
         guard running else { return }
         let features = sample.flatMap(GazeFeatures.of)
+        counts["frames", default: 0] += 1
+        if features != nil { counts["face_frames", default: 0] += 1 }
         if firstFaceMs == nil, features != nil, let startedAt { firstFaceMs = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000) }
         tap?(sample, features)
         guard let sample, let features, let calibration, calibration.fits(features) else { return }
@@ -175,13 +221,18 @@ final class Eyes {
     /// a target near his gaze, it also carries the target his gaze snapped
     /// to, or puts numbered badges on the few it fell between.
     func lookingAt(_ text: String = "") -> Any? {
-        guard enabled else { return nil }
+        guard enabled, !noCamera else { return nil }
         clearChoice()
+        counts["requests", default: 0] += 1
         let windows = Self.windows()
         guard let recent = recent(), let screen,
-              let found = GazeResolver.resolve(recent.points, sigma: recent.sigma, screen: screen, windows: windows) else { return "unsure" }
+              let found = GazeResolver.resolve(recent.points, sigma: recent.sigma, screen: screen, windows: windows) else {
+            counts["unsure", default: 0] += 1
+            return "unsure"
+        }
+        counts[found.windowID == nil ? "regions" : "windows", default: 0] += 1
         var json = found.json
-        guard let near = self.recent(over: Self.snapLookback), let cached = targets, cached.window == found.windowID,
+        guard buttons, let near = self.recent(over: Self.snapLookback), let cached = targets, cached.window == found.windowID,
               let window = windows.first(where: { $0.id == cached.window }) else { return json }
         let (snap, named) = GazeSnapper.snap(cached.targets, points: near.points, sigma: near.sigma, said: text)
         guard named || GazeSnapper.points(text) else { return json }
@@ -189,8 +240,10 @@ final class Eyes {
         json["window_id"] = window.id
         switch snap {
         case .one(let target, let confidence):
+            counts["targets", default: 0] += 1
             json["target"] = target.json().merging(["confidence": confidence]) { $1 }
         case .several(let several):
+            counts["badges", default: 0] += 1
             json["candidates"] = several.enumerated().map { $1.json($0 + 1) }
             let at = ProcessInfo.processInfo.systemUptime
             choice = (several, nil, json, at)
@@ -218,6 +271,7 @@ final class Eyes {
             let current = ((choice.current ?? -1) + 1) % choice.targets.count
             choice.current = current
             self.choice = choice
+            counts["nexts", default: 0] += 1
             showMarks()
             let label = choice.targets[current].label.prefix(40)
             let reply = GazeReply.next(label.isEmpty ? "Number \(current + 1)." : "Number \(current + 1): \(label).")
@@ -228,6 +282,7 @@ final class Eyes {
             json.removeValue(forKey: "candidates")
             json["target"] = choice.targets[n - 1].json(n)
             json["picked"] = n
+            counts["picks", default: 0] += 1
             clearChoice()
             answered[id] = .pick(json)
             return .pick(json)
@@ -239,7 +294,7 @@ final class Eyes {
     // MARK: snapping while he speaks
 
     private func watch() {
-        guard watcher == nil, enabled, calibration != nil, read != nil else { return }
+        guard watcher == nil, enabled, buttons, calibration != nil, read != nil else { return }
         watcher = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
@@ -321,7 +376,7 @@ final class Eyes {
 
     /// Five dots, about ten seconds. Esc leaves the old calibration in place.
     func calibrate(on screen: NSScreen? = NSScreen.main, done: ((Bool) -> Void)? = nil) {
-        guard enabled, GazeCamera.authorized, calibrator == nil, let screen,
+        guard enabled, GazeCamera.authorized, GazeCamera.device != nil, calibrator == nil, let screen,
               let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return }
         let model = CalibrationModel(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let window = CalibrationWindow(screen: screen, model: model)
@@ -368,10 +423,12 @@ final class Eyes {
         target = nil
         guard let fitted = GazeCalibration.fit(samples, display: display) else {
             Self.log.notice("calibration_failed samples=\(samples.count, privacy: .public)")
+            counts["calibration_failures", default: 0] += 1
             model.phase = .failed
             return
         }
         save(fitted)
+        counts["calibrations", default: 0] += 1
         Self.log.notice("calibrated sigma=\(fitted.sigmaX, privacy: .public),\(fitted.sigmaY, privacy: .public)")
         model.phase = .done
         try? await Task.sleep(for: .seconds(0.7))

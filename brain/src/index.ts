@@ -9,7 +9,7 @@ import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest,
 import { Quick } from "./quick.ts";
 import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
-import { gazeNote } from "./gaze.ts";
+import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
@@ -48,6 +48,8 @@ interface Env extends KeysEnv, BrainEnv {
   SIMPLE_EFFORT?: string;
   /** The owner's admin command's bearer token (scripts/admin.mjs); without it there are no admin routes. */
   ADMIN_TOKEN?: string;
+  /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
+  GAZE?: string;
   /** The beta's daily allowances in cents (src/spend.ts): each tester's home, and every tester's home together. */
   BETA_HOME_DAILY_CENTS?: string;
   BETA_DAILY_CENTS?: string;
@@ -448,7 +450,8 @@ export class Home extends DurableObject<Env> {
         await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
         await this.schedule();
         ws.send(JSON.stringify({ type: "ready" }));
-        ws.send(JSON.stringify({ type: "features", types: FEATURES }));
+        const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...gazeFeatures(owner, this.env.GAZE)] }));
         const place = await homePlace(this.ctx.storage);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));

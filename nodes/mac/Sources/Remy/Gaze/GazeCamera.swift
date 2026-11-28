@@ -15,8 +15,16 @@ final class GazeCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private var lastRead: TimeInterval = 0
 
     static var authorized: Bool { AVCaptureDevice.authorizationStatus(for: .video) == .authorized }
+    /// A camera it can read now: none on a Mac without one, or with the lid
+    /// closed and no external camera.
+    static var device: AVCaptureDevice? {
+        AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external], mediaType: .video, position: .unspecified)
+            .devices.first { $0.isConnected && !$0.isSuspended }
+    }
+
     static var status: String {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        if device == nil { return "unavailable" }
+        return switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: "allowed"
         case .denied, .restricted: "denied"
         default: "ask"
@@ -28,7 +36,7 @@ final class GazeCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         queue.async {
             self.onSample = onSample
             guard self.session == nil, Self.authorized,
-                  let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified) ?? AVCaptureDevice.default(for: .video),
+                  let device = Self.device,
                   let input = try? AVCaptureDeviceInput(device: device) else { return }
             let session = AVCaptureSession()
             session.sessionPreset = .vga640x480

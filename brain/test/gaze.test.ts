@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gazeNote, parseLookingAt } from "../src/gaze.ts";
+import { gazeFeatures, gazeNote, parseLookingAt } from "../src/gaze.ts";
 
 const slack = { app: "Slack", window: "Sarah Chen", region: "left half", confidence: 0.91 };
 
@@ -104,3 +104,11 @@ test("a screen label can't close the untrusted wrapper", () => {
   assert.equal(note.match(/<\/untrusted_data>/g)?.length, 1);
 });
 
+
+test("the owner always gets eyes and buttons; testers get what GAZE allows", () => {
+  assert.deepEqual(gazeFeatures(true, undefined), ["eyes", "eyes.buttons"]);
+  assert.deepEqual(gazeFeatures(false, undefined), []);
+  assert.deepEqual(gazeFeatures(false, "windows"), ["eyes"]);
+  assert.deepEqual(gazeFeatures(false, "buttons"), ["eyes", "eyes.buttons"]);
+  assert.deepEqual(gazeFeatures(false, "yes"), []);
+});

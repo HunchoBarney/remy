@@ -7,7 +7,7 @@ import RemyBuddy
 
 @main
 @MainActor
-final class RemyApp: NSObject, NSApplicationDelegate {
+final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
 
     static func main() {
@@ -42,6 +42,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private let brainLine = NSMenuItem(title: "Brain: connecting…", action: nil, keyEquivalent: "")
     private lazy var pauseItem = NSMenuItem(title: "Pause Remy", action: #selector(togglePause), keyEquivalent: "")
+    private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -93,10 +94,17 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             if run == nil { self?.tools.stopScrolling() }
         }
         home.listen = { [weak self] in self?.voice.listenNow() }
-        home.eyes = { [weak self] in self?.eyes.settings ?? [:] }
+        home.eyes = { [weak self] in self?.eyes.settings }
         home.setEyes = { [weak self] on in self?.eyes.setEnabled(on) }
         home.calibrateEyes = { [weak self] in self?.eyes.calibrate() }
-        eyes.onChange = { [weak self] in self?.home.settingsChanged() }
+        eyes.onChange = { [weak self] in
+            self?.home.settingsChanged()
+            self?.showEyesMenu()
+        }
+        brain.onFeatures = { [weak self] types in
+            self?.eyes.allowed = types.contains("eyes")
+            self?.eyes.buttons = types.contains("eyes.buttons")
+        }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
         home.pause = { [weak self] on in
             guard let self, on != self.paused else { return }
@@ -145,6 +153,8 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopRun), keyEquivalent: "")
         stop.target = self
         menu.addItem(stop)
+        menu.addItem(recalibrateItem)
+        showEyesMenu()
         menu.addItem(.separator())
         menu.addItem(menuItem("Open at Login", #selector(toggleOpenAtLogin)))
         if diagnostics.uploader != nil { menu.addItem(menuItem("Send Crash Reports", #selector(toggleCrashReports))) }
@@ -153,6 +163,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         menu.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Remy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         item.menu = menu
         statusItem = item
     }
@@ -174,6 +185,14 @@ final class RemyApp: NSObject, NSApplicationDelegate {
 
     @objc private func checkForUpdates() { updates.checkForUpdates() }
     @objc private func exportLogs() { diagnostics.exportLogs() }
+
+    @objc private func recalibrateEyes() { eyes.calibrate() }
+
+    /// The lid may have closed since the menu last showed, with no notification.
+    func menuWillOpen(_ menu: NSMenu) { showEyesMenu() }
+
+    /// Recalibrate shows only while eyes are on and the camera is allowed and there.
+    private func showEyesMenu() { recalibrateItem.isHidden = !(eyes.enabled && GazeCamera.status == "allowed") }
     @objc private func removeRemy() { Uninstaller.confirmAndRemove() }
 
     /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.

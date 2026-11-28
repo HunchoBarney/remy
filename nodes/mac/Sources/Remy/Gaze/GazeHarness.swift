@@ -215,6 +215,8 @@ final class GazeCheck {
 
     func run() async {
         defaults.set(true, forKey: Eyes.enabledKey)
+        eyes.allowed = true
+        eyes.buttons = true
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined { _ = await AVCaptureDevice.requestAccess(for: .video) }
         guard GazeCamera.authorized, let screen = NSScreen.main else { finish("The camera isn't allowed for RemyGazeCheck.") }
         let calibrated = await withCheckedContinuation { done in eyes.calibrate(on: screen) { done.resume(returning: $0) } }
