@@ -42,7 +42,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
 
     exe = autostart.installed_exe()
     home = HomeWindow(build_info.VERSION, autostart.enabled() if exe else None,
-                      config.brain_choices() if config.developer_build() else None, "")
+                      config.brain_choices() if config.developer_build() else None)
     loop = asyncio.new_event_loop()
     surface = QtSurface(on_stop=lambda run=None: node.stop_runs(run), on_quit=app.quit,
                         on_reconnect=lambda: node.reconnect_now(), home=home)
@@ -129,7 +129,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         stopping.wait(30)
         while not stopping.is_set():
             if update := updates.check():
-                surface.set_update(update.version, update.notes, update.url)
+                surface.set_update(update.version, update.notes)
             stopping.wait(UPDATE_EVERY_S)
 
     async def main() -> None:

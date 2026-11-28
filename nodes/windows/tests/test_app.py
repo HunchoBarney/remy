@@ -35,7 +35,28 @@ def test_the_signed_message_is_publish_windows_shs():
 
 def test_a_signed_newer_manifest_is_offered():
     update = updates.newer(MANIFEST, "0.1.0", PUBLIC_KEY)
-    assert update == updates.Update("0.2.0", MANIFEST["url"], "Faster sign-in.")
+    assert update == updates.Update("0.2.0", "Faster sign-in.")
+
+
+def test_the_download_button_opens_the_page_not_the_signed_installer(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QApplication, QPushButton
+
+    from remy_windows.ui import HomeWindow
+
+    qt = QApplication.instance() or QApplication([])
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    update = updates.newer(MANIFEST, "0.1.0", PUBLIC_KEY)
+    home = HomeWindow("0.1.0", None, None)
+    home.set_update(update.version, update.notes)
+    download = next(button for button in home.update_banner.findChildren(QPushButton) if button.text() == "Download")
+    download.click()
+    assert opened == ["https://updates.heyremy.net/"]
+    assert opened[0] != MANIFEST["url"]
+    home.close()
+    qt.processEvents()
 
 
 @pytest.mark.parametrize("change", [

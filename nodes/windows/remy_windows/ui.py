@@ -19,7 +19,7 @@ from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetric
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import cursor as look
+from . import config, cursor as look
 from .surface import Rect, Surface
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -355,13 +355,11 @@ class HomeWindow(QWidget):
     autostart_toggled = Signal(bool)
     brain_chosen = Signal(str)
 
-    def __init__(self, version: str, autostart: bool | None, brains: dict[str, str] | None,
-                 download_url: str):
+    def __init__(self, version: str, autostart: bool | None, brains: dict[str, str] | None):
         super().__init__(None, Qt.WindowType.Window)
         self.setWindowTitle("Remy")
         self.setWindowIcon(_tray_icon(STATE_COLORS["connected"]))
         self.setFixedWidth(460)
-        self.download_url = download_url
         self.setStyleSheet(
             "QWidget { background: #1c1c1f; color: #f2f2f2; font: 10pt 'Segoe UI'; }"
             "QLineEdit { background: #2a2a2f; border: 1px solid #44444c; border-radius: 8px; padding: 8px;"
@@ -456,7 +454,7 @@ class HomeWindow(QWidget):
         self.update_text = QLabel("", wordWrap=True)
         self.update_text.setTextFormat(Qt.TextFormat.PlainText)
         download = QPushButton("Download")
-        download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.download_url)))
+        download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE)))
         update_row.addWidget(self.update_text, 1)
         update_row.addWidget(download)
         self.update_banner.hide()
@@ -588,8 +586,7 @@ class HomeWindow(QWidget):
     def set_fingerprint(self, fingerprint: str) -> None:
         self.fingerprint.setText(format_fingerprint(fingerprint))
 
-    def set_update(self, version: str, notes: str, url: str) -> None:
-        self.download_url = url
+    def set_update(self, version: str, notes: str) -> None:
         self.update_text.setText(f"Remy {version} is available." + (f" {notes}" if notes else ""))
         self.update_banner.show()
         self.adjustSize()
@@ -631,7 +628,7 @@ class QtSurface(QObject, Surface):
     _link_code = Signal(str, float)
     _link_failed = Signal(str)
     _waiting = Signal(str, float)
-    _update = Signal(str, str, str)
+    _update = Signal(str, str)
     _redeemed = Signal(bool, str)
 
     def __init__(self, on_stop: Callable[..., None], on_quit: Callable[[], None],
@@ -745,8 +742,8 @@ class QtSurface(QObject, Surface):
     def show_join_wait(self, fingerprint: str, seconds: float) -> None:
         self._waiting.emit(fingerprint, float(seconds))
 
-    def set_update(self, version: str, notes: str, url: str) -> None:
-        self._update.emit(version, notes, url)
+    def set_update(self, version: str, notes: str) -> None:
+        self._update.emit(version, notes)
 
     def redeemed(self, ok: bool, message: str) -> None:
         self._redeemed.emit(ok, message)
@@ -758,10 +755,10 @@ class QtSurface(QObject, Surface):
             self.home.raise_()
             self.home.activateWindow()
 
-    @Slot(str, str, str)
-    def _on_update(self, version, notes, url):
+    @Slot(str, str)
+    def _on_update(self, version, notes):
         if self.home is not None:
-            self.home.set_update(version, notes, url)
+            self.home.set_update(version, notes)
         self.tray.showMessage("Remy", f"Remy {version} is available. Open Remy to download it.")
 
     # Qt thread.

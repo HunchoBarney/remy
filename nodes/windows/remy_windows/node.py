@@ -56,7 +56,7 @@ DEVICE_NAME_MAX = 30
 ASKING_KINDS = {"send", "delete", "other", "pay"}
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 HELLO_NEEDED = "Needs Windows Hello: approving a payment from this PC isn't available yet."
-JOIN_UNCHECKABLE = "A device asked to join your home without a security code to compare, so Remy said no."
+JOIN_UNCHECKABLE = "A device asked to join your home without a security code to compare, so Remy didn't answer."
 LINK_ERRORS = {
     "no_account": "This PC isn't in a Remy home yet, so it can't add devices.",
     "rate_limited": "That's the most link codes for this hour. Try again later.",
@@ -154,7 +154,8 @@ class Node:
         self.confirms: dict[str, tuple[Any, asyncio.TimerHandle | None]] = {}  # open relayed confirms: action, expiry
         self.can_link = False  # the brain lists devices.link in features (only on a keyed socket)
         self.link_requests: set[str] = set()
-        self.joins: dict[str, asyncio.TimerHandle] = {}  # open Allow prompts: join -> expiry
+        self.joins: dict[str, tuple[str, asyncio.TimerHandle]] = {}
+        self._conflicted_joins: set[str] = set()
         self._sent = 0
         self.asking_calls: set[str] = set()
         self.on_brain: Callable[[dict[str, Any]], None] | None = None
@@ -284,11 +285,13 @@ class Node:
         self._set_state("offline")
         return delay, min(delay * 2, 30)
 
-    async def _send(self, message: dict[str, Any]) -> None:
+    async def _send(self, message: dict[str, Any], guard: Callable[[], bool] | None = None) -> None:
         ws = self.ws
         if ws is None:
             return
         async with self._send_lock:
+            if guard is not None and not guard():
+                return
             try:
                 await ws.send(json.dumps(message))
             except ConnectionClosed:
@@ -301,6 +304,7 @@ class Node:
             self._close_confirm(confirm_id)
         for join in list(self.joins):
             self._close_join(join)
+        self._conflicted_joins.clear()
         self.link_requests.clear()
         if self.can_link:
             self.can_link = False
@@ -359,6 +363,7 @@ class Node:
             self._join(message)
         elif kind == "devices.join.cleared" and isinstance(message.get("join"), str):
             self._close_join(message["join"])
+            self._conflicted_joins.discard(message["join"])
         if kind in ("reply", "status", "ended") and self.on_brain:
             self.on_brain(message)
         # ready, activity, quick, place, weather and anything newer need nothing here.
@@ -397,45 +402,49 @@ class Node:
     def _join(self, message: dict[str, Any]) -> None:
         """devices.join {join, device: {id, kind?, name, fingerprint}, expires_at}: another install redeemed
         this PC's link code. Only the person's own tap on the Allow prompt answers it (the prompt takes
-        hardware input only); nothing else here sends allow: true."""
+        hardware input only). The answer echoes the exact fingerprint shown on that prompt."""
         join, device = message.get("join"), message.get("device")
-        if not isinstance(join, str) or not join or len(join) > 200 or join in self.joins:
+        if not isinstance(join, str) or not join or len(join) > 200 or join in self._conflicted_joins:
+            return
+        shown = device.get("fingerprint") if isinstance(device, dict) else None
+        if offer := self.joins.get(join):
+            if isinstance(device, dict) and "fingerprint" in device and shown != offer[0]:
+                self._conflicted_joins.add(join)
+                self._close_join(join)
             return
         left = confirm_seconds_left(message.get("expires_at"), time.time(), devicelink.LINK_MAX_S)
         if left is None:
             return
-        shown = device.get("fingerprint") if isinstance(device, dict) else None
         if not isinstance(shown, str) or not devicelink.FINGERPRINT.fullmatch(shown):
-            self._answer_join(join, False)
             self.surface.notice(JOIN_UNCHECKABLE)
-            log.info("declined a join without a fingerprint to compare")
+            log.info("ignored a join without a fingerprint to compare")
             return
         name = plain_prompt(device["name"], DEVICE_NAME_MAX) if isinstance(device.get("name"), str) else ""
         kind = devicelink.KINDS.get(device.get("kind"), "device") if isinstance(device.get("kind"), str) else "device"
         loop = asyncio.get_running_loop()
-        self.joins[join] = loop.call_later(left, self._close_join, join)
+        offer = self.joins[join] = (shown, loop.call_later(left, self._close_join, join))
 
         def answered(allow: bool) -> None:
-            loop.call_soon_threadsafe(self._join_answered, join, allow is True)
+            loop.call_soon_threadsafe(self._answer_join, join, offer, allow is True)
 
         self.surface.ask_join(f"join:{join}", name or "A new device", kind, shown, answered)
 
-    def _join_answered(self, join: str, allow: bool) -> None:
-        expiry = self.joins.pop(join, None)
-        if expiry is None:
-            return
-        expiry.cancel()
-        self._answer_join(join, allow)
+    def _answer_join(self, join: str, offer: tuple[str, asyncio.TimerHandle], allow: bool) -> None:
+        def still_offered() -> bool:
+            if self.joins.get(join) is not offer:
+                return False
+            self.joins.pop(join)
+            offer[1].cancel()
+            return True
 
-    def _answer_join(self, join: str, allow: bool) -> None:
         asyncio.ensure_future(self._send({"type": "devices.join.answer", "id": self._next_id("join"),
-                                          "join": join, "allow": allow}))
+                                          "join": join, "fingerprint": offer[0], "allow": allow}, guard=still_offered))
 
     def _close_join(self, join: str) -> None:
-        expiry = self.joins.pop(join, None)
-        if expiry is None:
+        offer = self.joins.pop(join, None)
+        if offer is None:
             return
-        expiry.cancel()
+        offer[1].cancel()
         self.surface.close_prompt(f"join:{join}")
 
     # ------------------------------------------------------------ relayed confirms (the PC as requester)

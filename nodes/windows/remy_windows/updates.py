@@ -1,6 +1,6 @@
 """The beta's update notice. It reads latest.json and, when the manifest's own signature checks out
-against the key in config and its version is newer than this build, Remy's window says so and links
-the signed download URL. It never downloads or runs anything, so it checks manifest_signature (over
+against the key in config and its version is newer than this build, Remy's window offers the fixed
+download page, never the installer URL. It checks manifest_signature (over
 the version, URL, SHA-256 and size), not the installer's bytes. Anything that doesn't check out shows
 nothing."""
 
@@ -23,7 +23,6 @@ log = logging.getLogger("remy.updates")
 @dataclass(frozen=True)
 class Update:
     version: str
-    url: str
     notes: str
 
 
@@ -74,7 +73,7 @@ def newer(manifest: object, current: str = build_info.VERSION, public_key: str =
             or port not in (None, 443)):
         return None
     notes = manifest.get("notes")
-    return Update(version=manifest["version"], url=manifest["url"], notes=notes[:200] if isinstance(notes, str) else "")
+    return Update(version=manifest["version"], notes=notes[:200] if isinstance(notes, str) else "")
 
 
 def check(url: str = config.UPDATE_MANIFEST) -> Update | None:

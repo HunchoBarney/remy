@@ -192,7 +192,8 @@ def test_only_the_prompts_answer_sends_the_join_answer(answer, allow):
             await brain.send(join_message())
             sent = await brain.until(lambda: brain.messages("devices.join.answer"))
             assert surface.joins == [("join:j1", "Karanvir's MacBook", "Mac", VECTOR_FINGERPRINT)]
-            assert sent == [{"type": "devices.join.answer", "id": sent[0]["id"], "join": "j1", "allow": allow}]
+            assert sent == [{"type": "devices.join.answer", "id": sent[0]["id"], "join": "j1",
+                             "fingerprint": VECTOR_FINGERPRINT, "allow": allow}]
             assert isinstance(sent[0]["id"], str) and sent[0]["id"]
     run(body())
 
@@ -211,12 +212,50 @@ def test_the_prompt_shows_a_cleaned_name_and_kind():
 
 @pytest.mark.parametrize("shown", [None, "", "YNRZ-ZXZ7", "edrc-yzau-6kt4-oqpd", "EDRCYZAU6KT4OQPD", "EDRC-YZAU-6KT4-OQP1",
                                    "EDRC-YZAU-6KT4-OQPD ", "EDRC-YZAU-6KT4", 1234567890123456])
-def test_a_join_without_a_fingerprint_to_compare_is_declined_without_a_prompt(shown):
+def test_a_join_without_a_fingerprint_to_compare_is_ignored_without_a_prompt(shown):
     async def body():
         async with session("yes") as (brain, _, surface, _):
             await brain.send(join_message(fingerprint=shown))
+            await brain.until(lambda: surface.notices)
+            await brain.run_call("list_windows")
+            assert not brain.messages("devices.join.answer")
+            assert surface.joins == [] and JOIN_UNCHECKABLE in surface.notices
+    run(body())
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_changed_fingerprint_closes_the_card_and_drops_a_queued_answer(allow):
+    async def body():
+        async with session("hold") as (brain, node, surface, _):
+            taps = []
+            surface.ask_join = lambda *args: taps.append(args[-1])
+            await brain.send(join_message())
+            await brain.until(lambda: taps)
+            await brain.send(join_message())
+            await brain.run_call("list_windows")
+            assert len(taps) == 1 and surface.closed == []
+
+            async with node._send_lock:
+                requests = node._sent
+                taps[0](allow)
+                await brain.until(lambda: node._sent > requests)
+                await brain.send(join_message(fingerprint=BASE_POINT_FINGERPRINT))
+                await brain.until(lambda: surface.closed)
+            await brain.send(join_message(fingerprint=BASE_POINT_FINGERPRINT))
+            await brain.send(join_message())
+            await brain.run_call("list_windows")
+            assert surface.closed == ["join:j1"] and len(taps) == 1 and node.joins == {}
+            assert not brain.messages("devices.join.answer")
+
+            await brain.send({"type": "devices.join.cleared", "join": "j1"})
+            await brain.send(join_message(fingerprint=BASE_POINT_FINGERPRINT))
+            await brain.until(lambda: len(taps) == 2)
+            taps[0](allow)
+            await brain.run_call("list_windows")
+            assert not brain.messages("devices.join.answer")
+            taps[1](allow)
             sent = await brain.until(lambda: brain.messages("devices.join.answer"))
-            assert sent[0]["allow"] is False and surface.joins == [] and JOIN_UNCHECKABLE in surface.notices
+            assert sent[0]["fingerprint"] == BASE_POINT_FINGERPRINT and sent[0]["allow"] is allow
     run(body())
 
 
@@ -322,7 +361,7 @@ def qt():
 def test_the_joining_pc_displays_the_full_code_while_waiting(qt):
     from remy_windows.ui import HomeWindow
 
-    home = HomeWindow("0.1.0", True, None, "")
+    home = HomeWindow("0.1.0", True, None)
     home.set_state("invite_required", "")
     home.show()
     try:

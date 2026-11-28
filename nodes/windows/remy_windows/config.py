@@ -15,6 +15,7 @@ PRODUCTION_BRAIN = "wss://remy-brain.gokayakusa.workers.dev/v1/node"
 STAGING_BRAIN = "wss://remy-brain-staging.gokayakusa.workers.dev/v1/node"
 
 UPDATE_MANIFEST = "https://remy-updates.pages.dev/windows/latest.json"
+UPDATE_PAGE = "https://updates.heyremy.net/"
 UPDATE_HOSTS = {"updates.heyremy.net"}
 # JARA-102's Windows update key: raw Ed25519, base64. It signs latest.json's manifest_signature.
 UPDATE_PUBLIC_KEY = "Q4nVcnwbWovw9SzDaHpy9WaQV2U1AdzIT0YMdStcayc="
