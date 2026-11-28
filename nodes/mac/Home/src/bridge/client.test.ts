@@ -120,4 +120,22 @@ describe("RemyClient", () => {
     expect(client.state.usage).toBeNull()
     expect(client.state.planEvent).toBeNull()
   })
+
+  it("lets the plan sheet retry a billing action lost during disconnect", () => {
+    const { client, push, outbound } = harness()
+    const url = "https://billing.stripe.com/p/session/fixture"
+    const open = () => client.send({ type: "billing.open", action: "portal" }, "plan")
+    push({ type: "connection", state: "online" })
+    push({ type: "features", types: ["usage.get", "billing.test"] })
+    const dropped = open()
+    push({ type: "connection", state: "connecting" })
+    expect(client.state.errors.plan).toContain("reconnects")
+    push({ type: "connection", state: "online" })
+    const retry = open()
+    expect(client.state.errors.plan).toBeUndefined()
+    push({ type: "billing.url", id: dropped, action: "portal", url })
+    expect(outbound.filter((message) => message.type === "open")).toHaveLength(0)
+    push({ type: "billing.url", id: retry, action: "portal", url })
+    expect(outbound.filter((message) => message.type === "open")).toMatchObject([{ type: "open", target: url }])
+  })
 })

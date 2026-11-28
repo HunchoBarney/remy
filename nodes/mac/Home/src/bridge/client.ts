@@ -280,12 +280,17 @@ export class RemyClient {
   private receive(message: Inbound) {
     const s = this.state
     switch (message.type) {
-      case "connection":
-        if (message.state !== "online") {
-          for (const id of this.billingPending.keys()) this.pending.delete(id)
-          this.billingPending.clear()
+      case "connection": {
+        if (message.state === "online") return this.set({ connection: message.state })
+        const errors = { ...s.errors }
+        for (const id of this.billingPending.keys()) {
+          const target = this.pending.get(id)
+          if (target) errors[target] = "Remy lost its connection. Try again when it reconnects."
+          this.pending.delete(id)
         }
-        return this.set({ connection: message.state, ...(message.state !== "online" && s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        this.billingPending.clear()
+        return this.set({ connection: message.state, errors, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+      }
       case "voice":
         return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
       case "history": {
