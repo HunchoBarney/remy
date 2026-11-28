@@ -549,3 +549,45 @@ export class Calendar {
       if (!row) throw new Refusal("That event has gone; refresh the calendar.");
       if (Number(row.by_remy) === 1) {
         this.deleteOwn(gone.id);
+        return activity({ app: REMY, text: said, undoable: false, verified: true });
+      }
+      return { prompt: prompt("Remy"), app: "Remy", action: { tool: REMY_DELETE_EVENT, arguments: { id: gone.id } }, receipt: { app: REMY, text: said, undoable: false, afterYes: true, verified: true } };
+    }
+    const app = gone.calendar.split(":")[0];
+    if (!CALENDAR_APPS[app] || !gone.id.startsWith(`${app}:`)) throw new Refusal("That event isn't on that calendar.");
+    const guests = this.cache.values<CalEvent[]>(`cal:${app}:events:`).flat().find((cached) => cached.id === gone.id)?.guests;
+    return {
+      prompt: prompt(CALENDAR_APPS[app].name, guests ? " Outlook will tell its guests it's cancelled." : ""), app: CALENDAR_APPS[app].name, action: CALENDAR_APPS[app].remove(native(gone.calendar), native(gone.id)),
+      receipt: { app, text: said, undoable: false, afterYes: true, verified: false },
+    };
+  }
+
+  /** Deletes one of Remy's own events; false if it had gone. */
+  deleteOwn(id: string): boolean {
+    const there = this.sql.exec("SELECT id FROM remy_events WHERE id = ?", id).toArray().length > 0;
+    this.sql.exec("DELETE FROM remy_events WHERE id = ?", id);
+    console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "delete" }));
+    return there;
+  }
+
+  show(id: string, shown: boolean): void {
+    if (id !== REMY && !CALENDAR_APPS[id.slice(0, Math.max(id.indexOf(":"), 0))]) throw new Refusal("Remy can't show or hide that calendar.");
+    this.sql.exec("INSERT OR REPLACE INTO calendar_shown (id, shown) VALUES (?, ?)", id, shown ? 1 : 0);
+  }
+
+  /** Forgets one app's cached reads, or every app's, and the prep threads when Gmail may have changed. */
+  invalidate(app?: string): void {
+    this.cache.drop(app ? `cal:${app}:` : "cal:");
+    if (!app || app === "gmail") this.sql.exec("DELETE FROM calendar_prep");
+  }
+
+  private async writable(calendar: string, apps: string[], run?: Execute): Promise<string> {
+    const app = calendar.split(":")[0];
+    if (!CALENDAR_APPS[app]) throw new Refusal("Remy can't reach that calendar.");
+    if (!run || !apps.includes(app)) throw new Refusal(`Connect ${CALENDAR_APPS[app].name} first.`);
+    const found = (await this.calendars(apps, run)).find((source) => source.id === calendar);
+    if (!found) throw new Refusal("That calendar has gone; refresh the calendar.");
+    if (!found.writable) throw new Refusal(`You can't change the "${found.name}" calendar.`);
+    return app;
+  }
+}
