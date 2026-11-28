@@ -21,11 +21,11 @@ export function funnelOf(people: Funnel["people"]): Funnel {
   };
 }
 
-/** What needs the owner today: failures since yesterday (UTC) by app and reason, testers at their cap, unseen crashes, unread feedback. */
+/** What needs the owner today: failures since yesterday (UTC) by app and reason, testers at their cap, unseen crashes, unread feedback, devices that took over a sign-in. */
 export async function attention(source: Source, store: Store, now = Date.now()): Promise<Attention> {
   const since = Math.floor(now / DAY_MS) * DAY_MS - DAY_MS;
-  const [requests, people, overview, inbox, read, seen] = await Promise.all([
-    source.requests({ since }), source.people(), source.overview(), source.inbox(), store.marked("read"), store.marked("seen"),
+  const [requests, people, overview, inbox, read, seen, relinks] = await Promise.all([
+    source.requests({ since }), source.people(), source.overview(), source.inbox(), store.marked("read"), store.marked("seen"), source.relinks(),
   ]);
   const groups = new Map<string, Attention["failures"][number]>();
   for (const row of requests ?? []) {
@@ -43,6 +43,8 @@ export async function attention(source: Source, store: Store, now = Date.now()):
       .map((person) => ({ id: person.id, name: person.name, cents: person.centsToday, cap: overview.caps.home + (person.extraToday ?? 0) })),
     newCrashes: inbox.crashes.filter((crash) => !seen.has(crash.id)).length,
     unreadFeedback: inbox.feedback.filter((note) => !read.has(note.id)).length,
+    relinks: (relinks ?? []).filter((move) => move.bound && move.at >= since)
+      .map((move) => ({ home: move.home, name: people.find((person) => person.id === move.home)?.name ?? move.home, to: move.to, at: move.at })),
     missing: requests ? [] : ["requests"],
   };
 }

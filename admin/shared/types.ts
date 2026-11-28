@@ -193,6 +193,8 @@ export interface Attention {
   /** Crash reports since the owner last opened the inbox. */
   newCrashes: number;
   unreadFeedback: number;
+  /** Devices that took over a sign-in since yesterday (UTC) and are still signed in. */
+  relinks: { home: string; name: string; to: string; at: number }[];
   missing: string[];
 }
 
@@ -236,7 +238,7 @@ export interface ApprovalKey {
   /** The install's first 12 hex characters. */
   short: string;
   home: string;
-  /** What the device itself shows, like K7Q2-MX4D, for the owner to compare before trusting it. */
+  /** What the device itself shows, like B663-H6XU-75BU-64RN, for the owner to compare before trusting it. */
   fingerprint: string;
   /** The SHA-256 of its public key: what the owner's passkey signs over. */
   keySha256: string;
@@ -256,4 +258,16 @@ export interface ApprovalPasskey {
 export interface Approvals {
   keys: ApprovalKey[];
   passkeys: ApprovalPasskey[];
+}
+
+/** A device that took over another's sign-in (KAR-286 self re-link), as install prefixes. */
+export interface Relink {
+  /** The install it replaced, retired for good. */
+  from: string;
+  to: string;
+  /** Whether the new install is still signed in to the home. */
+  bound: boolean;
+  home: string;
+  /** When the sign-in moved. */
+  at: number;
 }

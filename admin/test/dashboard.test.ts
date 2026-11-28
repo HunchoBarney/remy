@@ -6,7 +6,7 @@ import { brainSource } from "../worker/brain.ts";
 import { demoSource } from "../worker/demo.ts";
 import { bodyHash } from "../worker/passkey.ts";
 import { accessIdentity, csrfToken } from "../worker/security.ts";
-import type { AuditEntry } from "../shared/types.ts";
+import type { Attention, AuditEntry, Issued, Relink } from "../shared/types.ts";
 import type { Passkey, Pending, Store } from "../worker/store.ts";
 
 const ORIGIN = "https://admin.example";
@@ -397,6 +397,88 @@ test("binding a device to the owner's home needs Touch ID for that full install 
   assert.deepEqual(calls, [`POST /admin/installs/${install}/owner?kind=windows`, `POST /admin/installs/${install}/owner`]);
 });
 
+test("re-links expose only prefixes and match the current binding by full digest and home", async () => {
+  const [from, to, gone, elsewhere] = ["a", "b", "c", "e"].map((char) => char.repeat(64));
+  const home = `acct_${"1".repeat(20)}`;
+  const calls: string[] = [];
+  const brain = {
+    fetch: async (url: string) => {
+      const { pathname, search } = new URL(url);
+      calls.push(pathname + search);
+      if (pathname === "/admin/relinks") return Response.json({ relinks: [
+        { from, to, home, at: 3 }, { from: to, to: gone, home, at: 2 }, { from: gone, to: elsewhere, home, at: 1 },
+      ] });
+      if (pathname === "/admin/installs") return Response.json({ installs: [
+        { install: to, home, at: 3 }, { install: gone.slice(0, 12) + "d".repeat(52), home, at: 2 }, { install: elsewhere, home: "owner", at: 1 },
+      ] });
+      return new Response("Not found\n", { status: 404 });
+    },
+  } as unknown as Fetcher;
+  const expected = { relinks: [
+    { from: from.slice(0, 12), to: to.slice(0, 12), bound: true, home, at: 3 },
+    { from: to.slice(0, 12), to: gone.slice(0, 12), bound: false, home, at: 2 },
+    { from: gone.slice(0, 12), to: elsewhere.slice(0, 12), bound: false, home, at: 1 },
+  ] };
+  const { deps } = setup();
+  const get = (path: string, source = brainSource(brain)) => handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), { ...deps, source });
+  assert.deepEqual(await (await get(`/api/relinks?home=${home}`)).json(), expected);
+  assert.deepEqual(await (await get("/api/relinks")).json(), expected);
+  assert.equal((await get(`/api/relinks?home=install:${"a".repeat(64)}`)).status, 400);
+  assert.deepEqual(calls, [`/admin/relinks?home=${home}`, `/admin/installs?home=${home}`, "/admin/relinks", "/admin/installs"]);
+  assert.equal((await handle(new Request(ORIGIN + "/api/relinks"), deps)).status, 403);
+
+  const missing = () => new Response("Not found\n", { status: 404 });
+  const oldBrain = { fetch: async (url: string) => {
+    assert.equal(new URL(url).pathname, "/admin/relinks");
+    return missing();
+  } } as unknown as Fetcher;
+  assert.deepEqual(await (await get("/api/relinks", brainSource(oldBrain))).json(), { relinks: null });
+  const noInstalls = { fetch: async (url: string) => new URL(url).pathname === "/admin/relinks" ? brain.fetch(url) : missing() } as unknown as Fetcher;
+  assert.equal((await get("/api/relinks", brainSource(noInstalls))).status, 502);
+});
+
+test("re-link recovery actions require CSRF and Touch ID, audit the prefix or account only, and clear demo bindings", async () => {
+  const { deps, log, store } = setup();
+  const get = async <T>(path: string) => (await (await handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), deps)).json()) as T;
+  const { relinks } = await get<Attention>("/api/attention");
+  const move = relinks[0];
+  assert.ok(move);
+  const { home, to } = move;
+  const target = `${home}/${to}`;
+  const signOut = `/api/homes/${home}/installs/${to}/revoke`;
+  const replacement = `/api/accounts/${home}/reissue`;
+  for (const path of [signOut, replacement]) {
+    for (const [headers, error] of [[{ "x-csrf-token": "" }, "csrf"], [{}, "step_up"]] as const) {
+      const reply = await handle(await post(path, headers), deps);
+      assert.equal(reply.status, 403);
+      assert.deepEqual(await reply.json(), error === "csrf" ? { error } : { error, action: path === signOut ? "install.revoke" : "invite.reissue", target: path === signOut ? target : home });
+    }
+  }
+  const moves = () => get<{ relinks: Relink[] }>(`/api/relinks?home=${home}`);
+  assert.equal((await moves()).relinks[0].bound, true);
+
+  const person = (await deps.source.people()).find((row) => row.id === home)!;
+  person.installs.push({ short: "abcdef012345", at: Date.now() });
+  log.length = 0;
+  await store.allow("install.revoke", target);
+  assert.equal((await handle(await post(signOut), deps)).status, 200);
+  assert.equal((await moves()).relinks[0].bound, false);
+  assert.ok(!(await get<Attention>("/api/attention")).relinks.some((row) => row.home === home));
+  assert.equal(person.installs.length, 1);
+
+  await store.allow("invite.reissue", home);
+  const reply = await handle(await post(replacement), deps);
+  assert.equal(reply.status, 200);
+  assert.match(((await reply.json()) as Issued).code, /^REMY-/);
+  assert.equal(person.installs.length, 0);
+  assert.ok(!(await deps.source.people()).some((row) => row.id === home));
+  assert.equal((await deps.source.invites()).find((row) => row.id === home)?.status, "unused");
+  assert.deepEqual(log.map(({ action, target, outcome }) => [action, target, outcome]), [
+    ["install.revoke", target, "started"], ["install.revoke", target, "ok"],
+    ["invite.reissue", home, "started"], ["invite.reissue", home, "ok"],
+  ]);
+});
+
 test("approval keys: the page sees prefixes, and the brain client trusts the one full install a prefix names with exactly the signed fields", async () => {
   const full = "c0ffee".repeat(10) + "abcd";
   const calls: { path: string; body?: unknown }[] = [];
@@ -404,9 +486,9 @@ test("approval keys: the page sees prefixes, and the brain client trusts the one
     fetch: async (url: string, init: RequestInit) => {
       const { pathname, search } = new URL(url);
       calls.push({ path: `${init.method} ${pathname}${search}`, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
-      if (pathname === "/admin/approval-keys") return Response.json({ trusted: [], pending: [{ install: full, home: "owner", alg: "ES256", keySha256: "k".repeat(64), fingerprint: "K7Q2-MX4D", at: 1, kind: "windows", name: "Karanvir's PC" }] });
+      if (pathname === "/admin/approval-keys") return Response.json({ trusted: [], pending: [{ install: full, home: "owner", alg: "ES256", keySha256: "k".repeat(64), fingerprint: "B663-H6XU-75BU-64RN", at: 1, kind: "windows", name: "Karanvir's PC" }] });
       if (pathname === "/admin/passkeys") return Response.json({ passkeys: [{ credential: "cred1", rp: "admin.example", origin: "https://admin.example", transports: ["internal"], at: 2 }] });
-      if (pathname.endsWith("/trust")) return Response.json({ install: full, fingerprint: "K7Q2-MX4D", trusted: true });
+      if (pathname.endsWith("/trust")) return Response.json({ install: full, fingerprint: "B663-H6XU-75BU-64RN", trusted: true });
       if (pathname === "/admin/passkeys/challenge") return Response.json({ nonce: "n2", challenge: "n2", expires: 3, endorse: true });
       if (pathname === "/admin/passkeys/cred1/challenge") return Response.json({ nonce: "n3", challenge: "c3", expires: 3 });
       if (pathname === "/admin/passkeys" || pathname.endsWith("/remove")) return Response.json({ ok: true });
@@ -415,11 +497,11 @@ test("approval keys: the page sees prefixes, and the brain client trusts the one
   } as unknown as Fetcher;
   const source = brainSource(brain);
   const approvals = await source.approvals();
-  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "K7Q2-MX4D", keySha256: "k".repeat(64), trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
+  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "B663-H6XU-75BU-64RN", keySha256: "k".repeat(64), trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
   assert.deepEqual(approvals?.passkeys, [{ credential: "cred1", transports: ["internal"], at: 2 }]);
   assert.ok(!JSON.stringify(approvals).includes(full));
   const signed = { nonce: "n1", keySha256: "k".repeat(64), credential: "cred1", authenticatorData: "ad", clientDataJson: "cd", signature: "sig" };
-  assert.deepEqual(await source.trust(full.slice(0, 12), signed), { fingerprint: "K7Q2-MX4D" });
+  assert.deepEqual(await source.trust(full.slice(0, 12), signed), { fingerprint: "B663-H6XU-75BU-64RN" });
   assert.deepEqual(calls.at(-1), { path: `POST /admin/approval-keys/${full}/trust`, body: { key_sha256: "k".repeat(64), nonce: "n1", credential: "cred1", authenticator_data: "ad", client_data_json: "cd", signature: "sig" } });
   await assert.rejects(source.trust("ffffffffffff", signed), { status: 404, code: "no_pending_key" });
 
@@ -437,7 +519,7 @@ test("trusting a key needs Touch ID for that key and that signed body, only for 
   const { deps, store } = setup();
   const added: unknown[] = [];
   const trusted: unknown[] = [];
-  const withKeys = { ...deps, source: { ...deps.source, addPasskey: async (passkey: unknown) => { added.push(passkey); }, trust: async (short: string, signed: unknown) => (trusted.push([short, signed]), { fingerprint: "K7Q2-MX4D" }) } };
+  const withKeys = { ...deps, source: { ...deps.source, addPasskey: async (passkey: unknown) => { added.push(passkey); }, trust: async (short: string, signed: unknown) => (trusted.push([short, signed]), { fingerprint: "B663-H6XU-75BU-64RN" }) } };
   const send = async (path: string, body: unknown) => (await handle(await post(path, {}, JSON.stringify(body)), withKeys)).status;
   const short = "c0ffeec0ffee";
   const body = { nonce: "n1", keySha256: "k".repeat(64), response: { id: "cred1", response: { authenticatorData: "ad", clientDataJSON: "cd", signature: "sig" } } };

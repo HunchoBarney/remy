@@ -93,6 +93,8 @@ const MESSAGES: Record<string, string> = {
   no_pending_key: "That device has no key waiting",
   passkey_invalid: "The passkey didn't verify",
   passkey_unsupported: "This browser can't create that passkey",
+  passkey_required: "Confirm it with a passkey you already have",
+  last_passkey: "That's the last passkey for trusting devices, add another first",
   nonce_invalid: "That took too long, try again",
   key_changed: "The device's key changed, compare it again",
   allowance_max: "That's past today's most",

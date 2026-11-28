@@ -1,4 +1,4 @@
-import type { Approvals, DeviceKind, Funnel, FailureGroup, Inbox, Invite, Issued, LiveRun, Overview, Person, Plan, RequestDetail, RequestRow, System } from "../shared/types.ts";
+import type { Approvals, DeviceKind, Funnel, FailureGroup, Inbox, Invite, Issued, LiveRun, Overview, Person, Plan, Relink, RequestDetail, RequestRow, System } from "../shared/types.ts";
 
 /** Where the dashboard's data and actions come from: the brain's admin routes, or the preview's fake data. */
 export interface Source {
@@ -7,7 +7,7 @@ export interface Source {
   invites(): Promise<Invite[]>;
   inbox(): Promise<Inbox>;
   invite(name?: string): Promise<Issued>;
-  /** A new code for an account; its old code stops working, and its home and data stay. */
+  /** A new code for an account: its old code stops working and its devices still signed in are signed out; its home and data stay. */
   reissue(account: string): Promise<Issued>;
   /** Turns the account off, signs out and revokes every install, and deletes its home's data. */
   revoke(account: string): Promise<{ installs: number; failed: number }>;
@@ -30,6 +30,8 @@ export interface Source {
   setPlan(account: string, plan: Plan | null): Promise<void>;
   /** Devices' approval keys and the passkeys that can trust them; null where the brain doesn't have them yet. */
   approvals(): Promise<Approvals | null>;
+  /** Devices that took over a sign-in, newest 50 over 30 days, for one home or all; null where the brain doesn't have them yet. */
+  relinks(home?: string): Promise<Relink[] | null>;
   /** The brain's single-use challenge for adding a passkey; `endorse` when it already holds one, whose assertion the add then needs. */
   passkeyChallenge(): Promise<{ nonce: string; challenge: string; endorse: boolean }>;
   /** Adds a passkey the brain checks itself: its attested id and key, the challenge, the site and Touch ID, and after the first an existing passkey's assertion. */
