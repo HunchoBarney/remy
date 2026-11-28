@@ -102,7 +102,7 @@ async function macEvents(mac: Mac, text: string, from: Date, to: Date) {
 async function remyEvents(mac: Mac, text: string, from: Date, to: Date) {
   const answer = await mac.brain({ type: "calendar.get", from: from.getTime(), to: to.getTime() }, "calendar");
   return ((answer?.events ?? []) as any[]).filter((e) => String(e.title ?? "").includes(text))
-    .map((e) => ({ id: e.id as string, calendar: "Remy (" + e.calendar + ")", start: isoLocal(new Date(e.start)), minutes: Math.round((e.end - e.start) / 60000), title: e.title as string }));
+    .map((e) => ({ raw: e, calendar: "Remy (" + e.calendar + ")", start: isoLocal(new Date(e.start)), minutes: Math.round((e.end - e.start) / 60000), title: e.title as string }));
 }
 
 async function deleteEvents(mac: Mac, text: string, from: Date, to: Date) {
@@ -114,7 +114,7 @@ async function deleteEvents(mac: Mac, text: string, from: Date, to: Date) {
     "      delete (every event of c whose start date ≥ d1 and start date < d2 and summary contains " + q(text) + ")",
     "    end try", "  end repeat", "end tell",
   ].join("\n"));
-  for (const e of await remyEvents(mac, text, from, to).catch(() => [])) await mac.brain({ type: "calendar.delete", event: e.id }, "calendar").catch(() => undefined);
+  for (const e of await remyEvents(mac, text, from, to)) await mac.brain({ type: "calendar.delete", event: e.raw }, "calendar");
 }
 
 async function ensureCalendar(mac: Mac) {
@@ -207,7 +207,7 @@ export const TASKS: Task[] = [
     say: (p) => "Put lunch with " + p.who + " on my calendar on " + WEEKDAYS[day(+p.offset).getDay()] + " at " + spokenTime(+p.hour, +p.minute) + " for an hour.",
     async check(p, mac) {
       const from = day(+p.offset);
-      const found = [...await macEvents(mac, p.who, day(0), day(9)), ...await remyEvents(mac, p.who, day(0), day(9))];
+      const found = [...await macEvents(mac, p.who, day(0), day(9)), ...(await remyEvents(mac, p.who, day(0), day(9))).map(({ raw, ...e }) => e)];
       const start = new Date(from); start.setHours(+p.hour, +p.minute);
       const right = found.filter((e) => e.start === isoLocal(start) && e.minutes === 60);
       return { pass: found.length === 1 && right.length === 1, why: (found.length > 1 ? "more than one event: " : "") + describe(found) + " (wanted " + isoLocal(start) + ", 60 min)" };
@@ -307,7 +307,7 @@ export const TASKS: Task[] = [
     params: (rng) => ({ who: person(rng), setting: pick(rng, ["volume", "dark"]), level: pick(rng, [25, 50, 75]), dark: pick(rng, ["on", "off"]) }),
     say: (p) => p.setting === "volume" ? "Set my Mac's volume to " + p.level + " percent." : "Turn " + p.dark + " dark mode.",
     async setup(p, mac) {
-      const before = await mac.osa('output volume of (get volume settings) & "|" & (do shell script "defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light")');
+      const before = await mac.osa('((output volume of (get volume settings)) as string) & "|" & (do shell script "defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light")');
       (p as any).before = before;
       if (p.setting === "volume") await mac.osa("set volume output volume " + (+p.level > 50 ? 10 : 90));
       else await mac.osa('tell application "System Events" to tell appearance preferences to set dark mode to ' + (p.dark === "on" ? "false" : "true"));

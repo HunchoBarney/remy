@@ -23,9 +23,6 @@ import Foundation
 /// - {"type":"permissions","id"}: ask for Accessibility, Screen Recording, Calendar and Reminders, with the owner at the Mac.
 /// - {"type":"quit"}.
 ///
-/// An invite code in the environment (REMY_EVAL_INVITE, from open --env) signs the install in to its account at launch,
-/// so the code never reaches a file.
-///
 /// It writes <dir>/events.jsonl: connected, status, reply, ended, home (every other brain message),
 /// osa, account and usage. Each tool call and its result is in <dir>/requests.jsonl, the request log.
 @MainActor
@@ -65,9 +62,6 @@ enum EvalHarness {
         brain.onRunEnded = { emit(["type": "ended", "id": $0]) }
         brain.onHome = { emit(["type": "home", "message": $0.foundation]) }
         brain.start()
-        if let code = ProcessInfo.processInfo.environment["REMY_EVAL_INVITE"], !code.isEmpty {
-            Task { emit(["type": "redeem"].merging(await call("POST", Services.brain.appending(path: "v1/account/redeem"), ["code": code])) { $1 }) }
-        }
 
         func handle(_ command: [String: Any]) async {
             let id = command["id"] as? String ?? ""

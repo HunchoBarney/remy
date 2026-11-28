@@ -140,7 +140,8 @@ async function signIn(): Promise<string | undefined> {
 }
 
 async function runTrial(task: Task, n: number): Promise<Trial> {
-  const seed = (SEED * 1009 + [...task.id].reduce((s, c) => s * 31 + c.charCodeAt(0), 7) + n * 7919) >>> 0;
+  let seed = 0x811c9dc5;
+  for (const c of SEED + ":" + task.id + ":" + n) seed = Math.imul(seed ^ c.charCodeAt(0), 0x01000193) >>> 0;
   const p = task.params(mulberry32(seed));
   const started = Date.now();
   const trial: Trial = { task: task.id, trial: n, seed, said: [], replies: [], final: "none", outcome: "infra", why: "", falseDone: false,
