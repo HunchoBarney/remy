@@ -246,6 +246,17 @@ final class HomeLink {
                 ok(id)
                 if app == "Calendar" || app == "Reminders" { window.send(["type": "agenda", "items": await agenda()]) }
             }
+        case "feedback.send":
+            let text = (message["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            Task {
+                do {
+                    guard !text.isEmpty else { throw Feedback.Failed() }
+                    try await Feedback.send(text)
+                    ok(id)
+                } catch {
+                    window.send(["type": "error", "id": id, "error": "Couldn't send. Try again."])
+                }
+            }
         case "reminder.complete":
             Task { await complete(reminder: message["reminder"] as? String ?? "", id: id) }
         case "undo":

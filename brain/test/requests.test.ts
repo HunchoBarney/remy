@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { Turn } from "../src/agent.ts";
-import { api, type ApiDeps } from "../src/api.ts";
+import { admin, type ApiDeps } from "../src/api.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
 import { appOf, errorClass, recording, RequestStats, type Step, TurnLog, turnRow } from "../src/requests.ts";
@@ -11,7 +11,8 @@ import { memorySql } from "./sqlite.ts";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2026-11-28T12:00:00Z");
-const ADMIN = "admin-secret";
+/** Stands for the dashboard over the BrainAdmin binding; any other token is a public-URL call with CLI_TOKEN "cli-secret". */
+const ADMIN = "binding";
 const A = "acct_00000000000000000001";
 const B = "acct_00000000000000000002";
 
@@ -121,7 +122,7 @@ function brain() {
     checkInstall: async () => 200,
     accounts,
     inbox: new Inbox(sql),
-    adminToken: ADMIN,
+    cliToken: "cli-secret",
     signOut: async () => {},
     requests: {
       stats,
@@ -131,8 +132,8 @@ function brain() {
     },
   };
   const call = async (path: string, method = "GET", token = ADMIN) => {
-    const reply = await api(new Request(`https://brain${path}`, { method, headers: { authorization: `Bearer ${token}` } }), deps);
-    return { status: reply!.status, body: await reply!.json().catch(() => null) as Record<string, any> | null };
+    const reply = await admin(new Request(`https://brain${path}`, { method, headers: { authorization: `Bearer ${token}` } }), deps, token === ADMIN ? "binding" : "cli");
+    return { status: reply.status, body: await reply.json().catch(() => null) as Record<string, any> | null };
   };
   const add = (home: string, id: string, at: number, outcome: "ok" | "failed", steps: Step[] = []) => {
     const row = turnRow(id, at, steps, outcome, outcome === "failed" ? "not_found" : undefined, 2, at + 800);
@@ -155,6 +156,7 @@ test("admin request routes need the admin token, merge homes newest first, and s
   assert.ok("id" in deps.inbox.feedback(installed, { text: "it clicked the wrong thing", requests: ["a1"] }));
 
   assert.equal((await call("/admin/requests", "GET", "nope")).status, 401);
+  assert.deepEqual(await call("/admin/requests", "GET", "cli-secret"), { status: 403, body: { error: "binding_only" } });
   const list = await call("/admin/requests?limit=10");
   assert.deepEqual(list.body?.requests.map((row: { id: string; home: string; attached: boolean }) => [row.id, row.home, row.attached]), [["a2", A, false], ["o1", OWNER, false], ["a1", A, true]]);
   assert.deepEqual((await call(`/admin/requests?home=${A}&outcome=failed`)).body?.requests.map((row: { id: string }) => row.id), ["a1"]);

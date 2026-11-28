@@ -56,8 +56,8 @@
     <true/>
     <key>SURequireSignedFeed</key>
     <true/>
-    <!-- MetricKit crash reports (CrashReportUploader) go to jarvis-keys, which keeps them in R2 for 90 days. -->
+    <!-- MetricKit crash and hang reports (CrashReportUploader) go to the brain, scrubbed of messages and home folders. -->
     <key>RemyCrashReportsURL</key>
-    <string>https://jarvis-keys.gokayakusa.workers.dev/v1/crash-reports</string>
+    <string>https://remy-brain.gokayakusa.workers.dev/v1/crash-reports</string>
 </dict>
 </plist>
