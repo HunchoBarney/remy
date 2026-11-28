@@ -116,3 +116,63 @@ public extension Double {
     /// Brain milliseconds as a date.
     var brainDate: Date { Date(timeIntervalSince1970: self / 1000) }
 }
+
+/// The brain's forecast, pushed after `ready` (Home's `Weather`). `code` is the WMO weather code.
+public struct Weather: Decodable, Equatable, Sendable {
+    public struct Now: Decodable, Equatable, Sendable {
+        public let temp: Double
+        public let code: Int
+        public let text: String
+    }
+    public struct Today: Decodable, Equatable, Sendable {
+        public let high: Double
+        public let low: Double
+    }
+    public let units: String
+    public let now: Now
+    public let today: Today
+}
+
+/// One event from `calendar.get`; times are brain milliseconds.
+public struct CalEvent: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let calendar: String?
+    public let title: String
+    public let start: Double
+    public let end: Double
+    public let allDay: Bool?
+    public let place: String?
+}
+
+/// A calendar's id and colour, so an event can carry it.
+public struct CalendarSource: Decodable, Equatable, Sendable {
+    public let id: String
+    public let color: String?
+}
+
+/// One task from `tasks.get`.
+public struct TaskItem: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let due: Double?
+    public let dueAllDay: Bool?
+    public let done: Bool?
+
+    public init(id: String, title: String, due: Double?, dueAllDay: Bool?, done: Bool?) {
+        self.id = id
+        self.title = title
+        self.due = due
+        self.dueAllDay = dueAllDay
+        self.done = done
+    }
+}
+
+/// A device in the home (`devices`): `id` is its install's SHA-256, `this` marks the receiving device.
+public struct Device: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let kind: String?
+    public let name: String
+    public let online: Bool
+    public let seenAt: Double?
+    public let this: Bool?
+}

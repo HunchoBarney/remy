@@ -12,9 +12,6 @@ options:
 packages:
   RemyKit:
     path: ../apple/RemyKit
-  Orb:
-    url: https://github.com/metasidd/Orb
-    revision: 8c5dda85e55638893f37657b56558968c3e11409
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -36,7 +33,6 @@ targets:
       - Shared
     dependencies:
       - package: RemyKit
-      - package: Orb
       - framework: build/vendor/WebRTC/LiveKitWebRTC.xcframework
         embed: true
       - target: RemyControls

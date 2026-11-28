@@ -1,35 +1,52 @@
 import RemyKit
 import SwiftUI
 
-/// The question Remy holds a step on. His tap here, on this iPhone, is the yes.
+/// The step Remy holds for his yes, as the Mac Home's card: what it is,
+/// where, the time left, then Send and Not now. A tap here is the yes; only
+/// a purchase also asks for Face ID, marked by its glyph.
 struct ConfirmCard: View {
     @Environment(Remy.self) private var remy
     let confirm: Confirm
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle().fill(.coral).frame(width: 6, height: 6)
+                Text("Needs your yes").font(.subheadline.weight(.medium)).foregroundStyle(.ink)
+                if let place {
+                    Text("· " + place).font(.subheadline).foregroundStyle(.muted).lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                (Text("Cancels in ") + Text(timerInterval: Date.now...max(confirm.expires, .now), countsDown: true))
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.muted)
+            }
             Text(confirm.prompt)
                 .font(.body)
+                .foregroundStyle(.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
-                Button("No") { remy.answer(yes: false) }
-                    .buttonStyle(.glass)
-                Button {
-                    remy.answer(yes: true)
-                } label: {
-                    Text(title).frame(maxWidth: .infinity)
+            HStack(spacing: 6) {
+                Button { remy.answer(yes: true) } label: {
+                    HStack(spacing: 6) {
+                        if confirm.approval != nil { Image(systemName: "faceid") }
+                        Text(title)
+                    }
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(RaisedButtonStyle())
+                Button("Not now") { remy.answer(yes: false) }
+                    .buttonStyle(QuietButtonStyle())
             }
-            .controlSize(.large)
             .disabled(remy.answering)
-            Text(confirm.expires, style: .relative)
-                .font(.footnote)
-                .monospacedDigit()
-                .foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 6)
+        .padding(14)
+        .homeCard()
         .sensoryFeedback(.warning, trigger: confirm.id)
+    }
+
+    private var place: String? {
+        let parts = [confirm.app.map(appName), confirm.remote ? confirm.device.map { "on your " + Remy.deviceLabel($0) } : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var title: String {

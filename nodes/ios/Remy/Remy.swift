@@ -36,8 +36,23 @@ final class Remy {
     private(set) var confirm: Confirm?
     private(set) var answering = false
     private(set) var lines: [Line] = []
-    /// What Remy says it's doing for each request still running.
-    private(set) var working: [String: String] = [:]
+    /// A request still running: what Remy says it's doing, and where.
+    struct Work: Equatable {
+        var step: String
+        var label: String?
+        var slot: Int?
+        var device: String?
+        var stuck: String?
+        var startedAt = Date.now
+    }
+
+    private(set) var working: [String: Work] = [:]
+    private(set) var weather: Weather?
+    /// Today's events, with each calendar's colour.
+    private(set) var events: [CalEvent] = []
+    private(set) var calendarColors: [String: String] = [:]
+    private(set) var tasks: [TaskItem] = []
+    private(set) var devices: [Device] = []
     private(set) var drafting: Set<String> = []
     private(set) var sending: Set<String> = []
     var notice: String?
@@ -237,7 +252,7 @@ final class Remy {
 
     private func request(id: String, text: String, via: String) {
         lines.append(Line(id: id + ":you", who: .you, text: text))
-        working[id] = "Thinking"
+        working[id] = Work(step: "Thinking")
         guard link.send(["type": "request", "id": id, "text": text, "via": via]) else {
             return replied(id: id, text: "I can't reach Remy right now.", quiet: false, spoken: true)
         }
@@ -246,6 +261,21 @@ final class Remy {
     func stop() {
         link.send(["type": "stop"])
         voice.end()
+    }
+
+    func complete(_ task: TaskItem, done: Bool) {
+        tasks = tasks.map { $0.id == task.id ? TaskItem(id: task.id, title: task.title, due: task.due, dueAllDay: task.dueAllDay, done: done) : $0 }
+        link.send(["type": "tasks.complete", "id": nextID("task"), "task": task.id, "done": done])
+    }
+
+    /// Stop one run, from any device.
+    func stop(run id: String) {
+        link.send(["type": "stop", "run": id])
+    }
+
+    func remove(_ device: Device) {
+        devices.removeAll { $0.id == device.id }
+        link.send(["type": "device.remove", "id": nextID("remove"), "device": device.id])
     }
 
     // MARK: the yes
@@ -325,10 +355,11 @@ final class Remy {
         return value.string
     }
 
-    private static func deviceLabel(_ prefix: String) -> String {
+    static func deviceLabel(_ prefix: String) -> String {
         switch prefix.prefix(2) {
         case "pc": "PC"
         case "tv": "TV"
+        case "ip": "iPhone"
         default: "Mac"
         }
     }
@@ -340,6 +371,12 @@ final class Remy {
     func load() {
         link.send(["type": "feed.get", "id": nextID("feed")])
         link.send(["type": "history.get", "id": nextID("history"), "limit": 6])
+        let today = Calendar.current.startOfDay(for: .now)
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today) ?? today
+        link.send(["type": "calendar.get", "id": nextID("calendar"),
+                   "from": Int(today.timeIntervalSince1970 * 1000), "to": Int(tomorrow.timeIntervalSince1970 * 1000)])
+        link.send(["type": "tasks.get", "id": nextID("tasks")])
+        link.send(["type": "devices.list", "id": nextID("devices")])
     }
 
     func draft(_ item: FeedItem) {
@@ -377,14 +414,25 @@ final class Remy {
         return remy
     }
 
-    func showPreview(phase: Phase, feed: [FeedItem] = [], confirm: Confirm? = nil, lines: [Line] = [], working: [String: String] = [:]) {
+    /// The voice state a still shows, since a preview never opens a session.
+    var previewVoice: PhoneVoice.State?
+
+    func showPreview(phase: Phase, connection: NodeLink.State = .online, feed: [FeedItem] = [], confirm: Confirm? = nil, lines: [Line] = [],
+                     working: [String: Work] = [:], weather: Weather? = nil, events: [CalEvent] = [], colors: [String: String] = [:],
+                     tasks: [TaskItem] = [], devices: [Device] = [], voice: PhoneVoice.State? = nil) {
         self.phase = phase
         self.feed = feed
         feedLoaded = true
         self.confirm = confirm
         self.lines = lines
         self.working = working
-        connection = .online
+        self.weather = weather
+        self.events = events
+        calendarColors = colors
+        self.tasks = tasks
+        self.devices = devices
+        previewVoice = voice
+        self.connection = connection
     }
     #endif
 
@@ -401,8 +449,27 @@ final class Remy {
             working[id] = nil
             resolveReply(id, "")
         case "status":
-            guard let id = message["id"]?.string, working[id] != nil else { return }
-            if let step = message["step"]?.string, !step.isEmpty { working[id] = step }
+            guard let id = message["id"]?.string, var work = working[id] else { return }
+            if let step = message["step"]?.string, !step.isEmpty { work.step = step }
+            work.label = message["label"]?.string ?? work.label
+            work.slot = message["slot"]?.number.map(Int.init) ?? work.slot
+            work.device = message["device"]?.string ?? work.device
+            work.stuck = message["stuck"]?.string
+            if let started = message["started_at"]?.number { work.startedAt = started.brainDate }
+            working[id] = work
+        case "weather":
+            if let forecast = try? message.decode(Weather.self) { weather = forecast }
+        case "calendar":
+            if let list = try? message["events"]?.decode([CalEvent].self) {
+                events = list.filter { $0.allDay != true }.sorted { $0.start < $1.start }
+            }
+            for source in (try? message["calendars"]?.decode([CalendarSource].self)) ?? [] {
+                calendarColors[source.id] = source.color
+            }
+        case "tasks":
+            if let list = try? message["tasks"]?.decode([TaskItem].self) { tasks = list }
+        case "devices":
+            if let list = try? message["devices"]?.decode([Device].self) { devices = list }
         case "confirm":
             guard let confirm = try? message.decode(Confirm.self) else { return }
             self.confirm = confirm

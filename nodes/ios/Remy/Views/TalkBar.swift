@@ -1,121 +1,86 @@
 import RemyKit
 import SwiftUI
 
-/// The bottom of Home: the last few lines of the conversation and the orb.
-/// Hold the orb to talk; tap it to talk hands-free, and tap again to stop.
+/// The bottom of the screen: Remy itself, the talk control. A tap opens
+/// Live and another ends it; the character listens, thinks and speaks with
+/// the voice. The last few lines of the conversation sit above it.
 struct TalkBar: View {
     @Environment(Remy.self) private var remy
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var typing = false
-    @State private var text = ""
-    @State private var downAt: Date?
-    @State private var wasLatched = false
-    @FocusState private var focused: Bool
 
     var body: some View {
-        let voice = remy.voice
+        let state = remy.previewVoice ?? remy.voice.state
+        let open = state != .idle || remy.voice.isOpen
         VStack(spacing: 12) {
-            if showsConversation {
+            if showsConversation(open) {
                 conversation
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .opacity))
             }
-            HStack(spacing: 14) {
-                if typing {
-                    TextField("Ask Remy", text: $text)
-                        .submitLabel(.send)
-                        .focused($focused)
-                        .onSubmit { remy.type(text); text = "" }
-                        .padding(.horizontal, 18)
-                        .frame(height: 52)
-                        .glassEffect(.regular, in: .capsule)
-                    Button("Talk", systemImage: "waveform") { typing = false; focused = false }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 52, height: 52)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                } else {
-                    Button("Type", systemImage: "keyboard") { typing = true; focused = true }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 52, height: 52)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                    Spacer()
-                    orb(voice)
-                    Spacer()
-                    Button("Stop", systemImage: "xmark") { remy.stop() }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 52, height: 52)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .opacity(voice.isOpen || !remy.working.isEmpty ? 1 : 0)
-                        .disabled(!(voice.isOpen || !remy.working.isEmpty))
-                }
+            Button {
+                if remy.voice.isOpen || remy.voice.latched { remy.voice.end() } else { remy.voice.toggle() }
+            } label: {
+                RemyCharacter(mood: mood(state))
+                    .frame(width: 44, height: 44)
+                    .frame(width: 66, height: 66)
+                    .contentShape(.circle)
             }
-            .foregroundStyle(.primary)
+            .buttonStyle(PressScale())
+            .glassEffect(.regular.interactive(), in: .circle)
+            .sensoryFeedback(.impact(weight: .medium), trigger: open)
+            .accessibilityLabel(open ? "Stop talking to Remy" : "Talk to Remy")
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 6)
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.35, bounce: 0.15), value: showsConversation)
-        .animation(.snappy(duration: 0.25), value: typing)
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.35, bounce: 0.12), value: showsConversation(open))
         .onChange(of: remy.talkNow) { _, now in
             guard now else { return }
             remy.talkNow = false
-            typing = false
-            if !voice.hearing { voice.press(); voice.latch() }
+            if !remy.voice.isOpen { remy.voice.toggle() }
         }
     }
 
-    private var showsConversation: Bool { remy.voice.isOpen || !remy.working.isEmpty || remy.voice.error != nil }
+    private func mood(_ state: PhoneVoice.State) -> RemyCharacter.Mood {
+        switch state {
+        case .listening: .listening
+        case .speaking: .speaking
+        case .connecting, .thinking: .thinking
+        case .idle: remy.voice.error != nil ? .error : .idle
+        }
+    }
+
+    private func showsConversation(_ open: Bool) -> Bool { (open && !remy.lines.isEmpty) || remy.voice.error != nil }
 
     private var conversation: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(remy.lines.suffix(3)) { line in
                 Text(line.text)
                     .font(line.who == .you ? .subheadline : .body)
-                    .foregroundStyle(line.who == .you ? .secondary : .primary)
+                    .foregroundStyle(line.who == .you ? .muted : .ink)
                     .lineLimit(line.who == .you ? 2 : 6)
                     .frame(maxWidth: .infinity, alignment: line.who == .you ? .trailing : .leading)
             }
             if !remy.voice.partial.isEmpty {
                 Text(remy.voice.partial)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.faint)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             if let error = remy.voice.error {
-                Text(error).font(.footnote).foregroundStyle(.red)
+                Text(error).font(.footnote).foregroundStyle(.destructive)
             }
         }
         .padding(16)
-        .background(.background.secondary, in: .rect(cornerRadius: 24))
+        .background(.card, in: .rect(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.hairline))
         .shadow(color: .black.opacity(0.12), radius: 18, y: 6)
     }
+}
 
-    private func orb(_ voice: PhoneVoice) -> some View {
-        RemyOrb(state: voice.state)
-            .frame(width: 76, height: 76)
-            .scaleEffect(voice.hearing && !reduceMotion ? 1.12 : 1)
-            .animation(.spring(duration: 0.3, bounce: 0.35), value: voice.hearing)
-            .overlay {
-                if voice.state == .connecting { ProgressView().tint(.white) }
-            }
-            .contentShape(.circle)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard downAt == nil else { return }
-                        downAt = .now
-                        wasLatched = voice.latched
-                        if !wasLatched { voice.press() }
-                    }
-                    .onEnded { _ in
-                        let held = Date.now.timeIntervalSince(downAt ?? .now)
-                        downAt = nil
-                        if wasLatched { voice.toggle() } else if held < 0.3 { voice.latch() } else { voice.release() }
-                    }
-            )
-            .sensoryFeedback(.impact(weight: .medium), trigger: voice.hearing)
-            .accessibilityElement()
-            .accessibilityLabel("Talk to Remy")
-            .accessibilityValue(voice.hearing ? "Listening" : "")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { voice.toggle() }
+/// Feedback on the press itself, before the finger lifts.
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

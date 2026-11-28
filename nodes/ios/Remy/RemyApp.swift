@@ -11,7 +11,7 @@ struct RemyApp: App {
         WindowGroup {
             RootView()
                 .environment(remy)
-                .tint(.coral)
+                .tint(.ink)
                 .task { await remy.start() }
                 .onOpenURL { remy.open($0) }
         }
@@ -21,19 +21,24 @@ struct RemyApp: App {
 
 struct RootView: View {
     @Environment(Remy.self) private var remy
+    @State private var tab = RootView.firstTab
+
+    #if DEBUG
+    private static var firstTab: Int { Remy.previewScene == "devices" ? 1 : 0 }
+    #else
+    private static let firstTab = 0
+    #endif
 
     var body: some View {
         switch remy.phase {
         case .starting: ProgressView()
         case .signedOut: SignInView()
-        case .ready: HomeView()
+        case .ready:
+            TabView(selection: $tab) {
+                Tab("Home", systemImage: "house", value: 0) { HomeView() }
+                Tab("Devices", systemImage: "macbook.and.iphone", value: 1) { DevicesView() }
+            }
         }
     }
 }
 
-/// Home's palette (nodes/mac/Home/src/index.css).
-extension ShapeStyle where Self == Color {
-    static var coral: Color { Color(red: 0xE8 / 255, green: 0x52 / 255, blue: 0x62 / 255) }
-    static var remyPink: Color { Color(red: 0xF7 / 255, green: 0x84 / 255, blue: 0xAA / 255) }
-    static var remyBlue: Color { Color(red: 0x50 / 255, green: 0x7E / 255, blue: 0xEC / 255) }
-}
