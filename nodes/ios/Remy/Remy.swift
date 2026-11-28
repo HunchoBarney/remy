@@ -66,6 +66,9 @@ final class Remy {
 
     func start() async {
         guard phase == .starting else { return }
+        #if DEBUG
+        if let scene = Self.previewScene { return preview(scene) }
+        #endif
         let signedIn = UserDefaults.standard.bool(forKey: "signedIn")
         do {
             account = try await AccountAPI.current(token: try await Services.installToken())
@@ -113,6 +116,9 @@ final class Remy {
 
     func scene(active: Bool) {
         self.active = active
+        #if DEBUG
+        if Self.previewScene != nil { return }
+        #endif
         guard phase == .ready else { return }
         if active {
             endBackground()
@@ -334,6 +340,24 @@ final class Remy {
         let tomorrow = Calendar.current.date(byAdding: .hour, value: 20, to: .now) ?? .now
         link.send(["type": "feed.act", "id": nextID("act"), "item": item.id, "action": "snooze", "until": Int(tomorrow.timeIntervalSince1970 * 1000)])
     }
+
+    #if DEBUG
+    static func previewing(_ scene: String) -> Remy {
+        let remy = Remy()
+        remy.preview(scene)
+        return remy
+    }
+
+    func showPreview(phase: Phase, feed: [FeedItem] = [], confirm: Confirm? = nil, lines: [Line] = [], working: [String: String] = [:]) {
+        self.phase = phase
+        self.feed = feed
+        feedLoaded = true
+        self.confirm = confirm
+        self.lines = lines
+        self.working = working
+        connection = .online
+    }
+    #endif
 
     // MARK: from the brain
 

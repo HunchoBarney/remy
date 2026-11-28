@@ -3,8 +3,9 @@
 
 A copy of nodes/mac/ThirdParty/WebRTC/fetch.py for the iPhone app. LiveKit
 publishes one 687 MB zip with every Apple platform and its dSYMs. The iPhone
-needs only the 13 MB ios-arm64 framework, so this reads the zip's directory and
-those members with HTTP range requests, writes an iOS-only xcframework, and
+needs only the iOS device and simulator frameworks (42 MB), so this reads the
+zip's directory and those members with HTTP range requests, writes an iOS-only
+xcframework, and
 checks the result against a pinned tree hash. The tree hash was taken from the
 full zip after verifying LiveKit's published checksum (ZIP_SHA256 below), with
 the same method that reproduces the Mac's pin.
@@ -24,9 +25,9 @@ import zlib
 VERSION = "150.7871.08"
 URL = f"https://github.com/livekit/webrtc-xcframework/releases/download/{VERSION}/LiveKitWebRTC.xcframework.zip"
 ZIP_SHA256 = "008dbf8187843ab708afa44b65b8041d8ce8da99e530608cd85aa6ea3551529a"
-TREE_SHA256 = "e6164ea750dfc426fd3253c81506415897b7f037a4db1563df62e7c1ea8b97dc"
+TREE_SHA256 = "60d2a2c6577e53c9339d3154b8cd900480b1186ea8a83298a2d16ec77b545790"
 ROOT = "LiveKitWebRTC.xcframework/"
-SLICE = ROOT + "ios-arm64/LiveKitWebRTC.framework/"
+SLICES = ("ios-arm64", "ios-arm64_x86_64-simulator")
 
 
 class Remote:
@@ -127,7 +128,7 @@ def main():
         out = os.path.join(work, "LiveKitWebRTC.xcframework")
         for member in members:
             name, mode = member[0], member[5]
-            wanted = name.startswith(SLICE) or name in (ROOT + "LICENSE", ROOT + "Info.plist")
+            wanted = any(name.startswith(ROOT + s + "/LiveKitWebRTC.framework/") for s in SLICES) or name in (ROOT + "LICENSE", ROOT + "Info.plist")
             if not wanted or name.endswith("/"):
                 continue
             path = member_path(work, name)
@@ -142,7 +143,7 @@ def main():
         with open(info_path, "rb") as f:
             info = plistlib.load(f)
         info["AvailableLibraries"] = [lib for lib in info["AvailableLibraries"]
-                                      if lib["LibraryIdentifier"] == "ios-arm64"]
+                                      if lib["LibraryIdentifier"] in SLICES]
         for lib in info["AvailableLibraries"]:
             lib.pop("DebugSymbolsPath", None)
         with open(info_path, "wb") as f:
