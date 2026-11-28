@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from remy_windows.policy import Focus, WindowInfo
+from remy_windows.policy import Element, Focus, WindowInfo
 from remy_windows.surface import Surface
 from remy_windows.tools import ToolBox
 
@@ -26,6 +26,9 @@ class FakeDesktop:
         self.at: WindowInfo | None = NOTEPAD
         self.front: WindowInfo | None = NOTEPAD
         self.label = ""
+        self.kind = "Button"  # element_at()'s control type
+        self.handlers: dict[str, str] = {".txt": "notepad.exe", ".png": "photos.exe"}  # open_handler()
+        self.selection = ""  # selected_paths()
         self.item: str | None = None  # shell_item_at(): an Explorer item's type, or None
         self.focused: Focus = EDITOR
         self.line: str | None = None  # what command_line() reads
@@ -68,11 +71,17 @@ class FakeDesktop:
     def dialog_text(self, hwnd):
         return self.dialog
 
-    def command_line(self):
+    def terminal_text(self):
         return self.line
 
-    def element_label_at(self, x, y):
-        return self.label
+    def element_at(self, x, y):
+        return Element(self.label, self.kind)
+
+    def open_handler(self, extension):
+        return self.handlers.get(extension, "")
+
+    def selected_paths(self):
+        return self.selection
 
     def shell_item_at(self, x, y):
         return self.item

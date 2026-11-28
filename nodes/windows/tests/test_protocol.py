@@ -154,10 +154,17 @@ def test_replaced_4000_retries_once_after_a_long_wait_then_stops(monkeypatch):
         async with session() as (brain, node, surface, _):
             await brain.close(4000, "replaced")
             await brain.wait_connected(connects=2, timeout=5)
+            await brain.until(lambda: node.state == "connected")
+            await brain.close(4000, "replaced")
+            await brain.wait_connected(connects=3, timeout=5)
+            await brain.until(lambda: node.state == "connected")
+            brain.send_ready = False
+            await brain.close(4000, "replaced")
+            await brain.wait_connected(connects=4, timeout=5)
             await brain.close(4000, "replaced")
             await brain.until(lambda: node.state == "replaced")
             await asyncio.sleep(2)
-            assert brain.connects == 2 and surface.states[-1] == "replaced"
+            assert brain.connects == 4 and surface.states[-1] == "replaced"
     run(body())
 
 

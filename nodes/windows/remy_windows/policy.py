@@ -1,9 +1,13 @@
-"""What the node refuses or asks about, whatever the brain says.
+"""What the node refuses or asks about, whatever the brain says. CONSENT.md lists every rule.
 
-Mirrors nodes/mac's CuaPolicy, Consequence and TypedPayloadDeny: the never
-list refuses outright, a consequential press asks the person on this PC,
-and a press with no name goes ahead (screenshots name what the model
-clicks). Everything here is pure so it can be tested without a desktop.
+The principle is fail closed: a step the node can't positively recognise as
+harmless counts as consequential. The never list refuses outright, and a
+consequential step asks the person on this PC. For another device's request,
+a step that could run a program or a command, or a press on something the
+node can't name (ONLY_HERE), is refused; any other consequential step asks on
+the requesting device through the brain. Mirrors nodes/mac's CuaPolicy,
+Consequence and TypedPayloadDeny. Everything here is pure so it can be tested
+without a desktop.
 
 The node never receives the person's spoken words, only the brain's calls,
 and text read from the screen is data. So nothing here can be satisfied by
@@ -14,6 +18,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable
 from urllib.parse import urlsplit
 
 
@@ -30,14 +35,16 @@ class Deny:
 @dataclass(frozen=True)
 class Ask:
     question: str
-    # "command": Enter where it runs a command line, which a remote yes may approve only when the question
-    # shows the whole line. "program": opening a file that runs, or an IDE's run or debug, which only a
-    # yes on this PC approves.
+    # Why only a yes on this PC approves it (ONLY_HERE): "program" (opening or saving a file that may
+    # run, a menu's Open or Run, a menu accelerator, an IDE's run or debug, an address bar it can't
+    # read), "command" (Enter where a command line runs) or "unnamed" (a press on something it can't
+    # name). "" is any other consequential step, which another device's request asks on that device.
     runs: str = ""
 
 
 Decision = Allow | Deny | Ask
 ALLOW = Allow()
+ONLY_HERE = {"program", "command", "unnamed"}
 
 
 def normalize(text: str) -> str:
@@ -199,6 +206,8 @@ class Focus:
     value: str | None = None
     shell_item: bool = False  # an item in Explorer, on the desktop or in a file dialog: Enter opens it
     item_path: str = ""  # the selected items' real paths (see opens_a_program), "" when unknown
+    container: str = ""  # the parent's control type: MenuBar for a menu bar's own items
+    menu_class: str = ""  # a menu item's: the class of the top-level window its menu is in, "" when unknown
 
     @property
     def signature(self) -> tuple[str, str, str, str]:
@@ -206,6 +215,17 @@ class Focus:
 
 
 NO_FOCUS = Focus()
+
+
+@dataclass(frozen=True)
+class Element:
+    """The control under a point, from UI Automation: what a click there presses. control_type is ""
+    when it couldn't be read; container is its parent's control type."""
+
+    name: str = ""
+    control_type: str = ""
+    class_name: str = ""
+    container: str = ""
 
 # ---- windows the agent never acts on ----
 
@@ -318,9 +338,15 @@ def is_address_bar(window: WindowInfo | None, focus: Focus) -> bool:
             or "address" in focus.name.lower())
 
 
+_SCHEME_OR_PATH = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)|\\\\|//")
+
+
 def looks_like_url(text: str) -> bool:
+    """Text a browser's address bar opens rather than searches for: anything that starts with a scheme
+    (file:, search-ms:), a UNC path or a drive, spaces or not, and any one word with . : / \\ or @."""
     text = text.strip()
-    return bool(text) and not any(c.isspace() for c in text) and any(c in text for c in ".:/\\@")
+    return bool(text) and (bool(_SCHEME_OR_PATH.match(text))
+                           or not any(c.isspace() for c in text) and any(c in text for c in ".:/\\@"))
 
 
 # ---- keys ----
@@ -337,10 +363,12 @@ PRESSABLE = {"Button", "Hyperlink", "MenuItem", "SplitButton", "ListItem", "TabI
 GENERIC_CONFIRM = {"yes", "ok", "okay", "continue", "confirm", "proceed", "accept", "i agree", "agree", "done",
                    "next", "apply", "save", "replace", "yes to all", "allow", "retry", "finish"}
 PASTE_QUESTION = "Pasting shares what's on your clipboard, and Remy may read it from the screen. Paste it?"
-MENU_KEY_QUESTION = "A key pressed in an open menu runs the menu item it's the shortcut for. Do you want Remy to press it?"
+MENU_KEY_QUESTION = ("A key pressed in an open menu (it's on \u201c{item}\u201d) runs whichever item it's the shortcut "
+                     "for, which could open or run a file. Do you want Remy to press it?")
 INPUT_TOOL_CHORDS = [({"win", "ctrl"}, "o"), ({"win", "ctrl"}, "s"), ({"win"}, "h"), ({"win", "ctrl"}, "enter"),
                      ({"win", "ctrl"}, "n"), ({"win"}, "u")]
 RUN_KEYS = {"f5", "f8", "f9", "f10"}  # run, debug and step in script hosts and IDEs, with any modifiers
+# open_app refuses a name ending in one of these: it opens Start menu apps by name, never a file.
 EXECUTABLE_EXTENSIONS = {".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".exe",
                          ".com", ".msi", ".msp", ".scr", ".pif", ".lnk", ".url", ".appref-ms", ".reg", ".cpl",
                          ".psm1", ".jar", ".application"}
@@ -348,16 +376,56 @@ OPEN_VERBS = {"open", "run as administrator", "run as different user", "open wit
               "run with powershell", "open in new window", "open as portable"}
 MENU_CLASSES = {"#32768", "Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge", "PopupHost"}
 
+# The programs that open a file without a question, each for the types it only shows: who opens a type
+# is AssocQueryString's app id or program file name for its default verb (desktop.open_handler).
+_IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".heic", ".tif", ".tiff"}
+_MEDIA = {".mp3", ".mp4", ".mov", ".m4a", ".m4v", ".wav", ".wma", ".wmv", ".avi", ".mkv", ".flac", ".aac"}
+VIEWERS = {
+    "microsoft.windows.photos_8wekyb3d8bbwe!app": _IMAGES, "photos.exe": _IMAGES,
+    "microsoft.zunemusic_8wekyb3d8bbwe!microsoft.zunemusic": _MEDIA,
+    "microsoft.zunevideo_8wekyb3d8bbwe!microsoft.zunevideo": _MEDIA, "wmplayer.exe": _MEDIA, "vlc.exe": _MEDIA,
+    "msedge.exe": {".pdf"}, "acrord32.exe": {".pdf"}, "acrobat.exe": {".pdf"}, "chrome.exe": {".pdf"},
+    "microsoft.windowsnotepad_8wekyb3d8bbwe!app": {".txt"}, "notepad.exe": {".txt"},
+}
+Handler = Callable[[str], str]
 
-def opens_a_program(paths: str) -> bool:
-    """Opening this shell item may run something. paths is what the shell says the item is, by its real
-    path and never its display name (Explorer hides known extensions, so "x.bat" shows as "x"): one or
-    more full paths separated by "|", a folder's ending in a backslash. "" means it couldn't be told,
-    which counts as a program."""
-    if not paths.strip():
+
+def file_name(text: str) -> str:
+    """The name Windows saves or opens: the last path part, lowercased, without a stream (x.bat::$DATA
+    and x.bat:s are x.bat) or the trailing dots and spaces Win32 drops (x.bat. is x.bat)."""
+    name = text.strip().strip('"').replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    if re.match(r"[a-z]:", name):
+        name = name[2:]
+    return name.split(":", 1)[0].rstrip(" .")
+
+
+def file_extension(text: str) -> str:
+    name = file_name(text)
+    return "." + name.rsplit(".", 1)[1] if "." in name else ""
+
+
+def opens_quietly(path: str, handler: Handler | None) -> bool:
+    """A folder, or a file whose type a viewer in VIEWERS opens. Anything else may run something,
+    and so does a file when it can't be told who opens it."""
+    if path.endswith("\\"):
         return True
-    return any(executable_name(path) or not path.endswith("\\") and "." not in path.rsplit("\\", 1)[-1]
-               for path in paths.split("|"))
+    extension = file_extension(path)
+    if not extension or handler is None:
+        return False
+    return any(extension in VIEWERS.get(who, ()) for who in handler(extension).split("|") if who)
+
+
+def opens_a_program(paths: str, handler: Handler | None = None) -> bool:
+    """Opening these shell items may run something. paths is what the shell says the items are, by real
+    path and never display name (Explorer hides known extensions, so "x.bat" shows as "x"): full paths
+    separated by "|", a folder's ending in a backslash. "" means it couldn't be told: a program."""
+    items = [path for path in paths.split("|") if path.strip()]
+    return not items or not all(opens_quietly(path, handler) for path in items)
+
+
+def all_folders(paths: str | None) -> bool:
+    items = [path for path in (paths or "").split("|") if path.strip()]
+    return bool(items) and all(path.endswith("\\") for path in items)
 
 
 def open_question(name: str) -> str:
@@ -366,12 +434,20 @@ def open_question(name: str) -> str:
 
 
 def executable_name(text: str) -> str | None:
-    """The file name typed into a save or rename box, when its extension runs as a program."""
-    name = text.strip().strip('"').rsplit("\\", 1)[-1].rsplit("/", 1)[-1].lower()
+    """open_app's check: a name that ends in a runnable extension names a file, not an app."""
+    name = file_name(text)
     for extension in EXECUTABLE_EXTENSIONS:
         if name.endswith(extension) and len(name) > len(extension):
             return text.strip().strip('"')
     return None
+
+
+def saves_runnable(text: str, handler: Handler | None) -> str | None:
+    """The file name typed into a save or rename box, unless it saves as a type a viewer opens (see
+    opens_quietly) or has no extension at all."""
+    if not file_extension(text) or opens_quietly(file_name(text), handler):
+        return None
+    return text.strip().strip('"')
 
 
 def is_file_name_field(window: WindowInfo | None, focus: Focus) -> bool:
@@ -380,43 +456,90 @@ def is_file_name_field(window: WindowInfo | None, focus: Focus) -> bool:
         return True
     return (window is not None and window.process.lower() == "explorer.exe" and focus.control_type == "Edit"
             and focus.automation_id not in ("SearchEditBox", "41477") and "address" not in focus.name.lower())
-TERMINAL_QUESTION = "This runs a command or starts a program in {app}. Do you want Remy to do it?"
+TERMINAL_QUESTION = ("Press Enter in {app}? It runs a command or starts a program: whatever is on the command "
+                     "line there, which Remy can't read whole. Do you want Remy to press it?")
 RUN_CODE_QUESTION = "This runs or debugs code in {app}. Do you want Remy to do it?"
 RUN_BUTTONS = ("run", "debug", "start debugging", "start without debugging", "run python file", "run code",
                "execute", "run cell", "run all", "run selection")
-_PROMPT_PREFIX = re.compile(r"^(PS [^>\n]{0,200}> ?|[A-Za-z]:\\[^>\n]{0,200}> ?|>>> |\.\.\. |In \[\d+\]: |[^\s$#>]{0,80}[$#] )")
+COMMAND_MAX = 200  # the Mac's K3b: a longer command is the person's to run
 
 
-def input_line(text: str | None) -> str | None:
-    """The whole command line at the bottom of a terminal's text: the last row that starts with a shell
-    prompt and every row after it joined (a long command wraps onto several rows). None when no prompt
-    is in sight, so the command can't be shown whole."""
-    if text is None:
+def run_question(window: WindowInfo | None, typed: str | None) -> str:
+    """typed: what Remy typed into this window since its last Enter there, shown whole. A shell's input
+    buffer can't be read (no API hands it out, and a prompt read off the screen can be faked), so the
+    question says the rest of the line runs too."""
+    if not typed:
+        return TERMINAL_QUESTION.format(app=_app_name(window))
+    shown = typed.replace("\r", "").rstrip("\n").replace("\n", " \u21b5 ")
+    return (f"Press Enter in {_app_name(window)}? Remy typed \u201c{shown}\u201d there, and Enter runs whatever is "
+            "on the command line. Do you want Remy to press it?")
+
+
+def command_refusal(typed: str | None) -> Deny | None:
+    if not typed:
         return None
-    rows = [row.rstrip() for row in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
-    while rows and not rows[-1].strip():
-        rows.pop()
-    for start in range(len(rows) - 1, max(len(rows) - 60, -1), -1):
-        if _PROMPT_PREFIX.match(rows[start].lstrip()):
-            return "".join(rows[start:])[-4000:]
+    if hit := denied_in_typed_payload(typed, terminal=True):
+        return Deny(f"Refused: the command line runs {hit}. Shell-shaped input is yours to run, not Remy's.")
+    if len(typed) > COMMAND_MAX:
+        return Deny(f"Refused: that command is longer than {COMMAND_MAX} characters, too long to show you whole. "
+                    "Run it yourself.")
     return None
 
 
-def command_text(line: str | None) -> str | None:
-    """The command on a terminal's input line, without its shell prompt (PS C:\\>, C:\\>, $, >>>)."""
-    if not line:
+# ---- what Remy can't name ----
+
+GENERIC_NAMES = {"pane", "group", "custom", "window", "document", "image", "graphic", "icon", "button", "link",
+                 "item", "element", "unnamed", "unlabeled", "unlabelled", "untitled", "chrome legacy window",
+                 "intermediate d3d window", "d3d window", "opengl", "directx"}
+CONTAINER_TYPES = {"Pane", "Custom", "Group", "Window", "Document"}
+# Windows that are one picture of something else: remote desktops, virtual machines, game engines.
+REMOTE_SCREENS = {"mstsc.exe", "msrdc.exe", "msrdcw.exe", "vmconnect.exe", "vmware.exe", "vmplayer.exe",
+                  "virtualboxvm.exe", "parsecd.exe", "moonlight.exe", "vncviewer.exe", "tvnviewer.exe",
+                  "remotedesktopmanager.exe", "windows365.exe"}
+CANVAS_CLASSES = {"TscShellContainerClass", "IHWindowClass", "UnityWndClass", "UnrealWindow", "SDL_app", "GLFW30"}
+UNNAMED_QUESTION = "Remy is about to press something on screen it can't name for sure{near}. Do you want Remy to press it?"
+
+
+def unnamed(name: str, control_type: str, window: WindowInfo | None) -> bool:
+    """A press on something UI Automation can't name: its type can't be read; its name is empty, only
+    symbols, or a generic word; it's a container named like its own window; it's a browser's page or
+    pane rather than an element in the page (the page's elements carry their accessible names); or
+    the window is a remote desktop, a virtual machine or a game, whose names say nothing about what's
+    drawn inside."""
+    if window is not None and (window.process.lower() in REMOTE_SCREENS or window.class_name in CANVAS_CLASSES):
+        return True
+    words = normalize(name)
+    if not control_type or not words or words in GENERIC_NAMES or words == normalize(control_type):
+        return True
+    if window is not None and control_type in ("Document", "Pane") and window.process.lower() in BROWSERS:
+        return True
+    return control_type in CONTAINER_TYPES and window is not None and words == normalize(window.title)
+
+
+def unnamed_question(name: str) -> str:
+    near = f", called \u201c{name.strip()[:60]}\u201d" if normalize(name) else ""
+    return UNNAMED_QUESTION.format(near=near)
+
+
+def or_unnamed(decision: Decision, name: str, control_type: str, window: WindowInfo | None) -> Decision:
+    """A press that would go ahead, or ask, asks as "unnamed" (only this PC) when its target can't be named."""
+    if isinstance(decision, Deny) or not unnamed(name, control_type, window):
+        return decision
+    return Ask(decision.question if isinstance(decision, Ask) else unnamed_question(name), runs="unnamed")
+
+
+def menu_decision(label: str, control_type: str, container: str, menu_class: str,
+                  selection: str | None) -> Decision | None:
+    """A press on a menu item: Open, Run, Open with, Run as administrator (OPEN_VERBS) in any menu, or any
+    item in a menu whose window class isn't one of MENU_CLASSES, may open or run the selected file, unless
+    everything selected is a folder. selection: the owner window's selected items (see opens_a_program)."""
+    if not (control_type == "MenuItem" and container != "MenuBar" or menu_class in MENU_CLASSES):
         return None
-    text = _PROMPT_PREFIX.sub("", line.strip(), count=1).strip()
-    return text or None
-
-
-def run_question(window: WindowInfo | None, command: str | None) -> str:
-    if not command:
-        return TERMINAL_QUESTION.format(app=_app_name(window))
-    shown = " ".join(command.replace("\r", "").replace("\n", " \u21b5 ").split())
-    if len(shown) > 200:
-        shown = shown[:199] + "\u2026"
-    return f"Press Enter in {_app_name(window)} to run \u201c{shown}\u201d?"
+    if all_folders(selection):
+        return None
+    if normalize(label) in {normalize(v) for v in OPEN_VERBS} or menu_class not in MENU_CLASSES:
+        return Ask(open_question(label or "this menu item"), runs="program")
+    return None
 
 
 def key_name(key: str) -> str:
@@ -425,13 +548,16 @@ def key_name(key: str) -> str:
 
 
 def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, context: str = "",
-                      command: str | None = None) -> Decision:
+                      typed: str | None = None, handler: Handler | None = None,
+                      selection: str | None = None) -> Decision:
     """context: the text of the dialog the focused control sits in, for generic buttons (Yes, OK).
-    command: what's on a terminal's input line, when it could be read."""
+    typed: what Remy typed into this window since its last Enter there. handler: who opens a file type
+    (see opens_quietly). selection: the window's selected shell items, for a focused menu item."""
     names = [key_name(k) for k in keys]
     mods = {n for n in names if n in MODIFIERS}
     plain = [n for n in names if n not in MODIFIERS]
     enter_like = "enter" in plain or ("ctrl" in mods and any(k in ("m", "j") for k in plain))
+    presses = enter_like or plain == ["space"]
     for chord_mods, key in INPUT_TOOL_CHORDS:
         if mods == chord_mods and plain == [key]:
             return Deny("Refused: that shortcut turns on Windows' own input or reading tools (Narrator, the "
@@ -444,27 +570,31 @@ def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, 
         return Ask(question("send", "Alt+S"))
     if focus.control_type == "MenuItem" and len(plain) == 1 and len(plain[0]) == 1 and plain[0].isalnum() and (
             not mods or mods <= {"shift", "alt"}):
-        return Ask(MENU_KEY_QUESTION)
-    if enter_like and focus.shell_item and opens_a_program(focus.item_path):
+        return Ask(MENU_KEY_QUESTION.format(item=focus.name.strip()[:60] or "an item"), runs="program")
+    if enter_like and focus.shell_item and opens_a_program(focus.item_path, handler):
         return Ask(open_question(focus.name), runs="program")
+    if presses and focus.control_type == "MenuItem" and (menu := menu_decision(
+            focus.name, focus.control_type, focus.container, focus.menu_class or (window.class_name if window else ""),
+            selection)):
+        return menu
     if any(k in RUN_KEYS for k in plain) and runs_commands(window, focus):
         return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program")
     if enter_like and runs_commands(window, focus):
-        if command and (hit := denied_in_typed_payload(command, terminal=True)):
-            return Deny(f"Refused: the command line runs {hit}. Shell-shaped input is yours to run, not Remy's.")
-        return Ask(run_question(window, command), runs="command")
+        return command_refusal(typed) or Ask(run_question(window, typed), runs="command")
     if "ctrl" in mods and "enter" in plain and "win" not in mods:
         return Ask(question("send", "Ctrl+Enter"))
     if enter_like and is_address_bar(window, focus):
         if focus.value is None:
-            return Ask("Open what's typed in the browser's address bar?")
+            return Ask("Open what's typed in the browser's address bar?", runs="program")
         if looks_like_url(focus.value):
             return address_decision(focus.value)
         return ALLOW
-    if (enter_like or plain == ["space"]) and focus.control_type in PRESSABLE:
-        return press_decision(focus.name, context)
+    if presses and focus.control_type in PRESSABLE:
+        return or_unnamed(press_decision(focus.name, context), focus.name, focus.control_type, window)
     if enter_like and is_compose_field(focus.name):
         return Ask(question("send", "Enter"))
+    if presses and not (plain == ["space"] and focus.control_type in ("Edit", "Document")):
+        return or_unnamed(ALLOW, focus.name, focus.control_type, window)
     return ALLOW
 
 
@@ -486,22 +616,26 @@ def press_decision(label: str, context: str = "") -> Decision:
     return ALLOW
 
 
-def mouse_decision(kind: str, label: str, context: str, window: WindowInfo | None,
-                   item_paths: str | None) -> Decision:
-    """A click or double-click. item_paths is not None when the point is on an item in Explorer, on the
-    desktop or in a file dialog (see opens_a_program); opening one counts as pressing Enter."""
-    if kind == "double_click" and item_paths is not None and opens_a_program(item_paths):
+def mouse_decision(kind: str, element: Element, context: str, window: WindowInfo | None,
+                   item_paths: str | None, handler: Handler | None = None, selection: str | None = None) -> Decision:
+    """A click, a double-click or a drag's start. item_paths is not None when the point is on an item in
+    Explorer, on the desktop or in a file dialog (see opens_a_program); opening one counts as pressing
+    Enter. selection: the foreground window's selected shell items, for a menu item."""
+    label = element.name
+    if kind == "double_click" and item_paths is not None and opens_a_program(item_paths, handler):
         return Ask(open_question(label), runs="program")
-    if window is not None and window.class_name in MENU_CLASSES and normalize(label) in {normalize(v) for v in OPEN_VERBS}:
-        return Ask(open_question(label), runs="program")
+    if menu := menu_decision(label, element.control_type, element.container, window.class_name if window else "",
+                             selection):
+        return menu
     if window is not None and window.process.lower() in SCRIPT_HOSTS and any(
             normalize(label) == normalize(b) or normalize(label).startswith(normalize(b) + " ") for b in RUN_BUTTONS):
         return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program")
-    return press_decision(label, context)
+    return or_unnamed(press_decision(label, context), label, element.control_type, window)
 
 
-def type_decision(text: str, focus: Focus, window: WindowInfo | None, line: str | None = None) -> Decision:
-    """line: what's already on a terminal's input line, so the check covers the whole command."""
+def type_decision(text: str, focus: Focus, window: WindowInfo | None, typed: str | None = None,
+                  handler: Handler | None = None) -> Decision:
+    """typed: what Remy typed into this window since its last Enter there, for a terminal."""
     if focus.secure:
         return Deny("Refused: Remy never types passwords. Type it yourself.")
     terminal = runs_commands(window, focus)
@@ -509,16 +643,18 @@ def type_decision(text: str, focus: Focus, window: WindowInfo | None, line: str 
         return Deny(f"Refused: the text runs {hit}. Shell-shaped input is yours to type, not Remy's.")
     if reason := never_reason(text):
         return Deny(reason)
-    if is_file_name_field(window, focus) and (name := executable_name((focus.value or "") + text)):
-        return Ask(f"Saving or renaming a file as \u201c{name[-60:]}\u201d makes something that runs as a "
-                   "program when it's opened. Use that name?")
+    if terminal and (refusal := command_refusal((typed or "") + text)):
+        return refusal
+    if is_file_name_field(window, focus) and (name := saves_runnable((focus.value or "") + text, handler)):
+        return Ask(f"Saving or renaming a file as \u201c{name[-60:]}\u201d makes something that may run as a "
+                   "program when it's opened. Use that name?", runs="program")
     if is_address_bar(window, focus) and looks_like_url(text):
         decision = address_decision(text)
         if not isinstance(decision, Allow):
             return decision
     if "\n" in text or "\r" in text:
-        command = ((command_text(line) or "") + " " + text).strip() if terminal else None
-        return keypress_decision(["enter"], focus, window, command=command)
+        return keypress_decision(["enter"], focus, window, typed=(typed or "") + text if terminal else None,
+                                 handler=handler)
     return ALLOW
 
 

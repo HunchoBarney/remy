@@ -67,6 +67,7 @@ class FakeBrain:
         self.sockets: dict[str, ServerConnection] = {}
         self.connects = 0
         self.refused = 0
+        self.send_ready = True  # False: hello is recorded but never answered with ready
         self._changed = asyncio.Condition()
         self._ids = itertools.count(1)
         self._server = None
@@ -110,7 +111,8 @@ class FakeBrain:
         try:
             hello = json.loads(await ws.recv())
             self.hellos.append(hello)
-            await ws.send(json.dumps({"type": "ready"}))
+            if self.send_ready:
+                await ws.send(json.dumps({"type": "ready"}))
             for push in PUSHES:
                 await ws.send(json.dumps(push))
             await self._notify()

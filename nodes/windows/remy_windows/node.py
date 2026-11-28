@@ -127,6 +127,7 @@ class Node:
                     if message.get("type") == "ready" and not ready:
                         ready = True
                         delay = 1.0
+                        self._replaced = 0
                         self._set_state("connected")
                     self._handle(message)
         except InvalidStatus as error:
@@ -188,6 +189,8 @@ class Node:
         if kind == "call":
             args = message.get("args")
             origin = message.get("from")
+            if origin is not None and not isinstance(origin, str):
+                origin = "other device"
             call = Call(id=str(message.get("id")), tool=str(message.get("tool")),
                         args=strip_reserved(args) if isinstance(args, dict) else {},
                         run=message.get("run"), label=message.get("label"), slot=message.get("slot"),
