@@ -116,8 +116,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.showEyesMenu()
         }
         brain.onFeatures = { [weak self] types in
-            self?.eyes.allowed = types.contains("eyes")
-            self?.eyes.buttons = types.contains("eyes.buttons")
+            self?.eyes.allowed = Eyes.shipped && types.contains("eyes")
+            self?.eyes.buttons = Eyes.shipped && types.contains("eyes.buttons")
         }
         Feedback.gaze = { [weak self] in self?.eyes.diagnostics ?? [:] }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
