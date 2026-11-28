@@ -148,9 +148,9 @@ enum CodeSurfaces {
     /// (KAR-308 voice rule); typed words keep the rule above.
     static func named(_ command: String, in words: String?, spoken: Bool = false) -> Bool {
         guard let words, !command.contains(where: \.isNewline), !(words.contains("?") && !command.contains("?")) else { return false }
-        if spoken, fetchesCode(command) || asks(words) { return false }
-        let wanted = command.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        let said = words.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        if spoken, fetchesCode(command) || words.contains("?") { return false }
+        let wanted = (spoken ? command : command.lowercased()).split(whereSeparator: \.isWhitespace).map(String.init)
+        let said = (spoken ? words : words.lowercased()).split(whereSeparator: \.isWhitespace).map(String.init)
         guard !wanted.isEmpty, wanted.count <= said.count else { return false }
         func plain(_ word: String) -> String {
             var word = Substring(word)
@@ -161,7 +161,13 @@ enum CodeSurfaces {
         return (0...said.count - wanted.count).contains { start in
             let span = start..<start + wanted.count
             guard said[span].map(plain) == wanted else { return false }
-            return !Consequence.hasNegation((said[..<start] + said[span.upperBound...]).joined(separator: " "))
+            let around = said[..<start] + said[span.upperBound...]
+            if spoken {
+                let before = said[..<start].map { plain($0).lowercased() }.filter { !spokenFiller.contains($0) }
+                if let first = before.first, !commandVerbs.contains(first) { return false }
+                if around.map({ plain($0).lowercased() }).contains(where: questionWords.contains) { return false }
+            }
+            return !Consequence.hasNegation(around.joined(separator: " "))
         }
     }
 
@@ -169,29 +175,37 @@ enum CodeSurfaces {
     static func fetchesCode(_ command: String) -> Bool {
         let lower = command.lowercased()
         if lower.contains("://") || lower.contains("www.") { return true }
-        if lower.range(of: #"[a-z0-9-]\.(com|net|org|io|dev|ai|co|xyz|me|ly|gg|ru|cn|info|biz|site|online|top|tk)\b"#, options: .regularExpression) != nil {
+        if lower.range(of: #"\b\d{1,3}(\.\d{1,3}){3}\b|(?:\[[a-f0-9:]+\]|[a-z0-9.-]+):\d{1,5}\b|\b(?:mailto|data|file):"#, options: .regularExpression) != nil {
             return true
         }
+        let addressWords = lower.split(whereSeparator: { $0.isWhitespace || "\"'“”‘’<>(){};|&=,".contains($0) })
+        if addressWords.contains(where: { word in
+            guard !word.hasPrefix("/") && !word.hasPrefix("./") && !word.hasPrefix("../") && !word.hasPrefix("~/") else { return false }
+            let host = word.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+            let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count > 1, let suffix = parts.last, suffix.count > 1, suffix.allSatisfy(\.isLetter),
+                  parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } }) else { return false }
+            return host.count < word.count || !plainFileExtensions.contains(String(suffix))
+        }) { return true }
         let words = lower.split(whereSeparator: { !($0.isLetter || $0.isNumber || "-_.".contains($0)) })
             .map { String($0.reversed().drop(while: { $0.isNumber || $0 == "." }).reversed()) }
         let fetchers: Set<String> = ["pip", "pipx", "pipenv", "poetry", "uv", "uvx", "npm", "pnpm", "yarn", "npx", "bun", "bunx", "deno", "corepack", "nvm",
                                      "brew", "port", "gem", "conda", "mamba", "micromamba", "composer", "cpan", "cpanm", "rustup", "nix", "nix-shell", "nix-env",
-                                     "curl", "wget", "aria2c", "scp", "sftp", "ftp", "svn", "mas", "softwareupdate", "installer", "xcode-select"]
+                                     "curl", "wget", "aria2c", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "telnet", "ftp", "svn",
+                                     "docker", "podman", "mas", "softwareupdate", "installer", "xcode-select"]
         let subcommands: [String: Set<String>] = ["git": ["clone", "pull", "fetch", "submodule", "lfs"], "hg": ["clone", "pull"], "go": ["install", "get"],
-                                                  "cargo": ["install", "add"], "gh": ["extension", "repo", "release", "gist"], "docker": ["pull", "run", "create"],
-                                                  "podman": ["pull", "run", "create"], "dotnet": ["add", "tool"], "mise": ["install", "use"], "asdf": ["install", "plugin"]]
+                                                  "cargo": ["install", "add"], "gh": ["extension", "repo", "release", "gist"], "dotnet": ["add", "tool"],
+                                                  "mise": ["install", "use"], "asdf": ["install", "plugin"]]
         return words.contains(where: fetchers.contains) || words.indices.contains { index in
             subcommands[words[index]].map { !$0.isDisjoint(with: words[(index + 1)...]) } ?? false
         }
     }
 
-    /// Whether spoken words ask about something rather than tell Remy to do it: "what does … do", "is … safe", also after
-    /// his name or a filler word ("Remy, what does … do").
-    private static func asks(_ words: String) -> Bool {
-        let filler: Set<String> = ["hey", "remy", "so", "and", "ok", "okay", "um", "uh", "wait"]
-        let first = CuaPolicy.normalize(words.lowercased()).split(separator: " ").map(String.init).first { !filler.contains($0) } ?? ""
-        return ["what", "whats", "why", "how", "does", "do", "did", "is", "are", "was", "were", "who", "where", "when", "which", "should"].contains(first)
-    }
+    private static let plainFileExtensions: Set<String> = ["txt", "md", "json", "py", "js", "ts", "tsx", "swift", "log", "csv", "yaml", "yml", "toml", "pdf", "png", "jpg"]
+    private static let spokenFiller: Set<String> = ["hey", "remy", "so", "and", "ok", "okay", "um", "uh", "please"]
+    private static let commandVerbs: Set<String> = ["run", "execute", "type", "enter", "use"]
+    private static let questionWords: Set<String> = ["what", "what's", "whats", "why", "how", "who", "where", "when", "which", "whether", "if", "do",
+        "does", "did", "is", "are", "was", "were", "can", "could", "would", "will", "shall", "should", "may", "might", "has", "have"]
 
     static func question(_ command: String, kind: Kind, app: String) -> String {
         let shown = command.count > 200 ? String(command.prefix(120)) + "\u{2026}" + String(command.suffix(79)) : command

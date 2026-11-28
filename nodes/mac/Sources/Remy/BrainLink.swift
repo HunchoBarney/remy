@@ -84,6 +84,11 @@ final class BrainLink {
         RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
         sentAt[id] = .now
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
+        message["via"] = spoken ? "voice" : "typed"
+        if spoken {
+            message["quiet"] = quiet
+            message["final"] = true
+        }
         if let lookingAt { message["looking_at"] = lookingAt }
         if !aside.isEmpty { message["aside"] = aside }
         send(message) { [weak self] in

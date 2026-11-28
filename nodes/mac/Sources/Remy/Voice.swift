@@ -50,11 +50,8 @@ final class Voice {
     /// What Live heard since the last delegation, and where each of Live's own words ended.
     private var heard: [LiveTranscriptDelta] = []
     private var spoke: [Int] = []
-    /// When Live spoke, on the transcript clock, and whether another app played sound since the last request: a request
-    /// heard over either may be the room, so it never names a command or says yes (KAR-308). Live's speech is kept until
-    /// the next delegation, since the words of a request usually arrive after its own delegation.
     private var speech: [Range<Int>] = []
-    private var noisy = false
+    private var captureStart: TimeInterval?
     private var working: Set<String> = []
     /// When the person last spoke to Remy (a wake or a request) or Remy last
     /// spoke. Speech that gets no answer doesn't count: that's the room.
@@ -72,8 +69,8 @@ final class Voice {
     /// Connected in Standby but not hearing the room: only the wake word listens.
     private var gated = false
     /// The request just sent, which a trailing transcript completes.
-    private var inFlight: (id: String, heard: [LiveTranscriptDelta], offsetMs: Int, spoke: [Int], at: TimeInterval, quiet: Bool)?
-    private var resend: Task<Void, Never>?
+    private var collecting: [VoiceRequest] = []
+    private var collectedThrough: Int?
     private var watchdog: Task<Void, Never>?
     private var meter: Task<Void, Never>?
     /// Uptime of the newest microphone buffer.
@@ -108,6 +105,7 @@ final class Voice {
         }
         try microphone.start()
         try listenForWake()
+        RoomAudio.shared.start()
         armed = true
         Task { [weak self] in
             let ready = await StreamingMacTranscript.prepare()
@@ -140,6 +138,8 @@ final class Voice {
         onMac?.cancel()
         onMac = nil
         wakeWord.stop()
+        collecting.removeAll()
+        captureStart = nil
         microphone.stop()
         record(turns.end())
         let closing = session
@@ -153,7 +153,6 @@ final class Voice {
     func reply(to id: String, text: String, quiet: Bool = false, brain: [[String: Int]] = []) {
         turns.replied(id, brain: brain, at: ProcessInfo.processInfo.systemUptime)
         let delegated = working.remove(id) != nil
-        if inFlight?.id == id { inFlight = nil }
         lastActivity = ProcessInfo.processInfo.systemUptime
         session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
     }
@@ -232,12 +231,14 @@ final class Voice {
         awaitingConfirm = false
         gated = false
         microphone.relay.capture(since: moment)
+        captureStart = moment - microphone.relay.lead
         record(turns.woke(phraseEnded: moment, at: ProcessInfo.processInfo.systemUptime, warm: session != nil))
         wokeAt = moment
         heard = []
         spoke = []
         speech = []
-        noisy = false
+        collecting.removeAll()
+        collectedThrough = nil
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
         if hearsOnMac, runOnMac != nil, session == nil || !starting { return hearOnMac(since: moment) }
@@ -360,20 +361,9 @@ final class Voice {
         switch event {
         case .inputTranscript(let delta):
             record(turns.heard(delta))
-            let playing = RoomAudio.othersPlaying() != false
-            if playing { noisy = true }
-            if var flight = inFlight, now - flight.at < Self.trailing, Addressed.belongs(delta, to: flight.offsetMs) {
-                flight.heard.append(delta)
-                flight.quiet = flight.quiet && !playing && !Self.overlaps([delta], speech)
-                inFlight = flight
-                resend?.cancel()
-                resend = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(150))
-                    guard !Task.isCancelled, let self, let flight = self.inFlight else { return }
-                    let split = Addressed.split(flight.heard, offsetMs: flight.offsetMs, liveSpoke: flight.spoke)
-                    self.turns.requested(flight.id, at: ProcessInfo.processInfo.systemUptime)
-                    self.onRequest?(flight.id, split.request, split.aside, flight.quiet)
-                }
+            if let collectedThrough, Addressed.belongs(delta, to: collectedThrough) { return }
+            if let index = collecting.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
+                collecting[index].fragments.append(delta)
             } else {
                 heard.append(delta)
                 ambient = true
@@ -400,23 +390,13 @@ final class Voice {
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
-            let split = Addressed.split(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke)
-            let quiet = !noisy && RoomAudio.othersPlaying() == false && !Self.overlaps(mine, speech)
-            noisy = false
-            if let previous = inFlight?.offsetMs { speech.removeAll { $0.upperBound <= previous } }
-            inFlight = (delegation.id, mine, delegation.offsetMs, spoke, now, quiet)
+            let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
+            collecting.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine, spokenThrough: spoke, readyAt: readyAt))
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
             spoke.removeAll { $0 <= delegation.offsetMs }
-            if !split.request.isEmpty {
-                turns.requested(delegation.id, at: now)
-                onRequest?(delegation.id, split.request, split.aside, quiet)
-                return
-            }
-            // Nothing transcribed yet: it trails the delegation by a moment.
             Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(Int(Self.trailing * 1000)))
-                guard let self, let flight = self.inFlight, flight.id == delegation.id, flight.heard.isEmpty else { return }
-                self.reply(to: delegation.id, text: "I didn't catch that. Say it again?")
+                do { try await Task.sleep(until: readyAt, clock: .continuous) } catch { return }
+                self?.finishRequest(delegation.id)
             }
         case .resumed:
             onState?(.listening)
@@ -429,6 +409,20 @@ final class Voice {
         case .started, .paused:
             break
         }
+    }
+
+    private func finishRequest(_ id: String) {
+        guard let index = collecting.firstIndex(where: { $0.id == id }),
+              let split = collecting[index].finalized(at: .now) else { return }
+        let request = collecting.remove(at: index)
+        collectedThrough = max(collectedThrough ?? request.offsetMs, request.offsetMs)
+        guard !split.request.isEmpty else {
+            reply(to: id, text: "I didn't catch that. Say it again?")
+            return
+        }
+        let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
+        turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
+        onRequest?(id, split.request, split.aside, quiet)
     }
 
     /// After `listenFor` with no word to or from Remy the session stops hearing
@@ -448,6 +442,7 @@ final class Voice {
         } else if quiet > Self.listenFor, !gated {
             Self.log.notice("live_standby_gated")
             gated = true
+            captureStart = nil
             microphone.relay.stop()
             onState?(.idle)
             do { try listenForWake() } catch {
@@ -465,11 +460,12 @@ final class Voice {
         sessionReady = false
         awaitingConfirm = false
         gated = false
-        inFlight = nil
+        collecting.removeAll()
+        collectedThrough = nil
         heard = []
         spoke = []
         speech = []
-        noisy = false
+        captureStart = nil
         working.removeAll()
         wokeAt = nil
         microphone.relay.stop()

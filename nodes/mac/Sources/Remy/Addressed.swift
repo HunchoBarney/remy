@@ -38,3 +38,16 @@ enum Addressed {
 
     static func belongs(_ fragment: LiveTranscriptDelta, to offsetMs: Int) -> Bool { fragment.startMs < offsetMs + settleMs }
 }
+
+struct VoiceRequest {
+    let id: String
+    let offsetMs: Int
+    var fragments: [LiveTranscriptDelta]
+    let spokenThrough: [Int]
+    let readyAt: ContinuousClock.Instant
+
+    func finalized(at now: ContinuousClock.Instant) -> (request: String, aside: String)? {
+        guard now >= readyAt else { return nil }
+        return Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough)
+    }
+}

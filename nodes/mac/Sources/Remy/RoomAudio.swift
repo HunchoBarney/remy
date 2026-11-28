@@ -1,34 +1,91 @@
 import CoreAudio
 import Foundation
 
-/// Whether another app is playing sound, from Core Audio's process list: a video, a call or music the microphone
-/// could hear. A spoken yes or command counts only when the room is quiet (KAR-308 voice rule).
-enum RoomAudio {
-    /// True when any process but Remy's own has its output running, nil when the Mac can't say, which counts as playing.
-    static func othersPlaying() -> Bool? {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
-        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return nil }
-        let me = ProcessInfo.processInfo.processIdentifier
-        for process in processes {
-            guard let pid: pid_t = value(process, kAudioProcessPropertyPID), let running: UInt32 = value(process, kAudioProcessPropertyIsRunningOutput) else {
-                return nil
-            }
-            if pid != me, running != 0 { return true }
-        }
-        return false
+struct RoomAudioHistory {
+    private var playing = true
+    private var lastPossibleOutput = -TimeInterval.infinity
+
+    mutating func sample(_ outputRunning: Bool?, at now: TimeInterval, changed: Bool = false) {
+        if changed || playing || outputRunning != false { lastPossibleOutput = now }
+        playing = outputRunning != false
     }
 
-    private static func value<Value>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Value? {
-        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var size = UInt32(MemoryLayout<Value>.size)
-        let storage = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<Value>.alignment)
-        defer { storage.deallocate() }
-        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, storage) == noErr, size == MemoryLayout<Value>.size else { return nil }
-        return storage.load(as: Value.self)
+    func wasQuiet(since start: TimeInterval) -> Bool { !playing && lastPossibleOutput < start }
+}
+
+final class RoomAudio: @unchecked Sendable {
+    static let shared = RoomAudio()
+    private let queue = DispatchQueue(label: "com.karanvirkang.remy.room-audio")
+    private let me = ProcessInfo.processInfo.processIdentifier
+    private var history = RoomAudioHistory()
+    private var watched: Set<AudioObjectID> = []
+    private var watchingList = false
+
+    private init() {}
+
+    func start() { queue.async { self.refresh() } }
+
+    func wasQuiet(since start: TimeInterval) -> Bool {
+        queue.sync {
+            refresh()
+            return history.wasQuiet(since: start)
+        }
+    }
+
+    private func refresh(changed: Bool = false) {
+        let output = readOutput()
+        history.sample(output, at: ProcessInfo.processInfo.systemUptime, changed: changed)
+    }
+
+    private func readOutput() -> Bool? {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        if !watchingList {
+            var list = Self.address(kAudioHardwarePropertyProcessObjectList)
+            guard AudioObjectAddPropertyListenerBlock(system, &list, queue, { [weak self] _, _ in
+                self?.refresh(changed: true)
+            }) == noErr else { return nil }
+            watchingList = true
+        }
+        var list = Self.address(kAudioHardwarePropertyProcessObjectList)
+        var size: UInt32 = 0
+        let stride = MemoryLayout<AudioObjectID>.stride
+        guard AudioObjectGetPropertyDataSize(system, &list, 0, nil, &size) == noErr, Int(size) % stride == 0 else { return nil }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / stride)
+        if !ids.isEmpty {
+            let status = ids.withUnsafeMutableBytes { buffer in
+                AudioObjectGetPropertyData(system, &list, 0, nil, &size, buffer.baseAddress!)
+            }
+            guard status == noErr, Int(size) % stride == 0, Int(size) / stride <= ids.count else { return nil }
+        }
+        let processes = ids.prefix(Int(size) / stride)
+        watched.formIntersection(processes)
+        var playing = false
+        for process in processes {
+            guard let pid = Self.value(process, kAudioProcessPropertyPID) else { return nil }
+            guard Int32(bitPattern: pid) != me else { continue }
+            if !watched.contains(process) {
+                var running = Self.address(kAudioProcessPropertyIsRunningOutput)
+                guard AudioObjectAddPropertyListenerBlock(process, &running, queue, { [weak self] _, _ in
+                    self?.refresh(changed: true)
+                }) == noErr else { return nil }
+                watched.insert(process)
+            }
+            guard let running = Self.value(process, kAudioProcessPropertyIsRunningOutput) else { return nil }
+            playing = playing || running != 0
+        }
+        return playing
+    }
+
+    private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private static func value(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+        var address = address(selector)
+        var number: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &number) == noErr,
+              size == MemoryLayout<UInt32>.size else { return nil }
+        return number
     }
 }
