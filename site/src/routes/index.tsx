@@ -363,9 +363,11 @@ function Home() {
           <figure className="h-film">
             <img
               className="h-home"
-              src="/media/home.light.jpg"
-              width={1082}
-              height={720}
+              src="/media/home-1082.webp"
+              srcSet="/media/home-480.webp 480w, /media/home-720.webp 720w, /media/home-1082.webp 1082w, /media/home-1623.webp 1623w, /media/home-2164.webp 2164w"
+              sizes="(max-width: 760px) calc(100vw - 32px), (max-width: 1128px) calc(100vw - 48px), 1080px"
+              width={2164}
+              height={1440}
               alt="Remy’s Home window: a reply waiting for your yes, two emails waiting on you, today’s meetings and the weather."
               fetchPriority="high"
             />
