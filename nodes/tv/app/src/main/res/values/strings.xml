@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="compare_mac">Mac fingerprint: %1$s\nCompare it on your Mac. Confirm with the physical TV remote only if it matches.</string>
+    <string name="pip_unavailable">Picture-in-picture isn’t available right now.</string>
+</resources>
