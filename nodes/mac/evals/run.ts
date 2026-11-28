@@ -5,8 +5,8 @@
  *   evals/run.sh [--label first-pass] [--trials 3] [--only id,id] [--with mail] [--timeout 300]
  *                [--attended] [--allow-battery] [--idle 120] [--wait-idle 0]
  *   evals/run.sh --grant      with the owner at the Mac: sign the eval install in (he types an invite code for the eval's
- *                             own account, which is passed to the node at launch and never written down) and ask for
- *                             every permission once
+ *                             own account; it stays in this process's memory, sent once to the brain) and ask for every
+ *                             permission once
  *
  * run.sh holds the desktop lock (the one scripts/with-desktop-lock.py takes) for the whole run. Before the first trial
  * the Mac must have been idle for --idle seconds, on power and with 5 GB free; before each later trial nobody may have
@@ -47,13 +47,10 @@ class Node {
   private offset = 0;
   private partial = "";
   events: any[] = [];
-  constructor(invite?: string) {
+  constructor() {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(this.dir, "commands.jsonl"), "", { mode: 0o600 });
-    // The invite code goes through launchd's environment for the moment of the launch, never on a command line or in a file.
-    if (invite) execFileSync("/bin/launchctl", ["setenv", "REMY_EVAL_INVITE", invite]);
-    try { execFileSync("/usr/bin/open", ["-n", APP, "--args", "--eval", this.dir]); }
-    finally { if (invite) execFileSync("/bin/launchctl", ["unsetenv", "REMY_EVAL_INVITE"]); }
+    execFileSync("/usr/bin/open", ["-n", APP, "--args", "--eval", this.dir]);
   }
   send(command: Record<string, unknown>) { appendFileSync(join(this.dir, "commands.jsonl"), JSON.stringify(command) + "\n"); }
   private poll() {
@@ -132,11 +129,7 @@ async function usage(): Promise<unknown> {
 
 /** The eval install is signed in to an account of its own and connected. Its home serves one node, so the owner's home
  * would cut his own Remy off the brain, and would put the eval's events in his connected calendars and its words in his memory. */
-async function signIn(invited: boolean): Promise<string | undefined> {
-  if (invited) {
-    const redeem = await node.next((e) => e.type === "redeem", 30_000, 0);
-    if (redeem?.status !== 200) return "invite code refused: " + (redeem?.status ?? "no answer") + " " + JSON.stringify(redeem?.body ?? redeem?.error);
-  }
+async function signIn(): Promise<string | undefined> {
   const id = randomUUID(), from = node.events.length;
   node.send({ type: "account", id });
   const account = await node.next((e) => e.type === "account" && e.id === id, 30_000, from);
@@ -221,8 +214,18 @@ async function hidden(prompt: string): Promise<string> {
 
 async function grant() {
   const invite = await hidden("Invite code for the eval's own account (Enter to keep the current sign-in): ");
-  node = new Node(invite || undefined);
-  const blocked = await signIn(Boolean(invite));
+  node = new Node();
+  if (invite) {
+    await node.next((e) => e.type === "connected", 30_000, 0);
+    // The eval install's own token, which the node registered under its own Keychain account; the code goes from this
+    // process's memory to the brain and nowhere else.
+    const token = execFileSync("/usr/bin/security", ["find-generic-password", "-s", "com.karanvirkang.remy.node", "-a", "eval-install-token", "-w"], { encoding: "utf8" }).trim();
+    const reply = await fetch("https://remy-brain.gokayakusa.workers.dev/v1/account/redeem", {
+      method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" }, body: JSON.stringify({ code: invite }),
+    });
+    console.log("Invite: " + (reply.ok ? "accepted" : "refused (" + reply.status + " " + (await reply.text()).trim() + ")"));
+  }
+  const blocked = await signIn();
   console.log(blocked ? "Sign-in: " + blocked : "Sign-in: the eval install is signed in and connected.");
   console.log("Asking for each permission the eval node needs. Allow each prompt on the Mac.");
   node.send({ type: "permissions", id: "grant" });
@@ -251,7 +254,7 @@ async function main() {
   const busy = await free(IDLE);
   if (busy) throw new Error("not starting: " + busy);
   node = new Node();
-  const blocked = await signIn(false);
+  const blocked = await signIn();
   if (blocked) throw new Error(blocked);
   mkdirSync(join(homedir(), EVAL_DIR), { recursive: true });
   const tasks = TASKS.filter((t) => (!only || only.includes(t.id)) && (!t.needs || extras.includes(t.needs)));
