@@ -254,11 +254,7 @@ exactly those bytes, signs them, and publishes `windows/latest.json`:
 ```
 
 The manifest is the UTF-8 text
-`remy-windows-update
-<version>
-<url>
-<sha256>
-<size>`, with no trailing newline.
+`remy-windows-update\n<version>\n<url>\n<sha256>\n<size>`, with no trailing newline.
 Remy for Windows checks `manifest_signature` before it shows a notice, and
 shows none when it's missing or wrong. `signature` is for a future updater.
 A version that isn't newer than the published one is refused.
