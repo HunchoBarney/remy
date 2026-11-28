@@ -79,15 +79,13 @@ struct TalkBar: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            if let step = remy.working.values.first {
-                Text(step).font(.footnote).foregroundStyle(.tertiary)
-            }
             if let error = remy.voice.error {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
         }
         .padding(16)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .background(.background.secondary, in: .rect(cornerRadius: 24))
+        .shadow(color: .black.opacity(0.12), radius: 18, y: 6)
     }
 
     private func orb(_ voice: PhoneVoice) -> some View {

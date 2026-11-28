@@ -13,6 +13,10 @@ public enum AccountAPI {
     public struct Failure: LocalizedError, Equatable {
         public let status: Int
         public let code: String
+        public init(status: Int, code: String) {
+            self.status = status
+            self.code = code
+        }
         public var errorDescription: String? {
             switch (status, code) {
             case (410, _): "That code has expired or was already used. Make a new one on your Mac."

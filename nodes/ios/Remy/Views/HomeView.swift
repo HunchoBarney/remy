@@ -52,7 +52,7 @@ struct HomeView: View {
                 }
             }
             .refreshable { remy.load() }
-            .safeAreaInset(edge: .bottom) { TalkBar() }
+            .safeAreaBar(edge: .bottom) { TalkBar() }
             .sheet(item: $opened) { item in
                 ItemSheet(id: item.id)
                     .navigationTransition(.zoom(sourceID: item.id, in: rows))
