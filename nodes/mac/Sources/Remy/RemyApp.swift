@@ -109,6 +109,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.eyes.allowed = types.contains("eyes")
             self?.eyes.buttons = types.contains("eyes.buttons")
         }
+        Feedback.gaze = { [weak self] in self?.eyes.diagnostics ?? [:] }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
         home.pause = { [weak self] on in
             guard let self, on != self.paused else { return }

@@ -7,6 +7,11 @@ import SwiftUI
 enum Feedback {
     struct Failed: Error {}
 
+    /// The eye tracker's diagnostics (flags and counts, never frames, gaze
+    /// points or screen text), set by the app and sent with each report.
+    static var gaze: () -> [String: Any] = { [:] }
+
+    @MainActor
     static func send(_ text: String) async throws {
         let token = try await Services.installToken()
         let info = Bundle.main.infoDictionary ?? [:]
@@ -16,6 +21,7 @@ enum Feedback {
             "app": ["version": info["CFBundleShortVersionString"] as? String ?? "", "build": info["CFBundleVersion"] as? String ?? ""],
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
             "sentAt": ISO8601DateFormatter().string(from: Date()),
+            "gaze": gaze(),
         ]
         var request = URLRequest(url: Services.brain.appending(path: "v1/feedback"), timeoutInterval: 10)
         request.httpMethod = "POST"
