@@ -432,6 +432,23 @@ test("JARA-147-25: a Mac that signs in to an account while bind-owner waits on j
   assert.equal(deps.accounts.home(mac), account.id);
 });
 
+test("JARA-147-25: a Mac that signs in with an owner code logs owner_bound like bind-owner does, once", async () => {
+  const { call } = brain();
+  const logged: string[] = [];
+  const original = console.log;
+  console.log = (line: string) => { logged.push(line); };
+  try {
+    const { code } = (await call("POST", "/admin/owner-code", ADMIN)).body as { code: string };
+    assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+    assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+    assert.equal((await call("POST", `/admin/installs/${await sha256(install(2))}/owner`, ADMIN)).status, 200);
+  } finally {
+    console.log = original;
+  }
+  const bound = logged.map((line) => JSON.parse(line)).filter((entry) => entry.event === "owner_bound");
+  assert.deepEqual(bound, [{ event: "owner_bound", install: (await sha256(install(1))).slice(0, 12) }, { event: "owner_bound", install: (await sha256(install(2))).slice(0, 12) }]);
+});
+
 test("JARA-147-25: when bind-owner loses that race, jarvis-keys keeps the Mac at the account's member tier, not developer", async () => {
   const { call, invite, keys, tier } = brain();
   const mac = await sha256(install(1));
