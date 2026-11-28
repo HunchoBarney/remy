@@ -140,7 +140,8 @@ final class NodeTools {
             case "computer": return try await computer(args["action"] ?? .null, approval: approval)
             case "open_app": return try await openApp(args["name"]?.string ?? "", background: args["background"]?.bool ?? false)
             case "open_url":
-                return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false, newTab: args["new_tab"]?.bool ?? false)
+                return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false, newTab: args["new_tab"]?.bool ?? false,
+                                         approval: approval)
             case "spotify_play":
                 let query = args["query"]?.string ?? ""
                 return await spotifyPlay(uri: args["uri"]?.string, query: query, track: args["track"]?.string ?? query)
@@ -242,7 +243,22 @@ final class NodeTools {
     /// unnamed pixel made the old app unusable. Typing that holds a newline
     /// presses Return, so it's checked as Return too.
     private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?) -> NodeResult? {
-        switch CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true) {
+        let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
+        if case .deny(let why) = decision { return .failed(why) }
+        if let file = CodeSurfaces.runnable(tool, args, app: pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, label: label),
+           let stop = confirm(CodeSurfaces.openQuestion(file), step: "\(tool)|\(pid.map(String.init) ?? "")|runs|\(file)", approval: approval) { return stop }
+        if let pid, let app = NSRunningApplication(processIdentifier: pid), let kind = CodeSurfaces.kind(of: app.bundleIdentifier, label: label) {
+            let pending = CodeSurfaces.pending(in: pid)
+            let clipboard = { NSPasteboard.general.string(forType: .string) }
+            let command = CodeSurfaces.command(tool, args, kind: kind, pending: pending, screen: codeText(in: pid, kind: kind), label: label, clipboard: clipboard)
+            if let command, !CodeSurfaces.named(command, in: consent.said(run?.id)) {
+                let step = [tool, String(pid), args["window_id"]?.integer.map(String.init) ?? "", "code", command].joined(separator: "|")
+                if let stop = confirm(CodeSurfaces.question(command, kind: kind, app: app.localizedName ?? "that app"), step: step, approval: approval) { return stop }
+            }
+            CodeSurfaces.remember(CodeSurfaces.pending(after: tool, args, ran: command != nil, pending: pending, clipboard: clipboard), in: pid)
+            if command != nil { return nil }
+        }
+        switch decision {
         case .deny(let why): return .failed(why)
         case .askFirst(let consequence) where consequence != .unnamed:
             let window = args["window_id"]?.integer.map(String.init) ?? ""
@@ -319,8 +335,32 @@ final class NodeTools {
     /// its `wait_for`, `expect` and `observe` checks: a run that could press them could answer its own question.
     func touchesRemy(_ args: [String: JSONValue]) -> Bool {
         let own = ProcessInfo.processInfo.processIdentifier
-        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
-        return checks.contains { apps(of: $0).contains(own) } || apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
+        return Self.checks(args).contains { apps(of: $0).contains(own) } || apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
+    }
+
+    /// A call's `wait_for`, `expect` and `observe` checks, which read their own targets.
+    static func checks(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
+        [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
+    }
+
+    /// The app a step acts in, the way cua-driver finds it: its pid, its element token's app, its window's owner or the
+    /// apps its name matches, from the step and then the batch, else the app Remy is working in. Among apps a name
+    /// matches, a code surface comes first, so its check isn't skipped.
+    private func target(_ calls: [String: JSONValue]...) -> Int32? {
+        for args in calls {
+            let pids = apps(of: args)
+            if let pid = pids.first(where: { CodeSurfaces.kind(of: NSRunningApplication(processIdentifier: $0)?.bundleIdentifier) != nil }) ?? pids.first {
+                return pid
+            }
+        }
+        return workingPID
+    }
+
+    /// Refuses a call whose pid and element token are in different apps, so the check can't read one app while the key lands in the other.
+    private func tokenMismatch(_ args: [String: JSONValue]) -> NodeResult? {
+        guard args["pid"] != nil, let token = args["element_token"], let owner = apps(of: ["element_token": token]).first,
+              !apps(of: ["pid": args["pid"] ?? .null]).contains(owner) else { return nil }
+        return .failed("That pid and element_token are in different apps. Give the token's own pid, or leave pid out.")
     }
 
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
@@ -347,6 +387,33 @@ final class NodeTools {
     /// The app Remy is working in, which may sit behind the person's own
     /// windows: screenshots and screen actions go to its top window.
     private var workingPID: Int32?
+    /// The clipboard text any run read in the last ten minutes, so an address that would carry it off the Mac asks first,
+    /// in that run or a later one.
+    static var copied: [(text: String, at: ContinuousClock.Instant)] = []
+    static let copiedLifetime: Duration = .seconds(10 * 60)
+    static func carriesCopied(_ url: String, now: ContinuousClock.Instant = .now) -> Bool {
+        copied.contains { now - $0.at < copiedLifetime && carries(url, $0.text) }
+    }
+
+    /// Password managers: Remy never reads, screenshots or types in them, whoever asks.
+    static let passwordManagers: Set<String> = [
+        "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.apple.keychainaccess", "com.apple.Passwords",
+        "com.lastpass.LastPass", "com.dashlane.dashlanephonefinal", "in.sinew.Enpass-Desktop", "org.keepassxc.keepassxc",
+    ]
+    static let pathRefusal = "Apps open by name, never by a path: opening a file there could run it as a program."
+    static let passwordManagerRefusal = "Refused: Remy never reads or types in a password manager. Open it yourself."
+
+    static func isPasswordManager(_ pids: [Int32]) -> Bool {
+        pids.contains { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier.map(passwordManagers.contains) == true }
+    }
+
+    /// Whether an address carries copied text: all of it, or any word of it eight characters or longer.
+    static func carries(_ url: String, _ copied: String) -> Bool {
+        let address = (url.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? url).lowercased()
+        let text = copied.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if text.count >= 4, address.contains(text) { return true }
+        return text.split(whereSeparator: \.isWhitespace).contains { $0.count >= 8 && address.contains($0) }
+    }
 
     /// The working app's top window, else the topmost ordinary window on
     /// screen that isn't Remy's own.
@@ -371,6 +438,7 @@ final class NodeTools {
                 return .failed("Remy can't see the screen without Screen Recording. Use the accessibility tools instead.")
             }
             guard let front = Self.taskWindow(preferring: workingPID) else { return .failed("No window is open on screen.") }
+            if Self.isPasswordManager([front.pid]) { return .failed(Self.passwordManagerRefusal) }
             try claim(front.pid)
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-window-\(UUID().uuidString).png")
             defer { try? FileManager.default.removeItem(at: file) }
@@ -407,7 +475,8 @@ final class NodeTools {
         case "click", "double_click":
             let label = elementLabel(atPixel: x, y)
             let tool = kind == "double_click" ? "double_click" : "click"
-            if let stop = check(tool, ["window_id": .number(Double(shot.windowID))], label: label, pid: shot.pid, approval: approval) { return stop }
+            if let stop = check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left")], label: label, pid: shot.pid,
+                                approval: approval) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
@@ -655,6 +724,15 @@ final class NodeTools {
 
     private func focusedLabel(in pid: Int32?) -> String? { focused(in: pid).flatMap(Self.label(of:)) }
 
+    /// What a code surface shows where Remy is typing: a terminal's last line, or a script editor's script.
+    private func codeText(in pid: Int32, kind: CodeSurfaces.Kind) -> String? {
+        guard let element = focused(in: pid), let value = Self.attribute(element, kAXValueAttribute) else { return nil }
+        switch kind {
+        case .terminal: return value.split(whereSeparator: \.isNewline).last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map(String.init)
+        case .scriptEditor: return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
+        }
+    }
+
     private func focusedIsSecure(in pid: Int32?) -> Bool {
         guard let element = focused(in: pid) else { return false }
         let role = Self.attribute(element, kAXRoleAttribute) ?? ""
@@ -685,6 +763,9 @@ final class NodeTools {
         if tool == "run_steps" {
             var questions: [NodeResult] = []
             var acted = false
+            let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
+            var batchRuns = false
+            defer { if !batchRuns { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
             for step in args["steps"]?.array ?? [] {
                 guard let (name, stepArgs) = Self.batchStep(step) else {
                     return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
@@ -694,9 +775,11 @@ final class NodeTools {
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
                 if let foreign = foreignToken(stepArgs) { return foreign }
-                let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
+                if let stop = tokenMismatch(stepArgs) { return stop }
+                let pid = target(stepArgs, args)
                 if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
                 if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
+                if Self.isPasswordManager([pid].compactMap { $0 } + Self.checks(targets).flatMap(apps(of:))) { return .failed(Self.passwordManagerRefusal) }
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] }
                     ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : stepArgs["name"]?.string ?? stepArgs["label"]?.string)
                 if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
@@ -715,16 +798,24 @@ final class NodeTools {
                 return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.")
             }
             if let question = questions.first { return question }
+            batchRuns = true
         }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
         if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool), touchesRemy(args) { return .failed(Self.ownWindowRefusal) }
         if let stop = Self.pixelFocusRefusal(tool, args) { return stop }
+        if let stop = tokenMismatch(args) { return stop }
+        let targets = apps(of: args)
+        if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool),
+           Self.isPasswordManager((targets.isEmpty ? [workingPID].compactMap { $0 } : targets) + Self.checks(args).flatMap(apps(of:))) {
+            return .failed(Self.passwordManagerRefusal)
+        }
         if !CuaPolicy.observationTools.contains(tool) { try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args) }
+        if tool == "launch_app", args.values.contains(where: { $0.string?.contains("/") == true }) { return .failed(Self.pathRefusal) }
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
         }
-        let pid = args["pid"]?.integer.map { Int32($0) } ?? workingPID
+        let pid = target(args)
         if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
             let token = args["element_token"]?.string
@@ -741,6 +832,10 @@ final class NodeTools {
             guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
                   let typed = try await typeAtField(args) else { throw error }
             return typed
+        }
+        if tool == "clipboard_read" {
+            let now = ContinuousClock.now
+            Self.copied = Self.copied.filter { now - $0.at < Self.copiedLifetime } + [(result.content.compactMap { $0["text"]?.string }.joined(separator: "\n"), now)]
         }
         let read = Self.windowRead(tool, result.structured)
         if let read { remember(read, pid: read["pid"]?.integer ?? args["pid"]?.integer, window: read["window_id"]?.integer ?? args["window_id"]?.integer) }
@@ -1019,6 +1114,7 @@ final class NodeTools {
     /// Remy works in it there while the person keeps the front.
     private func openApp(_ asked: String, background: Bool) async throws -> NodeResult {
         guard !asked.isEmpty else { return .failed("Which app?") }
+        if asked.contains("/") || CodeSurfaces.isRunnable(asked) { return .failed(Self.pathRefusal) }
         let name: String
         if Self.isBrowser(asked) {
             name = Self.handler(for: "https://example.com") ?? asked
@@ -1063,13 +1159,16 @@ final class NodeTools {
         ["browser", "my browser", "the browser", "default browser", "web browser"].contains(name.lowercased().trimmingCharacters(in: .whitespaces))
     }
 
-    private func openURL(_ url: String, app asked: String?, background: Bool, newTab: Bool) async throws -> NodeResult {
+    private func openURL(_ url: String, app asked: String?, background: Bool, newTab: Bool, approval: String? = nil) async throws -> NodeResult {
         let app = asked.flatMap { Self.isBrowser($0) ? nil : $0 }
         guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(),
               ["http", "https", "x-apple.systempreferences"].contains(scheme) else {
             return .failed("Only web addresses and Settings pages open this way.")
         }
         if let stop = check("browser_navigate", ["url": .string(url)], label: app, pid: nil, approval: nil) { return stop }
+        if Self.carriesCopied(url),
+           let stop = confirm("Open \(parsed.host() ?? "that page") with what you copied in its address? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}.",
+                              step: "open_url|\(url)", approval: approval) { return stop }
         if !background, MissionControl.isOpen, !(await MissionControl.close()) {
             return .failed("Mission Control is open over the screen and didn't close, so the page can't come forward.")
         }

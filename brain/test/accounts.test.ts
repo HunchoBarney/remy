@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts, normalizeCode } from "../src/accounts.ts";
+import { DeviceKeys } from "../src/device-keys.ts";
 import { admin, api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
 import { type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
 import { Inbox, redact } from "../src/inbox.ts";
@@ -58,6 +59,7 @@ function brain(statuses: Record<string, number> = {}) {
   const deps: ApiDeps = {
     checkInstall: async (token) => statuses[token] ?? 200,
     accounts: new Accounts(sql),
+    devices: new DeviceKeys(sql),
     inbox: new Inbox(sql),
     cliToken: CLI,
     ownerGrant: true,
@@ -77,7 +79,7 @@ function brain(statuses: Record<string, number> = {}) {
     return { status: reply.status, body: await reply.json().catch(() => null) as Record<string, any> | null };
   };
   const invite = async (body: Record<string, unknown> = {}) => (await call("POST", "/admin/invites", ADMIN, body)).body as { code: string; account: { id: string; name?: string } };
-  const routing = { checkInstall: deps.checkInstall, directory: { home: async (key: string) => deps.accounts.home(key) } };
+  const routing = { checkInstall: deps.checkInstall, directory: { home: async (key: string) => deps.accounts.home(key), proof: async (key: string) => deps.devices.check(key, "node", {}, false) } };
   const connect = (token: string) => route(new Request("https://brain/v1/node", { headers: { authorization: `Bearer ${token}` } }), routing);
   const tier = async (token: string) => keys.installs.get(await sha256(token)) ?? { tier: null, revoked: false };
   /** A new code for an account, from the owner's reissue. */
