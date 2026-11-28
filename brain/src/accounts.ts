@@ -82,6 +82,11 @@ export class Accounts {
     return home;
   }
 
+  /** Whether an install ever signed in to an account. */
+  everSignedIn(install: string): boolean {
+    return this.sql.exec("SELECT 1 FROM sign_ins WHERE install = ?", install).toArray().length > 0;
+  }
+
   /** Every install that ever signed in to an account, by its token's SHA-256. */
   signIns(account: string): string[] {
     return this.sql.exec("SELECT install FROM sign_ins WHERE account = ? ORDER BY install", account).toArray().map((row) => row.install as string);

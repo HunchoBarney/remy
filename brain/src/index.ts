@@ -11,6 +11,7 @@ import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
+import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -64,6 +65,8 @@ interface Env extends KeysEnv, BrainEnv {
   BETA_DAILY_CENTS?: string;
   /** Agents at once per tier, as JSON over src/runs.ts's defaults, such as {"standard":4,"pro":6,"max":8,"owner":8}. */
   RUN_LIMITS?: string;
+  /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
+  DEVICE_KEYS?: string;
 }
 
 /** Node → brain. */
@@ -176,7 +179,7 @@ const CALLS_REFUSED = {
 const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
-const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
 export function limitKey(ip: string): string {
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
@@ -221,7 +224,7 @@ export default {
     if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
-    const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install) } });
+    const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install), proof: (install, sent) => directory.deviceProof(install, "node", sent) } });
     if ("refused" in found) return new Response(`${found.reason}\n`, { status: found.refused });
     const headers = new Headers(request.headers);
     headers.set(BILLING, found.install);
@@ -255,12 +258,18 @@ export class Directory extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
   private readonly apps = new Catalog(this.sql, this.env.COMPOSIO_API_KEY);
   private readonly accounts = new Accounts(this.sql);
+  private readonly devices = new DeviceKeys(this.sql);
   private readonly inbox = new Inbox(this.sql);
   private readonly spend = new Spend(this.sql);
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
 
   home(install: string): string | null {
     return this.accounts.home(install);
+  }
+
+  /** Checks an install's device proof (src/device-keys.ts). A connect never registers a key. */
+  deviceProof(install: string, purpose: ProofPurpose, sent: SentProof) {
+    return this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
   }
 
   /** Whether a home may make another model call, holding `hold` cents of its day when it may; the refusal when it may not. */
@@ -343,6 +352,8 @@ export class Directory extends DurableObject<Env> {
     return {
       checkInstall: installStatus(this.env),
       accounts: this.accounts,
+      devices: this.devices,
+      deviceKeysRequired: this.env.DEVICE_KEYS === "required",
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
