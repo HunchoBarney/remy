@@ -1,6 +1,8 @@
 import { createHash, createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { createInstallAdmin, type InstallTier } from "../src/admin.ts";
 import { createApp, LIVE_CLIENT_EVENTS } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { Ledger, type LedgerClient, type Sql } from "../src/ledger.ts";
@@ -25,7 +27,7 @@ function harness(vars: Record<string, string> = {}, options: {
   const local = new Ledger(sql, config.metering);
   const ledger = Object.fromEntries(
     ([
-      "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
+      "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "installState", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setCustomer", "applyBilling", "setAccountTier",
       "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts",
       "openLiveSession", "endLiveSession",
@@ -89,7 +91,7 @@ function harness(vars: Record<string, string> = {}, options: {
     return (await body(response)) as { installID: string; token: string };
   };
   return {
-    db, calls, request, register, config, local, meters, crashes, background,
+    db, calls, request, register, config, local, ledger, meters, crashes, background,
     now: () => clock,
     setReply: (next: typeof reply) => { reply = next; },
     advance: (ms: number) => { clock += ms; },
@@ -1177,6 +1179,7 @@ describe("Live metering and tiers", () => {
         jarvis: { liveMinutes: 200, tasks: 60, priceUSD: 30 },
         pro: { liveMinutes: 700, tasks: 300, priceUSD: 100 },
         trial: { liveMinutes: 60, tasks: 20, priceUSD: 0 },
+        member: { liveMinutes: 200, tasks: 60, priceUSD: 0 },
         none: { liveMinutes: 0, tasks: 0, priceUSD: 0 },
         developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
       },
@@ -2045,5 +2048,154 @@ describe("Live session holds and concurrency (C-03)", () => {
     expect((await create()).status).toBe(201);
     expect(open(h)).toHaveLength(1);
     expect(await spent(h)).toBe(10);
+  });
+});
+
+describe("brain admin interface (KAR-213)", () => {
+  const adminOf = (h: ReturnType<typeof harness>) => {
+    const lines: string[] = [];
+    const admin = createInstallAdmin({ ledger: h.ledger, tiers: h.config.metering.tiers, now: h.now, log: (line) => lines.push(line) });
+    return { admin, lines };
+  };
+
+  it("names an install by its token or its token's hash, idempotently, and logs only the install id", async () => {
+    const h = harness();
+    const { admin, lines } = adminOf(h);
+    const a = await h.register();
+    const b = await h.register();
+    expect(await admin.getInstall(a.token)).toEqual({ ok: true, installID: a.installID, tier: null, revoked: false });
+    expect(await admin.setTier(a.token, "member")).toEqual({ ok: true, installID: a.installID, tier: "member", revoked: false });
+    const byHash = { tokenHash: hashed(b.token) };
+    expect(await admin.setTier(byHash, "developer")).toEqual({ ok: true, installID: b.installID, tier: "developer", revoked: false });
+    expect(await admin.setTier(byHash, "developer")).toEqual({ ok: true, installID: b.installID, tier: "developer", revoked: false });
+    expect(await admin.getInstall(byHash)).toEqual({ ok: true, installID: b.installID, tier: "developer", revoked: false });
+    expect(lines).toHaveLength(2);
+    for (const missing of ["jv1_unknown", "", { tokenHash: hashed("jv1_unknown") }, { tokenHash: hashed(a.token).toUpperCase() },
+      { tokenHash: "abc" }, undefined, 42]) {
+      expect(await admin.getInstall(missing as never)).toEqual({ ok: false, error: "unknown_install" });
+      expect(await admin.revoke(missing as never)).toEqual({ ok: false, error: "unknown_install" });
+    }
+    for (const tier of ["jarvis", "owner", "pro", ""]) {
+      expect(await admin.setTier(a.token, tier as InstallTier)).toEqual({ ok: false, error: "unknown_tier" });
+    }
+    expect((await admin.getInstall(a.token) as { tier: string }).tier).toBe("member");
+    for (const line of lines) {
+      expect(JSON.parse(line)).toMatchObject({ event: "install_admin", action: "set_tier" });
+      for (const secret of [a.token, b.token, hashed(a.token), hashed(b.token)]) expect(line).not.toContain(secret);
+    }
+  });
+
+  it("keeps a member or developer install working after DEFAULT_TIER becomes none", async () => {
+    const h = harness({ DEFAULT_TIER: "none", LIVE_METERING: "1" });
+    const { admin } = adminOf(h);
+    const stranger = await h.register();
+    const member = await h.register();
+    const owner = await h.register();
+    await admin.setTier(member.token, "member");
+    await admin.setTier(owner.token, "developer");
+    const usage = async (token: string) => body(await h.request("/v1/usage", { method: "GET", token }));
+    expect(await usage(stranger.token)).toMatchObject({ tier: "none", liveSecondsLimit: 0 });
+    expect(await usage(member.token)).toMatchObject({ tier: "member", liveSecondsLimit: 200 * 60 });
+    expect(await usage(owner.token)).toMatchObject({ tier: "developer", liveSecondsLimit: null });
+    const refused = await h.request("/v1/live/sessions", { token: stranger.token, body: live });
+    expect(refused.status).toBe(429);
+    expect((await body(refused)).error.code).toBe("live_limit");
+    for (const { token } of [member, owner]) {
+      expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
+      expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    }
+    await admin.setTier(member.token, "none");
+    expect(await usage(member.token)).toMatchObject({ tier: "none", liveSecondsLimit: 0 });
+  });
+
+  it("turns a revoked install away on every route, and setTier never restores it", async () => {
+    const h = harness();
+    const { admin, lines } = adminOf(h);
+    const install = await h.register();
+    await admin.setTier(install.token, "member");
+    expect(await admin.revoke(install.token)).toEqual({ ok: true, installID: install.installID, tier: "member", revoked: true });
+    expect(await admin.revoke({ tokenHash: hashed(install.token) }))
+      .toEqual({ ok: true, installID: install.installID, tier: "member", revoked: true });
+    expect(await admin.setTier(install.token, "developer"))
+      .toEqual({ ok: true, installID: install.installID, tier: "developer", revoked: true });
+    for (const [path, init] of [
+      ["/v1/jev", { body: jev }], ["/v1/responses", { body: terra }], ["/v1/live/sessions", { body: live }], ["/v1/usage", { method: "GET" }],
+    ] as const) {
+      const refused = await h.request(path, { ...init, token: install.token });
+      expect(refused.status).toBe(403);
+      expect((await body(refused)).error.code).toBe("revoked");
+    }
+    expect(h.calls).toHaveLength(0);
+    expect(lines.map((line) => JSON.parse(line).action)).toEqual(["set_tier", "revoke", "set_tier"]);
+  });
+
+  it("keeps anonymous spend from draining what member and developer installs draw on", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100", ANONYMOUS_DAILY_CENTS: "40", JEV_CALL_CENTS: "20" });
+    const { admin } = adminOf(h);
+    for (let i = 0; i < 2; i++) {
+      expect((await h.request("/v1/jev", { token: (await h.register()).token, body: jev })).status).toBe(200);
+    }
+    const stranger = await h.request("/v1/jev", { token: (await h.register()).token, body: jev });
+    expect(stranger.status).toBe(503);
+    expect((await body(stranger)).error.code).toBe("service_daily_limit");
+    const member = await h.register();
+    const owner = await h.register();
+    await admin.setTier(member.token, "member");
+    await admin.setTier({ tokenHash: hashed(owner.token) }, "developer");
+    for (const { token } of [member, owner, member]) expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    expect(await body(await h.admin("/admin/usage", "GET"))).toMatchObject({ globalCents: 100, anonymousCents: 40 });
+  });
+
+  it("caps a member install at its daily and monthly spend, and leaves developer to the global cap alone", async () => {
+    const h = harness({
+      GLOBAL_DAILY_CENTS: "1000", INSTALL_DAILY_CENTS: "100", MEMBER_DAILY_CENTS: "300", MEMBER_MONTHLY_CENTS: "500", JEV_CALL_CENTS: "100",
+    });
+    const { admin } = adminOf(h);
+    const stranger = await h.register();
+    const member = await h.register();
+    const owner = await h.register();
+    await admin.setTier(member.token, "member");
+    await admin.setTier(owner.token, "developer");
+    const jevCall = async (token: string) => {
+      const response = await h.request("/v1/jev", { token, body: jev });
+      return response.status === 200 ? 200 : (await body(response)).error.code;
+    };
+    expect(await jevCall(stranger.token)).toBe(200);
+    expect(await jevCall(stranger.token)).toBe("daily_limit");
+    for (let i = 0; i < 3; i++) expect(await jevCall(member.token)).toBe(200);
+    expect(await jevCall(member.token)).toBe("daily_limit");
+    for (let i = 0; i < 6; i++) expect(await jevCall(owner.token)).toBe(200);
+    expect(await jevCall(owner.token)).toBe("service_daily_limit");
+    h.setClock(Date.UTC(2026, 10, 21, 12, 0, 0));
+    expect(await jevCall(member.token)).toBe(200);
+    expect(await jevCall(member.token)).toBe(200);
+    const monthly = await h.request("/v1/jev", { token: member.token, body: jev });
+    expect(monthly.status).toBe(429);
+    expect((await body(monthly)).error.code).toBe("monthly_limit");
+    expect(monthly.headers.get("retry-after")).toBe(String(9 * 86_400 + 12 * 3_600));
+    h.setClock(Date.UTC(2026, 11, 1, 0, 0, 0));
+    expect(await jevCall(member.token)).toBe(200);
+  });
+
+  it("can't be reached by any HTTP request", async () => {
+    const h = harness();
+    const { admin } = adminOf(h);
+    const install = await h.register();
+    const paths = ["/InstallAdmin/setTier", "/setTier", "/revoke", "/getInstall", "/admin/setTier", "/admin/revoke",
+      "/admin/installs/setTier", "/v1/setTier", "/v1/admin/setTier", "/v1/installs/tier", "/rpc", "/"];
+    for (const path of paths) {
+      for (const token of [install.token, ADMIN, undefined]) {
+        for (const payload of [{ install: install.token, tier: "developer" }, [install.token, "developer"], { tokenHash: hashed(install.token) }]) {
+          expect((await h.request(path, { token, body: payload })).status).toBeGreaterThanOrEqual(400);
+        }
+      }
+    }
+    expect(await admin.getInstall(install.token)).toEqual({ ok: true, installID: install.installID, tier: null, revoked: false });
+    const worker = readFileSync(new URL("../src/worker.ts", import.meta.url), "utf8");
+    const entrypoint = worker.slice(worker.indexOf("export class InstallAdmin"), worker.indexOf("export default"));
+    expect(entrypoint).toMatch(/extends WorkerEntrypoint/);
+    expect(entrypoint).not.toMatch(/\bfetch\b/);
+    expect(worker.slice(worker.indexOf("export default"))).not.toMatch(/InstallAdmin|createInstallAdmin/);
+    expect(readFileSync(new URL("../src/app.ts", import.meta.url), "utf8")).not.toMatch(/admin\.ts|createInstallAdmin/);
   });
 });

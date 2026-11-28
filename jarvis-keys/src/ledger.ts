@@ -4,7 +4,11 @@ export interface Limits {
   perMinute: Record<Route, number>;
   /** Responses calls running at once, per install and across the service. */
   inFlight: { perInstall: number; global: number };
+  /** Estimated spend per install per UTC day, except `member` and `developer` installs. */
   installDailyCents: number;
+  /** A `member` install's daily and monthly spend caps; `developer` has no per-install cap. */
+  memberDailyCents: number;
+  memberMonthlyCents: number;
   /** The whole service's daily spend ceiling, which every install's spend counts toward. */
   globalDailyCents: number;
   /**
@@ -307,6 +311,9 @@ export class Ledger {
    * the tier's monthly minutes, so it skips the install's daily cap and its
    * spend is booked apart from it; the global cap still applies. An install
    * in the anonymous pool (see `pool`) must also fit `anonymousDailyCents`.
+   * A `member` install's daily cap is `memberDailyCents`, and its month's
+   * spend, Live included, must fit `memberMonthlyCents`; a `developer`
+   * install has no per-install cap, only the global one.
    * A call admitted with an `inFlight` id also takes one of the install's
    * and the service's in-flight slots until `charge` settles it with that
    * id, or until it expires.
@@ -339,13 +346,28 @@ export class Ledger {
       return serviceLimit;
     }
     if (this.pool(install.id) === "anonymous" && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
-    if (!live && overCap(this.spendScope(install.id), limits.installDailyCents)) {
+    const { tier } = this.subject(install.id);
+    const own = this.spendScope(install.id);
+    if (!live && tier !== "developer" && overCap(own, tier === "member" ? limits.memberDailyCents : limits.installDailyCents)) {
       return {
         status: 429,
         code: "daily_limit",
         message: "This Mac reached today's limit. It resets at midnight UTC.",
         retryAfter: untilTomorrow(now),
       };
+    }
+    if (tier === "member") {
+      const month = this.sql.all<{ cents: number }>(
+        "SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE scope IN (?, ?) AND day LIKE ?", own, `live:${own}`, `${utcPeriod(now)}-%`)[0];
+      if ((month?.cents ?? 0) + reserveCents > limits.memberMonthlyCents) {
+        const date = new Date(now);
+        return {
+          status: 429,
+          code: "monthly_limit",
+          message: "This Mac reached this month's limit. It resets on the 1st, UTC.",
+          retryAfter: Math.ceil((Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) - now) / 1000),
+        };
+      }
     }
     if (inFlight !== undefined) {
       this.sql.all("DELETE FROM in_flight WHERE started_at <= ?", now - IN_FLIGHT_EXPIRY);
@@ -447,6 +469,14 @@ export class Ledger {
       "INSERT INTO install_tiers (install_id, tier) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET tier = excluded.tier",
       input.installID, input.tier);
     return true;
+  }
+
+  /** A registered install's own tier and revocation, by its token's hash; null for none. */
+  installState(input: { tokenHash: string }): { installID: string; tier: string | null; revoked: boolean } | null {
+    const row = this.sql.all<{ id: string; revoked_at: number | null; tier: string | null }>(
+      "SELECT i.id, i.revoked_at, t.tier FROM installs i LEFT JOIN install_tiers t ON t.install_id = i.id WHERE i.token_hash = ?",
+      input.tokenHash)[0];
+    return row ? { installID: row.id, tier: row.tier, revoked: row.revoked_at !== null } : null;
   }
 
   /**
@@ -800,7 +830,7 @@ export class Ledger {
 
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
-  [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
+  [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "installState" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
     | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"
     | "openLiveSession" | "endLiveSession"]:

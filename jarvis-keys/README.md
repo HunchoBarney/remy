@@ -91,11 +91,58 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 
 Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
-`rate_limited`, `daily_limit`, `service_daily_limit`, `registration_limited`,
+`rate_limited`, `daily_limit`, `monthly_limit`, `service_daily_limit`, `registration_limited`,
 `live_limit`, `speaks_first_limit`, `live_sessions_limited`, `service_busy`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
 `crash_reports_unavailable`, `alert_not_delivered`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
 `billing_unavailable`, `signed_out`, `already_subscribed`, `trial_used`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
+
+## Brain admin interface (KAR-213)
+
+The Remy brain assigns install tiers and revokes installs through
+`InstallAdmin`, a named RPC entrypoint ([src/admin.ts](src/admin.ts)). It has
+no HTTP route and no `fetch`, so only a Worker on this Cloudflare account
+with a service binding to it can call it. In the brain's wrangler.toml:
+
+```toml
+[[services]]
+binding = "KEYS_ADMIN"
+service = "jarvis-keys"
+entrypoint = "InstallAdmin"
+```
+
+```ts
+type InstallTier = "developer" | "member" | "none";
+type InstallRef = string /* raw jv1_ token */ | { tokenHash: string /* sha256Hex(token), 64 lowercase hex */ };
+type InstallState =
+  | { ok: true; installID: string; tier: string | null; revoked: boolean }
+  | { ok: false; error: "unknown_install" | "unknown_tier" };
+
+env.KEYS_ADMIN.getInstall(install: InstallRef): Promise<InstallState>;
+env.KEYS_ADMIN.setTier(install: InstallRef, tier: InstallTier): Promise<InstallState>;
+env.KEYS_ADMIN.revoke(install: InstallRef): Promise<InstallState>;
+```
+
+- A token is hashed on arrival and found by its stored hash. Log lines
+  (`install_admin`) name only the install id.
+- `developer` is the owner: no monthly Live limit. `member` is an invited
+  person: the `member` tier in `TIERS` (200 Live minutes a month) under
+  `MEMBER_DAILY_CENTS` and `MEMBER_MONTHLY_CENTS`. Both draw on the member
+  pool, so `ANONYMOUS_DAILY_CENTS` never refuses them, and both stay under
+  `GLOBAL_DAILY_CENTS`. `none` takes the grant away, and the
+  install is back in the anonymous pool on no Live minutes. `tier: null`
+  means no tier was ever set.
+- Unknown installs, malformed hashes and other tiers return `{ ok: false }`.
+  A thrown error is a transport failure, so retry it.
+- Every method is idempotent. `revoke` turns the install away on every route
+  with 403 `revoked`. `setTier` never restores a revoked install; only
+  `POST /admin/installs/:id/restore` does.
+
+Order of operations: deploy this entrypoint first, with `DEFAULT_TIER`
+still `jarvis`. Then the brain deploys with `KEYS_ADMIN` and backfills:
+`developer` for the owner's installs, `member` for every admitted install,
+each checked with `getInstall`. Only after that does the change that flips
+`DEFAULT_TIER` to `none` merge and deploy (launch switch 3).
 
 ## Configuration
 
@@ -116,8 +163,9 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `STRIPE_PRICE_JARVIS` / `STRIPE_PRICE_PRO` | none | The $30 and $100 monthly prices on the Remy product, whose tax code must be eligible for Managed Payments |
 | `STRIPE_PORTAL_CONFIGURATION` | none | The Customer Portal configuration (cancel at period end, switch between the two prices); none uses the account's default |
 | `GOOGLE_CLIENT_ID` | none | The Web application OAuth client whose redirect URI is this Worker's `/v1/auth/google/callback` |
-| `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1). Metered Live isn't counted: the tier's monthly minutes bound it |
-| `GLOBAL_DAILY_CENTS` | 500 | Estimated spend across all installs per day ($5), metered Live included. At the cap new paid calls are refused and Live calls hang up like a capped month |
+| `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1), except `member` and `developer` installs. Metered Live isn't counted: the tier's monthly minutes bound it |
+| `MEMBER_DAILY_CENTS` / `MEMBER_MONTHLY_CENTS` | 300 / 4000 | A `member` install's spend per UTC day ($3, metered Live not counted) and per UTC month ($40, metered Live included): 429 `daily_limit` / `monthly_limit`. A `developer` install has no per-install cap |
+| `GLOBAL_DAILY_CENTS` | 500 (3500 in wrangler.toml) | Estimated spend across all installs per day ($5 default, $35 deployed), metered Live included. At the cap new paid calls are refused and Live calls hang up like a capped month |
 | `ANONYMOUS_DAILY_CENTS` | `GLOBAL_DAILY_CENTS` | The part of the global cap that anonymous installs share per day, metered Live included: those whose tier wasn't assigned by Stripe or the admin, or is `none`, signed-in accounts with no plan among them. Past it they get 503 `service_daily_limit` while paid and developer accounts keep at least `GLOBAL_DAILY_CENTS` minus this. Must be at most `GLOBAL_DAILY_CENTS`; wrangler.toml sets 300 |
 | `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 20 / 120 | Requests per install per minute, and per signed-in account across its Macs. The `IP_LIMITER` binding also allows 300 `/v1` requests per network per minute |
 | `REGISTRATIONS_PER_IP_PER_DAY` / `REGISTRATIONS_PER_NETWORK_MAX` | 20 / 200 | New Macs per network (an IPv4 address or IPv6 /64) per UTC day, plus one per account signed in on an install from that network, up to the maximum. A Mac seen before doesn't count |
@@ -133,7 +181,7 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `RESPONSES_MODELS` / `JEV_MODELS` | `gpt-6.1-terra,gpt-6.2-sol` / `jev-latest,jev-1.14.0` | Allowed models, comma-separated |
 | `MAX_OUTPUT_TOKENS` | 4000 | Cap on Responses output |
 | `LIVE_METERING` | `0` (`1` in wrangler.toml) | `1` meters Live sessions and enforces the monthly tier cap |
-| `TIERS` | `{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}` | Tiers as JSON; `tasks` is a whole number; `liveMinutes` or `tasks` null is uncapped |
+| `TIERS` | `{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"member":{"liveMinutes":200,"tasks":60,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}` | Tiers as JSON; `tasks` is a whole number; `liveMinutes` or `tasks` null is uncapped |
 | `DEFAULT_TIER` | `jarvis` | Tier for an install, or a signed-in account, with none set. Flip it to `none` before public launch, once the owner's account is on `developer`: then Live minutes come only from the trial or a paid plan |
 | `CRASH_BUNDLES` | `com.karanvirkang.jarvis` | App bundle ids crash reports may name, comma-separated |
 | `CRASH_REPORTS_PER_DAY` | 20 | Crash reports per install per UTC day |
@@ -173,7 +221,8 @@ scripts/admin.sh account-tier <his Google email>        # → {"accountID":"goog
 a Stripe event for that account changes it, so the owner doesn't buy a plan
 on that account. His Mac's Settings → Usage then shows no monthly limit.
 
-**3. `DEFAULT_TIER` from `jarvis` to `none`.** Only after step 2 succeeds.
+**3. `DEFAULT_TIER` from `jarvis` to `none`.** Only after step 2 succeeds and
+the brain has backfilled its installs' tiers ("Brain admin interface").
 From then on, installs and accounts with no tier of their own (anonymous
 installs, signed-in accounts that never subscribed, beta testers included)
 get no Live minutes and fall back to basic voice until they start the trial

@@ -54,12 +54,17 @@ LIVE_MODEL = "gpt-live-1.1"
 RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol"
 JEV_MODELS = "jev-latest,jev-1.14.0"
 INSTALL_DAILY_CENTS = "100"
-GLOBAL_DAILY_CENTS = "500"
-# Anonymous installs (no plan or developer tier) share 300¢ of it, so 200¢ a day
-# stays for paid and developer accounts whatever strangers spend.
+# Set by Remy CEO for about 20 member testers, the owner and his ~$15 eval runs.
+# A member install (tier set by the brain) may spend 300¢ a day and 4,000¢ a
+# month; the owner's developer install has no per-install cap, only the global one.
+MEMBER_DAILY_CENTS = "300"
+MEMBER_MONTHLY_CENTS = "4000"
+GLOBAL_DAILY_CENTS = "3500"
+# Anonymous installs (no plan, member or developer tier) share 300¢ of it, so
+# 3,200¢ a day stays for members and the owner whatever strangers spend.
 ANONYMOUS_DAILY_CENTS = "300"
 LIVE_METERING = "1"
-TIERS = '{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}'
+TIERS = '{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"member":{"liveMinutes":200,"tasks":60,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}'
 # Matches the deployed Worker: every install gets the jarvis tier's Live minutes.
 # Flip to none before public launch, after the owner's account is on developer
 # (README, "Launch switches"). Then unsubscribed and anonymous installs get basic voice.

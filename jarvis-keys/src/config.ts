@@ -136,6 +136,7 @@ export const DEFAULT_TIERS: Record<string, Tier> = {
   jarvis: { liveMinutes: 200, tasks: 60, priceUSD: 30 },
   pro: { liveMinutes: 700, tasks: 300, priceUSD: 100 },
   trial: { liveMinutes: 60, tasks: 20, priceUSD: 0 },
+  member: { liveMinutes: 200, tasks: 60, priceUSD: 0 },
   none: { liveMinutes: 0, tasks: 0, priceUSD: 0 },
   developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
 };
@@ -217,6 +218,8 @@ export function loadConfig(env: Record<string, unknown>): Config {
         global: number("RESPONSES_IN_FLIGHT_GLOBAL", 64),
       },
       installDailyCents: number("INSTALL_DAILY_CENTS", 100),
+      memberDailyCents: number("MEMBER_DAILY_CENTS", 300),
+      memberMonthlyCents: number("MEMBER_MONTHLY_CENTS", 4_000),
       globalDailyCents,
       anonymousDailyCents,
       registrationsPerIPPerDay: number("REGISTRATIONS_PER_IP_PER_DAY", 20),

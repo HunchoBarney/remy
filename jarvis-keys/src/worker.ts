@@ -1,4 +1,5 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { createInstallAdmin, type InstallRef, type InstallTier } from "./admin.ts";
 import { type AlertDelivery, createApp, type CrashStore, type RateLimiter } from "./app.ts";
 import { type Config, loadConfig, loadPlans } from "./config.ts";
 import { type Alert, Ledger, type LedgerClient, type Sql } from "./ledger.ts";
@@ -48,6 +49,7 @@ export class LedgerObject extends DurableObject<Env> {
   usage(now: number) { return this.ledger.usage(now); }
   lookup(input: Parameters<Ledger["lookup"]>[0]) { return this.ledger.lookup(input); }
   setTier(input: Parameters<Ledger["setTier"]>[0]) { return this.ledger.setTier(input); }
+  installState(input: Parameters<Ledger["installState"]>[0]) { return this.ledger.installState(input); }
   addLiveUsage(input: Parameters<Ledger["addLiveUsage"]>[0]) { return this.ledger.addLiveUsage(input); }
   liveStatus(installID: string, now: number) { return this.ledger.liveStatus(installID, now); }
   linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) { return this.ledger.linkAccount(input); }
@@ -176,6 +178,22 @@ export class LiveMeter extends DurableObject<Env> {
     }, (await storage.get("state")) as MeterState | undefined);
     return this.meter;
   }
+}
+
+/**
+ * The brain's admin interface (KAR-213, see `createInstallAdmin`). A named
+ * entrypoint is reachable only through a service binding with
+ * `entrypoint = "InstallAdmin"` from a Worker on this account; it has no
+ * `fetch`, so no HTTP request reaches it.
+ */
+export class InstallAdmin extends WorkerEntrypoint<Env> {
+  private admin() {
+    return createInstallAdmin({ ledger: ledgerOf(this.env), tiers: loadPlans(this.env).tiers, now: Date.now, log: console.log });
+  }
+
+  getInstall(install: InstallRef) { return this.admin().getInstall(install); }
+  setTier(install: InstallRef, tier: InstallTier) { return this.admin().setTier(install, tier); }
+  revoke(install: InstallRef) { return this.admin().revoke(install); }
 }
 
 export default {
