@@ -326,6 +326,9 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertEqual(tools.stepLabel("drag", drag(40, 620).merging(["element_token": .string("f1:3")]) { $1 }, pid: 999_994), "Trash",
                        "a token the model gives a drag step never names its drop")
         XCTAssertEqual(tools.stepLabel("click", ["element_token": .string("f1:3")], pid: 999_994), "report.pdf")
+        let unwindowed = drag(40, 620).filter { $0.key != "window_id" }
+        XCTAssertEqual(tools.stepLabel("drag", unwindowed, batch: ["window_id": .number(51)], pid: 999_994), "Trash")
+        XCTAssertNil(tools.stepLabel("drag", unwindowed, batch: ["window_id": .number(52)], pid: 999_994), "the batch's window, not another window's reads")
     }
 
     /// JARA-174 gap 12: his yes releases the press of one element, never another control with the same label in that window.

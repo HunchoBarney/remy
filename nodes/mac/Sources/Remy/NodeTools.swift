@@ -857,9 +857,10 @@ final class NodeTools {
     }
 
     /// The label a run_steps step's check reads. A drag's is only what its drop point lands on in this run's reads, never
-    /// a token or name the model gave the step, so no argument can make a drop on the Trash harmless.
-    func stepLabel(_ name: String, _ stepArgs: [String: JSONValue], pid: Int32?) -> String? {
-        if name == "drag" { return dropLabel(stepArgs, pid: pid) }
+    /// a token or name the model gave the step, so no argument can make a drop on the Trash harmless. A drag step without
+    /// its own window_id drops in the batch's window, as cua-driver finds it.
+    func stepLabel(_ name: String, _ stepArgs: [String: JSONValue], batch: [String: JSONValue] = [:], pid: Int32?) -> String? {
+        if name == "drag" { return dropLabel(stepArgs.merging(batch.filter { $0.key == "window_id" }) { step, _ in step }, pid: pid) }
         return stepArgs["element_token"]?.string.flatMap { labels[$0] }
             ?? (name == "invoke_menu" ? stepArgs["path"]?.array?.last?.string : nil)
             ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : Self.selectorLabel(name, stepArgs))
@@ -946,7 +947,7 @@ final class NodeTools {
                 if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
                 if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
                 if Self.isPasswordManager([pid].compactMap { $0 } + Self.checks(targets).flatMap(apps(of:))) { return .failed(Self.passwordManagerRefusal) }
-                let label = stepLabel(name, stepArgs, pid: pid)
+                let label = stepLabel(name, stepArgs, batch: args, pid: pid)
                 if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
                 let keys = CuaPolicy.keyNames(stepArgs)
                 let sends = CuaPolicy.typingTools.contains(name) || !keys.isDisjoint(with: ["return", "enter", "kp_enter", "cmd"])
