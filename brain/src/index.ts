@@ -120,7 +120,8 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** `checked`: when jarvis-keys last admitted its install. */
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean }
+/** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; registered?: Kind }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
@@ -734,7 +735,7 @@ export class Home extends DurableObject<Env> {
         await this.ctx.storage.put(toolsKey(before.node), message.tools ?? []);
         ws.serializeAttachment({
           ...before,
-          device: KIND[device.kind].prefix, kind: device.kind, name: device.name, cancels: typeof message.device === "object" && message.device !== null,
+          device: KIND[device.kind].prefix, kind: device.kind, registered: before.install && before.node ? device.kind : undefined, name: device.name, cancels: typeof message.device === "object" && message.device !== null,
           remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
           timeZone: message.time_zone ?? "America/Los_Angeles",
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true,
@@ -784,9 +785,9 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "push.register": {
-        const { kind, node } = attached(ws);
+        const { registered, node } = attached(ws);
         const push = registration(message);
-        if (kind !== "ios" || !node) {
+        if (registered !== "ios" || !node) {
           ws.send(JSON.stringify({ type: "error", error: "push_refused" }));
           break;
         }
@@ -1494,13 +1495,13 @@ export class Home extends DurableObject<Env> {
 
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
-    const { conn, kind } = attached(ws);
+    const { conn, kind, registered } = attached(ws);
     for (const [id, call] of this.calls) {
       if (call.conn !== conn) continue;
       this.calls.delete(id);
       call.resolve({ ok: false, error: `The ${KIND[kind ?? "mac"].label} disconnected.` });
     }
-    for (const run of this.runs.values()) if (run.from === conn && kind !== "ios") run.turn.abort.abort();
+    for (const run of this.runs.values()) if (run.from === conn && registered !== "ios") run.turn.abort.abort();
   }
 
   /**
@@ -1772,7 +1773,7 @@ export class Home extends DurableObject<Env> {
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
-    if (attached(ws).kind === "ios") ws = this.outliving(ws);
+    if (attached(ws).registered === "ios") ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
@@ -2020,7 +2021,7 @@ export class Home extends DurableObject<Env> {
       this.pendingRun = tag;
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
       const tool = this.pendingAction?.tool ?? "";
-      if (attachment.kind === "ios") this.ctx.waitUntil(this.notify(attachment.home, this.pendingNode, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
+      if (attachment.registered === "ios") this.ctx.waitUntil(this.notify(attachment.home, this.pendingNode, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
       this.pendingConfirm.sent = {
         type: "confirm", id: this.pendingConfirm.id, prompt: reply, ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(tool) ? "send" : /_(DELETE|TRASH|REMOVE)(_|$)/.test(tool) ? "delete" : /_PAY(_|$)/.test(tool) ? "pay" : "other",
@@ -2040,7 +2041,7 @@ export class Home extends DurableObject<Env> {
     }));
     this.recordTurn(attachment.home, state === "error" ? turnRow(id, started, turn.steps, "failed", failure, cents)
       : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
-    if (attachment.kind === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment.home, attached(ws).node, replyPush(id, reply)));
+    if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment.home, attached(ws).node, replyPush(id, reply)));
     if (changes.length) link.finish(changes);
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);

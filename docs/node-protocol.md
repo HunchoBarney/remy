@@ -107,7 +107,7 @@ Not built yet. JARA-142 builds the brain side on top of #129, behind a flag. Unt
 
 ## Push (iOS)
 
-The iPhone app (`device.kind: "ios"`, tool prefix `iphone`) gets an APNs notification for what it would have missed while its socket was closed (src/push.ts).
+The iPhone app (an install registered as `ios`, tool prefix `iphone`; a hello that says `ios` isn't enough) gets an APNs notification for what it would have missed while its socket was closed (src/push.ts).
 
 - **Register.** After hello the app sends `push.register {token, env: "sandbox" | "production"}`: its APNs device token in hex (64–200 characters) and the APNs environment that issued it. The brain answers `push.registered {env, key}`, where `key` is a fresh 256-bit AES-GCM key in base64url without padding, or `error {error: "bad_push_token"}`. Any other kind of device gets `error {error: "push_refused"}`. The token is kept in the home under the install's SHA-256, never under anything the node says, and a new register replaces the old one and rotates the key. A revoked or unbound install loses its token and key, when its socket is signed out with 4003 and before any push to it.
 - **What's pushed.** Only for a request the iPhone made, and only while that install has no socket open: an open socket gets the message itself. Apple never sees what a push says:

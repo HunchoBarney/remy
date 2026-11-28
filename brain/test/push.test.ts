@@ -82,7 +82,8 @@ async function home(script: (body: any) => unknown[] | Promise<unknown[]>, answe
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
   };
-  const connect = async (conn: string, hello: Record<string, unknown>, node = conn.padEnd(64, "0"), install?: string) => {
+  /** A socket the Worker routed (it carries its install, whose registered kind the Directory confirms at hello), or with `install: null` one it didn't. */
+  const connect = async (conn: string, hello: Record<string, unknown>, node = conn.padEnd(64, "0"), install: string | null = "jv1_" + node.slice(0, 43)) => {
     const ws = socket({ home: "owner", node, conn, at: sockets.length + 1, checked: Date.now(), ...(install ? { install } : {}) });
     sockets.push(ws);
     await tell(ws, { type: "hello", tools: [], time_zone: "UTC", ...hello });
@@ -141,6 +142,28 @@ test("an iPhone's push.register is stored by its install's SHA-256 and replaced 
   await tell(pc, { type: "push.register", token: TOKEN, env: "sandbox" });
   assert.deepEqual([errors(mac), errors(pc)], [["push_refused"], ["push_refused"]]);
   assert.deepEqual([...stored.keys()].filter((key) => key.startsWith("push:")), ["push:" + "phone-1".padEnd(64, "0")]);
+});
+
+test("only an install registered as an iPhone gets iPhone behaviour: a hello that says ios is not enough", async () => {
+  let leave: (() => Promise<void>) | undefined;
+  const { tell, connect, close, settled, instance } = await home(async () => {
+    await leave?.();
+    return [say("Done.")];
+  });
+  const unregistered = await connect("phone-1", IOS, "phone-1".padEnd(64, "0"), null);
+  assert.equal(unregistered.deserializeAttachment().kind, "ios");
+  await tell(unregistered, { type: "push.register", token: TOKEN, env: "sandbox" });
+  assert.deepEqual(errors(unregistered), ["push_refused"]);
+  let aborted: boolean | undefined;
+  leave = async () => {
+    leave = undefined;
+    const run = [...(instance as any).runs.values()][0];
+    await close(unregistered);
+    aborted = run.turn.abort.signal.aborted;
+  };
+  await tell(unregistered, { type: "request", id: "r1", text: "turn on dark mode" });
+  await settled();
+  assert.equal(aborted, true, "its run stops with its socket, like any other device's");
 });
 
 test("with any APNs secret missing nothing is sent and push_skipped is logged", async () => {
