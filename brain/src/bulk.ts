@@ -272,21 +272,24 @@ export async function undoBulk(run: Execute, restore: Record<string, unknown>, o
 }
 
 /**
- * The exact change in words built from the call itself, never from the model: "(Todoist: close task, 41 overdue tasks)".
+ * The exact change in words built from the call itself: "Todoist: close task, 41 overdue tasks".
  * Every bulk question ends with it, so a plan's wording can't hide a delete as an archive.
  */
-export function actionLine(appName: string, bulk: Bulk): string {
+function actionLine(appName: string, bulk: Bulk): string {
   const [, what = bulk.tool, detail] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool: bulk.tool, arguments: bulk.args ?? {} }, { slug: bulk.app, name: appName })) ?? [];
   const groups = bulk.groups?.length ? `: ${bulk.groups.map((group, i) => {
     const [, , own] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool: bulk.tool, arguments: group.args ?? {} }, { slug: bulk.app, name: appName })) ?? [];
     return `${group.label || `group ${i + 1}`} ${fmt(idsOf(group.ids).length)}${own ? ` (${own})` : ""}`;
   }).join(", ")}` : "";
-  return `(${appName}: ${what.replace(/ v\d+$/, "")}${detail ? `, ${detail}` : ""}, ${fmt(idsOf(bulk.ids).length)} ${bulk.noun}${groups})`;
+  return `${appName}: ${what.replace(/ v\d+$/, "")}${detail ? `, ${detail}` : ""}, ${fmt(idsOf(bulk.ids).length)} ${bulk.noun}${groups}`;
 }
 
 /** Stops the run on `plan` as its one question, ending with the action line; the person's yes runs `bulk`. */
-export function askBulk(turn: Turn, appName: string, plan: string, bulk: Bulk): never {
-  turn.consent = `${plan} ${actionLine(appName, bulk)}`;
+export function askBulk(turn: Turn, appName: string, plan: string, bulk: Bulk, limits?: { plan: number; prompt: number }): never {
+  const action = actionLine(appName, bulk);
+  const prompt = `${plan} (${action})`;
+  turn.consent = limits && ([...plan].length > limits.plan || [...prompt].length > limits.prompt)
+    ? `${action}?` : prompt;
   turn.consentAction = bulkAction(bulk);
   turn.consentApp = appName;
   turn.abort.abort();

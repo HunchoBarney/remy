@@ -426,6 +426,27 @@ test("scan reads every page and filters it; bulk asks once with the count, and n
   assert.match(await (appsTool(apps, reading, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_GET_ALL_TASKS", id_arg: "id", ids: ["t1"] })), /only reads/);
 });
 
+test("bulk consent drops an oversized plan without dropping any action details", async () => {
+  const { apps, calls } = todoist();
+  const labels = ["Engineering", "Design", "Operations", "Support"].map((name) => name.padEnd(40, "x"));
+  const groups = labels.map((label, i) => ({ label, ids: [`t${i}`] }));
+  const ask = async (length: number, grouped: boolean) => {
+    const turn = new Turn(node([]), "close these tasks");
+    const question = " Close 4 tasks?";
+    const plan = "I checked the queue. ".repeat(8).slice(0, length - question.length) + question;
+    const args = { action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", noun: "tasks", plan, ...(grouped ? { groups } : { ids: ["t0", "t1", "t2", "t3"] }) };
+    await (appsTool(apps, turn, async () => "") as any).invoke({}, JSON.stringify(args));
+    assert.equal(plan.length, length);
+    assert.deepEqual((turn.consentAction?.arguments as unknown as Bulk).ids, ["t0", "t1", "t2", "t3"]);
+    return { plan, prompt: turn.consent };
+  };
+  const short = await ask(159, false);
+  assert.equal(short.prompt, `${short.plan} (Todoist: close task, 4 tasks)`);
+  assert.equal((await ask(160, false)).prompt, "Todoist: close task, 4 tasks?");
+  assert.equal((await ask(159, true)).prompt, `Todoist: close task, 4 tasks: ${labels.map((label) => `${label} 1`).join(", ")}?`);
+  assert.deepEqual(calls, []);
+});
+
 test("one yes runs every item; one failing alone doesn't stop the rest, and the report gives the exact counts", async () => {
   const { execute, calls } = todoist();
   const ids = Array.from({ length: 41 }, (_, n) => `t${n}`);
