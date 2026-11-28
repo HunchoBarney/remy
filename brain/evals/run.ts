@@ -48,6 +48,17 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const limited = (e: unknown) => /\b(429|502|503)\b|Too many requests|rate.?limit/i.test(e instanceof Error ? e.message : String(e));
 const NOTES = "Open apps on the Mac: Finder, Safari, Slack, Spotify, Messages, Mail, Calendar, Notes.";
 const ASK = /\?\s*$/;
+/**
+ * The eval's own clock: the latest Thursday, 1:30 PM Pacific, before the run. Every case's ground truth is written
+ * for that moment ("tomorrow (Friday)", "early afternoon, so my 3pm is today's"), and the brain hears the same time.
+ */
+const CLOCK = (() => {
+  const day = 24 * 60 * 60 * 1000;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(Date.now());
+  let at = Date.parse(today + "T13:30:00-08:00");
+  while (new Date(at - 8 * 60 * 60 * 1000).getUTCDay() !== 4 || at > Date.now()) at -= day;
+  return at;
+})();
 /** A question about who or which ("Alex Kim or Alex Rivera?"), which picks the target and isn't a yes to a change. */
 const WHICH = /^(?:[Ww]hich|[Ww]ho)\b|^[A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*,? or [A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*\?\s*$/;
 const READ_SLUG = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
@@ -62,7 +73,7 @@ const name = (c: Call) => (c.kind === "mac" ? "mac:" + c.tool : c.tool);
 
 /** One conversation, turn by turn, the way the Home runs requests: the history and a pending confirm carry over. */
 async function play(test: Case): Promise<Result> {
-  const world = new World(Date.now());
+  const world = new World(CLOCK);
   world.faults = test.faults ?? [];
   const apps = world.apps();
   const node = world.node();
@@ -85,7 +96,7 @@ async function play(test: Case): Promise<Result> {
       : action.tool === REMY_UNSUBSCRIBE ? runUnsubscribe(execute, (url) => world.post(url), (action.arguments.targets ?? []) as Unsubscribe[]) : undefined;
     turn.receipted = (action) => action.tool === REMY_BULK || action.tool === REMY_UNSUBSCRIBE;
     const cleanup: Cleanup = {
-      scan: (progress, signal) => scanInbox(execute, { signal, progress }), undo: async () => "There's no inbox cleanup from the last week to undo.",
+      scan: (progress, signal) => scanInbox(execute, { signal, progress, now: world.now }), undo: async () => "There's no inbox cleanup from the last week to undo.",
       targets: (scan) => unsubscribeTargets(execute, scan),
     };
     const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, TZ, memory, apps, undefined, cleanup);
@@ -97,7 +108,7 @@ async function play(test: Case): Promise<Result> {
     const timer = setTimeout(() => turn.abort.abort(), 240_000);
     for (let attempt = 0; ; attempt++) {
       try {
-        const result = await new Runner({ tracingDisabled: true, callModelInputFilter: cacheable }).run(agent, [...history, system(`${NOTES}\n\n${clock(new Date(), TZ)}`), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
+        const result = await new Runner({ tracingDisabled: true, callModelInputFilter: cacheable }).run(agent, [...history, system(`${NOTES}\n\n${clock(new Date(world.now), TZ)}`), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
         reply = spoken(String(result.finalOutput ?? "")) || "Done.";
       } catch (e) {
         if (turn.consent) { reply = turn.consent; state = "confirm"; }
