@@ -23,6 +23,8 @@ final class BrainLink {
     var onConnected: ((Bool) -> Void)?
     /// Brain messages for the Home window: anything the Mac doesn't handle itself.
     var onHome: ((JSONValue) -> Void)?
+    /// The extra features this brain turns on for this Mac, such as "eyes".
+    var onFeatures: (([String]) -> Void)?
     /// The brain's progress on a request, for Home's Working on.
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
@@ -66,11 +68,14 @@ final class BrainLink {
         socket = nil
     }
 
-    func request(id: String, text: String) {
+    /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
+    func request(id: String, text: String, lookingAt: Any? = nil) {
         Self.log.notice("request id=\(id, privacy: .public)")
         RequestLog.shared.write("request", ["id": id, "text": text])
         sentAt[id] = .now
-        send(["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]) { [weak self] in
+        var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
+        if let lookingAt { message["looking_at"] = lookingAt }
+        send(message) { [weak self] in
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false)
         }
     }
@@ -204,6 +209,9 @@ final class BrainLink {
             guard let id = message["id"]?.string else { return }
             finish(id)
             onRunEnded?(id)
+        case "features":
+            onFeatures?((message["types"]?.array ?? []).compactMap(\.string))
+            onHome?(message)
         default:
             onHome?(message)
         }

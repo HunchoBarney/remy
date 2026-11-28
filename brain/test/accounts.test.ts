@@ -143,6 +143,38 @@ test("feedback is stored with nothing that says who sent it, and an email addres
   for (const personal of [install(1), "samlee", "example.co.uk", "555"]) assert.equal(everything.includes(personal), false, personal);
 });
 
+test("gaze diagnostics on feedback keep only known counts and flags, never text", async () => {
+  const { sql, call } = brain();
+  const sent = await call("POST", "/v1/feedback", install(1), {
+    text: "Gaze picked the wrong button",
+    gaze: {
+      allowed: true, buttons: false, on: true, calibrated: "yes", camera: "allowed", sigma: [0.041, 0.057],
+      counts: { frames: 1200, face_frames: 1100, picks: 3, unsure: -1, targets: 2.5, nexts: "4", screen_text: 9 },
+      screen: "Inbox – sam@example.com", point: { x: 10, y: 20 },
+    },
+  });
+  assert.equal(sent.status, 201);
+  const [row] = (await call("GET", "/admin/feedback", ADMIN)).body?.feedback;
+  assert.deepEqual(row.gaze, { allowed: true, buttons: false, on: true, camera: "allowed", sigma: [0.041, 0.057], counts: { frames: 1200, face_frames: 1100, picks: 3 } });
+  assert.equal(JSON.stringify(sql.exec("SELECT * FROM feedback").toArray()).includes("Inbox"), false);
+
+  for (const gaze of [undefined, "on", [1, 2], { camera: "webcam", sigma: [1], counts: [] }]) {
+    const plain = await call("POST", "/v1/feedback", install(2), { text: "hi", gaze });
+    assert.equal(plain.status, 201);
+  }
+  assert.equal((await call("GET", "/admin/feedback", ADMIN)).body?.feedback.filter((r: { gaze?: unknown }) => r.gaze).length, 1);
+});
+
+test("a feedback table from before gaze gains the column and keeps its rows", async () => {
+  const sql = memorySql();
+  sql.exec("CREATE TABLE feedback (id TEXT PRIMARY KEY, day TEXT NOT NULL, text TEXT NOT NULL, requests TEXT NOT NULL, app TEXT NOT NULL, os TEXT, at INTEGER NOT NULL)");
+  sql.exec("INSERT INTO feedback (id, day, text, requests, app, os, at) VALUES ('old', '2026-11-25', 'hi', '[]', '{}', NULL, 1)");
+  const inbox = new Inbox(sql);
+  new Inbox(sql);
+  assert.ok("id" in inbox.feedback(install(1), { text: "new", gaze: { on: false } }));
+  assert.deepEqual(inbox.feedbackList().map((r) => [r.text, r.gaze]), [["new", { on: false }], ["hi", undefined]]);
+});
+
 test("feedback it can't use is refused, and each install sends at most 20 a day", async () => {
   const { call } = brain();
   assert.equal((await call("POST", "/v1/feedback", install(1), { text: " " })).status, 400);

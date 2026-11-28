@@ -63,7 +63,7 @@ switch (command) {
     break;
   case "feedback":
     for (const row of (await call("GET", `/admin/feedback?limit=${limit}`)).feedback) {
-      console.log(`${row.day}  ${row.app.version ?? "?"} (${row.app.build ?? "?"})  ${row.os ?? ""}  requests: ${row.requests.join(", ") || "-"}\n  ${row.text.replace(/\n/g, "\n  ")}\n`);
+      console.log(`${row.day}  ${row.app.version ?? "?"} (${row.app.build ?? "?"})  ${row.os ?? ""}  requests: ${row.requests.join(", ") || "-"}\n  ${row.text.replace(/\n/g, "\n  ")}${row.gaze ? `\n  gaze: ${JSON.stringify(row.gaze)}` : ""}\n`);
     }
     break;
   case "crashes":

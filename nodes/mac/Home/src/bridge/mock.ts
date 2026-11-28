@@ -181,6 +181,7 @@ function seed(now: number) {
       { app: "Safari", granted: true },
     ],
     liveMinutes: { used: 212, total: 600 },
+    eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
   }
 
   const logo = (slug: string) => `https://logos.composio.dev/api/${slug}`
@@ -551,6 +552,17 @@ export class MockBrain implements Bridge {
         d.events = d.events.map((e) => (e.id === message.event ? { ...e, attendees: e.attendees?.map((p) => (p.you ? { ...p, status: message.answer } : p)) } : e))
         this.emit({ type: "calendar", from: 0, to: 8.64e15, calendars: d.calendars, events: d.events }, 200)
         return this.emit({ type: "ok", id: message.id }, 200)
+      }
+      case "eyes.settings": {
+        d.settings = { ...d.settings, eyes: { calibrated: false, ...d.settings.eyes, on: message.on, camera: "allowed" } }
+        this.emit({ type: "settings", settings: d.settings }, 120)
+        if (message.on && !d.settings.eyes?.calibrated) setTimeout(() => this.send({ type: "eyes.calibrate", id: "mock-calibrate" }), 400)
+        return this.emit({ type: "ok", id: message.id }, 120)
+      }
+      case "eyes.calibrate": {
+        d.settings = { ...d.settings, eyes: { on: true, camera: "allowed", ...d.settings.eyes, calibrated: true } }
+        this.emit({ type: "settings", settings: d.settings }, 1600)
+        return this.emit({ type: "ok", id: message.id }, 1600)
       }
       case "suggestions.settings": {
         const { kinds, unmute, on, brief_at } = message

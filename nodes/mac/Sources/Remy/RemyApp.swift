@@ -7,7 +7,7 @@ import RemyBuddy
 
 @main
 @MainActor
-final class RemyApp: NSObject, NSApplicationDelegate {
+final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
 
     static func main() {
@@ -16,6 +16,8 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         #if DEBUG
         if CommandLine.arguments.contains("--tool") { Harness.run(CommandLine.arguments) }
         if CommandLine.arguments.contains("--home-shots") { HomeHarness.run(CommandLine.arguments) }
+        if CommandLine.arguments.contains("--gaze-shots") { GazeHarness.shots(CommandLine.arguments) }
+        if CommandLine.arguments.contains("--gaze-check") { GazeHarness.check(CommandLine.arguments) }
         #endif
         let app = NSApplication.shared
         let delegate = RemyApp()
@@ -32,6 +34,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private lazy var home = HomeLink(brain: brain)
     private let nextEvent = NextEventItem()
     private let place = MacPlace()
+    private let eyes = Eyes()
     private var hotKey: HotKey?
     private let diagnostics = Diagnostics()
     private lazy var updates = Updates()
@@ -39,6 +42,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private let brainLine = NSMenuItem(title: "Brain: connecting…", action: nil, keyEquivalent: "")
     private lazy var pauseItem = NSMenuItem(title: "Pause Remy", action: #selector(togglePause), keyEquivalent: "")
+    private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -71,7 +75,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
-        voice.onRequest = { [weak self] id, text in self?.route(id: id, text: text) }
+        voice.onRequest = { [weak self] id, text in self?.request(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
         voice.onLevel = { [weak self] level in
@@ -90,6 +94,18 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             if run == nil { self?.tools.stopScrolling() }
         }
         home.listen = { [weak self] in self?.voice.listenNow() }
+        home.eyes = { [weak self] in self?.eyes.settings }
+        home.setEyes = { [weak self] on in self?.eyes.setEnabled(on) }
+        home.calibrateEyes = { [weak self] in self?.eyes.calibrate() }
+        eyes.onChange = { [weak self] in
+            self?.home.settingsChanged()
+            self?.showEyesMenu()
+        }
+        brain.onFeatures = { [weak self] types in
+            self?.eyes.allowed = types.contains("eyes")
+            self?.eyes.buttons = types.contains("eyes.buttons")
+        }
+        eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
         home.pause = { [weak self] on in
             guard let self, on != self.paused else { return }
             self.togglePause()
@@ -119,6 +135,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private func show(_ state: RemyState) {
         buddy.state = state
         home.show(state)
+        if !paused { eyes.follow(state) }
         statusLine.title = paused ? "Paused" : state.line
     }
 
@@ -136,6 +153,8 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopRun), keyEquivalent: "")
         stop.target = self
         menu.addItem(stop)
+        menu.addItem(recalibrateItem)
+        showEyesMenu()
         menu.addItem(.separator())
         menu.addItem(menuItem("Open at Login", #selector(toggleOpenAtLogin)))
         if diagnostics.uploader != nil { menu.addItem(menuItem("Send Crash Reports", #selector(toggleCrashReports))) }
@@ -144,6 +163,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         menu.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Remy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         item.menu = menu
         statusItem = item
     }
@@ -165,6 +185,14 @@ final class RemyApp: NSObject, NSApplicationDelegate {
 
     @objc private func checkForUpdates() { updates.checkForUpdates() }
     @objc private func exportLogs() { diagnostics.exportLogs() }
+
+    @objc private func recalibrateEyes() { eyes.calibrate() }
+
+    /// The lid may have closed since the menu last showed, with no notification.
+    func menuWillOpen(_ menu: NSMenu) { showEyesMenu() }
+
+    /// Recalibrate shows only while eyes are on and the camera is allowed and there.
+    private func showEyesMenu() { recalibrateItem.isHidden = !(eyes.enabled && GazeCamera.status == "allowed") }
     @objc private func removeRemy() { Uninstaller.confirmAndRemove() }
 
     /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.
@@ -176,6 +204,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
             brain.stopRun()
             brain.stop()
             voice.disarm()
+            eyes.pause()
             show(.idle)
         } else {
             brain.start()
@@ -192,16 +221,34 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     private var local: Set<String> = []
     private var sentToBrain: Set<String> = []
 
+    /// A spoken request. While numbered badges are up, "next" steps through
+    /// them here and a number goes to the brain as the target he picked;
+    /// otherwise the request carries where he was looking.
+    private func request(id: String, text: String) {
+        switch eyes.reply(id: id, text: text) {
+        case .next(let said)?:
+            home.requested(id: id, text: text)
+            if sentToBrain.remove(id) != nil { brain.stopRun(id) }
+            guard local.insert(id).inserted else { return }
+            if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: false) }
+            home.replied(id: id, text: said, state: "done")
+        case .pick(let picked)?:
+            route(id: id, text: text, lookingAt: picked)
+        case nil:
+            route(id: id, text: text, lookingAt: eyes.lookingAt(text))
+        }
+    }
+
     /// A short command (scroll, Back, sleep) runs here at once; anything else
     /// goes to the brain. A request can arrive twice when its transcript
     /// trailed the delegation; the second, fuller text wins.
-    private func route(id: String, text: String) {
+    private func route(id: String, text: String, lookingAt: Any? = nil) {
         home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling) else {
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
-            brain.request(id: id, text: text)
+            brain.request(id: id, text: text, lookingAt: lookingAt)
             return
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }

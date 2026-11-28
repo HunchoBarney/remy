@@ -9,6 +9,34 @@ export const FEEDBACK_CHARS = 4000;
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const CRASH_BUNDLES = new Set(["com.karanvirkang.jarvis", "com.karanvirkang.remy"]);
 
+const GAZE_FLAGS = ["allowed", "buttons", "on", "calibrated"];
+const GAZE_CAMERA = new Set(["allowed", "denied", "ask", "unavailable"]);
+const GAZE_COUNTS = ["camera_sessions", "frames", "face_frames", "requests", "unsure", "windows", "regions", "targets", "badges", "picks", "nexts", "calibrations", "calibration_failures"];
+
+/**
+ * The Mac's gaze diagnostics (Eyes.diagnostics), kept only as known keys of
+ * the right type: four flags, the camera state, the two calibration sigmas
+ * and non-negative counts. Anything else is dropped, so no text rides along.
+ * Undefined when nothing is left.
+ */
+export function gazeDiagnostics(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const given = value as Record<string, unknown>;
+  const kept: Record<string, unknown> = {};
+  for (const key of GAZE_FLAGS) if (typeof given[key] === "boolean") kept[key] = given[key];
+  if (typeof given.camera === "string" && GAZE_CAMERA.has(given.camera)) kept.camera = given.camera;
+  const { sigma } = given;
+  if (Array.isArray(sigma) && sigma.length === 2 && sigma.every((n) => typeof n === "number" && Number.isFinite(n))) kept.sigma = sigma;
+  const givenCounts = given.counts && typeof given.counts === "object" && !Array.isArray(given.counts) ? given.counts as Record<string, unknown> : {};
+  const counts: Record<string, number> = {};
+  for (const key of GAZE_COUNTS) {
+    const n = givenCounts[key];
+    if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) counts[key] = n;
+  }
+  if (Object.keys(counts).length) kept.counts = counts;
+  return Object.keys(kept).length ? kept : undefined;
+}
+
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 const short = (value: unknown, max = 64) => (typeof value === "string" ? value.slice(0, max) : undefined);
 
@@ -34,6 +62,11 @@ export type Stored = { id: string } | { status: 400 | 422 | 429; error: "invalid
 export class Inbox {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, day TEXT NOT NULL, text TEXT NOT NULL, requests TEXT NOT NULL, app TEXT NOT NULL, os TEXT, at INTEGER NOT NULL)");
+    try {
+      sql.exec("ALTER TABLE feedback ADD COLUMN gaze TEXT");
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
     sql.exec("CREATE TABLE IF NOT EXISTS crashes (id TEXT PRIMARY KEY, day TEXT NOT NULL, app TEXT NOT NULL, os TEXT, arch TEXT, payload TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS sent_today (key TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (key, day))");
   }
@@ -49,7 +82,7 @@ export class Inbox {
     return true;
   }
 
-  /** `{text, requests, app: {version, build}, os}` from the window. */
+  /** `{text, requests, app: {version, build}, os, gaze?}` from the window. */
   feedback(install: string, body: Record<string, unknown>, now = Date.now()): Stored {
     const { text, requests = [], app, os } = body;
     if (typeof text !== "string" || !text.trim() || text.length > FEEDBACK_CHARS) return { status: 400, error: "invalid" };
@@ -57,9 +90,10 @@ export class Inbox {
     if (!this.allow("feedback", install, now)) return { status: 429, error: "rate_limited" };
     const version = app && typeof app === "object" ? app as Record<string, unknown> : {};
     const id = crypto.randomUUID();
-    this.sql.exec("INSERT INTO feedback (id, day, text, requests, app, os, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    const gaze = gazeDiagnostics(body.gaze);
+    this.sql.exec("INSERT INTO feedback (id, day, text, requests, app, os, gaze, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       id, utcDay(now), redact(text.trim()), JSON.stringify(requests),
-      JSON.stringify({ version: short(version.version), build: short(version.build) }), short(os, 128) ?? null, now);
+      JSON.stringify({ version: short(version.version), build: short(version.build) }), short(os, 128) ?? null, gaze ? JSON.stringify(gaze) : null, now);
     return { id };
   }
 
@@ -78,9 +112,10 @@ export class Inbox {
   }
 
   /** The newest feedback first. */
-  feedbackList(limit = 50): { id: string; day: string; text: string; requests: string[]; app: unknown; os?: string }[] {
-    return this.sql.exec("SELECT id, day, text, requests, app, os FROM feedback ORDER BY at DESC LIMIT ?", limit).toArray()
-      .map((row) => ({ id: row.id as string, day: row.day as string, text: row.text as string, requests: JSON.parse(row.requests as string), app: JSON.parse(row.app as string), ...(row.os ? { os: row.os as string } : {}) }));
+  feedbackList(limit = 50): { id: string; day: string; text: string; requests: string[]; app: unknown; os?: string; gaze?: unknown }[] {
+    return this.sql.exec("SELECT id, day, text, requests, app, os, gaze FROM feedback ORDER BY at DESC LIMIT ?", limit).toArray()
+      .map((row) => ({ id: row.id as string, day: row.day as string, text: row.text as string, requests: JSON.parse(row.requests as string), app: JSON.parse(row.app as string),
+        ...(row.os ? { os: row.os as string } : {}), ...(row.gaze ? { gaze: JSON.parse(row.gaze as string) } : {}) }));
   }
 
   /** Drops crash reports past their 30 days, so none is kept or shown longer, even with no new uploads. */

@@ -53,6 +53,28 @@ export function SettingsView() {
         </Row>
       </Group>
 
+      {settings.eyes && (
+        <Group title="Labs">
+          <Row
+            label="Use my eyes"
+            hint={settings.eyes.camera === "unavailable"
+              ? "No camera to read right now. With the lid closed, this needs an external camera."
+              : "While you talk, the camera tells Remy what “this” means. It stays on this Mac, and nothing is saved."}
+          >
+            <Switch checked={settings.eyes.on} disabled={settings.eyes.camera === "unavailable" && !settings.eyes.on} onCheckedChange={(on) => client.send({ type: "eyes.settings", on }, "settings")} aria-label="Use my eyes" />
+          </Row>
+          {settings.eyes.on && settings.eyes.camera !== "unavailable" && (settings.eyes.camera === "denied" ? (
+            <Row label="Camera">
+              <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => client.send({ type: "permission.request", app: "Camera" }, "settings")}>Allow…</Button>
+            </Row>
+          ) : (
+            <Row label="Calibration">
+              <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => client.send({ type: "eyes.calibrate" }, "settings")}>{settings.eyes.calibrated ? "Recalibrate" : "Calibrate"}</Button>
+            </Row>
+          ))}
+        </Group>
+      )}
+
       <Group title="Keyboard">
         <Row label="Open Remy">
           <span className="flex gap-1">{["⌃", "⌥", "Space"].map((k) => <Kbd key={k}>{k}</Kbd>)}</span>
