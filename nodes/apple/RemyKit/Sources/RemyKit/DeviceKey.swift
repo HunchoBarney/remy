@@ -23,6 +23,33 @@ public enum DeviceKey {
                 "X-Remy-Device-Proof": nonce + "." + ApprovalKey.base64url(signature)]
     }
 
+    /// This iPhone's device-link fingerprint, worked out here rather than taken
+    /// from the brain, so the Allow prompt on the Mac can be checked against it.
+    /// Nil where there's no Secure Enclave.
+    public static func fingerprint() throws -> String? {
+        guard SecureEnclave.isAvailable else { return nil }
+        return fingerprint(of: ApprovalKey.base64url(try privateKey().publicKey.x963Representation))
+    }
+
+    /// The first 80 bits of the SHA-256 of the key string as sent in
+    /// X-Remy-Device-Key, in RFC 4648 base32: XXXX-XXXX-XXXX-XXXX.
+    static func fingerprint(of key: String) -> String {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+        var characters: [Character] = []
+        var value = 0
+        var bits = 0
+        for byte in SHA256.hash(data: Data(key.utf8)).prefix(10) {
+            value = value << 8 | Int(byte)
+            bits += 8
+            while bits >= 5 {
+                bits -= 5
+                characters.append(alphabet[value >> bits & 31])
+            }
+            value &= (1 << bits) - 1
+        }
+        return stride(from: 0, to: characters.count, by: 4).map { String(characters[$0..<$0 + 4]) }.joined(separator: "-")
+    }
+
     /// A new install token means a new key: the brain registers a key only on
     /// a token's first sign-in.
     public static func forget() {

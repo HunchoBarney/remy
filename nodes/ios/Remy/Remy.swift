@@ -29,6 +29,8 @@ final class Remy {
     private(set) var signingIn = false
     /// A device link is claimed and waits for the Allow tap on the device that showed the code.
     private(set) var waitingForAllow = false
+    /// This iPhone's device-key fingerprint, shown while it waits, for him to match on the Mac.
+    private(set) var fingerprint: String?
     private(set) var feed: [FeedItem] = []
     private(set) var feedLoaded = false
     private(set) var confirm: Confirm?
@@ -88,7 +90,7 @@ final class Remy {
         guard !code.isEmpty, !signingIn else { return }
         signingIn = true
         signInError = nil
-        defer { signingIn = false; waitingForAllow = false }
+        defer { signingIn = false; waitingForAllow = false; fingerprint = nil }
         do {
             let token = try await Services.installToken()
             let device = ["kind": "ios", "name": UIDevice.current.name]
@@ -108,6 +110,7 @@ final class Remy {
                     account = signedIn
                 case .waiting(let until):
                     guard until > .now else { throw AccountAPI.Failure(status: 410, code: "used_up") }
+                    if fingerprint == nil { fingerprint = try DeviceKey.fingerprint() }
                     waitingForAllow = true
                     try await Task.sleep(for: .seconds(3))
                 }

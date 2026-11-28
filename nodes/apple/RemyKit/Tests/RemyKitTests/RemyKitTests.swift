@@ -10,6 +10,12 @@ import Testing
     #expect(AccountAPI.code(in: URL(string: "remy://link")!) == nil)
 }
 
+@Test func deviceLinkFingerprintMatchesTheBrains() {
+    let key = "BNcXIWzo2cxIhUAyuOnJTI9ixnFkpWjFqnN8wkp5JeWhAiMkb8rIXW6MXDVZ0UbtcMNXBnqBpSFqXlPmCtTpv2k"
+    #expect(SHA256Hex.of(key) == "20e22c6414f2a7c741e3e5bf740c28882e483494bb66af99ad44ed05dde2bb0d")
+    #expect(DeviceKey.fingerprint(of: key) == "EDRC-YZAU-6KT4-OQPD")
+}
+
 @Test func redeemFailuresKeepTheBrainsCode() throws {
     #expect(throws: AccountAPI.Failure(status: 410, code: "used_up")) {
         try AccountAPI.account(data: Data(#"{"error":"used_up"}"#.utf8), status: 410)
