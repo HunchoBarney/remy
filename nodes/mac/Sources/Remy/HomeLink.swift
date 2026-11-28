@@ -13,10 +13,11 @@ final class HomeLink {
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review",
+        "devices.link", "devices.list", "device.remove",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "devices.list"]
 
     let window = HomeWindow()
     var ask: ((_ id: String, _ text: String) -> Void)?

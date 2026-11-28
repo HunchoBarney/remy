@@ -30,7 +30,7 @@ enum OnboardingHarness {
     }
 
     private static let defaults = UserDefaults(suiteName: "remy.onboarding.harness.\(UUID().uuidString)")!
-    private static let all: [Onboarding.Step] = [.signIn] + Permission.allCases.map(Onboarding.Step.permission) + [.apps, .hello]
+    private static let all: [Onboarding.Step] = [.signIn] + Permission.allCases.map(Onboarding.Step.permission) + [.apps, .devices, .hello]
 
     private static func onboarding(_ step: Int, granted: Set<Permission> = [], prompts: Set<Permission> = [.microphone, .automation],
                                    _ change: (Onboarding) -> Void = { _ in }) -> Onboarding {
@@ -81,6 +81,25 @@ enum OnboardingHarness {
         model.apps.fromBrain(["type": "apps", "apps": connected.map { ["slug": $0, "name": $0, "status": "connected"] }])
     }
 
+    /// Plays the brain's side of the device link: a fresh code, or an
+    /// error, and the device list with whatever has joined.
+    private static func devices(_ model: Onboarding, tv: Bool = true, select: DeviceLinks.Row = .iphone, error: String? = nil,
+                                joined: [(String, String)] = [], pairing: TVPairing.State? = nil) {
+        let links = model.devices
+        links.send = { [weak links] message, _ in
+            guard message["type"] as? String == "devices.link", let id = message["id"] as? String else { return }
+            links?.fromBrain(error.map { ["type": "devices.link", "id": id, "error": $0] }
+                ?? ["type": "devices.link", "id": id, "code": "K7Q2XP", "url": "https://brain.remy.example/link/K7Q2XP", "expires_at": Date().addingTimeInterval(600).timeIntervalSince1970 * 1000])
+        }
+        model.tvEnabled = tv
+        links.start()
+        links.stop()
+        links.fromBrain(["type": "devices", "devices": [["id": "this", "kind": "mac", "name": "Karanvir's MacBook Pro", "this": true]]
+            + joined.enumerated().map { ["id": "joined-\($0.offset)", "kind": $0.element.0, "name": $0.element.1] }])
+        links.selected = select
+        if let pairing { model.tv.show(pairing) }
+    }
+
     private static func logos() {
         var done = false
         Task {
@@ -103,7 +122,8 @@ enum OnboardingHarness {
         let typed = "Asked it to open my notes and it opened Notion instead."
         let shots: [(String, AnyView, Bool)] = [
             ("01-invite", first(onboarding(0)), true),
-            ("02-invite-error", first(onboarding(0) { $0.code = "REMY-7K2D-QX9P"; $0.codeError = Account.RedeemError.invalid.message }), true),
+            ("02-invite-error", first(onboarding(0) { $0.code = "REMY-7K2D-QX9P"; $0.codeError = Account.RedeemError.invalid.message() }), true),
+            ("02b-link-code-used", first(onboarding(0) { $0.code = "K7Q-2XP"; $0.codeError = Account.RedeemError.usedUp.message(link: true) }), true),
             ("03-microphone", first(onboarding(1)), true),
             ("04-microphone-allowed", first(onboarding(1, granted: [.microphone])), true),
             ("05-accessibility", first(onboarding(2)), true),
@@ -116,9 +136,25 @@ enum OnboardingHarness {
             ("12-apps-search", first(onboarding(5) { apps($0, query: "goo", connected: ["googlecalendar"]) }), true),
             ("12b-apps-refused", first(onboarding(5) { apps($0, connected: ["gmail", "googlecalendar", "linear"], refused: ["todoist"]) }), true),
             ("12c-apps-unavailable", first(onboarding(5) { $0.apps.refresh() }), true),
-            ("13-hey-remy", first(onboarding(6)), true),
-            ("14-hey-remy-listening", first(onboarding(6) { $0.voice = .listening; $0.level = 0.6 }), true),
-            ("15-all-set", first(onboarding(6) { $0.heard = true }), true),
+            ("12d-devices-iphone", first(onboarding(6) { devices($0) }), true),
+            ("12e-devices-computer", first(onboarding(6) { devices($0, select: .computer) }), true),
+            ("12f-devices-joined", first(onboarding(6) { devices($0, joined: [("ios", "Karanvir's iPhone"), ("windows", "Karanvir's PC")]) }), true),
+            ("12g-devices-no-tv", first(onboarding(6) { devices($0, tv: false, select: .computer) }), true),
+            ("12h-devices-unavailable", first(onboarding(6) { devices($0, error: "unavailable") }), true),
+            ("12i-devices-rate-limited", first(onboarding(6) { devices($0, select: .computer, error: "rate_limited") }), true),
+            ("12j-devices-tv-searching", first(onboarding(6) { devices($0, select: .tv, pairing: .searching([])) }), true),
+            ("12k-devices-tv-not-found", first(onboarding(6) { devices($0, select: .tv, pairing: .notFound) }), true),
+            ("12l-devices-tv-debugging", first(onboarding(6) { devices($0, select: .tv, pairing: .needsDebugging(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
+            ("12m-devices-tv-allow", first(onboarding(6) { devices($0, select: .tv, pairing: .waitingForAllow(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
+            ("12m2-devices-samsung-allow", first(onboarding(6) { devices($0, select: .tv, pairing: .waitingForAllow(TVPairing.TVFound(name: "Samsung, living room", host: "192.168.1.31", brand: .samsung))) }), true),
+            ("12m3-devices-google-tv-code", first(onboarding(6) { devices($0, select: .tv, pairing: .needsCode(TVPairing.TVFound(name: "Google TV, bedroom", host: "192.168.1.32", brand: .googleTV), length: 6)) }), true),
+            ("12n-devices-tv-connected", first(onboarding(6) { devices($0, select: .tv, pairing: .connected(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"))) }), true),
+            ("12o-devices-tv-failed", first(onboarding(6) { devices($0, select: .tv, pairing: .failed(TVPairing.TVFound(name: "Fire TV, living room", host: "192.168.1.24"), "The TV stopped answering. Check it's on.")) }), true),
+            ("12p-devices-long-names", first(onboarding(6) { devices($0, select: .computer, joined: [("ios", "Karanvir Kang's iPhone 17 Pro Max (Work)"), ("windows", "DESKTOP-7Q2K9XZ-KARANVIR-GAMING-RIG")], pairing: .connected(TVPairing.TVFound(name: "Samsung The Frame 65-inch, upstairs living room", host: "192.168.1.30"))) }), true),
+            ("13-hey-remy", first(onboarding(7)), true),
+            ("14-hey-remy-listening", first(onboarding(7) { $0.voice = .listening; $0.level = 0.6 }), true),
+            ("15-all-set", first(onboarding(7) { $0.heard = true }), true),
+            ("15b-short-path", first({ let model = onboarding(0) { _ in }; model.steps = [.apps, .devices, .hello]; model.index = 1; devices(model); return model }()), true),
             ("16-feedback", feedback { _ in }, false),
             ("17-feedback-typed", feedback { $0.text = typed }, false),
             ("18-feedback-sent", feedback { $0.text = typed; $0.sent = true }, false),
@@ -144,7 +180,8 @@ enum OnboardingHarness {
             (onboarding(3), 2.4),
             (onboarding(4, prompts: []), 2.4),
             (onboarding(5) { apps($0) }, 2.6),
-            (onboarding(6) { $0.voice = .listening }, 2.4),
+            (onboarding(6) { devices($0) }, 2.6),
+            (onboarding(7) { $0.voice = .listening }, 2.4),
         ]
         let frame = Frame(appearance: NSAppearance(named: .aqua)!, chrome: true)
         frame.show(AnyView(OnboardingView(model: clips[0].0).environment(\.onboardingDemoTime, 0)))
