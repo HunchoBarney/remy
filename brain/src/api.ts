@@ -92,6 +92,32 @@ async function rootApproval(deps: ApiDeps, install: string, home: string, nonce:
   return "trusted";
 }
 
+/**
+ * Redeems a re-link code (K-02): a new token on the same Mac, proving the Secure Enclave key the old keyless install
+ * proved when it asked for the code, takes over the old install's home. Its key registers and the home moves in one
+ * synchronous step; then the old token is revoked at jarvis-keys before the new one gets its tier, the old install's keys
+ * go, its sockets close, and the home hears about it. A retry by the same new install picks up after the move.
+ */
+async function relink(deps: ApiDeps, install: string, code: { install: string; home: string; key: string; expires: number; movedTo: string | null }, key: string | undefined): Promise<Response> {
+  if (key !== code.key) return error(401, "device_proof_invalid");
+  if (code.movedTo !== install) {
+    if (code.movedTo !== null || code.expires < Date.now()) return error(410, "used_up");
+    if (deps.accounts.home(install) || deps.accounts.everSignedIn(install)) return error(409, "already_bound");
+    if (!deps.devices.register(install, key)) return error(401, "device_proof_invalid");
+    if (!deps.accounts.relink(code.install, install)) {
+      deps.devices.forget([install]);
+      return error(410, "used_up");
+    }
+  }
+  if (await revokeAll(deps.admission, [code.install])) return error(503, "unavailable");
+  deps.devices.forget([code.install]);
+  await dropApprovals(deps, [code.install]);
+  if (!(await setTier(deps.admission, { tokenHash: install }, grantFor(deps, code.home)))) return error(503, "unavailable");
+  await Promise.resolve(deps.reverify?.(code.home, code.install)).catch(() => console.error(JSON.stringify({ event: "reverify_failed" })));
+  if (code.movedTo !== install) await notice(deps, code.home, "This Mac secured its sign-in.");
+  return json({ account: deps.accounts.account(install), device_key: "registered", relinked: true });
+}
+
 /** Drops installs' approval keys, and tells the owner's devices when that locked his home. */
 async function dropApprovals(deps: ApiDeps, installs: string[]): Promise<void> {
   if (deps.approvals.forget(installs)) await notice(deps, OWNER, "Your home's last approval key was removed. Until you trust a device with your dashboard passkey, no new device can approve purchases.");
@@ -206,7 +232,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
       if ("refused" in checked) return error(401, checked.refused);
       const relinking = typeof body.code === "string" ? await deps.accounts.relinking(body.code) : null;
-      if (relinking) return relink(deps, token, install, relinking, checked.unregistered ?? deps.devices.key(install) ?? undefined);
+      if (relinking) return relink(deps, install, relinking, checked.unregistered ?? deps.devices.key(install) ?? undefined);
       const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
       const key = checked.unregistered;
       if (key && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
@@ -489,6 +515,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const home = new URL(request.url).searchParams.get("home") ?? undefined;
     return json({ installs: deps.accounts.installs(home).map((row) => ({ ...row, deviceKey: deps.devices.key(row.install) !== null })) });
   }
+  if (method === "GET" && pathname === "/admin/relinks") return json({ relinks: deps.accounts.relinks() });
   if (method === "GET" && pathname === "/admin/approval-keys") {
     const { trusted, pending } = deps.approvals.list(new URL(request.url).searchParams.get("home") ?? undefined);
     const shown = (key: { install: string; home: string; alg: string; keySha: string; at: number }) =>

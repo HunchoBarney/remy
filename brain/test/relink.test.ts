@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Accounts, RELINK_MS } from "../src/accounts.ts";
+import { api, type ApiDeps } from "../src/api.ts";
+import { ApprovalKeys } from "../src/approval-keys.ts";
+import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/device-keys.ts";
+import { OWNER, sha256 } from "../src/homes.ts";
+import { Inbox } from "../src/inbox.ts";
+import { OwnerPasskeys } from "../src/passkeys.ts";
+import { memorySql } from "./sqlite.ts";
+
+const b64url = (data: ArrayBuffer | Uint8Array) => Buffer.from(data instanceof Uint8Array ? data : new Uint8Array(data)).toString("base64url");
+const token = (n: number) => `jv1_${String(n).repeat(43).slice(0, 43)}`;
+
+/** A Mac's Secure Enclave key, as WebCrypto stands in for it: its X-Remy-Device-Key value and a signer. */
+async function enclave() {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const header = b64url(await crypto.subtle.exportKey("raw", pair.publicKey));
+  return { header, sign: async (message: Uint8Array) => b64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, message)) };
+}
+
+function brain() {
+  const sql = memorySql();
+  const revoked = new Set<string>();
+  const calls: string[] = [];
+  const notices: string[] = [];
+  const closed: string[] = [];
+  const admission = {
+    revoke: async ({ tokenHash }: { tokenHash: string }) => { calls.push(`revoke ${tokenHash.slice(0, 6)}`); revoked.add(tokenHash); return { ok: true }; },
+    setTier: async ({ tokenHash }: { tokenHash: string }, tier: string) => { calls.push(`tier ${tokenHash.slice(0, 6)} ${tier}`); return { ok: true }; },
+  };
+  const deps: ApiDeps = {
+    checkInstall: async (sent) => (revoked.has(await sha256(sent)) ? 401 : 200), accounts: new Accounts(sql), devices: new DeviceKeys(sql),
+    approvals: new ApprovalKeys(sql), passkeys: new OwnerPasskeys(sql), inbox: new Inbox(sql), admission: admission as never,
+    notify: async (home, text) => { notices.push(`${home}: ${text}`); }, reverify: async (_home, install) => { closed.push(install); },
+  };
+  const call = async (path: string, sent: string, init: { body?: unknown; headers?: Record<string, string> } = {}) => {
+    const reply = await api(new Request(`https://brain${path}`, {
+      method: init.body === undefined && path === "/v1/account" ? "GET" : "POST",
+      headers: { authorization: `Bearer ${sent}`, ...(init.body === undefined ? {} : { "content-type": "application/json" }), ...init.headers },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    }), deps);
+    return { status: reply!.status, body: await reply!.json() as Record<string, any> };
+  };
+  /** A redeem from `sent`, with a proof by `key` when one is given. */
+  const redeem = async (sent: string, code: string, key?: Awaited<ReturnType<typeof enclave>>) => {
+    if (!key) return call("/v1/account/redeem", sent, { body: { code } });
+    const nonce = (await call("/v1/device/challenge", sent)).body.nonce as string;
+    const proof = `${nonce}.${await key.sign(proofMessage("redeem", nonce, await sha256(sent)))}`;
+    return call("/v1/account/redeem", sent, { body: { code }, headers: { [DEVICE_KEY]: key.header, [DEVICE_PROOF]: proof } });
+  };
+  return { deps, call, redeem, calls, notices, closed, revoked };
+}
+
+test("a keyless Mac re-links itself: its new token proves the Secure Enclave key the old socket proved and takes over the account, and the old token is revoked first", async () => {
+  const { deps, call, redeem, calls, notices, closed } = brain();
+  const sam = await deps.accounts.invite({ name: "Sam" });
+  assert.equal((await redeem(token(1), sam.code)).status, 200);
+  const old = await sha256(token(1));
+  deps.accounts.kind(old, "mac", "Sam's MacBook");
+  assert.equal((await call("/v1/account", token(1))).body.device_key, "none");
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(old, mac.header);
+  assert.ok("code" in issued);
+  calls.length = 0;
+  const reply = await redeem(token(2), issued.code, mac);
+  assert.deepEqual([reply.status, reply.body.device_key, reply.body.relinked, reply.body.account?.id], [200, "registered", true, sam.account.id]);
+  const fresh = await sha256(token(2));
+  assert.deepEqual(calls, [`revoke ${old.slice(0, 6)}`, `tier ${fresh.slice(0, 6)} member`], "the old token is revoked before the new one gets its tier");
+  assert.equal(deps.accounts.home(fresh), sam.account.id);
+  assert.equal(deps.accounts.home(old), null);
+  assert.deepEqual(deps.accounts.device(fresh), { kind: "mac", name: "Sam's MacBook" }, "the kind it was pinned to and its name move with it");
+  assert.equal(deps.devices.key(fresh), mac.header);
+  assert.deepEqual(closed, [old]);
+  assert.deepEqual(notices, [`${sam.account.id}: This Mac secured its sign-in.`]);
+  assert.equal((await call("/v1/account", token(2))).body.device_key, "registered");
+  assert.deepEqual(await call("/v1/account", token(1)), { status: 410, body: { error: "moved" } }, "the old token reads as moved, not signed out");
+  assert.deepEqual(deps.accounts.relinks().map((row) => [row.from, row.to, row.home]), [[old, fresh, sam.account.id]]);
+  assert.deepEqual(await deps.accounts.relinkCode(old, mac.header), { error: "no_account" }, "a moved install gets no second code");
+  const again = await redeem(token(2), issued.code);
+  assert.equal(again.status, 401, "a retry still has to prove the key");
+});
+
+test("a re-link code works only with the key that asked for it, once, from a new token, for 10 minutes", async () => {
+  const { deps, redeem } = brain();
+  const { code } = await deps.accounts.ownerCode();
+  await redeem(token(1), code);
+  const old = await sha256(token(1));
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(old, mac.header);
+  assert.ok("code" in issued);
+  assert.equal((await redeem(token(2), issued.code, await enclave())).status, 401, "a copied token's own key");
+  assert.equal((await redeem(token(2), issued.code)).status, 401, "no proof");
+  assert.equal((await redeem(token(1), issued.code, mac)).status, 409, "the old token itself");
+  assert.equal((await redeem(token(2), issued.code, mac)).body.account?.id, OWNER, "the owner's Mac re-links the same way");
+  assert.equal((await redeem(token(3), issued.code, mac)).status, 410, "spent");
+  const sam = await deps.accounts.invite({});
+  await redeem(token(4), sam.code);
+  const late = await deps.accounts.relinkCode(await sha256(token(4)), mac.header, Date.now() - RELINK_MS - 1);
+  assert.ok("code" in late);
+  assert.equal((await redeem(token(5), late.code, mac)).status, 410, "expired");
+  assert.equal(deps.devices.key(await sha256(token(5))), null, "a refused re-link registers no key");
+});
+
+test("re-link codes: none for an install that isn't signed in, and each request counts against the redeem limit", async () => {
+  const { deps, redeem } = brain();
+  assert.deepEqual(await deps.accounts.relinkCode(await sha256(token(1)), "k"), { error: "no_account" });
+  const sam = await deps.accounts.invite({});
+  await redeem(token(1), sam.code);
+  const old = await sha256(token(1));
+  for (let n = 0; n < 10; n++) assert.ok("code" in (await deps.accounts.relinkCode(old, "k")));
+  assert.deepEqual(await deps.accounts.relinkCode(old, "k"), { error: "rate_limited" });
+  deps.accounts.revoke(sam.account.id);
+  assert.deepEqual(await deps.accounts.relinkCode(old, "k"), { error: "no_account" }, "a revoked account");
+});
