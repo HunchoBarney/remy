@@ -952,6 +952,8 @@ export function createApp(deps: Deps) {
     const refused = refusedResponsesField(request);
     if (refused) return fail(c, { status: 400, code: "field_not_allowed", message: refused });
     request.store = false;
+    delete request.user;
+    request.safety_identifier = await sha256Hex(c.get("installID"));
     request.max_output_tokens = outputTokens(request);
     if (searchesWeb(request)) request.max_tool_calls = RESPONSES_BOUNDS.webSearchCalls;
 

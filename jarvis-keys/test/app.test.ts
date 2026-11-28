@@ -560,12 +560,12 @@ describe("kill switch", () => {
 describe("Responses proxy", () => {
   it("forwards an allowed request with store off and output capped", async () => {
     const h = harness({ MAX_OUTPUT_TOKENS: "500" });
-    const { token } = await h.register();
+    const { installID, token } = await h.register();
     const response = await h.request("/v1/responses", { token, body: { ...terra, store: true } });
     expect(response.status).toBe(200);
     expect(h.calls[0].url).toBe("https://api.openai.com/v1/responses");
     expect(h.calls[0].headers.authorization).toBe(`Bearer ${OPENAI_KEY}`);
-    expect(h.calls[0].body).toEqual({ ...terra, store: false, max_output_tokens: 500 });
+    expect(h.calls[0].body).toEqual({ ...terra, store: false, max_output_tokens: 500, safety_identifier: hashed(installID) });
   });
 
   it("refuses other models, tools, streaming and stored state", async () => {
@@ -589,18 +589,18 @@ describe("Responses proxy", () => {
 
   it("accepts the fields TerraClient sends", async () => {
     const h = harness();
-    const { token } = await h.register();
+    const { installID, token } = await h.register();
     const request = {
       ...terra, store: false, instructions: "Answer.", reasoning: { effort: "low" },
       text: { format: { type: "json_schema", name: "answer", schema: {}, strict: true } },
     };
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-    expect(h.calls[0].body).toEqual(request);
+    expect(h.calls[0].body).toEqual({ ...request, safety_identifier: hashed(installID) });
   });
 
   it("forwards Sol with function and computer tools and encrypted reasoning", async () => {
     const h = harness();
-    const { token } = await h.register();
+    const { installID, token } = await h.register();
     h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
     const request = {
       ...sol,
@@ -613,7 +613,7 @@ describe("Responses proxy", () => {
       include: ["reasoning.encrypted_content"],
     };
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-    expect(h.calls[0].body).toEqual({ ...request, store: false });
+    expect(h.calls[0].body).toEqual({ ...request, store: false, safety_identifier: hashed(installID) });
     for (const tool_choice of ["required", { type: "function", name: "tool_0" }, { type: "computer" }]) {
       expect((await h.request("/v1/responses", { token, body: { ...terra, tools: [{ type: "function", name: "tool_0" }], tool_choice } })).status)
         .toBe(200);
@@ -648,7 +648,7 @@ describe("Responses proxy", () => {
 
   it("forwards web search and charges each search it ran on top of the tokens", async () => {
     const h = harness();
-    const { token } = await h.register();
+    const { installID, token } = await h.register();
     const search = { type: "web_search", search_context_size: "low", user_location: { type: "approximate", timezone: "America/Los_Angeles" } };
     h.setReply(() => Response.json({
       output: [{ type: "web_search_call", id: "ws_1" }, { type: "web_search_call", id: "ws_2" }, { type: "message", content: [] }],
@@ -656,7 +656,7 @@ describe("Responses proxy", () => {
     }));
     const request = { ...sol, tools: [{ type: "function", name: "open_app", parameters: {} }, search], tool_choice: "auto" };
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-    expect(h.calls[0].body).toEqual({ ...request, store: false, max_tool_calls: 3 });
+    expect(h.calls[0].body).toEqual({ ...request, store: false, max_tool_calls: 3, safety_identifier: hashed(installID) });
     expect((await body(await h.admin("/admin/usage", "GET"))).globalCents).toBeCloseTo((10_000 * 200 + 100 * 1000) / 1e6 + 2, 6);
   });
 
@@ -691,6 +691,17 @@ describe("Responses proxy", () => {
     const response = await h.request("/v1/responses", { token, body: terra });
     expect(response.status).toBe(400);
     expect((await body(response)).error.message).toBe("Invalid schema");
+  });
+
+  it("sends the install's hashed id as the safety identifier, whatever the app sets, and never a user (C-04)", async () => {
+    const h = harness();
+    const { installID, token } = await h.register();
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    for (const chosen of [{}, { safety_identifier: "someone-else", user: "someone-else" }, { safety_identifier: "", user: null }]) {
+      expect((await h.request("/v1/responses", { token, body: { ...terra, ...chosen } })).status).toBe(200);
+      expect(h.calls.at(-1)!.body.safety_identifier).toBe(hashed(installID));
+      expect(h.calls.at(-1)!.body).not.toHaveProperty("user");
+    }
   });
 });
 
