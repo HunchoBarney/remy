@@ -81,8 +81,12 @@ enum LaneCommand: Equatable {
         while let first = words.first, leadIns.contains(first) { words.removeFirst() }
         let count = min(words.count, 2)
         guard count > 0 else { return true }
+        func fits(_ expected: String, _ said: String) -> Bool {
+            if expected == "*" || expected == said { return true }
+            return expected == "#" && (Int(said) != nil || numbers[said] != nil)
+        }
         return beginnings.contains { begins in
-            begins.count >= count && zip(begins, words.prefix(count)).allSatisfy { $0 == "*" || $0 == $1 || $0 == "#" && (Int($1) != nil || numbers[$1] != nil) }
+            begins.count >= count && zip(begins, words.prefix(count)).allSatisfy(fits)
         }
     }
 
