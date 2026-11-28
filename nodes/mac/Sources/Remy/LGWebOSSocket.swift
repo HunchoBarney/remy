@@ -12,10 +12,11 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
     private let session: URLSession
     private let task: URLSessionWebSocketTask
     private let delegate: PinningDelegate
+    private let openTimeout: Duration
 
     var peerPin: Data? { delegate.observedPin.withLock { $0 } }
 
-    init(host: String, path: String = "", trust: Trust) throws {
+    init(host: String, path: String = "", trust: Trust, openTimeout: Duration = .seconds(5)) throws {
         guard path.isEmpty || path.hasPrefix("/resources/") else {
             throw LGWebOSError.invalidReply
         }
@@ -34,6 +35,7 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         self.session = session
         self.delegate = delegate
+        self.openTimeout = openTimeout
         self.task = session.webSocketTask(with: url)
         task.maximumMessageSize = 1_048_576
         task.resume()
@@ -47,13 +49,13 @@ final class LGWebOSSocket: LGWebOSLink, Sendable {
     }
 
     func send(_ frame: String) async throws {
-        try await bounded(until: .now + .seconds(5)) {
+        try await bounded(until: .now + openTimeout) {
             try await self.task.send(.string(frame))
         }
     }
 
     func ready() async throws {
-        try await bounded(until: .now + .seconds(5)) {
+        try await bounded(until: .now + openTimeout) {
             var events = self.delegate.opened.makeAsyncIterator()
             guard let _ = await events.next() else { throw LGWebOSError.disconnected }
         }

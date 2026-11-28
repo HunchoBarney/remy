@@ -32,9 +32,9 @@ enum LGWebOS {
 
     static func answers(_ host: String) async -> Bool {
         guard TV.cleanHost(host) == host,
-              let connection = try? await TCPTransport.open(host: host, port: 3001, timeout: .seconds(1)) else { return false }
-        connection.close()
-        return true
+              let socket = try? LGWebOSSocket(host: host, trust: .pairing, openTimeout: .seconds(1)) else { return false }
+        defer { socket.close() }
+        return (try? await LGWebOSProtocol(link: socket).identify(timeout: .seconds(1))) != nil
     }
 
     static func pair(_ tv: TVFound, prompted: @escaping @Sendable () -> Void) async throws {

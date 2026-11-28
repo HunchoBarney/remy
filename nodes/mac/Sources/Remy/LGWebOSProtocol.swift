@@ -33,7 +33,20 @@ struct LGWebOSProtocol {
 
     init(link: any LGWebOSLink) { self.link = link }
 
+    func identify(timeout: Duration = .seconds(5)) async throws {
+        try await send(["id": .string("hello"), "type": .string("hello"), "payload": .object([:])])
+        let reply = try await read(until: .now + timeout)
+        guard reply.type == "hello",
+              reply.payload?["deviceOS"]?.string?.caseInsensitiveCompare("webOS") == .orderedSame,
+              reply.payload?["deviceType"]?.string?.caseInsensitiveCompare("tv") == .orderedSame
+        else { throw LGWebOSError.invalidReply }
+    }
+
     func register(key: String?, prompted: @Sendable () -> Void = {}) async throws -> String {
+        try await identify()
+        do {
+            _ = try await request("system/getSystemInfo", payload: [:], id: "get_sys_info")
+        } catch LGWebOSError.rejected {}
         var payload: [String: JSONValue] = [
             "forcePairing": .bool(key == nil),
             "pairingType": .string("PROMPT"),
@@ -83,7 +96,10 @@ struct LGWebOSProtocol {
 
     mutating func request(_ endpoint: String, payload: [String: JSONValue] = [:]) async throws -> [String: JSONValue] {
         nextID += 1
-        let id = "remy_\(nextID)"
+        return try await request(endpoint, payload: payload, id: "remy_\(nextID)")
+    }
+
+    private func request(_ endpoint: String, payload: [String: JSONValue], id: String) async throws -> [String: JSONValue] {
         try await send([
             "id": .string(id), "type": .string("request"), "uri": .string("ssap://" + endpoint),
             "payload": .object(payload),

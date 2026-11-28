@@ -21,37 +21,57 @@ private actor FakeLG: LGWebOSLink {
 
 @MainActor
 struct LGWebOSTests {
+    private let hello = #"{"type":"hello","payload":{"deviceOS":"webOS","deviceType":"tv"}}"#
+    private let systemInfo = #"{"id":"get_sys_info","type":"response","payload":{"returnValue":true}}"#
     private let prompt = #"{"type":"response","id":"register_0","payload":{"pairingType":"PROMPT","returnValue":true}}"#
     private let accepted = #"{"type":"registered","id":"register_0","payload":{"client-key":"synthetic-lg-key"}}"#
 
     @Test func firstPairingRequiresThePromptAndDoesNotSendAnOldKey() async throws {
-        let link = FakeLG([prompt, prompt, accepted])
+        let link = FakeLG([hello, systemInfo, prompt, prompt, accepted])
         let prompts = OSAllocatedUnfairLock(initialState: 0)
         let result = try await LGWebOSProtocol(link: link).register(key: nil) { prompts.withLock { $0 += 1 } }
         #expect(result == "synthetic-lg-key")
         #expect(prompts.withLock { $0 } == 1)
-        let frame = try #require(await link.sent.first)
+        let sent = await link.sent
+        #expect(sent.compactMap { $0["type"]?.string } == ["hello", "request", "register"])
+        #expect(sent[1]["uri"]?.string == "ssap://system/getSystemInfo")
+        let frame = try #require(sent.last)
         #expect(frame["type"]?.string == "register")
         #expect(frame["payload"]?["client-key"] == nil)
         #expect(frame["payload"]?["forcePairing"]?.bool == true)
         #expect(frame["payload"]?["manifest"]?["signed"] == nil)
         #expect(frame["payload"]?["manifest"]?["signatures"] == nil)
-        let skippedPrompt = FakeLG([accepted])
+        let skippedPrompt = FakeLG([hello, systemInfo, accepted])
         await #expect(throws: LGWebOSError.invalidReply) {
             try await LGWebOSProtocol(link: skippedPrompt).register(key: nil)
         }
     }
 
     @Test func reconnectCannotSilentlyRepairOrReplaceTheKey() async throws {
-        let link = FakeLG([accepted])
+        let link = FakeLG([hello, systemInfo, accepted])
         #expect(try await LGWebOSProtocol(link: link).register(key: "synthetic-lg-key") == "synthetic-lg-key")
-        let frame = try #require(await link.sent.first)
+        let frame = try #require(await link.sent.last)
         #expect(frame["payload"]?["client-key"]?.string == "synthetic-lg-key")
         #expect(frame["payload"]?["forcePairing"]?.bool == false)
-        let stale = FakeLG([prompt])
+        let stale = FakeLG([hello, systemInfo, prompt])
         await #expect(throws: LGWebOSError.notPaired) { try await LGWebOSProtocol(link: stale).register(key: "stale") }
-        let different = FakeLG([accepted])
+        let different = FakeLG([hello, systemInfo, accepted])
         await #expect(throws: LGWebOSError.notPaired) { try await LGWebOSProtocol(link: different).register(key: "different") }
+    }
+
+    @Test func helloIdentifiesWebOSWithoutStartingPairing() async throws {
+        let tv = FakeLG([hello])
+        try await LGWebOSProtocol(link: tv).identify()
+        #expect(await tv.sent.compactMap { $0["type"]?.string } == ["hello"])
+
+        let other = FakeLG([#"{"type":"hello","payload":{"deviceOS":"other","deviceType":"tv"}}"#])
+        await #expect(throws: LGWebOSError.invalidReply) { try await LGWebOSProtocol(link: other).register(key: "synthetic-lg-key") }
+        #expect(await other.sent.compactMap { $0["type"]?.string } == ["hello"])
+    }
+
+    @Test func aTVThatDoesNotExposeSystemInfoCanStillRegister() async throws {
+        let link = FakeLG([hello, #"{"id":"get_sys_info","type":"error"}"#, prompt, accepted])
+        #expect(try await LGWebOSProtocol(link: link).register(key: nil) == "synthetic-lg-key")
     }
 
     @Test func onlyTheCorrespondingResponseCompletesARequest() async throws {
