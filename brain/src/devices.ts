@@ -3,14 +3,18 @@
  * when other devices are online, and which device a request names ("on my PC").
  */
 
-export type Kind = "mac" | "windows" | "tv";
+export type Kind = "mac" | "windows" | "tv" | "ios";
 
 /** Each kind's tool prefix, the short word the person and Remy use for it, and its system. */
 export const KIND: Record<Kind, { prefix: string; label: string; os: string }> = {
   mac: { prefix: "mac", label: "Mac", os: "macOS" },
   windows: { prefix: "pc", label: "PC", os: "Windows" },
   tv: { prefix: "tv", label: "TV", os: "TV" },
+  ios: { prefix: "iphone", label: "iPhone", os: "iOS" },
 };
+
+/** The kinds the Mac can also reach itself (iPhone Mirroring, the Fire TV over adb), so naming one that isn't connected isn't an error. */
+const MAC_REACHES = new Set<Kind>(["tv", "ios"]);
 
 /** How many of another device's tools the agent sees, and how much of each description: they go in every call's prompt. */
 export const DEVICE_TOOLS = 16;
@@ -35,7 +39,7 @@ export function deviceOf(device: unknown): { kind: Kind; name: string } | undefi
   if (device === undefined || device === null || typeof device === "string") return { kind: "mac", name: KIND.mac.label };
   if (typeof device !== "object") return undefined;
   const { kind, name } = device as { kind?: unknown; name?: unknown };
-  if (kind !== "mac" && kind !== "windows" && kind !== "tv") return undefined;
+  if (kind !== "mac" && kind !== "windows" && kind !== "tv" && kind !== "ios") return undefined;
   const clean = typeof name === "string" ? name.replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40) : "";
   return { kind, name: clean || KIND[kind].label };
 }
@@ -53,6 +57,7 @@ const SAID: Record<Kind, RegExp> = {
   windows: /\b(?:on|in|to|at|from|using)\s+(?:my|the|his)\s+(?:windows\s+)?pc\b|\bon\s+windows\b/i,
   mac: /\b(?:on|in|to|at|from|using)\s+(?:my|the|this)\s+(?:mac(?:book)?(?:\s+(?:pro|air))?|laptop)\b/i,
   tv: /\b(?:on|to)\s+(?:my|the)\s+(?:fire\s?)?(?:tv|television)\b/i,
+  ios: /\b(?:on|in|to|from|using)\s+(?:my|the)\s+(?:iphone|phone)\b/i,
 };
 
 /** The kind of device a request names ("on my PC", "on the Mac"), if any. */
@@ -84,7 +89,7 @@ export function deviceNote(text: string, requester: Device, others: Device[]): s
     : "He's talking to his " + requester.label + " (" + KIND[requester.kind].os + "): act on it with its own tools; the Mac tools your instructions name don't exist there. ";
   const target = named(text, [requester, ...others]);
   const kind = namedKind(text);
-  const missing = !target && kind && kind !== requester.kind
+  const missing = !target && kind && kind !== requester.kind && !(requester.kind === "mac" && MAC_REACHES.has(kind))
     ? "He named his " + KIND[kind].label + ", but it isn't connected to Remy right now: say so, and don't do it on another device." : "";
   if (!others.length) return here + missing;
   const list = others.map((device) => device.name + " (" + KIND[device.kind].os + "; its tools start with " + device.prefix + "__)").join(", ");

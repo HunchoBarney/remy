@@ -1,6 +1,6 @@
 # Remy node protocol
 
-How a device (a node) connects to the brain and works beside the other devices in its home. The brain is a Cloudflare Worker with one Durable Object per home (brain/README.md). This page covers what any node needs: today's Mac, the Windows node (nodes/windows, KAR-274), and later the TV.
+How a device (a node) connects to the brain and works beside the other devices in its home. The brain is a Cloudflare Worker with one Durable Object per home (brain/README.md). This page covers what any node needs: today's Mac, the Windows node (nodes/windows, KAR-274), the iPhone companion (JARA-172), and later the TV.
 
 ## Connect
 
@@ -18,7 +18,7 @@ A node opens a WebSocket to `GET /v1/node` with `Authorization: Bearer <jarvis-k
 { "type": "hello", "device": { "kind": "windows", "name": "Karanvir's PC" }, "tools": [{ "name": "open_app", "description": "...", "input_schema": { } }], "time_zone": "America/Los_Angeles", "runs": true }
 ```
 
-- `device.kind` is `mac`, `windows` or `tv`. Any other kind gets `error {error: "unknown_device"}`, and the socket is closed with 4400.
+- `device.kind` is `mac`, `windows`, `ios` or `tv`. Any other kind gets `error {error: "unknown_device"}`, and the socket is closed with 4400.
 - `device.name` is the person's name for it. Control and format characters are stripped, and it's cut to 40 characters.
 - A hello with no `device`, or with the string `"mac"` (today's Mac), means `{kind: "mac", name: "Mac"}`, so the shipped Mac works unchanged.
 - `runs: true`: the node gets `run`, `label` and `slot` on each call, so it can draw one cursor colour per run.
@@ -40,7 +40,7 @@ A node opens a WebSocket to `GET /v1/node` with `Authorization: Bearer <jarvis-k
 - **One device online:** nothing changes. The Mac gets today's agent tools and instructions.
 - **Several devices online:** the device that sent the request keeps its tools under their own names, so the cached instructions and tool names don't change. Each other device's hello tools reach the agent with its prefix: `pc__open_app`, `pc__computer`, and `mac__…` or `tv__…` when that device isn't the requester. A second device of the same kind gets `pc2__`. The brain strips the prefix, so a node always gets its own tool name in `call`, and a call goes only to the node that owns the tool.
 - **Keep it small:** the agent sees at most 16 tools per extra device, each description cut to 200 characters, and each schema exactly as the node sent it, so keep schemas small. Tool names must match `[A-Za-z0-9_-]{1,48}`.
-- **Default device:** the one that sent the request. The person names another with "on my PC", "on the PC", "on Windows", "on my Mac", "on my MacBook", "on my laptop", "on the TV", or the device's own name ("on Karanvir's PC"). The brain puts one short note next to the request ("He named the PC: do this on the PC with pc__ tools only"), never in the cached instructions. When the named device isn't connected, the note tells the agent to say so instead of doing it elsewhere.
+- **Default device:** the one that sent the request. The person names another with "on my PC", "on the PC", "on Windows", "on my Mac", "on my MacBook", "on my laptop", "on my iPhone", "on my phone", "on the TV", or the device's own name ("on Karanvir's PC"). The brain puts one short note next to the request ("He named the PC: do this on the PC with pc__ tools only"), never in the cached instructions. When the named device isn't connected, the note tells the agent to say so instead of doing it elsewhere. The exception is the iPhone or TV asked for from the Mac: the Mac can still reach those itself (iPhone Mirroring, the Fire TV over adb).
 - **The computer tool:** a node that offers screenshots and clicks names a tool `computer` with input `{action: {type: "screenshot"|"click"|"double_click"|"type"|"keypress"|"scroll"|"move"|"drag", x?, y?, button?, text?, keys?, scroll_x?, scroll_y?, path?}}`, the Mac's action shape, and returns a screenshot as `image`.
 - **Billing:** every model call is billed to the requester's install. Spend caps are per home.
 
@@ -48,7 +48,7 @@ The Windows node's v1 tools: `computer`, `open_app {name}`, `open_url {url}`, `m
 
 ## Status, activity and reply
 
-- `status {id, started_at, label?, slot?, state, device, step, stuck?}` and `activity` for a run go to the device that asked and to each device the run acts on. A step on another device names it, and the run's log does too ("Opening Chrome on the PC"). `device` is the kind's prefix (`mac`, `pc`, `tv`).
+- `status {id, started_at, label?, slot?, state, device, step, stuck?}` and `activity` for a run go to the device that asked and to each device the run acts on. A step on another device names it, and the run's log does too ("Opening Chrome on the PC"). `device` is the kind's prefix (`mac`, `pc`, `iphone`, `tv`).
 - `reply` goes to the requester only.
 - Colour slots 0–7 are unique across the home, so two devices' cursors never clash. A run's call to a device that said `runs: true` carries `run`, `label` and `slot`. The tier's run limit is per home.
 - A request from a node without `runs` stops only the runs that node asked for. `stop` with no run stops every run the sender asked for or that acts on it. `stop {run}` stops that run.

@@ -106,6 +106,12 @@ test("a hello without a device is today's Mac; {kind, name} is that device; an u
   assert.equal(named("put it on my desktop", devices), undefined);
   assert.match(deviceNote("on my PC open Chrome", devices[0], []), /isn't connected/);
   assert.equal(deviceNote("open Chrome", devices[0], []), "");
+  assert.equal(deviceNote("on my iPhone open Lyft", devices[0], []), "", "the Mac reaches his iPhone itself through Mirroring");
+  assert.equal(deviceNote("on my TV play Netflix", devices[0], []), "", "and his Fire TV over adb");
+  const phone = prefixed([{ conn: "a", kind: "mac", name: "Mac" }, { conn: "d", kind: "ios", name: "iPhone" }]);
+  assert.deepEqual(deviceOf({ kind: "ios", name: "Karanvir's iPhone" }), { kind: "ios", name: "Karanvir's iPhone" });
+  assert.equal(phone[1].prefix, "iphone");
+  assert.equal(named("on my phone open Lyft", phone)?.conn, "d");
 });
 
 test("a request on the Mac that names the PC calls the PC alone; a result for it from the Mac's socket is refused; the reply goes to the Mac", async () => {
