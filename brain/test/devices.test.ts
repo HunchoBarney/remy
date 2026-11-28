@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { Accounts } from "../src/accounts.ts";
 import { ApprovalKeys, actionHash } from "../src/approval-keys.ts";
+import { DeviceKeys } from "../src/device-keys.ts";
 import { pays, remoteConfirm, remoteYes, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
 import { RemoteUsage } from "../src/remote-usage.ts";
 import { bare, deviceNote, deviceOf, named, prefixed } from "../src/devices.ts";
@@ -14,7 +16,7 @@ registerHooks({
     ? { url: "data:text/javascript," + encodeURIComponent(WORKERS), shortCircuit: true }
     : next(specifier, context),
 });
-const { Home } = await import("../src/index.ts");
+const { Directory, Home } = await import("../src/index.ts");
 
 /** The Windows node's first hello, as REMA-1 described it. */
 const PC_TOOLS = [
@@ -646,6 +648,34 @@ test("remote dispatch needs an allowlisted, unexpired home and two keyed same-ho
       assert.equal(calls(pc).length, 0);
     } finally { link.close(); }
   }
+});
+
+test("the Directory rechecks remote home binding and both registered device keys after hashing", async () => {
+  const sql = memorySql();
+  const directory = new Directory({ storage: { sql } } as never, { REMOTE_YES_HOMES: "owner" } as never);
+  const accounts = new Accounts(sql);
+  const keys = new DeviceKeys(sql);
+  const step = { confirm: "confirm", requester: "a".repeat(64), target: "b".repeat(64), home: "owner",
+    tool: "click", args: { x: 1, y: 2 }, prompt: "PC: Send the message?", app: "mail.exe", said: "send",
+    expires: Date.now() + 60_000 } satisfies RemoteStep;
+  accounts.bind(step.requester, step.home);
+  accounts.bind(step.target, step.home);
+  keys.register(step.target, "target-key");
+  assert.equal(await directory.prepareRemote(step), null, "the requester key must be registered");
+  keys.register(step.requester, "requester-key");
+  const fields = await directory.prepareRemote(step);
+  assert.ok(fields);
+  assert.equal(await directory.verifyRemote({ ...step, ...fields }, undefined), "ok");
+
+  const verifying = directory.verifyRemote({ ...step, ...fields }, undefined);
+  keys.forget([step.target]);
+  assert.equal(await verifying, "refused", "losing the target key during verification prevents release");
+  assert.equal(await directory.prepareRemote(step), null);
+
+  keys.register(step.target, "target-key");
+  const preparing = directory.prepareRemote(step);
+  accounts.unbind(step.requester);
+  assert.equal(await preparing, null, "a requester unbound during preparation gets no card");
 });
 
 test("cloud yes without explicit typed or final and quiet voice provenance leaves the card open", async () => {
