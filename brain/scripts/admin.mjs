@@ -2,7 +2,7 @@
 // The owner's command line for Remy's brain on its public URL: read accounts, usage and installs, and run the admit
 // backfill. It needs the brain's CLI_TOKEN secret in REMY_CLI_TOKEN, for example from the
 // Keychain:
-//   REMY_CLI_TOKEN=$(security find-generic-password -s remy-cli-token -w) node scripts/admin.mjs feedback
+//   REMY_CLI_TOKEN=$(security find-generic-password -s remy-cli-token -w) node scripts/admin.mjs accounts
 // Feedback, crash reports, inviting, reissuing, revoking, owner codes and bind-owner are on the dashboard (remy-admin), which reaches the brain
 // only through its BrainAdmin service binding; the public URL refuses them (403 binding_only).
 //
@@ -21,10 +21,6 @@ const has = (name) => {
 // Text from testers never reaches the terminal with its control characters (ESC, OSC and the rest), so it can't
 // rewrite the screen, set the clipboard or plant links.
 const safe = (value) => String(value ?? "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
-const flag = (name) => {
-  const at = rest.indexOf(`--${name}`);
-  return at === -1 ? undefined : rest.splice(at, 2)[1];
-};
 
 async function call(method, path, body) {
   const reply = await fetch(`${BRAIN}${path}`, {
@@ -44,7 +40,6 @@ if (!token) {
   console.error("Set REMY_CLI_TOKEN to the brain's CLI_TOKEN secret.");
   process.exit(2);
 }
-const limit = flag("limit") ?? "50";
 switch (command) {
   case "accounts":
     for (const row of (await call("GET", "/admin/accounts")).accounts) {
