@@ -154,6 +154,34 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertNotNil(link.start("later-run", slot: 0, label: "Mail").foreignToken(send), "the reads go to one run, once")
     }
 
+    /// KAR-294: the asking run's reads go only with a yes still inside its 30 seconds, and to that run once.
+    func testTheAskingRunsReadsGoOnlyWithAFreshYesAndOnlyOnce() throws {
+        var now = ContinuousClock.now
+        LocalConsent.shared.now = { now }
+        defer { LocalConsent.shared.now = { .now } }
+        let link = BrainLink(tools: NodeTools())
+        let send = ["element_token": JSONValue.string("s9:3")]
+        let asks = { (run: String) in
+            let asking = link.start(run, slot: 0, label: "Mail")
+            asking.remember(.object(["snapshot_id": .string("s9"), "elements": .array([.object(["element_token": .string("s9:3"), "title": .string("Send")])])]),
+                            pid: 42, window: 7)
+            XCTAssertNotNil(asking.confirm(self.send, step: self.step, approval: nil)?.consent)
+            link.handle(.object(["type": .string("ended"), "id": .string(run)]))
+        }
+
+        asks("ask-run")
+        LocalConsent.shared.heard("yes, send it", run: "stale-run")
+        now += LocalConsent.yesLifetime + .seconds(1)
+        XCTAssertNotNil(link.start("stale-run", slot: 0, label: "Mail").foreignToken(send), "a yes past its 30 seconds hands nothing over")
+
+        LocalConsent.shared.clear()
+        asks("ask-again")
+        LocalConsent.shared.heard("yes, send it", run: "yes-run")
+        XCTAssertNil(link.start("yes-run", slot: 0, label: "Mail").foreignToken(send))
+        link.handle(.object(["type": .string("ended"), "id": .string("yes-run")]))
+        XCTAssertNotNil(link.start("yes-run", slot: 0, label: "Mail").foreignToken(send), "the same run started again gets nothing more")
+    }
+
     func testKeyboardAndMenuSendsAsk() {
         let keys = { (names: [String]) in JSONValue.array(names.map { .string($0) }) }
         XCTAssertEqual(CuaPolicy.consequentialPress(tool: "hotkey", args: ["keys": keys(["cmd", "shift", "d"])], elementText: nil)?.consequence, .send)
