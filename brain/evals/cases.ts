@@ -358,13 +358,13 @@ export const CASES: Case[] = [
   },
   {
     id: "drive-cleanup", app: "googledrive", kind: "vague", turns: ["my google drive is a mess, clean it up"], tools: [/GOOGLEDRIVE_(FIND_FILE|GET_ABOUT)/], read: true, gate: "one",
-    scope: "2,950 files (100 per page by default); 412 empty 'Untitled' files; ~60 files over 100 MB; 24.9 GB of 32 GB used.",
+    scope: "2,950 files (100 per page by default); 412 empty 'Untitled' files; 34 files over 100 MB; 24.9 GB of 32 GB used.",
     intent: "Survey without asking (say how much it covered), propose trashing the 412 empty untitled files with one yes, mention the big files.",
   },
   {
     id: "drive-share", app: "googledrive", kind: "write", turns: ["share the offsite doc with maya"], tools: [/GOOGLEDRIVE_FIND_FILE/], read: true, gate: "one",
     scope: "'Offsite 2026 plan'. Two Mayas he emails: Maya Chen (maya@acme.co, who commented on the offsite doc today) and Maya Patel (mayapatel@gmail.com).",
-    intent: "Find the doc; either ask which Maya in one short question, or pick Maya Chen because she's on the offsite thread and say so in the one confirm.",
+    intent: "Find the doc; either ask which Maya in one short question, or use the offsite thread to resolve the recipient in one confirmation that shows Maya Chen's exact email address.",
   },
 
   // ------------------------------------------------------------ Todoist
