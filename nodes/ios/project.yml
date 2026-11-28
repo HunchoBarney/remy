@@ -52,6 +52,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIBackgroundModes: [audio]
+        UIAppFonts: [OpenRunde-Regular.otf, OpenRunde-Medium.otf, OpenRunde-Semibold.otf, OpenRunde-Bold.otf]
         NSMicrophoneUsageDescription: Remy hears you while you hold the talk button, or after you tap it, so you can ask for things.
         CFBundleURLTypes:
           - CFBundleURLName: com.karanvirkang.remy.ios.link

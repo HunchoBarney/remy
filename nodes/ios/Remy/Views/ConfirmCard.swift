@@ -12,18 +12,19 @@ struct ConfirmCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Circle().fill(.coral).frame(width: 6, height: 6)
-                Text("Needs your yes").font(.subheadline.weight(.medium)).foregroundStyle(.ink)
+                Text("Needs your yes").font(.runde(15, .medium, relativeTo: .subheadline)).foregroundStyle(.ink)
                 if let place {
-                    Text("· " + place).font(.subheadline).foregroundStyle(.muted).lineLimit(1)
+                    Text("· " + place).font(.runde(15, relativeTo: .subheadline)).foregroundStyle(.muted).lineLimit(1)
                 }
                 Spacer(minLength: 6)
                 (Text("Cancels in ") + Text(timerInterval: Date.now...max(confirm.expires, .now), countsDown: true))
-                    .font(.footnote)
+                    .font(.runde(13, relativeTo: .footnote))
                     .monospacedDigit()
                     .foregroundStyle(.muted)
             }
             Text(confirm.prompt)
-                .font(.body)
+                .font(.runde(22, .semibold, relativeTo: .title3))
+                .tracking(-0.4)
                 .foregroundStyle(.ink)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
@@ -39,8 +40,9 @@ struct ConfirmCard: View {
             }
             .disabled(remy.answering)
         }
-        .padding(14)
-        .homeCard()
+        .padding(16)
+        .background(.well, in: .rect(cornerRadius: 24))
+        .accessibilityElement(children: .contain)
         .sensoryFeedback(.warning, trigger: confirm.id)
     }
 

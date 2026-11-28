@@ -16,11 +16,11 @@ struct ItemCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
-                Avatar(person: item.from, app: item.app, size: 36)
+                AppMark(app: item.app, size: 36)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(item.from?.name ?? appName(item.app)).font(.headline).foregroundStyle(.ink)
+                    Text(item.from?.name ?? appName(item.app)).font(.runde(17, .semibold, relativeTo: .headline)).foregroundStyle(.ink)
                     Text([appName(item.app), item.verb].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.subheadline).foregroundStyle(.muted)
+                        .font(.runde(15, relativeTo: .subheadline)).foregroundStyle(.muted)
                 }
                 Spacer()
                 Menu {
@@ -43,19 +43,19 @@ struct ItemCard: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(item.title).font(.title3.weight(.semibold)).foregroundStyle(.ink)
+                    Text(item.title).font(.runde(22, .semibold, relativeTo: .title3)).tracking(-0.6).foregroundStyle(.ink)
                     ForEach(Array((item.thread ?? []).suffix(3).enumerated()), id: \.offset) { _, message in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(message.from.name).font(.subheadline.weight(.semibold)).foregroundStyle(.ink)
+                                Text(message.from.name).font(.runde(15, .semibold, relativeTo: .subheadline)).foregroundStyle(.ink)
                                 Spacer()
-                                Text(message.at.brainDate, style: .relative).font(.footnote).foregroundStyle(.faint)
+                                Text(message.at.brainDate, style: .relative).font(.runde(13, relativeTo: .footnote)).foregroundStyle(.faint)
                             }
-                            Text(message.text).font(.body).foregroundStyle(.ink)
+                            Text(message.text).font(.runde(17)).foregroundStyle(.ink)
                         }
                     }
                     if item.thread?.isEmpty ?? true, let snippet = item.snippet {
-                        Text(snippet).font(.body).foregroundStyle(.ink)
+                        Text(snippet).font(.runde(17)).foregroundStyle(.ink)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,9 +64,9 @@ struct ItemCard: View {
             .frame(maxHeight: 300)
             if item.answerable { reply }
         }
-        .padding(18)
-        .background(.card, in: .rect(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.hairline))
+        .padding(22)
+        .background(.card, in: .rect(cornerRadius: 24))
+        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.hairline))
         .shadow(color: .black.opacity(0.2), radius: 30, y: 14)
         .onChange(of: item.draft, initial: true) { _, draft in if !edited, let draft { text = draft } }
     }

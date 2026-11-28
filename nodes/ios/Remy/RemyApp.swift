@@ -21,24 +21,12 @@ struct RemyApp: App {
 
 struct RootView: View {
     @Environment(Remy.self) private var remy
-    @State private var tab = RootView.firstTab
-
-    #if DEBUG
-    private static var firstTab: Int { Remy.previewScene == "devices" ? 1 : 0 }
-    #else
-    private static let firstTab = 0
-    #endif
 
     var body: some View {
         switch remy.phase {
         case .starting: ProgressView()
         case .signedOut: SignInView()
-        case .ready:
-            TabView(selection: $tab) {
-                Tab("Home", systemImage: "house", value: 0) { HomeView() }
-                Tab("Devices", systemImage: "macbook.and.iphone", value: 1) { DevicesView() }
-            }
+        case .ready: Shell()
         }
     }
 }
-

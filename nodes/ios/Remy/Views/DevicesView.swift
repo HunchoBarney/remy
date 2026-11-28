@@ -1,105 +1,72 @@
 import RemyKit
 import SwiftUI
 
-/// Devices, the Mac Home's tab on the phone: every device in the home drawn
-/// as itself with its state. A device opens as a centred card with what
-/// Remy is doing there, Stop, and Remove for any device but this one.
-struct DevicesView: View {
+/// Devices: every device in the home drawn as itself with its state. A
+/// device opens as a centred card with what Remy is doing there, Stop, and
+/// Remove for any device but this one.
+struct DevicesPage: View {
     @Environment(Remy.self) private var remy
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var opened: String?
-    @Namespace private var cards
+    @Environment(Chrome.self) private var chrome
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.page.ignoresSafeArea()
-            DitherBand().ignoresSafeArea(edges: .top)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
-                        RemyCharacter().frame(width: 30, height: 30)
-                        Text("Remy").font(.title3.weight(.semibold)).foregroundStyle(.ink)
-                    }
-                    .padding(.top, 4)
-                    .padding(.bottom, 14)
-                    Text("Devices")
-                        .font(.system(size: 34, weight: .bold))
-                        .tracking(-0.7)
-                        .foregroundStyle(.ink)
-                        .padding(.bottom, 8)
-                    if remy.devices.isEmpty {
-                        Text(remy.connection == .online ? "No devices" : "Offline").font(.subheadline).foregroundStyle(.faint)
-                    }
-                    ForEach(devices) { device in
-                        Button { open(device) } label: { row(device) }
-                            .buttonStyle(PressScale())
-                            .matchedGeometryEffect(id: opened == device.id ? device.id + "#row" : device.id, in: cards)
-                            .opacity(opened == device.id ? 0 : 1)
-                    }
+        PageScroll(page: .devices) {
+            VStack(alignment: .leading, spacing: 0) {
+                PageTitle(text: "Devices").padding(.top, 4).padding(.bottom, 14)
+                if remy.devices.isEmpty {
+                    Text(remy.connection == .online ? "No devices" : "Offline").font(.runde(16, relativeTo: .callout)).foregroundStyle(.faint)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 24)
-            }
-            .refreshable { remy.load() }
-            .safeAreaBar(edge: .bottom) { TalkBar() }
-            if let id = opened, let device = remy.devices.first(where: { $0.id == id }) {
-                Color.black.opacity(0.32)
-                    .ignoresSafeArea()
-                    .onTapGesture { close() }
-                    .transition(.opacity)
-                DeviceCard(device: device, runs: runs(on: device), status: status(device), close: close)
-                    .matchedGeometryEffect(id: id, in: cards)
-                    .padding(16)
-                    .frame(maxHeight: .infinity)
-                    .transition(.opacity)
-                    .zIndex(1)
+                ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
+                    if index > 0 { Hairline(inset: 72) }
+                    Button { chrome.open(.device(device.id)) } label: { row(device) }
+                        .buttonStyle(PressScale())
+                }
             }
         }
-        .toolbarVisibility(opened == nil ? .automatic : .hidden, for: .tabBar)
     }
 
-    /// This device first, then the rest by name.
+    /// The Mac first, then the rest by name, this iPhone last.
     private var devices: [Device] {
-        remy.devices.sorted { ($0.this == true ? 0 : 1, $0.name) < ($1.this == true ? 0 : 1, $1.name) }
+        remy.devices.sorted { (rank($0), $0.name) < (rank($1), $1.name) }
     }
 
-    private func open(_ device: Device) {
-        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.4, bounce: 0.12)) { opened = device.id }
-    }
-
-    private func close() {
-        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.35, bounce: 0.12)) { opened = nil }
+    private func rank(_ device: Device) -> Int {
+        if device.this == true { return 2 }
+        return (device.kind ?? "mac") == "mac" ? 0 : 1
     }
 
     private func row(_ device: Device) -> some View {
-        HStack(spacing: 14) {
-            DeviceArt(kind: device.kind ?? "mac", working: !runs(on: device).isEmpty, online: device.online)
-                .frame(width: 72)
+        let status = remy.status(device)
+        let stuck = remy.runs(on: device).contains { $0.work.stuck != nil }
+        return HStack(spacing: 14) {
+            DeviceArt(kind: device.kind ?? "mac", working: !remy.runs(on: device).isEmpty, online: device.online)
+                .frame(width: 58)
             VStack(alignment: .leading, spacing: 2) {
-                Text(device.name).font(.body.weight(.semibold)).foregroundStyle(.ink).lineLimit(1)
-                Text(status(device)).font(.subheadline).foregroundStyle(.muted).lineLimit(1)
+                Text(device.name).font(.runde(17, .semibold, relativeTo: .body)).foregroundStyle(.ink).lineLimit(2)
+                Text(status).font(.runde(15, relativeTo: .subheadline)).foregroundStyle(stuck ? Color.coral : .muted).lineLimit(2)
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
-        .homeCard()
+        .padding(.vertical, 12)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens it")
     }
+}
 
+extension Remy {
     /// The runs this iPhone asked for that act on the device.
-    private func runs(on device: Device) -> [(id: String, work: Remy.Work)] {
+    func runs(on device: Device) -> [Run] {
         let prefix = Self.prefix(device.kind)
-        return remy.working.filter { $0.value.device == prefix }.map { ($0.key, $0.value) }.sorted { $0.work.startedAt < $1.work.startedAt }
+        return sortedWork.filter { $0.work.device == prefix }
     }
 
     /// The Mac Devices tab's status strings (nodes/mac/Home/src/lib/devices.ts).
-    private func status(_ device: Device) -> String {
+    func status(_ device: Device) -> String {
         if device.this == true { return "This iPhone" }
-        if remy.connection != .online { return "Can't check" }
+        if connection != .online { return "Can't check" }
         let on = runs(on: device)
         let stuck = on.filter { $0.work.stuck != nil }
-        if on.count == 1, let one = stuck.first { return "Stuck · " + (one.work.label ?? one.work.step) }
+        if on.count == 1, let one = stuck.first { return "Stuck · " + (one.work.label ?? Work.reason(one.work.stuck ?? "")) }
         if !on.isEmpty { return stuck.isEmpty ? "\(on.count) working" : "\(on.count) working · \(stuck.count) stuck" }
         guard device.online else {
             guard let seen = device.seenAt?.brainDate else { return "Asleep" }
@@ -126,10 +93,11 @@ struct DevicesView: View {
 struct DeviceCard: View {
     @Environment(Remy.self) private var remy
     let device: Device
-    let runs: [(id: String, work: Remy.Work)]
+    let runs: [Remy.Run]
     let status: String
     let close: () -> Void
     @State private var removing = false
+    @State private var unfolded: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -143,23 +111,28 @@ struct DeviceCard: View {
                         .foregroundStyle(.muted)
                         .frame(width: 30, height: 30)
                         .background(.well, in: .circle)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
                 }
                 .accessibilityLabel("Close")
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(device.name).font(.title3.weight(.semibold)).foregroundStyle(.ink)
-                Text(status).font(.subheadline).foregroundStyle(.muted)
+                Text(device.name).font(.runde(24, .semibold, relativeTo: .title2)).tracking(-0.7).foregroundStyle(.ink)
+                Text(status).font(.runde(17)).foregroundStyle(.muted)
             }
             if !runs.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Working on").sectionTitle()
-                    ForEach(runs, id: \.id) { run in WorkRow(id: run.id, work: run.work) }
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionHead(title: "Working on")
+                    ForEach(Array(runs.enumerated()), id: \.element.id) { index, run in
+                        if index > 0 { Hairline() }
+                        WorkLine(id: run.id, work: run.work, unfolded: $unfolded)
+                    }
                 }
             }
             if device.this != true {
                 if removing {
                     HStack(spacing: 6) {
-                        Text("Remove \(device.name)?").font(.subheadline.weight(.medium)).foregroundStyle(.ink).lineLimit(1)
+                        Text("Remove \(device.name)?").font(.runde(15, .medium, relativeTo: .subheadline)).foregroundStyle(.ink).lineLimit(2)
                         Spacer(minLength: 6)
                         Button("Cancel") { withAnimation(.snappy(duration: 0.2)) { removing = false } }
                             .buttonStyle(QuietButtonStyle())
@@ -174,9 +147,9 @@ struct DeviceCard: View {
                 }
             }
         }
-        .padding(18)
-        .background(.card, in: .rect(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.hairline))
+        .padding(22)
+        .background(.card, in: .rect(cornerRadius: 24))
+        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.hairline))
         .shadow(color: .black.opacity(0.2), radius: 30, y: 14)
     }
 }
