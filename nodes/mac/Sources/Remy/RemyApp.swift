@@ -28,7 +28,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
-    private var onboarding = Onboarding()
+    private let tvPairing = TVPairing()
+    private lazy var onboarding = Onboarding(tv: tvPairing)
     /// Sign-in reopens at most once a launch, so closing it doesn't loop.
     private var askedToSignIn = false
     private let feedback = FeedbackWindow()
@@ -40,6 +41,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let nextEvent = NextEventItem()
     private let place = MacPlace()
     private let eyes = Eyes()
+    /// Whether the brain offers TV control to this home, which shows it in Labs.
+    private var tvAllowed = false
     private var hotKey: HotKey?
     private let diagnostics = Diagnostics()
     private lazy var updates = Updates()
@@ -64,15 +67,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
             self?.home.connected(up)
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
+            if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
             if up { self?.place.report { message in self?.brain.forward(message) {} } }
         }
         brain.onRefused = { [weak self] in self?.signInAgain() }
         brain.onHome = { [weak self] message in
             guard let self else { return }
-            if let object = message.foundation as? [String: Any], self.onboarding.apps.fromBrain(object) { return }
+            if let object = message.foundation as? [String: Any], self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
             self.home.fromBrain(message)
         }
-        onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        wireOnboarding()
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }
@@ -118,6 +122,35 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onFeatures = { [weak self] types in
             self?.eyes.allowed = Eyes.shipped && types.contains("eyes")
             self?.eyes.buttons = Eyes.shipped && types.contains("eyes.buttons")
+            self?.tvAllowed = types.contains("tv")
+            self?.onboarding.tvEnabled = types.contains("tv") || TVSettings(.standard).enabled
+            self?.onboarding.devicesEnabled = types.contains("devices.link")
+            self?.home.settingsChanged()
+        }
+        home.tv = { [weak self] in self?.tvAllowed == true ? TVPairing.homeSettings() : nil }
+        home.tvRequest = { [weak self] type, message in
+            guard let self else { return }
+            Task {
+                guard await self.tvPairing.handle(type, message) else { return }
+                self.home.settingsChanged()
+                if type == "tv.settings", !self.paused {
+                    self.brain.stop()
+                    self.brain.start()
+                }
+            }
+        }
+        tvPairing.onChange = { [weak self] state in
+            guard let self else { return }
+            if let message = TVPairing.homeMessage(state) { self.home.window.send(message) }
+            guard case .connected = state else { return }
+            if !TVSettings(.standard).enabled {
+                UserDefaults.standard.set(true, forKey: "tv.enabled")
+                if !self.paused {
+                    self.brain.stop()
+                    self.brain.start()
+                }
+            }
+            self.home.settingsChanged()
         }
         Feedback.gaze = { [weak self] in self?.eyes.diagnostics ?? [:] }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
@@ -142,6 +175,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// First run's steps that talk to the brain, over its socket.
+    private func wireOnboarding() {
+        onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+    }
+
     /// The brain stopped taking this Mac (its account was signed in on
     /// another Mac): stop retrying and show the sign-in step again.
     private func signInAgain() {
@@ -151,7 +190,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             askedToSignIn = true
             onboarding.finish()
             brain.stop()
-            onboarding = Onboarding()
+            onboarding = Onboarding(tv: tvPairing)
+            wireOnboarding()
             onboarding.show([.signIn]) { [weak self] in
                 guard let self, !self.paused else { return }
                 self.brain.start()

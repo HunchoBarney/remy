@@ -78,3 +78,17 @@ test("KAR-269: the dashboard's BrainAdmin binding serves /admin as the binding a
   assert.equal((await worker.fetch(from("/v1/feedback"), bound)).status, 200);
   assert.deepEqual(reached, ["admin binding /admin/owner-code", "fetch /v1/feedback"]);
 });
+
+test("V-04: only the Worker marks a connection keyed; a client's own x-remy-device-keyed never reaches the home", async () => {
+  for (const keyed of [false, true]) {
+    let reached: Request | undefined;
+    const env = {
+      KEYS: { fetch: async () => new Response(null, { status: 200 }) }, KEYS_URL: "https://keys.test",
+      DIRECTORY: { idFromName: (name: string) => name, get: () => ({ home: async () => "owner", deviceProof: async () => (keyed ? { keyed: true } : {}) }) },
+      HOME: { idFromName: (name: string) => name, get: () => ({ fetch: async (request: Request) => { reached = request; return new Response("ok"); } }) },
+    } as never;
+    const request = new Request("https://remy-brain.example/v1/node", { headers: { authorization: `Bearer jv1_${"a".repeat(43)}`, upgrade: "websocket", "x-remy-device-keyed": "1" } });
+    assert.equal((await worker.fetch(request, env)).status, 200);
+    assert.equal(reached?.headers.get("x-remy-device-keyed") ?? null, keyed ? "1" : null, `proved its key: ${keyed}`);
+  }
+});

@@ -51,7 +51,7 @@ switch (command) {
     const dollars = (cents) => `$${(cents / 100).toFixed(2)}`;
     console.log(`${usage.day}  testers ${dollars(usage.testers)} of ${dollars(usage.caps.all)} (each ${dollars(usage.caps.home)})  owner ${dollars(usage.owner)}`);
     for (const row of usage.homes) {
-      const plan = row.plan ? `\t${row.plan.plan} ${row.plan.percent}% (month ${dollars(row.plan.budget.cents)} of ${dollars(row.plan.budget.limit)}, today ${dollars(row.plan.today.cents)} of ${dollars(row.plan.today.guard)} guard, speed ${dollars(row.plan.speed.cents)} of ${dollars(row.plan.speed.allowance)}, ${row.plan.tasks} big jobs)` : "";
+      const plan = row.plan ? `\t${row.plan.name ?? row.plan.plan} ${row.plan.percent}% (${row.plan.ends_at ? "trial" : "month"} ${dollars(row.plan.budget.cents)} of ${dollars(row.plan.budget.limit)}${row.plan.topups ? ` with ${row.plan.topups} added` : ""}, today ${dollars(row.plan.today.cents)} of ${dollars(row.plan.today.guard)} guard, speed ${dollars(row.plan.speed.cents)} of ${dollars(row.plan.speed.allowance)}, ${row.plan.tasks} big jobs)` : "";
       console.log(`  ${row.home}\t${dollars(row.cents)}${plan}`);
     }
     break;

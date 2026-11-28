@@ -13,10 +13,11 @@ final class HomeLink {
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review", "usage.get",
+        "devices.link", "devices.list", "device.remove",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list"]
 
     let window = HomeWindow()
     var ask: ((_ id: String, _ text: String) -> Void)?
@@ -31,6 +32,10 @@ final class HomeLink {
     var eyes: (() -> [String: Any]?)?
     var setEyes: ((Bool) -> Void)?
     var calibrateEyes: (() -> Void)?
+    /// Labs' TV settings, nil when the brain doesn't offer TV control to this home.
+    var tv: (() -> [String: Any]?)?
+    /// Home's TV setup requests: tv.settings, tv.scan, tv.pair, tv.code, tv.cancel and tv.forget.
+    var tvRequest: ((_ type: String, _ message: [String: Any]) -> Void)?
 
     private let brain: BrainLink
     /// Set by the first Home message from the brain: from then on it sends
@@ -220,6 +225,9 @@ final class HomeLink {
         case "eyes.calibrate":
             calibrateEyes?()
             ok(id)
+        case "tv.settings", "tv.scan", "tv.pair", "tv.code", "tv.cancel", "tv.forget":
+            tvRequest?(type, message)
+            ok(id)
         case "request":
             guard let text = (message["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
             typed.insert(id)
@@ -320,6 +328,7 @@ final class HomeLink {
             "apps": apps,
         ]
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
+        if let tv = tv?() ?? nil { settings["tv"] = tv }
         return settings
     }
 
