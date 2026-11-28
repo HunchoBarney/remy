@@ -14,9 +14,9 @@ Read this before building or changing any iPhone screen. The Mac Home's rules in
 
 ## References
 
-- **Measure iPhone screens against Robinhood and Notion on iOS.** From Robinhood take big, confident type, near-zero chrome, one vivid accent that means something, and a single hero per screen. From Notion take calm typographic hierarchy, generous whitespace, quiet greys, and lists with one small icon per row.
-  Why: these are the owner's named references for the bar the iPhone app has to meet.
-  <!-- 2026-11-28, owner: "it needs to feel like robhinhood notion more good ui stuff like that". -->
+- **Reference apps are for philosophy, never for surface features or layouts; the style comes from the website and Mac Home.** Take the principles from Robinhood and Notion (one clear hero per screen, confident type, near-zero chrome, generous space, calm hierarchy, physical motion, nothing without a purpose). Take every visual token from the website's CSS and nodes/mac/Home/src/index.css: the palette, Open Runde, the dither, the Remy mark, the corner radii, the buttons and the copy tone. Don't invent a token, and don't copy a reference app's devices: no stock-style chart, no document page, no Notion blue, no black with lime, no serif.
+  Why: three directions that copied Robinhood's ticker and Notion's page were rejected. The owner meant their design philosophy applied to Remy's own style.
+  <!-- 2026-11-28, owner: "bro why would remy need a tlicker what is you doing when i said make it look like robin hood i mean the design philosophy but to our app and style like our website and home page". Rule worded by the Captain. -->
 
 ## Brand
 
