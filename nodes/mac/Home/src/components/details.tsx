@@ -350,7 +350,7 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
 
 function TvCard({ container, open }: CardProps) {
   return (
-    <DetailCard open={open} onOpenChange={onOpenChange} container={container} layoutId={morphId({ kind: "tv", id: "setup" })} title="Fire TV" size="sm">
+    <DetailCard open={open} onOpenChange={onOpenChange} container={container} layoutId={morphId({ kind: "tv", id: "setup" })} title="TV" size="sm">
       <TVSetup onDone={close} />
     </DetailCard>
   )

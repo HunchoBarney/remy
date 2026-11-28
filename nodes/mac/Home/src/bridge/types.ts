@@ -56,12 +56,13 @@ export interface CatalogCategory { id: string; name: string; count: number }
 export interface AppPermission { app: string; granted: boolean }
 /** Eye tracking on this Mac: its one toggle, whether it has calibrated, and the camera permission. */
 export interface EyesSettings { on: boolean; calibrated: boolean; camera: "allowed" | "denied" | "ask" | "unavailable" }
-/** A Fire TV on this network. */
-export interface Tv { name: string; host: string }
-/** Fire TV control: present only when the brain allows it for this home. tv is the paired TV. */
+export type TvBrand = "fire_tv" | "roku" | "google_tv" | "samsung" | "lg" | "apple_tv"
+/** A TV on this network. brand defaults to fire_tv. */
+export interface Tv { name: string; host: string; brand?: TvBrand }
+/** TV control: present only when the brain allows it for this home. tv is the paired TV. */
 export interface TvSettings { on: boolean; tv?: Tv }
 /** Where a pairing is. The native side keeps re-checking through needs_debugging and waiting_for_allow, so each moves on by itself. */
-export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "connected" | "failed"
+export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "needs_code" | "connected" | "failed"
 export interface Settings { hotkey: string; apps: AppPermission[]; liveMinutes?: { used: number; total: number }; eyes?: EyesSettings; tv?: TvSettings }
 
 export type BrainIn =
@@ -99,7 +100,8 @@ export type NodeIn =
   | { type: "settings"; settings: Settings }
   /** Every TV a scan has found so far; done when the browse ends. */
   | { type: "tv.found"; tvs: Tv[]; done: boolean }
-  | { type: "tv.pairing"; host: string; state: TvPairState; message?: string }
+  /** length: how many characters the code shown on the TV has, while needs_code. */
+  | { type: "tv.pairing"; host: string; state: TvPairState; brand?: TvBrand; length?: number; message?: string }
   | { type: "ok"; id: string }
 
 export type Inbound = BrainIn | NodeIn
@@ -155,6 +157,7 @@ export type NodeOut =
   | { type: "tv.settings"; id: string; on: boolean }
   | { type: "tv.scan"; id: string }
   | { type: "tv.pair"; id: string; host: string; name?: string }
+  | { type: "tv.code"; id: string; host: string; code: string }
   | { type: "tv.forget"; id: string }
   /** Stops a scan or a pairing that's still retrying: sent when setup closes. */
   | { type: "tv.cancel"; id: string }

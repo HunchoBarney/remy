@@ -1,6 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState, VoiceState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -35,7 +35,7 @@ export interface RemyState {
   catalog: { query: string; category: string; apps: CatalogApp[]; total: number; next?: string; categories: CatalogCategory[]; loading: boolean } | null
   settings: Settings | null
   /** The Fire TV setup card: what the latest scan has found, and the latest pairing attempt. */
-  tv: { found: Tv[]; scanning: boolean; pairing: { host: string; name?: string; state: TvPairState; message?: string } | null }
+  tv: { found: Tv[]; scanning: boolean; pairing: { host: string; name?: string; brand?: TvBrand; state: TvPairState; length?: number; message?: string } | null }
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
@@ -202,8 +202,16 @@ export class RemyClient {
   }
 
   pairTv(host: string, name?: string) {
-    this.set({ tv: { ...this.state.tv, pairing: { host, name, state: "connecting" } } })
+    const brand = this.state.tv.found.find((t) => t.host === host)?.brand
+    this.set({ tv: { ...this.state.tv, pairing: { host, name, brand, state: "connecting" } } })
     this.tvAsk = this.send({ type: "tv.pair", host, name }, "tv")
+  }
+
+  /** The code the TV shows, for a TV that pairs with one. */
+  sendTvCode(host: string, code: string) {
+    const was = this.state.tv.pairing
+    if (was?.host === host) this.set({ tv: { ...this.state.tv, pairing: { ...was, state: "connecting", message: undefined } } })
+    this.tvAsk = this.send({ type: "tv.code", host, code }, "tv")
   }
 
   cancelTv() {
@@ -314,7 +322,8 @@ export class RemyClient {
       case "tv.pairing": {
         this.tvAnswered()
         const was = s.tv.pairing?.host === message.host ? s.tv.pairing : null
-        return this.set({ tv: { ...s.tv, pairing: { host: message.host, name: was?.name ?? s.tv.found.find((t) => t.host === message.host)?.name, state: message.state, message: message.message } } })
+        const found = s.tv.found.find((t) => t.host === message.host)
+        return this.set({ tv: { ...s.tv, pairing: { host: message.host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
       }
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)

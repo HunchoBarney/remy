@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, TvPairState } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -385,6 +385,13 @@ function seed(now: number) {
 const frames = ["desk-1", "desk-2", "desk-3"].map((f) => `${import.meta.env.BASE_URL}frames/${f}.jpg`)
 const deskSteps = ["Reading Wirecutter's pick", "Checking prices on Amazon", "Reading r/StandingDesk", "Writing the note"]
 
+const mockTvs: Tv[] = [
+  { name: "Living Room TV", host: "192.168.1.246", brand: "fire_tv" },
+  { name: "Bedroom Fire TV", host: "192.168.1.154", brand: "fire_tv" },
+  { name: "Den Roku", host: "192.168.1.60", brand: "roku" },
+  { name: "Bedroom Google TV", host: "192.168.1.80", brand: "google_tv" },
+]
+
 export class MockBrain implements Bridge {
   private listeners = new Set<(message: Inbound) => void>()
   private timers = new Set<ReturnType<typeof setTimeout>>()
@@ -422,6 +429,15 @@ export class MockBrain implements Bridge {
       this.listeners.forEach((listener) => listener(message))
     }, delay)
     this.timers.add(timer)
+  }
+
+  private tvConnected(run: number, tv: Tv, delay: number) {
+    this.later(() => {
+      if (run !== this.tvRun) return
+      this.emit({ type: "tv.pairing", host: tv.host, state: "connected", brand: tv.brand }, 0)
+      this.data.settings = { ...this.data.settings, tv: { on: true, tv } }
+      this.emit({ type: "settings", settings: this.data.settings }, 0)
+    }, delay)
   }
 
   private later(fn: () => void, delay: number) {
@@ -576,29 +592,30 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "ok", id: message.id }, 160)
       case "tv.scan": {
         const run = ++this.tvRun
-        const count = Number(new URLSearchParams(globalThis.location?.search).get("tvs") ?? 2)
-        const tvs = [{ name: "Living Room TV", host: "192.168.1.246" }, { name: "Bedroom Fire TV", host: "192.168.1.154" }].slice(0, count)
+        const tvs = mockTvs.slice(0, Number(new URLSearchParams(globalThis.location?.search).get("tvs") ?? mockTvs.length))
         const found = (n: number, done: boolean, delay: number) => this.later(() => run === this.tvRun && this.emit({ type: "tv.found", tvs: tvs.slice(0, n), done }, 0), delay)
-        tvs.forEach((_, i) => found(i + 1, false, 550 * (i + 1)))
+        tvs.forEach((_, i) => found(i + 1, false, 300 * (i + 1)))
         return found(tvs.length, true, 1500)
       }
       case "tv.pair": {
         const { host } = message
         const run = ++this.tvRun
-        const step = (state: TvPairState, delay: number, text?: string) => this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", host, state, message: text }, 0), delay)
-        const known = ({ "192.168.1.246": "Living Room TV", "192.168.1.154": "Bedroom Fire TV" } as Record<string, string>)[host]
+        const tv = mockTvs.find((t) => t.host === host)
+        const step = (state: TvPairState, delay: number, extra?: { message?: string; length?: number }) => this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", host, state, brand: tv?.brand, ...extra }, 0), delay)
         step("connecting", 60)
-        if (!known) return step("failed", 1400, `Nothing answers at ${host}.`)
-        const bedroom = host === "192.168.1.154"
-        const allowAt = bedroom ? 1300 + 6000 : 1100
-        if (bedroom) step("needs_debugging", 1300)
-        step("waiting_for_allow", allowAt)
-        step("connected", allowAt + 3000)
-        return this.later(() => {
-          if (run !== this.tvRun) return
-          d.settings = { ...d.settings, tv: { on: true, tv: { name: message.name ?? known, host } } }
-          this.emit({ type: "settings", settings: d.settings }, 0)
-        }, allowAt + 3000)
+        if (!tv) return step("failed", 1400, { message: `Nothing answers at ${host}.` })
+        if (tv.brand === "google_tv") return step("needs_code", 1000, { length: 6 })
+        const allowAt = tv.brand === "roku" ? 0 : host === "192.168.1.154" ? 1300 + 6000 : 1100
+        if (host === "192.168.1.154") step("needs_debugging", 1300)
+        if (allowAt) step("waiting_for_allow", allowAt)
+        return this.tvConnected(run, tv, allowAt ? allowAt + 3000 : 900)
+      }
+      case "tv.code": {
+        const run = ++this.tvRun
+        const tv = mockTvs.find((t) => t.host === message.host)
+        if (!tv) return
+        if (message.code.length !== 6) return this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", host: tv.host, state: "needs_code", brand: tv.brand, length: 6, message: "That code didn't work." }, 0), 700)
+        return this.tvConnected(run, tv, 1200)
       }
       case "tv.cancel":
         this.tvRun++

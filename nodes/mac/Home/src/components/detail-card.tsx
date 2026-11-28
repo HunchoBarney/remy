@@ -77,7 +77,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                   tabIndex={-1}
                   className={cn(
                     "pointer-events-auto flex max-h-full w-full flex-col overflow-hidden border bg-popover text-popover-foreground shadow-[0_24px_80px_-20px_rgb(0_0_0/0.35),0_2px_8px_-2px_rgb(0_0_0/0.08)] outline-none",
-                    aside ? "max-w-[820px]" : size === "sm" ? "max-w-[560px]" : "max-w-[600px]"
+                    aside ? "max-w-[820px]" : size === "sm" ? "max-w-[480px]" : "max-w-[600px]"
                   )}
                 >
                   <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { ...fade, delay: grows ? 0.08 : 0 } }} exit={{ opacity: 0, transition: { duration: 0.08 } }} className="flex min-h-0 flex-1 flex-col">

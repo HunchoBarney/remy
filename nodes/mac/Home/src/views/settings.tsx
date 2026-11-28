@@ -76,8 +76,8 @@ export function SettingsView() {
             </Row>
           ))}
           {settings.tv && (
-            <Row label="Control my Fire TV">
-              <Switch checked={settings.tv.on} onCheckedChange={(on) => client.send({ type: "tv.settings", on }, "settings")} aria-label="Control my Fire TV" />
+            <Row label="Control my TV">
+              <Switch checked={settings.tv.on} onCheckedChange={(on) => client.send({ type: "tv.settings", on }, "settings")} aria-label="Control my TV" />
             </Row>
           )}
           {settings.tv?.on && (
