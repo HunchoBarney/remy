@@ -206,7 +206,7 @@ export const TASKS: Task[] = [
     params: (rng) => { const offset = 2 + Math.floor(rng() * 5); return { who: person(rng), offset, hour: 10 + Math.floor(rng() * 6), minute: pick(rng, [0, 30]) }; },
     say: (p) => "Put lunch with " + p.who + " on my calendar on " + WEEKDAYS[day(+p.offset).getDay()] + " at " + spokenTime(+p.hour, +p.minute) + " for an hour.",
     async check(p, mac) {
-      const from = day(+p.offset), to = day(+p.offset + 1);
+      const from = day(+p.offset);
       const found = [...await macEvents(mac, p.who, day(0), day(9)), ...await remyEvents(mac, p.who, day(0), day(9))];
       const start = new Date(from); start.setHours(+p.hour, +p.minute);
       const right = found.filter((e) => e.start === isoLocal(start) && e.minutes === 60);

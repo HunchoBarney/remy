@@ -14,7 +14,7 @@
  * Results: evals/results/<label>/ (results.json, summary.md and the node's own logs).
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -50,8 +50,10 @@ class Node {
   constructor(invite?: string) {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(this.dir, "commands.jsonl"), "", { mode: 0o600 });
-    const env = invite ? ["--env", "REMY_EVAL_INVITE=" + invite] : [];
-    spawn("/usr/bin/open", ["-n", "-W", ...env, APP, "--args", "--eval", this.dir], { stdio: "ignore", detached: true }).unref();
+    // The invite code goes through launchd's environment for the moment of the launch, never on a command line or in a file.
+    if (invite) execFileSync("/bin/launchctl", ["setenv", "REMY_EVAL_INVITE", invite]);
+    try { execFileSync("/usr/bin/open", ["-n", APP, "--args", "--eval", this.dir]); }
+    finally { if (invite) execFileSync("/bin/launchctl", ["unsetenv", "REMY_EVAL_INVITE"]); }
   }
   send(command: Record<string, unknown>) { appendFileSync(join(this.dir, "commands.jsonl"), JSON.stringify(command) + "\n"); }
   private poll() {
@@ -87,7 +89,7 @@ const mac: Mac = {
   async osa(source) {
     const id = randomUUID(), from = node.events.length;
     node.send({ type: "osa", id, source });
-    const e = await node.next((e) => e.type === "osa" && e.id === id, 60_000, from);
+    const e = await node.next((e) => e.type === "osa" && e.id === id, has("grant") ? 300_000 : 60_000, from);
     if (!e) throw new Error("AppleScript timed out");
     if (!e.ok) throw new Error(e.error || "AppleScript failed");
     return e.output as string;
@@ -209,7 +211,9 @@ async function hidden(prompt: string): Promise<string> {
     for (const c of String(chunk)) {
       if (c === "\r" || c === "\n") { if (process.stdin.isTTY) process.stdin.setRawMode(false); process.stdout.write("\n"); process.stdin.pause(); return typed.trim(); }
       if (c === "\u0003") process.exit(130);
+      const before = typed.length;
       typed = c === "\u007f" ? typed.slice(0, -1) : typed + c;
+      process.stdout.write(typed.length > before ? "•" : "\b \b");
     }
   }
   return typed.trim();
@@ -234,8 +238,11 @@ async function grant() {
   for (const [app, source] of apps) {
     try { await mac.osa(source); console.log("  " + app + ": allowed"); } catch (e) { console.log("  " + app + ": " + (e as Error).message); }
   }
-  const e = await node.next((e) => e.type === "permissions", 120_000, 0);
-  console.log("  node: " + JSON.stringify(e ?? "no answer"));
+  const from = node.events.length;
+  node.send({ type: "permissions", id: "check" });
+  const e = await node.next((e) => e.type === "permissions" && e.id === "check", 60_000, from);
+  for (const key of ["accessibility", "screen", "calendar", "reminders"]) console.log("  " + key + ": " + (e?.[key] ? "allowed" : "NOT allowed"));
+  if (!e?.accessibility || !e?.screen) console.log("Switch Remy Eval on in System Settings > Privacy & Security > Accessibility and > Screen & System Audio Recording, then run --grant again.");
 }
 
 async function main() {
