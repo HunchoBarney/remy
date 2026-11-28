@@ -201,3 +201,13 @@ test("reading another window isn't a read-back of the one written, so a done sti
   assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), "Done.");
   assert.equal(bodies.length, 1);
 });
+
+test("a write by element_token alone is checked on the window its token was read from", async () => {
+  const { node, calls } = mac(false);
+  const turn = new Turn(node, ASKED);
+  const { client, bodies } = model({ achieved: true, evidence: "captions off" });
+  const { run } = agent(turn, { steps: [["get_window_state", { pid: 501, window_id: 77 }], ["click", { element_token: "s1:4" }]], reply: "Done." });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), "Done.");
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(calls.at(-1), { tool: "get_window_state", args: { pid: 501, window_id: 77 } });
+});

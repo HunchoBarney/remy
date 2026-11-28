@@ -116,6 +116,8 @@ export class Turn {
   private = false;
   /** The last screen write nothing has confirmed, which a reply saying done is checked against (done.ts). */
   unverified?: Write;
+  /** The window the run last read, where a write by element_token alone went (its tokens come from the run's own reads). */
+  private read?: { pid?: unknown; window_id?: unknown };
   /** Time spent waiting on the Mac's tools this turn. */
   toolMs = 0;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -153,8 +155,10 @@ export class Turn {
       throw new Error("needs consent");
     }
     if (result.ok && this.approved && gated(tool, args)) this.approved = undefined;
-    if (result.ok && screenWrite(tool, args)) this.unverified = result.effect === "confirmed" ? undefined : { tool, args };
-    else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
+    if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
+    if (result.ok && screenWrite(tool, args)) {
+      this.unverified = result.effect === "confirmed" ? undefined : { tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args };
+    } else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
