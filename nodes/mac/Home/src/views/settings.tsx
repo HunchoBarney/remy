@@ -14,7 +14,7 @@ import { FeedbackDialog } from "@/components/feedback"
 import type { SuggestionKind } from "@/bridge/types"
 import { InlineError } from "@/components/inline-error"
 import { morphId, openDetail } from "@/lib/detail"
-import { PLANS, TRIAL, daysLeft, isPaused, planName, planPercent, renewsOn, resetsAt } from "@/lib/plans"
+import { PLANS, TRIAL, accessUntil, daysLeft, isPaused, planName, planPercent, renewsOn, resetsAt } from "@/lib/plans"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
@@ -45,24 +45,40 @@ const tvSetup = { kind: "tv", id: "setup" } as const
 
 /** This month's plan: one percentage, of whichever limit is closest, and when it resets. Hidden for anyone without a plan. */
 function PlanGroup() {
-  const { usage } = useRemyState()
-  if (!usage) return null
+  const { usage, billing, features } = useRemyState()
+  const testBilling = features.includes("billing.test")
+  const open = () => openDetail({ kind: "plan", id: "change" })
+  if (!usage) return testBilling ? (
+    <Group title="Plan">
+      <Row label={billing?.state === "free" ? "Free" : "Test billing"} hint={billing?.state === "free" ? "No active subscription" : "Checking plan status…"}>
+        <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={open}>See plans</Button>
+      </Row>
+    </Group>
+  ) : null
   const percent = planPercent(usage)
   const paused = isPaused(usage)
   const top = usage.plan === PLANS[PLANS.length - 1].id
   const trial = usage.plan === TRIAL.id
-  const upgrade = !top && (trial || percent >= 80)
-  const open = () => openDetail({ kind: "plan", id: "change" })
+  const upgrade = !testBilling && !top && (trial || percent >= 80)
+  const accessEnd = accessUntil(billing)
+  const status = billing?.state === "past_due" ? "Payment failed. Quick answers only." : accessEnd ?
+    `Access until ${accessEnd}` : trial ? (usage.ends_at ? daysLeft(usage.ends_at, clock()) : null) :
+    `${paused ? "Big jobs wait until" : "Limits reset"} ${renewsOn(resetsAt(usage.month))}`
   return (
     <Group title="Plan">
       <div data-morph={morphId({ kind: "plan", id: "change" })} className="px-3.5 pt-3 pb-3.5">
         <div className="flex items-center gap-4">
           <div className="min-w-0 flex-1">
             <p className="truncate text-[13px] font-medium">{planName(usage.plan)}</p>
-            <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground tabular">{trial ? (usage.ends_at ? daysLeft(usage.ends_at, clock()) : null) : `${paused ? "Big jobs wait until" : "Resets"} ${renewsOn(resetsAt(usage.month))}`}</p>
+            <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground tabular">{status}</p>
+            {testBilling && usage.live && (
+              <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground tabular">
+                {Math.floor(usage.live.limit / 60).toLocaleString()} Live minutes {trial ? "in this trial" : "this month"}
+              </p>
+            )}
           </div>
           <NumberFlow value={percent} suffix="%" className="text-[15px] font-semibold tracking-[-0.01em] tabular" aria-label={`${percent}% used`} />
-          <Button size="xs" variant={upgrade ? "default" : "outline"} className="rounded-full px-2.5" onClick={open}>{upgrade ? "Upgrade" : "Change plan"}</Button>
+          <Button size="xs" variant={upgrade ? "default" : "outline"} className="rounded-full px-2.5" onClick={open}>{testBilling ? "Manage plan" : upgrade ? "Upgrade" : "Change plan"}</Button>
         </div>
         <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
           <motion.div
@@ -84,7 +100,15 @@ export function SettingsView({ go }: { go?: (view: View) => void }) {
   const { settings, errors, apps, devices, proactive, place, mutes, features } = useRemyState()
   useEffect(() => { client.send({ type: "feed.mutes" }) }, [client])
   const usageReady = features.includes("usage.get")
-  useEffect(() => { client.loadUsage() }, [client, usageReady])
+  const testBilling = features.includes("billing.test")
+  useEffect(() => {
+    client.loadUsage()
+    if (!testBilling) return
+    const refresh = () => { if (document.visibilityState === "visible") client.loadUsage() }
+    const interval = window.setInterval(refresh, 8_000)
+    window.addEventListener("focus", refresh)
+    return () => { window.clearInterval(interval); window.removeEventListener("focus", refresh) }
+  }, [client, usageReady, testBilling])
   const [adding, setAdding] = useState(false)
   const [feedback, setFeedback] = useState(false)
   if (!settings) return <div className="mx-auto max-w-[620px] space-y-3 px-8 pt-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 rounded-[14px]" />)}</div>
