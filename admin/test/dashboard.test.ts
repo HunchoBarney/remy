@@ -6,39 +6,50 @@ import { brainSource } from "../worker/brain.ts";
 import { demoSource } from "../worker/demo.ts";
 import { accessIdentity, csrfToken } from "../worker/security.ts";
 import type { AuditEntry } from "../shared/types.ts";
-import type { ChallengeKind, Passkey, Store } from "../worker/store.ts";
+import type { Passkey, Pending, Store } from "../worker/store.ts";
 
 const ORIGIN = "https://admin.example";
 const SECRET = "test-secret";
 
-function memoryStore(log: Omit<AuditEntry, "id" | "at">[]): Store & { keys: Passkey[]; grants: Map<string, number> } {
+function memoryStore(log: Omit<AuditEntry, "id" | "at">[]) {
   const keys: Passkey[] = [];
-  const challenges = new Map<string, { challenge: string; kind: ChallengeKind; expires: number }>();
+  const challenges = new Map<string, Pending & { expires: number }>();
   const grants = new Map<string, number>();
-  return {
+  const marks = { read: new Set<string>(), seen: new Set<string>() };
+  const store: Store & { keys: Passkey[]; grants: Map<string, number>; allow(action: string, target?: string, session?: string, until?: number): void } = {
     keys, grants,
+    allow: (action, target = "", session = "s1", until = Date.now() + 60_000) => void grants.set(`${session}|${action}|${target}`, until),
     record: async (entry) => void log.push(entry),
     list: async () => [],
     passkeys: async () => keys,
     addPasskey: async (passkey) => void keys.push(passkey),
     setCounter: async () => {},
-    putChallenge: async (session, challenge, kind, expires) => void challenges.set(session, { challenge, kind, expires }),
+    putChallenge: async (session, pending, expires) => void challenges.set(session, { ...pending, expires }),
     takeChallenge: async (session, now) => {
       const found = challenges.get(session);
       challenges.delete(session);
-      return found && found.expires >= now ? { challenge: found.challenge, kind: found.kind } : null;
+      if (!found || found.expires < now) return null;
+      const { expires: _, ...pending } = found;
+      return pending;
     },
-    grant: async (session, until) => void grants.set(session, until),
-    granted: async (session, now) => (grants.get(session) ?? 0) >= now,
+    marked: async (kind) => new Set(marks[kind]),
+    mark: async (kind, ids) => void ids.forEach((id) => marks[kind].add(id)),
+    grant: async (session, action, target, until) => void grants.set(`${session}|${action}|${target}`, until),
+    consumeGrant: async (session, action, target, now) => {
+      const key = `${session}|${action}|${target}`;
+      const until = grants.get(key) ?? 0;
+      grants.delete(key);
+      return until >= now;
+    },
   };
+  return store;
 }
 
-function setup({ granted = true } = {}) {
+function setup() {
   const log: Omit<AuditEntry, "id" | "at">[] = [];
   const store = memoryStore(log);
-  if (granted) store.grants.set("s1", Date.now() + 60_000);
   const deps = {
-    identify: async (request: Request) => (request.headers.get("x-test-owner") ? { email: "owner@example.com", session: "s1" } : null),
+    identify: async (request: Request) => (request.headers.get("x-test-owner") ? { email: "owner@example.com", session: request.headers.get("x-test-session") ?? "s1" } : null),
     csrfSecret: SECRET, source: demoSource(), store, assets: async () => new Response("<html>"), demo: false,
   };
   return { log, deps, store };
@@ -74,13 +85,17 @@ test("an action without the CSRF token, from another origin or not as JSON is re
   assert.ok(log.every((entry) => entry.outcome === "refused" && entry.action === "invite.issue"));
 });
 
-test("a good action runs, is audited without its code, and a token from another session fails", async () => {
-  const { deps, log } = setup();
+test("a good action runs, is audited before and after without its code, and a token from another session fails", async () => {
+  const { deps, log, store } = setup();
+  store.allow("invite.issue");
   const reply = await handle(await post("/api/invites", {}, JSON.stringify({ name: "Rosa" })), deps);
   assert.equal(reply.status, 200);
   const issued = (await reply.json()) as { code: string; account: { id: string } };
   assert.match(issued.code, /^REMY-/);
-  assert.deepEqual(log, [{ actor: "owner@example.com", action: "invite.issue", target: issued.account.id, outcome: "ok" }]);
+  assert.deepEqual(log, [
+    { actor: "owner@example.com", action: "invite.issue", outcome: "started" },
+    { actor: "owner@example.com", action: "invite.issue", target: issued.account.id, outcome: "ok" },
+  ]);
   assert.ok(!JSON.stringify(log).includes(issued.code));
   const other = await handle(await post("/api/invites", { "x-csrf-token": await csrfToken(SECRET, "s2") }), deps);
   assert.equal(other.status, 403);
@@ -138,27 +153,62 @@ test("the brain client sends the admin token, keeps hashes to a 12-character pre
   await assert.rejects(source.revoke("acct_" + "1".repeat(20)), { status: 502, code: "not_deleted" });
 });
 
-test("every change needs a fresh Touch ID grant; without one it's refused, audited and never reaches the brain", async () => {
-  const { deps, log, store } = setup({ granted: false });
-  for (const path of ["/api/invites", "/api/owner-code", "/api/accounts/acct_" + "1".repeat(20) + "/revoke", "/api/accounts/acct_" + "1".repeat(20) + "/reissue"]) {
-    const reply = await handle(await post(path), deps);
-    assert.equal(reply.status, 401, path);
+test("every change needs Touch ID for that action and target: none, expired, replayed, another session's or another action's grant is refused", async () => {
+  const { deps, log, store } = setup();
+  const account = "acct_" + "1".repeat(20);
+  const refusedWith = async (path: string, headers: Record<string, string> = {}) => {
+    const reply = await handle(await post(path, headers), deps);
+    assert.equal(reply.status, 403, path);
     assert.equal(((await reply.json()) as { error: string }).error, "step_up");
-  }
+  };
+  for (const path of ["/api/invites", "/api/owner-code", `/api/accounts/${account}/revoke`, `/api/accounts/${account}/reissue`, `/api/accounts/${account}/plan`, `/api/homes/${account}/allowance`]) await refusedWith(path);
   assert.ok(log.every((entry) => entry.outcome === "refused" && entry.detail === "step_up"));
-  store.grants.set("s1", Date.now() - 1);
-  assert.equal((await handle(await post("/api/invites"), deps)).status, 401);
-  store.grants.set("s1", Date.now() + 60_000);
+
+  store.allow("account.revoke", account, "s1", Date.now() - 1);
+  await refusedWith(`/api/accounts/${account}/revoke`);
+  store.allow("account.revoke", account, "s2");
+  await refusedWith(`/api/accounts/${account}/revoke`);
+  store.allow("invite.reissue", account);
+  await refusedWith(`/api/accounts/${account}/revoke`);
+  store.allow("account.revoke", "acct_" + "2".repeat(20));
+  await refusedWith(`/api/accounts/${account}/revoke`);
+
+  store.allow("invite.issue");
   assert.equal((await handle(await post("/api/invites"), deps)).status, 200);
+  await refusedWith("/api/invites");
+});
+
+test("marking feedback read and crashes seen needs no Touch ID but is CSRF-checked and audited", async () => {
+  const { deps, log } = setup();
+  const inbox = (await (await handle(new Request(ORIGIN + "/api/inbox", { headers: { "x-test-owner": "1" } }), deps)).json()) as { feedback: { id: string; read: boolean }[] };
+  const first = inbox.feedback[0].id;
+  assert.equal((await handle(await post("/api/feedback/read", {}, JSON.stringify({ ids: [first] })), deps)).status, 200);
+  assert.equal((await handle(await post("/api/feedback/read", { "x-csrf-token": "" }, JSON.stringify({ ids: [first] })), deps)).status, 403);
+  assert.equal((await handle(await post("/api/feedback/read", {}, JSON.stringify({ ids: ["<script>"] })), deps)).status, 400);
+  const after = (await (await handle(new Request(ORIGIN + "/api/inbox", { headers: { "x-test-owner": "1" } }), deps)).json()) as { feedback: { id: string; read: boolean }[] };
+  assert.equal(after.feedback.find((note) => note.id === first)?.read, true);
+  assert.deepEqual(log.map((entry) => entry.outcome), ["started", "ok", "refused", "started", "refused"]);
+});
+
+test("extra allowance is capped per day", async () => {
+  const { deps, store } = setup();
+  const people = (await (await handle(new Request(ORIGIN + "/api/people", { headers: { "x-test-owner": "1" } }), deps)).json()) as { people: { id: string; owner: boolean }[] };
+  const tester = people.people.find((person) => !person.owner)!.id;
+  const give = async (cents: number) => (store.allow("home.allowance", tester), handle(await post(`/api/homes/${tester}/allowance`, {}, JSON.stringify({ cents })), deps));
+  assert.equal((await give(300)).status, 200);
+  assert.equal((await give(300)).status, 409);
+  assert.equal((await give(10_000)).status, 400);
 });
 
 test("the first passkey registers; after that only an existing one signs, and an answer with no challenge is refused", async () => {
-  const { deps, store, log } = setup({ granted: false });
-  const first = (await (await handle(await post("/api/passkey/options"), deps)).json()) as { register: boolean; options: { challenge: string; authenticatorSelection?: { userVerification?: string } } };
+  const { deps, store, log } = setup();
+  const body = (extra: Record<string, unknown> = {}) => JSON.stringify({ action: "account.revoke", target: "acct_" + "1".repeat(20), ...extra });
+  assert.equal((await handle(await post("/api/passkey/options", {}, JSON.stringify({ action: "anything" })), deps)).status, 400);
+  const first = (await (await handle(await post("/api/passkey/options", {}, body()), deps)).json()) as { register: boolean; options: { challenge: string; authenticatorSelection?: { userVerification?: string } } };
   assert.equal(first.register, true);
   assert.equal(first.options.authenticatorSelection?.userVerification, "required");
   store.keys.push({ id: "cred1", publicKey: "AA", counter: 0, at: 1 });
-  const next = (await (await handle(await post("/api/passkey/options", {}, JSON.stringify({ registered: false })), deps)).json()) as { register: boolean; options: { userVerification?: string; allowCredentials?: { id: string }[] } };
+  const next = (await (await handle(await post("/api/passkey/options", {}, body({ registered: false })), deps)).json()) as { register: boolean; options: { userVerification?: string; allowCredentials?: { id: string }[] } };
   assert.equal(next.register, false, "the hint only counts in the preview");
   assert.equal(next.options.userVerification, "required");
   assert.deepEqual(next.options.allowCredentials?.map((key) => key.id), ["cred1"]);
@@ -166,6 +216,17 @@ test("the first passkey registers; after that only an existing one signs, and an
   assert.equal(forged.status, 400);
   const replay = await handle(await post("/api/passkey/verify", {}, JSON.stringify({ response: {} })), deps);
   assert.equal(replay.status, 400, "the challenge was used up by the first answer");
-  assert.equal(store.grants.get("s1"), undefined);
-  assert.ok(log.filter((entry) => entry.action === "passkey.verify").every((entry) => entry.outcome === "refused"));
+  assert.equal(store.grants.size, 0);
+  assert.ok(log.filter((entry) => entry.action === "passkey.verify").every((entry) => entry.outcome !== "ok"));
+});
+
+test("the request detail holds the words only when the tester attached it to feedback", async () => {
+  const { deps } = setup();
+  const get = async (path: string) => (await handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), deps)).json();
+  const { requests } = (await get("/api/requests?outcome=problems")) as { requests: { id: string; attached: boolean; text?: string }[] };
+  assert.ok(requests.every((row) => row.text === undefined), "lists never carry words");
+  const attached = requests.find((row) => row.attached)!;
+  const plain = requests.find((row) => !row.attached)!;
+  assert.equal(typeof ((await get(`/api/requests/${attached.id}`)) as { text?: string }).text, "string");
+  assert.equal(((await get(`/api/requests/${plain.id}`)) as { text?: string }).text, undefined);
 });

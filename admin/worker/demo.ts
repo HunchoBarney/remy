@@ -1,5 +1,5 @@
-import type { Crash, Day, Feedback, GazeDiagnostics, Inbox, Invite, Issued, Overview, Person } from "../shared/types.ts";
-import { type Source, SourceError } from "./source.ts";
+import type { Crash, Day, FailureGroup, Feedback, Funnel, GazeDiagnostics, Inbox, Invite, Issued, LiveRun, Outcome, Overview, Person, RequestDetail, Step } from "../shared/types.ts";
+import { MAX_EXTRA_CENTS, type Source, SourceError } from "./source.ts";
 
 /** The preview's made-up beta: nine testers, a few open invites and two weeks of use. Actions change it until the isolate restarts. */
 
@@ -43,13 +43,80 @@ const GAZE: Record<number, GazeDiagnostics> = {
   4: { allowed: true, on: true, buttons: true, calibrated: true, camera: "allowed", sigma: [1.4, 1.9], counts: { camera_sessions: 3, frames: 18240, face_frames: 17102, requests: 14, picks: 11, unsure: 2, calibrations: 1 } },
 };
 
+/** Why requests in each app fail or stop, and how often each reason comes up. Spotify's is getting worse this week, Safari's better. */
+const REASONS: Record<string, [string, Outcome, (day: number) => number][]> = {
+  Safari: [["element_not_found", "failed", (d) => 8 - d * 0.95], ["page_timeout", "failed", () => 1.2]],
+  Mail: [["confirm_declined", "stopped", () => 2], ["send_failed", "failed", () => 0.6]],
+  Calendar: [["permission_denied", "failed", () => 1.2], ["event_conflict", "stopped", () => 0.8]],
+  Spotify: [["track_not_found", "failed", (d) => 0.3 + Math.max(d, 0) * 1.1], ["user_stopped", "stopped", () => 0.5]],
+  Messages: [["contact_ambiguous", "failed", () => 1.4], ["user_stopped", "stopped", () => 0.6]],
+  Notes: [["user_stopped", "stopped", () => 0.4]],
+  Finder: [["file_not_found", "failed", () => 0.7]],
+  Slack: [["auth_expired", "failed", () => 0.9]],
+};
+const TOOLS: Record<string, string[]> = {
+  Safari: ["open_app", "read_screen", "click", "type_text", "read_screen", "click"],
+  Mail: ["mail.search", "mail.read", "draft_reply", "confirm", "mail.send"],
+  Calendar: ["calendar.list", "calendar.create", "calendar.read_back"],
+  Spotify: ["spotify.search", "spotify.play"],
+  Messages: ["contacts.find", "messages.draft", "confirm", "messages.send"],
+  Notes: ["open_app", "type_text"],
+  Finder: ["finder.search", "open_file"],
+  Slack: ["slack.search", "slack.post"],
+};
+const ATTACHED: Record<number, { app: string; reason: string; text: string }> = {
+  1: { app: "Spotify", reason: "track_not_found", text: "play my focus playlist" },
+  4: { app: "Messages", reason: "contact_ambiguous", text: "text Sam that I'm running ten minutes late and press send" },
+};
+
 interface State {
   now: number;
   people: Person[];
   invites: Invite[];
   days: Day[];
   inbox: Inbox;
+  requests: RequestDetail[];
+  journeys: Map<string, Funnel["people"][number]>;
   serial: () => number;
+}
+
+function pickWeighted<T>(random: () => number, items: [T, number][]): T {
+  const total = items.reduce((sum, [, weight]) => sum + Math.max(weight, 0), 0);
+  let at = random() * total;
+  for (const [item, weight] of items) if ((at -= Math.max(weight, 0)) <= 0) return item;
+  return items[0][0];
+}
+
+/** Every request behind the day counts: who, which app, its steps, and why the failed and stopped ones ended. */
+function requestsFor(random: () => number, now: number, days: Day[], testers: Person[]): RequestDetail[] {
+  const rows: RequestDetail[] = [];
+  const startOfToday = Math.floor(now / DAY_MS) * DAY_MS;
+  days.forEach((day, i) => {
+    const dayStart = startOfToday - (13 - i) * DAY_MS;
+    const span = i === 13 ? Math.max(now - dayStart, 60_000) : DAY_MS;
+    const want: Outcome[] = [...Array(day.ok).fill("ok"), ...Array(day.failed).fill("failed"), ...Array(day.stopped).fill("stopped")];
+    for (const outcome of want) {
+      let app = pickWeighted(random, APPS.map(([name, share]) => [name, share] as [string, number]));
+      let reason: string | undefined;
+      if (outcome !== "ok") {
+        const options = Object.entries(REASONS).flatMap(([name, list]) => list.filter((row) => row[1] === outcome).map((row) => [[name, row[0]], row[2](i - 6)] as [[string, string], number]));
+        [app, reason] = pickWeighted(random, options);
+      }
+      const person = pickWeighted(random, testers.map((tester, n) => [tester, 9 - n] as [Person, number]));
+      const tools = TOOLS[app];
+      const failAt = outcome === "ok" ? -1 : Math.min(tools.length - 1, Math.floor(random() * tools.length));
+      const stepList: Step[] = tools.slice(0, failAt === -1 ? tools.length : failAt + 1).map((tool, n) => ({
+        tool, app, ms: Math.round(180 + random() * (tool.includes("read") ? 1400 : 700)), ok: n !== failAt,
+        ...(n === failAt && outcome === "failed" ? { error: reason } : {}),
+      }));
+      rows.push({
+        id: `req_${Math.floor(random() * 2 ** 40).toString(36)}${rows.length.toString(36)}`, at: Math.round(dayStart + random() * span), home: person.id, person: person.name,
+        app, outcome, ...(reason ? { reason } : {}), ms: stepList.reduce((sum, step) => sum + step.ms, 0) + 400, cents: Math.round(2 + random() * 9),
+        steps: stepList.length, attached: false, stepList,
+      });
+    }
+  });
+  return rows.sort((a, b) => b.at - a.at);
 }
 
 let state: State | undefined;
@@ -94,12 +161,37 @@ function build(now: number): State {
   ];
   invites.sort((a, b) => b.issuedAt - a.issuedAt);
   const feedback: Feedback[] = FEEDBACK.map((text, i) => ({
-    id: crypto.randomUUID(), day: utcDay(now - Math.floor(i * 1.6) * DAY_MS), text, version: "0.9.3", build: String(412 - i), os: "macOS 26.1", requests: (i * 2) % 4,
+    id: crypto.randomUUID(), day: utcDay(now - Math.floor(i * 1.6) * DAY_MS), text, version: "0.9.3", build: String(412 - i), os: "macOS 26.1", requests: 0,
     ...(GAZE[i] ? { gaze: GAZE[i] } : {}),
   }));
   const crashes: Crash[] = days.flatMap((day) => (day.crashes ? [{ id: crypto.randomUUID(), day: day.day, version: "0.9.2", build: "398", os: "macOS 26.1", arch: "arm64", bytes: 48_000 + Math.round(random() * 90_000) }] : [])).reverse();
+  const testers = people.filter((person) => !person.owner);
+  testers[1].centsToday = 200;
+  const requests = requestsFor(random, now, days, testers);
+  for (const [index, { app, reason, text }] of Object.entries(ATTACHED)) {
+    const row = requests.find((request) => request.app === app && request.reason === reason && !request.attached);
+    if (!row) continue;
+    Object.assign(row, { attached: true, text, feedbackId: feedback[Number(index)].id });
+    Object.assign(feedback[Number(index)], { requests: 1, requestIds: [row.id] });
+  }
+  const journeys = new Map<string, Funnel["people"][number]>();
+  for (const invite of invites) {
+    if (invite.status === "revoked") continue;
+    const person = people.find((row) => row.id === invite.id);
+    const installed = person?.installs[0]?.at;
+    const first = installed ? requests.filter((row) => row.home === invite.id).at(-1)?.at : undefined;
+    const use = TESTERS.find(([name]) => name === invite.name)?.[1] ?? 0;
+    journeys.set(invite.id, {
+      id: invite.id, name: invite.name ?? "Unnamed", invited: invite.issuedAt,
+      ...(installed ? { installed } : {}),
+      ...(installed && person && person.name !== "Chris Nakamura" ? { onboarded: installed + 40 * 60_000 } : {}),
+      ...(first ? { firstRequest: first } : {}),
+      ...(first && now - first > DAY_MS ? { day2: use > 0.2 } : {}),
+      ...(first && now - first > 7 * DAY_MS ? { day7: use > 0.4 } : {}),
+    });
+  }
   let id = 0;
-  return { now, people, invites, days, inbox: { feedback, crashes }, serial: () => ++id };
+  return { now, people, invites, days, inbox: { feedback, crashes }, requests, journeys, serial: () => ++id };
 }
 
 export function demoSource(): Source {
@@ -152,5 +244,72 @@ export function demoSource(): Source {
       person.installs.splice(at, 1);
     },
     ownerCode: async () => ({ code: code(random), expires: Date.now() + 15 * 60_000, account: { id: "owner" } }),
+
+    async requests(filter) {
+      return s.requests.filter((row) =>
+        (!filter.outcome || (filter.outcome === "problems" ? row.outcome !== "ok" : row.outcome === filter.outcome))
+        && (!filter.app || row.app === filter.app) && (!filter.reason || row.reason === filter.reason)
+        && (!filter.home || row.home === filter.home) && (!filter.since || row.at >= filter.since))
+        .slice(0, 200).map(({ stepList: _, text: __, feedbackId: ___, ...row }) => row);
+    },
+    async request(id) {
+      const row = s.requests.find((request) => request.id === id);
+      if (!row) throw new SourceError(404, "not_found");
+      return row;
+    },
+    async failures() {
+      const start = Math.floor(now / DAY_MS) * DAY_MS - 13 * DAY_MS;
+      const groups = new Map<string, FailureGroup>();
+      for (const row of s.requests) {
+        if (row.outcome === "ok" || !row.reason) continue;
+        const index = Math.floor((row.at - start) / DAY_MS);
+        const key = `${row.app}|${row.reason}`;
+        const group = groups.get(key) ?? { app: row.app, reason: row.reason, days: Array(7).fill(0), total: 0, prior: 0 };
+        if (index >= 7) (group.days[index - 7]++, group.total++);
+        else group.prior++;
+        groups.set(key, group);
+      }
+      return [...groups.values()].filter((group) => group.total || group.prior).sort((a, b) => b.total - a.total);
+    },
+    async funnel() {
+      const people = [...s.journeys.values()];
+      const count = (key: keyof Funnel["people"][number]) => people.filter((row) => row[key] !== undefined && row[key] !== false).length;
+      const of = people.length;
+      return {
+        stages: [
+          { key: "invited", label: "Invited", count: of, of },
+          { key: "installed", label: "Installed", count: count("installed"), of },
+          { key: "onboarded", label: "Set up", count: count("onboarded"), of },
+          { key: "firstRequest", label: "First request", count: count("firstRequest"), of },
+          { key: "day2", label: "Back day 2", count: count("day2"), of: people.filter((row) => row.day2 !== undefined).length },
+          { key: "day7", label: "Back day 7", count: count("day7"), of: people.filter((row) => row.day7 !== undefined).length },
+        ],
+        people,
+      };
+    },
+    async live(): Promise<LiveRun[]> {
+      const [maya, dev] = s.people.filter((person) => !person.owner && !person.revoked);
+      return [
+        ...(maya ? [{ id: "run_live_1", person: maya.name, home: maya.id, app: "Safari", label: "Table at Nopa", startedAt: now - 42_000, step: "click" }] : []),
+        ...(dev ? [{ id: "run_live_2", person: dev.name, home: dev.id, app: "Mail", label: "Inbox cleanup", startedAt: now - 3 * 60_000, step: "mail.search" }] : []),
+      ];
+    },
+    async system() {
+      const today = s.days[13];
+      return { brain: "a57cccc", keys: "4f0ed540", poolCents: today.testerCents + today.ownerCents, poolCap: 2000 };
+    },
+    async allowance(home, cents) {
+      const person = s.people.find((row) => row.id === home && !row.owner);
+      if (!person) throw new SourceError(404, "not_found");
+      const extraToday = (person.extraToday ?? 0) + cents;
+      if (extraToday > MAX_EXTRA_CENTS) throw new SourceError(409, "allowance_max");
+      person.extraToday = extraToday;
+      return { extraToday };
+    },
+    async setPlan(account, plan) {
+      const person = s.people.find((row) => row.id === account);
+      if (!person) throw new SourceError(404, "not_found");
+      person.plan = plan ? { name: plan, percent: Math.round(random() * 60) } : null;
+    },
   };
 }

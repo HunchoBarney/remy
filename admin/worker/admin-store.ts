@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { AuditEntry } from "../shared/types.ts";
-import type { ChallengeKind, Passkey } from "./store.ts";
+import type { Passkey, Pending } from "./store.ts";
 
 const KEEP = 10_000;
 
@@ -12,8 +12,9 @@ export class AdminStore extends DurableObject<Record<string, never>> {
     super(ctx, env);
     this.sql.exec("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, outcome TEXT NOT NULL, detail TEXT)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, counter INTEGER NOT NULL, transports TEXT, at INTEGER NOT NULL)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS challenges (session TEXT PRIMARY KEY, challenge TEXT NOT NULL, kind TEXT NOT NULL, expires INTEGER NOT NULL)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS grants (session TEXT PRIMARY KEY, until INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS challenges (session TEXT PRIMARY KEY, challenge TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, expires INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS grants (session TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (session, action, target))");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS marks (kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, id))");
   }
 
   record(entry: Omit<AuditEntry, "id" | "at">): void {
@@ -45,23 +46,38 @@ export class AdminStore extends DurableObject<Record<string, never>> {
     this.sql.exec("UPDATE passkeys SET counter = ? WHERE id = ?", counter, id);
   }
 
-  putChallenge(session: string, challenge: string, kind: ChallengeKind, expires: number): void {
+  putChallenge(session: string, pending: Pending, expires: number): void {
     this.sql.exec("DELETE FROM challenges WHERE expires < ?", Date.now());
-    this.sql.exec("INSERT OR REPLACE INTO challenges (session, challenge, kind, expires) VALUES (?, ?, ?, ?)", session, challenge, kind, expires);
+    this.sql.exec("INSERT OR REPLACE INTO challenges (session, challenge, kind, action, target, expires) VALUES (?, ?, ?, ?, ?, ?)",
+      session, pending.challenge, pending.kind, pending.action, pending.target, expires);
   }
 
-  takeChallenge(session: string, now: number): { challenge: string; kind: ChallengeKind } | null {
-    const row = this.sql.exec("SELECT challenge, kind, expires FROM challenges WHERE session = ?", session).toArray()[0];
+  takeChallenge(session: string, now: number): Pending | null {
+    const row = this.sql.exec("SELECT challenge, kind, action, target, expires FROM challenges WHERE session = ?", session).toArray()[0];
     this.sql.exec("DELETE FROM challenges WHERE session = ?", session);
-    return row && Number(row.expires) >= now ? { challenge: row.challenge as string, kind: row.kind as ChallengeKind } : null;
+    return row && Number(row.expires) >= now
+      ? { challenge: row.challenge as string, kind: row.kind as Pending["kind"], action: row.action as string, target: row.target as string }
+      : null;
   }
 
-  grant(session: string, until: number): void {
+  marked(kind: "read" | "seen"): Set<string> {
+    return new Set(this.sql.exec("SELECT id FROM marks WHERE kind = ?", kind).toArray().map((row) => row.id as string));
+  }
+
+  mark(kind: "read" | "seen", ids: string[]): void {
+    const now = Date.now();
+    for (const id of ids.slice(0, 500)) this.sql.exec("INSERT OR IGNORE INTO marks (kind, id, at) VALUES (?, ?, ?)", kind, id.slice(0, 64), now);
+    this.sql.exec("DELETE FROM marks WHERE at < ?", now - 90 * 86_400_000);
+  }
+
+  grant(session: string, action: string, target: string, until: number): void {
     this.sql.exec("DELETE FROM grants WHERE until < ?", Date.now());
-    this.sql.exec("INSERT OR REPLACE INTO grants (session, until) VALUES (?, ?)", session, until);
+    this.sql.exec("INSERT OR REPLACE INTO grants (session, action, target, until) VALUES (?, ?, ?, ?)", session, action, target, until);
   }
 
-  granted(session: string, now: number): boolean {
-    return Number(this.sql.exec("SELECT until FROM grants WHERE session = ?", session).toArray()[0]?.until ?? 0) >= now;
+  consumeGrant(session: string, action: string, target: string, now: number): boolean {
+    const row = this.sql.exec("SELECT until FROM grants WHERE session = ? AND action = ? AND target = ?", session, action, target).toArray()[0];
+    this.sql.exec("DELETE FROM grants WHERE session = ? AND action = ? AND target = ?", session, action, target);
+    return Number(row?.until ?? 0) >= now;
   }
 }

@@ -1,9 +1,13 @@
-import type { Crash, Day, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Tier } from "../shared/types.ts";
+import type { Crash, Day, FailureGroup, Feedback, Funnel, Inbox, Install, Invite, Issued, LiveRun, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
 import { type Source, SourceError } from "./source.ts";
 
 interface Account { id: string; name?: string; uses: number; used: number; signedIn: boolean; revoked: boolean; at: number }
 interface BoundInstall { install: string; home: string; at: number }
-interface Usage { day: string; caps: { home: number; all: number }; testers: number; owner: number; homes: { home: string; cents: number }[] }
+/** `plan` is JARA-153's planUsage (#113); `extraCents` is today's extra allowance (proposed, with POST /admin/homes/:id/allowance). */
+interface Usage {
+  day: string; caps: { home: number; all: number }; testers: number; owner: number;
+  homes: { home: string; cents: number; extraCents?: number; plan?: { plan: Plan | null; percent: number } }[];
+}
 /** GET /admin/overview, which the brain adds after JARA-142's admission PR (stats.ts): per-day counts and per-home figures, no content. */
 interface BrainOverview {
   days: Omit<Day, "feedback" | "crashes">[];
@@ -95,19 +99,21 @@ export function brainSource(brain: Fetcher, token: string): Source {
           id, name, owner, tier, revoked, installs: list,
           ...(home?.lastSeen ? { lastSeen: home.lastSeen } : {}),
           centsToday: spent.homes.find((row) => row.home === id)?.cents ?? 0,
+          extraToday: spent.homes.find((row) => row.home === id)?.extraCents ?? 0,
+          plan: ((usage) => (usage?.plan ? { name: usage.plan, percent: usage.percent } : null))(spent.homes.find((row) => row.home === id)?.plan),
           centsMonth: home?.centsMonth ?? null, apps: home?.apps ?? null, requestsWeek: home?.requestsWeek ?? null,
         };
       };
       return [
         person(OWNER, "You", true, false, true),
-        ...rows.filter((row) => row.used > 0 || row.revoked).map((row) => person(row.id, row.name ?? "Unnamed", false, row.revoked, row.signedIn)),
+        ...rows.filter((row) => row.used > 0 || row.signedIn || row.revoked).map((row) => person(row.id, row.name ?? "Unnamed", false, row.revoked, row.signedIn)),
       ];
     },
 
     async invites(): Promise<Invite[]> {
       return (await accounts()).map((row) => ({
         id: row.id, ...(row.name ? { name: row.name } : {}),
-        status: row.revoked ? "revoked" : row.used > 0 ? "redeemed" : "unused", issuedAt: row.at, installs: row.used,
+        status: row.revoked ? "revoked" : row.used > 0 || row.signedIn ? "redeemed" : "unused", issuedAt: row.at, installs: row.used,
       }));
     },
 
@@ -115,7 +121,7 @@ export function brainSource(brain: Fetcher, token: string): Source {
       const [notes, reports] = await Promise.all([feedback(), crashes()]);
       return {
         feedback: notes.map((row) => ({
-          id: row.id, day: row.day, text: row.text, requests: row.requests.length,
+          id: row.id, day: row.day, text: row.text, requests: row.requests.length, requestIds: row.requests,
           ...(row.app.version ? { version: row.app.version } : {}), ...(row.app.build ? { build: row.app.build } : {}),
           ...(row.os ? { os: row.os } : {}), ...(row.gaze ? { gaze: row.gaze } : {}),
         })),
@@ -143,6 +149,22 @@ export function brainSource(brain: Fetcher, token: string): Source {
     async ownerCode() {
       const { code, expires } = await action(call<{ code: string; expires: number }>("POST", "/admin/owner-code", {}));
       return { code, expires, account: { id: OWNER } };
+    },
+
+    // The routes below are proposed for JARA-142 and JARA-151 (KAR-260's per-turn rows); until they exist the page says so.
+    async requests(filter) {
+      const query = new URLSearchParams({ limit: "200" });
+      for (const [key, value] of Object.entries(filter)) if (value !== undefined) query.set(key, String(value));
+      return (await optional(call<{ requests: RequestRow[] }>("GET", `/admin/requests?${query}`)))?.requests ?? null;
+    },
+    request: (id) => action(call<RequestDetail>("GET", `/admin/requests/${encodeURIComponent(id)}`)),
+    failures: async () => (await optional(call<{ groups: FailureGroup[] }>("GET", "/admin/failures?days=7")))?.groups ?? null,
+    funnel: async () => (await optional(call<{ funnel: Funnel }>("GET", "/admin/funnel")))?.funnel ?? null,
+    live: async () => (await optional(call<{ runs: LiveRun[] }>("GET", "/admin/live")))?.runs ?? null,
+    system: async () => (await optional(call<System>("GET", "/admin/version"))) ?? { brain: null, keys: null, poolCents: null, poolCap: null },
+    allowance: (home, cents) => action(call<{ extraToday: number }>("POST", `/admin/homes/${home}/allowance`, { cents })),
+    async setPlan(account, plan) {
+      await action(call("POST", `/admin/accounts/${account}/plan`, { plan }));
     },
   };
 }

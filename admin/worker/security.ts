@@ -22,10 +22,13 @@ export function accessIdentity(config: { team?: string; aud?: string; owner?: st
     let keys = keySets.get(team);
     if (!keys) keySets.set(team, (keys = createRemoteJWKSet(new URL(`https://${team}/cdn-cgi/access/certs`))));
     try {
-      const { payload } = await jwtVerify(token, keys, { issuer: `https://${team}`, audience: aud, algorithms: ["RS256"] });
+      const { payload } = await jwtVerify(token, keys, {
+        issuer: `https://${team}`, audience: aud, algorithms: ["RS256"],
+        requiredClaims: ["exp", "iat", "sub", "email"], maxTokenAge: "24h", clockTolerance: 60,
+      });
       const email = typeof payload.email === "string" ? payload.email.toLowerCase() : "";
       if (!email || email !== owner.trim().toLowerCase()) return null;
-      return { email, session: `${payload.sub ?? email}|${payload.iat ?? 0}` };
+      return { email, session: `${payload.sub}|${payload.iat}` };
     } catch {
       return null;
     }

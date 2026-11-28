@@ -11,6 +11,14 @@ export interface Passkey {
 
 export type ChallengeKind = "register" | "authenticate";
 
+/** A WebAuthn challenge waiting for its answer, and the one action it will allow. */
+export interface Pending {
+  challenge: string;
+  kind: ChallengeKind;
+  action: string;
+  target: string;
+}
+
 /** What the dashboard keeps: the audit log, the owner's passkeys, pending WebAuthn challenges and step-up grants. */
 export interface Store {
   record(entry: Omit<AuditEntry, "id" | "at">): Promise<void>;
@@ -18,10 +26,15 @@ export interface Store {
   passkeys(): Promise<Passkey[]>;
   addPasskey(passkey: Passkey): Promise<void>;
   setCounter(id: string, counter: number): Promise<void>;
-  /** Replaces the session's pending challenge. */
-  putChallenge(session: string, challenge: string, kind: ChallengeKind, expires: number): Promise<void>;
+  /** Replaces the session's pending challenge, which is for one action on one target. */
+  putChallenge(session: string, pending: Pending, expires: number): Promise<void>;
   /** The session's pending challenge, deleted as it's read so it works once; null when there's none or it expired. */
-  takeChallenge(session: string, now: number): Promise<{ challenge: string; kind: ChallengeKind } | null>;
-  grant(session: string, until: number): Promise<void>;
-  granted(session: string, now: number): Promise<boolean>;
+  takeChallenge(session: string, now: number): Promise<Pending | null>;
+  /** Ids the owner has dealt with: feedback he marked read, crash reports he has seen. */
+  marked(kind: "read" | "seen"): Promise<Set<string>>;
+  mark(kind: "read" | "seen", ids: string[]): Promise<void>;
+  /** Lets this session do one action on one target once, until `until`. */
+  grant(session: string, action: string, target: string, until: number): Promise<void>;
+  /** Uses up the matching grant; false when there's none, it expired or it was used. */
+  consumeGrant(session: string, action: string, target: string, now: number): Promise<boolean>;
 }

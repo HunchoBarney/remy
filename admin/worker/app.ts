@@ -1,7 +1,8 @@
-import type { AuditOutcome } from "../shared/types.ts";
-import { passkeyOptions, passkeyVerify } from "./passkey.ts";
+import type { AuditOutcome, Plan } from "../shared/types.ts";
+import { attention, inboxWithMarks } from "./insights.ts";
+import { passkeyOptions, passkeyVerify, STEP_UP_ACTIONS } from "./passkey.ts";
 import { csrfRefusal, csrfToken, type Identity, SECURITY_HEADERS } from "./security.ts";
-import { ACCOUNT_ID, NAME_CHARS, SHORT_INSTALL, type Source, SourceError } from "./source.ts";
+import { ACCOUNT_ID, MAX_EXTRA_CENTS, NAME_CHARS, SHORT_INSTALL, type Source, SourceError } from "./source.ts";
 import type { Store } from "./store.ts";
 
 export interface Deps {
@@ -35,18 +36,24 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
 }
 
 type Run = (input: Record<string, unknown>) => Promise<{ reply: unknown; target?: string; detail?: string }>;
-/** A POST route. `stepUp`: it changes something, so it needs a fresh Touch ID grant as well as the CSRF check. */
-type Action = { name: string; target?: string; stepUp: boolean; run: Run };
+/** A POST route. Those in STEP_UP_ACTIONS change a person, a code or an allowance, so they need a Touch ID grant for that action and target. */
+type Action = { name: string; target?: string; run: Run };
+const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const PLANS = new Set<unknown>(["standard", "pro", "max", null]);
+const ids = (input: Record<string, unknown>) => {
+  const list = input.ids;
+  if (!Array.isArray(list) || list.length > 500 || !list.every((id) => typeof id === "string" && REQUEST_ID.test(id))) throw new SourceError(400, "invalid");
+  return list as string[];
+};
 
 function action(path: string, request: Request, who: Identity, deps: Deps): Action | null {
   const { source, store, demo } = deps;
   if (path === "/api/passkey/options") {
-    return { name: "passkey.options", stepUp: false, run: async (input) => ({ reply: await passkeyOptions(store, request, who.session, demo, input) }) };
+    return { name: "passkey.options", run: async (input) => ({ reply: await passkeyOptions(store, request, who.session, demo, input) }) };
   }
   if (path === "/api/passkey/verify") {
     return {
-      name: "passkey.verify", stepUp: false,
-      run: async (input) => {
+      name: "passkey.verify",       run: async (input) => {
         const done = await passkeyVerify(store, request, who.session, demo, input.response);
         return { reply: { until: done.until }, detail: done.kind };
       },
@@ -54,8 +61,7 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
   }
   if (path === "/api/invites") {
     return {
-      name: "invite.issue", stepUp: true,
-      run: async (input) => {
+      name: "invite.issue",       run: async (input) => {
         const name = input.name === undefined || input.name === "" ? undefined : input.name;
         if (name !== undefined && (typeof name !== "string" || name.trim().length > NAME_CHARS)) throw new SourceError(400, "invalid");
         const issued = await source.invite((name as string | undefined)?.trim() || undefined);
@@ -63,17 +69,50 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
       },
     };
   }
-  if (path === "/api/owner-code") return { name: "owner.code", target: "owner", stepUp: true, run: async () => ({ reply: await source.ownerCode() }) };
+  if (path === "/api/feedback/read") {
+    return { name: "feedback.read", run: async (input) => { const list = ids(input); await store.mark("read", list); return { reply: { read: list.length }, detail: String(list.length) }; } };
+  }
+  if (path === "/api/crashes/seen") {
+    return { name: "crashes.seen", run: async (input) => { const list = ids(input); await store.mark("seen", list); return { reply: { seen: list.length }, detail: String(list.length) }; } };
+  }
+  if (path === "/api/owner-code") return { name: "owner.code", target: "owner", run: async () => ({ reply: await source.ownerCode() }) };
   let match = /^\/api\/accounts\/([^/]+)\/(reissue|revoke)$/.exec(path);
   if (match) {
     const [, id, verb] = match;
     if (!ACCOUNT_ID.test(id)) return null;
-    if (verb === "reissue") return { name: "invite.reissue", target: id, stepUp: true, run: async () => ({ reply: await source.reissue(id) }) };
+    if (verb === "reissue") return { name: "invite.reissue", target: id, run: async () => ({ reply: await source.reissue(id) }) };
     return {
-      name: "account.revoke", target: id, stepUp: true,
-      run: async () => {
+      name: "account.revoke", target: id,       run: async () => {
         const done = await source.revoke(id);
         return { reply: done, detail: `installs ${done.installs}, failed ${done.failed}` };
+      },
+    };
+  }
+  match = /^\/api\/accounts\/([^/]+)\/plan$/.exec(path);
+  if (match) {
+    const [, id] = match;
+    if (!ACCOUNT_ID.test(id)) return null;
+    return {
+      name: "account.plan", target: id,
+      run: async (input) => {
+        const plan = input.plan ?? null;
+        if (!PLANS.has(plan)) throw new SourceError(400, "invalid");
+        await source.setPlan(id, plan as Plan | null);
+        return { reply: { plan }, detail: String(plan ?? "beta") };
+      },
+    };
+  }
+  match = /^\/api\/homes\/([^/]+)\/allowance$/.exec(path);
+  if (match) {
+    const [, home] = match;
+    if (!ACCOUNT_ID.test(home)) return null;
+    return {
+      name: "home.allowance", target: home,
+      run: async (input) => {
+        const { cents } = input;
+        if (typeof cents !== "number" || !Number.isInteger(cents) || cents < 1 || cents > MAX_EXTRA_CENTS) throw new SourceError(400, "invalid");
+        const done = await source.allowance(home, cents);
+        return { reply: done, detail: `+${cents}¢, ${done.extraToday}¢ today` };
       },
     };
   }
@@ -81,7 +120,7 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
   if (match) {
     const [, home, short] = match;
     if ((home !== "owner" && !ACCOUNT_ID.test(home)) || !SHORT_INSTALL.test(short)) return null;
-    return { name: "install.revoke", target: `${home}/${short}`, stepUp: true, run: async () => (await source.revokeInstall(home, short), { reply: { revoked: true } }) };
+    return { name: "install.revoke", target: `${home}/${short}`, run: async () => (await source.revokeInstall(home, short), { reply: { revoked: true } }) };
   }
   return null;
 }
@@ -108,14 +147,21 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
       await log("refused", refused);
       return refuse(403, refused);
     }
-    if (found.stepUp && !(await deps.store.granted(who.session, Date.now()))) {
+    if (STEP_UP_ACTIONS.has(found.name) && !(await deps.store.consumeGrant(who.session, found.name, found.target ?? "", Date.now()))) {
       await log("refused", "step_up");
-      return refuse(401, "step_up");
+      return json({ error: "step_up", action: found.name, target: found.target ?? "" }, 403);
     }
     const input = await body(request);
     if (!input) {
       await log("refused", "invalid");
       return refuse(400, "invalid");
+    }
+    if (found.name !== "passkey.options") {
+      try {
+        await log("started");
+      } catch {
+        return refuse(503, "audit_unavailable");
+      }
     }
     try {
       const { reply, detail, target } = await found.run(input);
@@ -140,11 +186,32 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
       case "/api/invites":
         return json({ invites: await deps.source.invites() });
       case "/api/inbox":
-        return json(await deps.source.inbox());
+        return json(await inboxWithMarks(deps.source, deps.store));
+      case "/api/attention":
+        return json(await attention(deps.source, deps.store));
+      case "/api/requests": {
+        const query = new URL(request.url).searchParams;
+        const pick = (name: string) => query.get(name)?.slice(0, 64) || undefined;
+        return json({ requests: await deps.source.requests({ outcome: pick("outcome"), app: pick("app"), reason: pick("reason"), home: pick("home"), since: Number(query.get("since")) || undefined }) });
+      }
+      case "/api/failures":
+        return json({ groups: await deps.source.failures() });
+      case "/api/funnel":
+        return json({ funnel: await deps.source.funnel() });
+      case "/api/live":
+        return json({ runs: await deps.source.live() });
+      case "/api/system":
+        return json(await deps.source.system());
       case "/api/audit":
         return json({ entries: await deps.store.list(200) });
-      default:
+      default: {
+        const one = /^\/api\/requests\/([^/]+)$/.exec(pathname);
+        if (one && REQUEST_ID.test(one[1])) {
+          const { text, ...detail } = await deps.source.request(one[1]);
+          return json(detail.attached && text ? { ...detail, text } : detail);
+        }
         return refuse(404, "not_found");
+      }
     }
   } catch (error) {
     return error instanceof SourceError ? refuse(error.status, error.code) : refuse(502, "unavailable");

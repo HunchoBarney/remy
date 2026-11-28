@@ -55,7 +55,7 @@ export function InvitesView() {
                 <Pill tone={tone}>{label}</Pill>
                 <span className="w-24 text-right text-muted">{ago(invite.issuedAt)}</span>
                 <span className="flex w-44 justify-end gap-2">
-                  {invite.status !== "revoked" && <Button onClick={() => setConfirm({ invite, verb: "reissue" })}>New code</Button>}
+                  {invite.status !== "revoked" && <Button onClick={() => setConfirm({ invite, verb: "reissue" })}>{invite.status === "unused" ? "Resend" : "New code"}</Button>}
                   <Button onClick={() => setConfirm({ invite, verb: "revoke" })} className="text-bad">{invite.status === "revoked" ? "Revoke again" : "Revoke"}</Button>
                 </span>
               </li>

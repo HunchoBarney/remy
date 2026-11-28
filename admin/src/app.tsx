@@ -5,6 +5,8 @@ import { Toaster } from "sonner";
 import type { Session } from "../shared/types.ts";
 import { StepUpSheet } from "./components/step-up.tsx";
 import { getSession } from "./lib/api.ts";
+import { go, useRoute } from "./lib/route.ts";
+import { RequestsView } from "./views/requests.tsx";
 import { AuditView } from "./views/audit.tsx";
 import { InboxView } from "./views/inbox.tsx";
 import { InvitesView } from "./views/invites.tsx";
@@ -13,29 +15,27 @@ import { PeopleView } from "./views/people.tsx";
 
 const TABS = [
   ["overview", "Overview", OverviewView],
+  ["requests", "Requests", RequestsView],
   ["people", "People", PeopleView],
   ["invites", "Invites", InvitesView],
   ["inbox", "Inbox", InboxView],
   ["audit", "Audit", AuditView],
 ] as const;
 type Tab = (typeof TABS)[number][0];
-const fromHash = (): Tab => (TABS.find(([id]) => `#${id}` === location.hash)?.[0] ?? "overview");
 
 export function App() {
-  const [tab, setTab] = useState<Tab>(fromHash);
+  const route = useRoute();
+  const tab: Tab = TABS.find(([id]) => id === route.tab)?.[0] ?? "overview";
   const [session, setSession] = useState<Session>();
   const [denied, setDenied] = useState(false);
   useEffect(() => {
     getSession().then(setSession, () => setDenied(true));
-    const sync = () => setTab(fromHash());
-    addEventListener("hashchange", sync);
-    return () => removeEventListener("hashchange", sync);
   }, []);
   if (denied) return <div className="grid min-h-dvh place-items-center text-[14px] text-muted">Not signed in</div>;
 
   return (
     <MotionConfig reducedMotion="user">
-      <Tabs.Root value={tab} onValueChange={(value) => (history.replaceState(null, "", `#${value}`), setTab(value as Tab))} className="mx-auto max-w-[1240px] px-4 pb-16 sm:px-6">
+      <Tabs.Root value={tab} onValueChange={(value) => go(value)} className="mx-auto max-w-[1240px] px-4 pb-16 sm:px-6">
         <header className="sticky top-0 z-30 -mx-4 flex flex-wrap items-center gap-x-6 gap-y-3 bg-bg/80 px-4 py-4 backdrop-blur-xl sm:-mx-6 sm:px-6">
           <div className="flex items-center gap-2.5">
             <img src="/logo.svg" width={26} height={26} alt="" />

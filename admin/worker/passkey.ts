@@ -6,8 +6,10 @@ import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import { SourceError } from "./source.ts";
 import type { Store } from "./store.ts";
 
-/** How long one Touch ID confirmation lets the owner act. */
-export const GRANT_MS = 2 * 60_000;
+/** How long a Touch ID confirmation stays good for the one action it was given for. */
+export const GRANT_MS = 5 * 60_000;
+/** The actions that need Touch ID: everything that changes a person, a code or an allowance. */
+export const STEP_UP_ACTIONS = new Set(["invite.issue", "invite.reissue", "account.revoke", "install.revoke", "owner.code", "home.allowance", "account.plan"]);
 const CHALLENGE_MS = 2 * 60_000;
 
 const site = (request: Request) => {
@@ -21,10 +23,12 @@ const site = (request: Request) => {
  * The preview has no fixed owner, so a browser that says it hasn't registered may register, and any of the
  * preview's passkeys can sign.
  */
-export async function passkeyOptions(store: Store, request: Request, session: string, demo: boolean, hint: { registered?: unknown }) {
+export async function passkeyOptions(store: Store, request: Request, session: string, demo: boolean, input: { registered?: unknown; action?: unknown; target?: unknown }) {
   const { rpID } = site(request);
+  const { action, target = "" } = input;
+  if (typeof action !== "string" || !STEP_UP_ACTIONS.has(action) || typeof target !== "string" || target.length > 80) throw new SourceError(400, "invalid");
   const known = await store.passkeys();
-  const register = demo ? hint.registered !== true : known.length === 0;
+  const register = demo ? input.registered !== true : known.length === 0;
   const options = register
     ? await generateRegistrationOptions({
         rpName: "Remy Admin", rpID, userName: "owner", userDisplayName: "Remy owner", attestationType: "none",
@@ -35,12 +39,12 @@ export async function passkeyOptions(store: Store, request: Request, session: st
         rpID, userVerification: "required",
         allowCredentials: demo ? [] : known.map((key) => ({ id: key.id, ...(key.transports ? { transports: key.transports as never } : {}) })),
       });
-  await store.putChallenge(session, options.challenge, register ? "register" : "authenticate", Date.now() + CHALLENGE_MS);
+  await store.putChallenge(session, { challenge: options.challenge, kind: register ? "register" : "authenticate", action, target }, Date.now() + CHALLENGE_MS);
   return { register, options };
 }
 
-/** Checks the browser's answer to this session's challenge; on success grants GRANT_MS of actions and says which it was. */
-export async function passkeyVerify(store: Store, request: Request, session: string, demo: boolean, response: unknown): Promise<{ kind: "register" | "authenticate"; until: number }> {
+/** Checks the browser's answer to this session's challenge; on success grants its one action, once, for GRANT_MS. */
+export async function passkeyVerify(store: Store, request: Request, session: string, demo: boolean, response: unknown): Promise<{ kind: "register" | "authenticate"; action: string; target: string; until: number }> {
   const { rpID, origin } = site(request);
   const pending = await store.takeChallenge(session, Date.now());
   if (!pending || !response || typeof response !== "object") throw new SourceError(400, "passkey");
@@ -70,6 +74,6 @@ export async function passkeyVerify(store: Store, request: Request, session: str
     throw error instanceof SourceError ? error : new SourceError(400, "passkey");
   }
   const until = Date.now() + GRANT_MS;
-  await store.grant(session, until);
-  return { kind: pending.kind, until };
+  await store.grant(session, pending.action, pending.target, until);
+  return { kind: pending.kind, action: pending.action, target: pending.target, until };
 }

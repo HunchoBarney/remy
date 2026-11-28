@@ -10,8 +10,12 @@ const ACTIONS: Record<string, string> = {
   "install.revoke": "Sign out a Mac",
   "owner.code": "Add a Mac to your home",
   "passkey.verify": "Touch ID",
+  "feedback.read": "Mark feedback read",
+  "crashes.seen": "Saw crash reports",
+  "home.allowance": "Extra allowance today",
+  "account.plan": "Change plan",
 };
-const TONE = { ok: "green", refused: "red", failed: "red" } as const;
+const TONE = { started: "neutral", ok: "green", refused: "red", failed: "red" } as const;
 
 export function AuditView() {
   const { data, error, reload } = useResource<{ entries: AuditEntry[] }>("/api/audit");

@@ -9,14 +9,14 @@ export function getSession(fresh = false): Promise<Session> {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  constructor(readonly status: number, readonly code: string, readonly body: Record<string, unknown> = {}) {
     super(code);
   }
 }
 
 async function read<T>(reply: Response): Promise<T> {
   const body = (await reply.json().catch(() => ({}))) as { error?: string };
-  if (!reply.ok) throw new ApiError(reply.status, body.error ?? `http_${reply.status}`);
+  if (!reply.ok) throw new ApiError(reply.status, body.error ?? `http_${reply.status}`, body);
   return body as T;
 }
 
@@ -24,7 +24,8 @@ export async function get<T>(path: string): Promise<T> {
   return read<T>(await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } }));
 }
 
-type StepUp = () => Promise<void>;
+export type StepUpFor = { action: string; target: string };
+type StepUp = (what: StepUpFor) => Promise<void>;
 let stepUp: StepUp = () => Promise.reject(new ApiError(401, "step_up"));
 /** The Touch ID sheet registers itself here; an action the server refuses for want of a grant waits on it, then runs again. */
 export const onStepUp = (handler: StepUp) => (stepUp = handler);
@@ -38,7 +39,7 @@ export async function post<T>(path: string, body: unknown = {}): Promise<T> {
     return await send<T>(path, body);
   } catch (error) {
     if (!(error instanceof ApiError) || error.code !== "step_up") throw error;
-    await stepUp();
+    await stepUp({ action: String(error.body.action ?? ""), target: String(error.body.target ?? "") });
     return send<T>(path, body);
   }
 }
@@ -84,8 +85,10 @@ const MESSAGES: Record<string, string> = {
   cancelled: "Cancelled",
   passkey: "Touch ID didn't verify",
   passkey_exists: "A passkey is already set up",
+  allowance_max: "That's past today's most",
+  audit_unavailable: "Audit log unavailable, nothing was done",
   revoked: "Already revoked",
-  invalid: "Check the name",
+  invalid: "Not accepted",
   wipe_failed: "Data not fully deleted, revoke again",
   revoke_incomplete: "Some Macs weren't signed out, revoke again",
   not_deleted: "Revoked, but this brain can't delete data yet",

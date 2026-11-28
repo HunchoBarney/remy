@@ -58,6 +58,10 @@ export interface Person {
   /** Connected cloud apps, as a count. */
   apps: number | null;
   requestsWeek: number | null;
+  /** A paid plan and how much of it is used (0-100); null on the beta's caps. */
+  plan?: { name: Plan; percent: number } | null;
+  /** Extra allowance given for today, in cents. */
+  extraToday?: number;
 }
 
 export type InviteStatus = "unused" | "redeemed" | "revoked";
@@ -82,12 +86,15 @@ export interface GazeDiagnostics {
 
 export interface Feedback {
   id: string;
+  read?: boolean;
   day: string;
   text: string;
   version?: string;
   build?: string;
   os?: string;
   requests: number;
+  /** The requests the tester attached, whose words this feedback lets the owner see. */
+  requestIds?: string[];
   gaze?: GazeDiagnostics;
 }
 
@@ -104,9 +111,11 @@ export interface Crash {
 export interface Inbox {
   feedback: Feedback[];
   crashes: Crash[];
+  /** Crash ids the owner hadn't seen when this was read. */
+  newCrashes?: string[];
 }
 
-export type AuditOutcome = "ok" | "refused" | "failed";
+export type AuditOutcome = "started" | "ok" | "refused" | "failed";
 
 export interface AuditEntry {
   id: number;
@@ -124,3 +133,93 @@ export interface Issued {
   account: { id: string; name?: string };
   expires?: number;
 }
+
+export type Outcome = "ok" | "failed" | "stopped";
+
+/** One step of a request: the tool it called, where, how long it took and how it ended. Never its arguments. */
+export interface Step {
+  tool: string;
+  app?: string;
+  ms: number;
+  ok: boolean;
+  /** The error class, such as "element_not_found" or "timeout"; never the message text. */
+  error?: string;
+}
+
+export interface RequestRow {
+  id: string;
+  at: number;
+  home: string;
+  person: string;
+  app: string;
+  outcome: Outcome;
+  /** Why it failed or stopped: the failing step's error class, or "user_stopped". */
+  reason?: string;
+  ms: number;
+  cents: number;
+  steps: number;
+  /** The tester attached it to feedback, so its words may be shown. */
+  attached: boolean;
+}
+
+export interface RequestDetail extends RequestRow {
+  stepList: Step[];
+  /** Only when the tester attached this request to feedback. */
+  text?: string;
+  feedbackId?: string;
+}
+
+export interface FailureGroup {
+  app: string;
+  reason: string;
+  /** The last 7 UTC days, oldest first. */
+  days: number[];
+  total: number;
+  /** The same 7 days a week earlier. */
+  prior: number;
+}
+
+export interface Attention {
+  /** Failed and stopped requests since yesterday (UTC), by app and reason, most first. */
+  failures: { app: string; reason: string; outcome: Outcome; count: number }[];
+  /** Testers at or past their daily cap today. */
+  capped: { id: string; name: string; cents: number; cap: number }[];
+  /** Crash reports since the owner last opened the inbox. */
+  newCrashes: number;
+  unreadFeedback: number;
+  missing: string[];
+}
+
+export interface Journey {
+  invited: number;
+  installed?: number;
+  onboarded?: number;
+  firstRequest?: number;
+  day2?: boolean;
+  day7?: boolean;
+}
+
+export interface Funnel {
+  stages: { key: keyof Journey; label: string; count: number; of: number }[];
+  people: ({ id: string; name: string } & Journey)[];
+}
+
+export interface LiveRun {
+  id: string;
+  person: string;
+  home: string;
+  app: string;
+  label: string;
+  startedAt: number;
+  step?: string;
+}
+
+export interface System {
+  brain: string | null;
+  keys: string | null;
+  /** Everything spent today against jarvis-keys' global pool, in cents. */
+  poolCents: number | null;
+  poolCap: number | null;
+}
+
+export type Plan = "standard" | "pro" | "max";

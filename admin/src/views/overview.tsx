@@ -3,6 +3,7 @@ import type { Overview, Person } from "../../shared/types.ts";
 import { Card, Loading, Meter, Stat } from "../components/ui.tsx";
 import { useResource } from "../lib/api.ts";
 import { dollars, shortDay } from "../lib/format.ts";
+import { FailuresByApp, FunnelCard, LiveNow, NeedsAttention, SystemStrip } from "./today.tsx";
 
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const axis = { fontSize: 11, fill: "var(--color-faint)" };
@@ -55,6 +56,16 @@ export function OverviewView() {
           <Meter value={today.testerCents} max={data.caps.all} className="mt-1" />
         </Stat>
         <Stat label="Feedback this week" value={sum(week, (row) => row.feedback)} sub={`${sum(week, (row) => row.crashes)} crash reports`} />
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-3">
+        <NeedsAttention className="lg:col-span-2" />
+        <LiveNow />
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-3">
+        <FailuresByApp className="lg:col-span-2" />
+        <FunnelCard />
       </div>
 
       <div className="grid gap-3 lg:grid-cols-3">
@@ -123,6 +134,7 @@ export function OverviewView() {
           </ul>
         </Card>
       </div>
+      <SystemStrip />
     </div>
   );
 }

@@ -34,11 +34,11 @@ export function Stat({ label, value, format, suffix, sub, children }: {
 }
 
 /** How much of a cap is used: blue, then red past 80%. */
-export function Meter({ value, max, className }: { value: number; max: number; className?: string }) {
+export function Meter({ value, max, className, tone = "cap" }: { value: number; max: number; className?: string; tone?: "cap" | "blue" | "violet" }) {
   const share = max > 0 ? Math.min(value / max, 1) : 0;
   return (
     <div className={clsx("h-1 overflow-hidden rounded-full bg-sunk", className)} role="meter" aria-valuemin={0} aria-valuemax={max} aria-valuenow={value}>
-      <div className={clsx("h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quint)]", share >= 0.8 ? "bg-bad" : "bg-ok")} style={{ width: `${share * 100}%` }} />
+      <div className={clsx("h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quint)]", tone === "violet" ? "bg-spend" : tone === "blue" || share < 0.8 ? "bg-ok" : "bg-bad")} style={{ width: `${share * 100}%` }} />
     </div>
   );
 }
