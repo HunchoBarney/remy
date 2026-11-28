@@ -246,7 +246,7 @@ final class Onboarding {
     let apps = AppConnections()
     /// The devices step: link codes for a phone or computer, and the TV.
     let devices = DeviceLinks()
-    let tv = TVPairing()
+    let tv: TVPairing
     /// Whether the devices step offers the TV, from the brain's features or the TV setting.
     var tvEnabled: Bool
     /// Whether the brain can link devices (its features include devices.link). Without it the devices step is skipped and unnamed.
@@ -264,8 +264,9 @@ final class Onboarding {
     @ObservationIgnored private var relaunching = false
 
     init(check: @escaping (Permission) -> Bool = { $0.granted }, prompts: @escaping (Permission) -> Bool = { $0.prompts },
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard, tv: TVPairing? = nil) {
         self.check = check
+        self.tv = tv ?? TVPairing()
         self.prompts = prompts
         self.defaults = defaults
         tvEnabled = TVSettings(defaults).enabled

@@ -28,7 +28,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
-    private var onboarding = Onboarding()
+    private let tvPairing = TVPairing()
+    private lazy var onboarding = Onboarding(tv: tvPairing)
     /// Sign-in reopens at most once a launch, so closing it doesn't loop.
     private var askedToSignIn = false
     private let feedback = FeedbackWindow()
@@ -40,7 +41,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let nextEvent = NextEventItem()
     private let place = MacPlace()
     private let eyes = Eyes()
-    private var tvPairing: TVPairing { onboarding.tv }
     /// Whether the brain offers TV control to this home, which shows it in Labs.
     private var tvAllowed = false
     private var hotKey: HotKey?
@@ -182,7 +182,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             askedToSignIn = true
             onboarding.finish()
             brain.stop()
-            onboarding = Onboarding()
+            onboarding = Onboarding(tv: tvPairing)
             wireOnboarding()
             onboarding.show([.signIn]) { [weak self] in
                 guard let self, !self.paused else { return }
