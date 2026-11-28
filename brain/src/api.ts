@@ -289,6 +289,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     case "POST /v1/account/redeem": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
+      const registeredBeforeProof = deps.devices.key(install);
       const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
       if ("refused" in checked) return error(401, checked.refused);
       const relinking = typeof body.code === "string" ? await deps.accounts.relinking(body.code) : null;
@@ -301,7 +302,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const code = typeof body.code === "string" ? body.code : "";
       if (deps.links && linkCode(code)) {
         if (deps.accounts.limited(install)) return error(429, "rate_limited");
-        const deviceKey = deps.devices.key(install) ?? (fresh ? checked.unregistered : undefined) ?? null;
+        const deviceKey = checked.keyed ? registeredBeforeProof : (fresh ? checked.unregistered ?? null : null);
         const claimed = await deps.links.claim(install, code, body.device, deviceKey);
         if (claimed) {
           if ("status" in claimed) return error(claimed.status, claimed.error);
