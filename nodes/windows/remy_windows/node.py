@@ -150,6 +150,7 @@ class Node:
         self._send_lock = asyncio.Lock()
         self._stopping = False
         self._wake: asyncio.Event | None = None
+        self._connection: asyncio.Task | None = None
         self._replaced = 0
         self.confirms: dict[str, tuple[Any, asyncio.TimerHandle | None]] = {}  # open relayed confirms: action, expiry
         self.can_link = False  # the brain lists devices.link in features (only on a keyed socket)
@@ -181,7 +182,16 @@ class Node:
         delay = 1.0
         while not self._stopping:
             self._wake.clear()
-            wait, delay = await self._connect_once(delay)
+            self._connection = asyncio.create_task(self._connect_once(delay))
+            try:
+                wait, delay = await self._connection
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                delay = 1.0
+                continue
+            finally:
+                self._connection = None
             if self._stopping:
                 break
             try:
@@ -290,7 +300,7 @@ class Node:
         if ws is None:
             return
         async with self._send_lock:
-            if guard is not None and not guard():
+            if self.ws is not ws or (guard is not None and not guard()):
                 return
             try:
                 await ws.send(json.dumps(message))
@@ -621,19 +631,24 @@ class Node:
 
         self.loop.call_soon_threadsafe(wake)
 
+    def restart_connection(self) -> None:
+        """On the brain loop: invalidate the current connection, including an unfinished handshake."""
+        self.ws = None
+        self._set_state("connecting")
+        self._drop_all()
+        self._proof_retried = False
+        self._replaced = 0
+        if self._connection is not None:
+            self._connection.cancel()
+        if self._wake is not None:
+            self._wake.set()
+
     def shutdown(self) -> None:
         self._stopping = True
         if self.loop is None:
             return
 
-        def close() -> None:
-            if self._wake is not None:
-                self._wake.set()
-            self._drop_all()
-            if self.ws is not None:
-                asyncio.ensure_future(self.ws.close())
-
-        self.loop.call_soon_threadsafe(close)
+        self.loop.call_soon_threadsafe(self.restart_connection)
 
 
 __all__ = ["Node", "Result", "check_brain_url", "is_loopback"]

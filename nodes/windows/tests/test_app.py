@@ -168,3 +168,42 @@ def test_switching_brains_during_a_proof_never_sends_the_old_credentials(monkeyp
 
     monkeypatch.setattr(devicekey, "node_headers", proof)
     run(body())
+
+
+def test_sign_out_cancels_a_same_host_handshake_before_the_old_install_can_say_hello():
+    async def body():
+        started, release = asyncio.Event(), asyncio.Event()
+        old_token, new_token = token.dev_token(), token.dev_token()
+
+        class DelayedBrain(FakeBrain):
+            async def _admit(self, connection, request):
+                if self._token(request) == old_token:
+                    started.set()
+                    await release.wait()
+                return await super()._admit(connection, request)
+
+        brain = DelayedBrain({old_token, new_token})
+        url = await brain.start()
+        surface = ScriptedSurface()
+        current = old_token
+        node = Node(url, lambda: current, make_toolbox(surface), surface, "Windows PC", "UTC")
+        task = asyncio.create_task(node.run_forever())
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            assert node.ws is None
+            old_connection = node._connection
+            current = new_token
+            node.restart_connection()
+            await brain.wait_connected()
+            assert old_connection.cancelled()
+            assert set(brain.sockets) == {token.sha256_hex(new_token)}
+            release.set()
+            await brain.run_call("list_windows")
+            assert len(brain.hellos) == 1 and surface.states.count("connected") == 1
+        finally:
+            release.set()
+            node.shutdown()
+            await task
+            await brain.stop()
+
+    run(body())

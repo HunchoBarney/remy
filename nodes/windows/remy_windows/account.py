@@ -65,36 +65,53 @@ def sign_in(base: str, token: str, code: str, key: devicekey.DeviceKey, name: st
             http: devicekey.Http = devicekey.brain_request,
             on_waiting: Callable[[str, float], None] = lambda fingerprint, seconds: None,
             sleep: Callable[[float], None] = time.sleep, now: Callable[[], float] = time.time,
-            stopped: Callable[[], bool] = lambda: False) -> SignIn:
+            stopped: Callable[[], bool] = lambda: False, renew: bool = True) -> SignIn:
     """Redeem code (blocking; run it off the UI thread). on_waiting(fingerprint, seconds left) is called on
     each 202 while a join waits for the other device."""
     code = code.strip()
     if not code:
         return SignIn(False, EMPTY)
     device = {"kind": "windows", "name": name}
-    waited = False
+    deadline = None
+    mine = ""
     try:
-        answer = devicekey.redeem(base, token, code, key, http, device=device)
-        mine = ""
-        while answer.get("waiting") is True:
-            waited = True
-            mine = mine or devicelink.fingerprint(key.public_key())
-            if answer.get("fingerprint") != mine:
-                log.warning("the join's fingerprint isn't this PC's key; stopped")
-                return SignIn(False, MISMATCH)
-            left = confirm_seconds_left(answer.get("expires_at"), now(), devicelink.LINK_MAX_S)
-            if left is None:
+        while True:
+            try:
+                answer = devicekey.redeem(base, token, code, key, http, device=device,
+                                          renew=renew and deadline is None, stopped=stopped)
+            except devicekey.Retryable:
+                if deadline is None:
+                    raise
+            else:
+                if answer.get("waiting") is not True:
+                    break
+                mine = mine or key.fingerprint()
+                if answer.get("fingerprint") != mine:
+                    log.warning("the join's fingerprint isn't this PC's key; stopped")
+                    return SignIn(False, MISMATCH)
+                current = now()
+                left = confirm_seconds_left(answer.get("expires_at"), current, devicelink.LINK_MAX_S)
+                if left is None:
+                    return SignIn(False, NOT_ALLOWED)
+                deadline = current + left if deadline is None else min(deadline, current + left)
+            if stopped():
+                return SignIn(False, STOPPED)
+            left = deadline - now()
+            if left <= 0:
                 return SignIn(False, NOT_ALLOWED)
             on_waiting(mine, left)
             sleep(min(POLL_S, left))
             if stopped():
                 return SignIn(False, STOPPED)
-            answer = devicekey.redeem(base, token, code, key, http, device=device, renew=False)
+            if now() >= deadline:
+                return SignIn(False, NOT_ALLOWED)
+    except devicekey.RedeemCancelled:
+        return SignIn(False, STOPPED)
     except (devicekey.NoTpm, devicekey.KeyLost, devicekey.SignedOut) as error:
         return SignIn(False, str(error))
     except devicekey.DeviceKeyError as error:
         reason = str(error)
-        if waited and reason == "used_up":
+        if deadline is not None and reason == "used_up":
             return SignIn(False, NOT_ALLOWED)
         return SignIn(False, MESSAGES.get(reason, f"Remy couldn't sign you in ({reason}). Try again in a minute."))
     if answer.get("device_key") == devicekey.RELINK:

@@ -489,7 +489,6 @@ class HomeWindow(QWidget):
             return
         self.signin_button.setEnabled(False)
         self.code.setEnabled(False)
-        self.sign_out.setEnabled(False)
         if hasattr(self, "brains"):
             self.brains.setEnabled(False)
         self.signin_message.setText("Signing in…")

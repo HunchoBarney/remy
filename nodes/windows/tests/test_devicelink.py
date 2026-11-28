@@ -139,8 +139,55 @@ def test_a_denied_or_expired_join_says_so():
 
 def test_stopping_while_waiting_redeems_no_more():
     brain = LinkBrain(polls=5)
-    result, _, _, _, _ = sign_in(brain, stopped=lambda: True)
+    result, _, _, _, _ = sign_in(brain, stopped=lambda: bool(brain.redeems))
     assert result.message == account.STOPPED and len(brain.redeems) == 1
+
+
+@pytest.mark.parametrize("failure", ["transport", "server"])
+def test_transient_poll_failure_retries_the_same_claim_and_key(failure):
+    brain = LinkBrain(polls=1)
+    original = brain.http
+    headers_seen = []
+
+    def http(method, url, token, body, headers):
+        if url.endswith("/redeem"):
+            headers_seen.append(headers)
+            if len(headers_seen) == 2:
+                if failure == "transport":
+                    raise devicekey.Retryable("connection interrupted")
+                return 503, {"error": "unavailable"}
+        return original(method, url, token, body, headers)
+
+    brain.http = http
+    result, key, waits, sleeps, provider = sign_in(brain)
+    assert result.ok and provider.created == 1
+    assert len(headers_seen) == 3
+    assert {h[devicekey.KEY_HEADER] for h in headers_seen} == {key.public_key()}
+    assert len({h[devicekey.PROOF_HEADER] for h in headers_seen}) == 3
+    assert [fp for fp, _ in waits] == [key.fingerprint()] * 2
+    assert sleeps == [account.POLL_S] * 2
+
+
+@pytest.mark.parametrize("stage", ["challenge", "redeem"])
+def test_sign_out_discards_an_in_flight_redeem_and_never_follows_it_up(stage):
+    brain = LinkBrain(polls=0)
+    original = brain.http
+    cancelled = False
+    paths = []
+
+    def http(method, url, bearer, body, headers):
+        nonlocal cancelled
+        route = url.rsplit("/", 1)[-1]
+        paths.append(route)
+        response = original(method, url, bearer, body, headers)
+        if route == stage:
+            cancelled = True
+        return response
+
+    brain.http = http
+    result, _, waits, _, _ = sign_in(brain, stopped=lambda: cancelled)
+    assert not result.ok and result.message == account.STOPPED and waits == []
+    assert paths == (["challenge"] if stage == "challenge" else ["challenge", "redeem"])
 
 
 def test_an_invite_code_signs_in_at_once_with_the_device_field():
@@ -367,6 +414,8 @@ def test_the_joining_pc_displays_the_full_code_while_waiting(qt):
     home.set_state("invite_required", "")
     home.show()
     try:
+        home.signin_button.click()
+        assert not home.signin_button.isEnabled() and home.sign_out.isEnabled()
         home.set_waiting(VECTOR_FINGERPRINT, 60)
         qt.processEvents()
         assert home.waiting_code.isVisible() and home.waiting_code.text() == VECTOR_FINGERPRINT

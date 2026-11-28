@@ -37,8 +37,8 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     store = token.CredentialStore()
     name = config.device_name()
 
-    def get_token(url: str | None = None) -> str:
-        return token.install_token(store, targets=config.credential_targets(url or node.url))
+    def get_token(*, register: bool = True) -> str:
+        return token.install_token(store, register=register, targets=config.credential_targets(node.url))
 
     exe = autostart.installed_exe()
     home = HomeWindow(build_info.VERSION, autostart.enabled() if exe else None,
@@ -49,31 +49,58 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     node = Node(config.PRODUCTION_BRAIN, get_token, ToolBox(surface), surface, name, time_zone,
                 ssl_context=token.tls_context(), device_key=devicekey.DeviceKey(name=config.key_name(config.PRODUCTION_BRAIN)))
     stopping = threading.Event()
+    redeem_stop: threading.Event | None = None
 
-    def restart_connection() -> None:
-        if node.ws is not None:
-            asyncio.create_task(node.ws.close())
-        node.reconnect_now()
+    def cancel_redeem() -> None:
+        nonlocal redeem_stop
+        if redeem_stop is not None:
+            redeem_stop.set()
+            redeem_stop = None
+            surface.redeemed(False, account.STOPPED)
 
-    def redeem(code: str) -> None:
+    def start_redeem(code: str) -> None:
+        nonlocal redeem_stop
+        if redeem_stop is not None:
+            return
         if node.state != "invite_required":
             surface.redeemed(False, "Click Start over before signing in with a new code.")
             return
+        if not code.strip():
+            surface.redeemed(False, account.EMPTY)
+            return
         url, key = node.url, node.device_key
+        try:
+            install = get_token(register=False)
+            key.renew()
+        except token.RegistrationError:
+            surface.redeemed(False, "Remy couldn't find this PC's sign-in. Click Start over and try again.")
+            return
+        except devicekey.DeviceKeyError as error:
+            surface.redeemed(False, str(error))
+            return
+        cancelled = redeem_stop = threading.Event()
+
+        def waiting(fingerprint: str, seconds: float) -> None:
+            if redeem_stop is cancelled:
+                surface.show_join_wait(fingerprint, seconds)
+
+        def finish(result: account.SignIn) -> None:
+            nonlocal redeem_stop
+            if redeem_stop is not cancelled:
+                return
+            redeem_stop = None
+            if result.ok:
+                node.restart_connection()
+            elif result.relink:
+                node._set_state(devicekey.RELINK)
+            surface.redeemed(result.ok, result.message)
 
         def work() -> None:
-            try:
-                install = get_token(url)
-            except token.RegistrationError:
-                surface.redeemed(False, "Remy couldn't register this PC. Check its internet connection and try again.")
-                return
             result = account.sign_in(devicekey.http_base(url), install, code, key, name,
-                                     on_waiting=surface.show_join_wait, sleep=stopping.wait, stopped=stopping.is_set)
-            if result.ok:
-                node.reconnect_now()
-            elif result.relink:
-                loop.call_soon_threadsafe(node._set_state, devicekey.RELINK)
-            surface.redeemed(result.ok, result.message)
+                                     on_waiting=lambda fp, left: loop.call_soon_threadsafe(waiting, fp, left),
+                                     sleep=cancelled.wait, stopped=cancelled.is_set, renew=False)
+            loop.call_soon_threadsafe(finish, result)
+
         threading.Thread(target=work, name="sign-in", daemon=True).start()
 
     def sign_out() -> None:
@@ -82,12 +109,12 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         if answer != QMessageBox.StandardButton.Yes:
             return
         def forget() -> None:
+            cancel_redeem()
+            node.restart_connection()
             try:
                 account.sign_out(store, config.credential_targets(node.url), node.device_key)
             except devicekey.DeviceKeyError as error:
                 surface.notice(str(error))
-            finally:
-                restart_connection()
 
         loop.call_soon_threadsafe(forget)
 
@@ -96,10 +123,11 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
             return
 
         def switch() -> None:
+            cancel_redeem()
             node.url = check_brain_url(url)
             node.device_key = devicekey.DeviceKey(name=config.key_name(url))
             log.info("brain switched to %s", url)
-            restart_connection()
+            node.restart_connection()
 
         loop.call_soon_threadsafe(switch)
 
@@ -109,7 +137,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         except (OSError, RuntimeError) as error:
             log.warning("open at sign-in not changed: %s", type(error).__name__)
 
-    home.redeem_requested.connect(redeem)
+    home.redeem_requested.connect(lambda code: loop.call_soon_threadsafe(start_redeem, code))
     home.link_requested.connect(node.link_device)
     home.sign_out_requested.connect(sign_out)
     home.brain_chosen.connect(choose_brain)
@@ -121,7 +149,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         from .voice import run as voice_run
 
         model.verify()
-        voice = voice_run.start(loop, node, surface, get_token)
+        voice = voice_run.start(loop, node, surface, lambda: get_token(register=False))
     except Exception as error:
         log.warning("voice off: %s", type(error).__name__)
 
@@ -145,6 +173,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     stopping.set()
     if voice is not None:
         voice.close()
+    loop.call_soon_threadsafe(cancel_redeem)
     node.shutdown()
     thread.join(timeout=3)
     return code

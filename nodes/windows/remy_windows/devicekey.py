@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -50,6 +51,14 @@ RELINK = "relink_required"
 
 class DeviceKeyError(Exception):
     """Something the person reads: why this PC can't prove it's itself."""
+
+
+class Retryable(DeviceKeyError):
+    pass
+
+
+class RedeemCancelled(DeviceKeyError):
+    pass
 
 
 class NoTpm(DeviceKeyError):
@@ -168,12 +177,14 @@ def brain_request(method: str, url: str, token: str, body: dict[str, Any] | None
     request = urllib.request.Request(url, method=method, data=json.dumps(body or {}).encode(), headers={
         "Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": USER_AGENT, **headers})
     try:
-        with opener.open(request, timeout=20) as response:
-            status, raw = response.status, response.read()
-    except urllib.error.HTTPError as error:
-        status, raw = error.code, error.read()
-    except OSError as error:
-        raise DeviceKeyError(f"The brain couldn't be reached ({type(error).__name__}).") from None
+        try:
+            with opener.open(request, timeout=20) as response:
+                status, raw = response.status, response.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                status, raw = error.code, error.read()
+    except (OSError, http.client.HTTPException) as error:
+        raise Retryable(f"The brain couldn't be reached ({type(error).__name__}).") from None
     try:
         parsed = json.loads(raw) if raw else {}
     except ValueError:
@@ -190,6 +201,8 @@ def challenge(base: str, token: str, http: Http = brain_request) -> str | None:
         raise SignedOut(SIGNED_OUT)
     if status == 429:
         raise DeviceKeyError("The brain is handing out too many challenges for this PC; trying again shortly.")
+    if status in (500, 502, 503, 504):
+        raise Retryable(f"The brain's challenge failed (HTTP {status}).")
     nonce = body.get("nonce") if status == 200 else None
     if not isinstance(nonce, str) or not nonce or "." in nonce:
         raise DeviceKeyError(f"The brain's challenge failed (HTTP {status}).")
@@ -217,7 +230,8 @@ def node_headers(base: str, token: str, key: DeviceKey, http: Http = brain_reque
 
 
 def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_request,
-           device: dict[str, str] | None = None, renew: bool = True) -> dict[str, Any]:
+           device: dict[str, str] | None = None, renew: bool = True,
+           stopped: Callable[[], bool] = lambda: False) -> dict[str, Any]:
     """POST /v1/account/redeem with the proof of a key made fresh for this redeem. Answers the
     brain's {account, device_key}; device_key is "registered" for a new install token, or "relink_required"
     when the token already had a home or an account (sign in again with a new token). Raises DeviceKeyError
@@ -225,15 +239,26 @@ def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_
     device: {kind, name}, sent with the code (#172). A link code's join answers 202 {waiting: true, expires_at,
     fingerprint} until the device that made it allows it; the caller redeems again with renew=False, so the
     same key that claimed the code keeps proving itself."""
+    if stopped():
+        raise RedeemCancelled
     if renew:
         key.renew()
     install = sha256_hex(token)
     for attempt in range(2):
+        if stopped():
+            raise RedeemCancelled
         nonce = challenge(base, token, http)
+        if stopped():
+            raise RedeemCancelled
         if nonce is None:
             raise DeviceKeyError("This brain doesn't accept device keys yet.")
         payload: dict[str, Any] = {"code": code, **({"device": device} if device else {})}
-        status, body = http("POST", f"{base}/v1/account/redeem", token, payload, key.headers("redeem", nonce, install))
+        headers = key.headers("redeem", nonce, install)
+        if stopped():
+            raise RedeemCancelled
+        status, body = http("POST", f"{base}/v1/account/redeem", token, payload, headers)
+        if stopped():
+            raise RedeemCancelled
         if status == 202:
             return {**body, "waiting": True}
         if status == 200:
@@ -245,6 +270,8 @@ def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_
             continue
         if error in ("device_proof_invalid", "device_proof_required", "device_key_required"):
             raise KeyLost(LOST)
+        if status in (500, 502, 503, 504):
+            raise Retryable(error)
         raise DeviceKeyError(error)
     raise KeyLost(LOST)
 
