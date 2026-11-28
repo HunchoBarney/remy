@@ -389,8 +389,9 @@ enum TV {
 
     static let money = #/(?i)\b(buy|rent|rental|purchase|subscribe|subscription|free trial|start (your )?(free )?trial|sign up|upgrade|pay|checkout|check out|place (your )?order|add to cart|join prime|1-click)\b|[$€£]\s?\d/#
     static let danger = #/(?i)\b(install|uninstall|factory|reset|erase|clear data|clear storage|delete|remove|sign out|log out|deregister)\b/#
-    /// A button whose whole label gets, downloads, confirms or orders, as on Appstore and checkout screens.
-    static let button = #/(?i)\s*(get|get it|get app|download|download app|confirm|confirm purchase|order|order now|continue to checkout)\s*/#
+    /// A button whose whole label gets, downloads, confirms or orders, as on Appstore and checkout screens, also when its
+    /// text and description both say it ("Get Get").
+    static let button = #/(?i)\s*(?:(?:get(?: it| app)?|download(?: app)?|confirm(?: purchase)?|order(?: now)?|continue to checkout)\s*)+/#
 
     /// A screen label as Remy quotes it in a question: one line, at most 40 characters.
     static func shown(_ label: String) -> String {

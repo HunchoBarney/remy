@@ -784,6 +784,8 @@ struct TVToolTests {
             tv.ui = #"<hierarchy><node text="\#(label)" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
             #expect(await call(tv, "tv_key", ["keys": ["select"]]).consent != nil)
         }
+        tv.ui = #"<hierarchy><node text="Get" content-desc="Get" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
+        #expect(await call(tv, "tv_key", ["keys": ["select"]]).consent != nil)
         tv.ui = #"<hierarchy><node text="Get Out (2017)" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
         #expect(await call(tv, "tv_key", ["keys": ["select"]]).ok)
         #expect(tv.keyevents == ["input keyevent 23"])
