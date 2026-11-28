@@ -301,6 +301,9 @@ enum Roku {
             return .failed("The Roku remote has no \(unknown) button. It has \(keys.keys.sorted().joined(separator: ", ")).")
         }
         let times = min(max(args["times"]?.integer ?? 1, 1), 20)
+        if names.count == 1, times == 1, let want = ["play": "play", "pause": "pause"][names[0]], (try? await roku.player()) == want {
+            return NodeResult(text: "The TV is already \(want == "play" ? "playing" : "paused"), so I didn't press \(want).")
+        }
         if names.contains(where: TV.presses.contains) {
             guard names.count == 1, times == 1 else {
                 return .failed("Press select on its own, once, after the arrows have moved the focus, so I can check what it chooses.")

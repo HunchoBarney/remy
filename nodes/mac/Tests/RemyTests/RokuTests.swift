@@ -109,6 +109,16 @@ struct RokuTests {
         #expect(unknown.error?.hasPrefix("The Roku remote has no captions button.") == true)
     }
 
+    @Test func playAndPauseDontToggleWhatsAlreadySo() async {
+        let roku = FakeRoku()
+        roku.state.withLockUnchecked { $0.front = "12"; $0.player = "play" }
+        #expect(await call(roku, "tv_key", ["key": "play"]).text == "The TV is already playing, so I didn't press play.")
+        #expect(roku.posts.isEmpty)
+        #expect(await call(roku, "tv_key", ["key": "pause"]).ok)
+        #expect(await call(roku, "tv_key", ["key": "play_pause"]).ok)
+        #expect(roku.posts == ["keypress/Play", "keypress/Play"])
+    }
+
     @Test func submitAndASelectInTheStoreAskFirst() async {
         let roku = FakeRoku()
         var asked: String?
