@@ -15,19 +15,25 @@ const ADMIN = "binding";
 /** admin.mjs's CLI_TOKEN on the public URL. */
 const CLI = "cli-secret";
 
-/** jarvis-keys' InstallAdmin, keyed by the token's hash: each install's tier and whether it's revoked, and every call made. */
+/**
+ * jarvis-keys' InstallAdmin, keyed by the token's hash: each install's tier and whether it's revoked, a member's
+ * account and trial's end, the top-ups each account was given, and every call made.
+ */
 function keysAdmin() {
   const installs = new Map<string, { tier: InstallTier | null; revoked: boolean }>();
   const plans = new Map<string, Plan>();
+  const members = new Map<string, { account?: string; trialEndsAt?: number }>();
+  const topups = new Map<string, Set<string>>();
   const calls: string[] = [];
   let down = false;
   const hash = async (install: InstallRef) => (typeof install === "string" ? sha256(install) : install.tokenHash);
   const state = (key: string): InstallState => {
     const found = installs.get(key) ?? { tier: null, revoked: false };
-    return { ok: true, installID: key.slice(0, 8), ...found, plan: plans.get(key) ?? null };
+    const { account, trialEndsAt } = members.get(key) ?? {};
+    return { ok: true, installID: key.slice(0, 8), ...found, plan: plans.get(key) ?? null, trialEndsAt: trialEndsAt ?? null, ...(account ? { account } : {}) };
   };
   const admin: InstallAdmin = {
-    async setTier(install, tier, plan) {
+    async setTier(install, tier, plan, options) {
       if (down) throw new Error("unreachable");
       const key = await hash(install);
       calls.push(`setTier ${key.slice(0, 8)} ${tier}${plan === undefined ? "" : ` ${plan}`}`);
@@ -35,7 +41,18 @@ function keysAdmin() {
       installs.set(key, { tier, revoked: installs.get(key)?.revoked ?? false });
       if (plan) plans.set(key, plan);
       else plans.delete(key);
+      if (tier === "member" && options) members.set(key, options);
+      else members.delete(key);
       return state(key);
+    },
+    async addTopup(install, purchaseId, month) {
+      if (down) throw new Error("unreachable");
+      const key = await hash(install);
+      calls.push(`addTopup ${key.slice(0, 8)} ${purchaseId} ${month}`);
+      const account = members.get(key)?.account ?? key;
+      const given = topups.get(account) ?? new Set<string>();
+      topups.set(account, given.add(purchaseId));
+      return { ...(state(key) as InstallState & { ok: true }), topups: given.size, liveSecondsLimit: null };
     },
     async revoke(install) {
       if (down) throw new Error("unreachable");
@@ -49,7 +66,7 @@ function keysAdmin() {
       return state(await hash(install));
     },
   };
-  return { admin, installs, plans, calls, outage: (on: boolean) => { down = on; } };
+  return { admin, installs, plans, members, topups, calls, outage: (on: boolean) => { down = on; } };
 }
 
 function brain(statuses: Record<string, number> = {}) {
@@ -207,6 +224,82 @@ test("KAR-262: when a Mac signs in to an account while the owner's grant runs, i
   }
   assert.deepEqual(keys.calls, [`setTier ${await short(install(1))} developer`, `setTier ${await short(install(1))} member max`]);
   assert.equal(await planAt(install(1)), "max");
+});
+
+test("KAR-296: every member call passes the account to jarvis-keys, with a trial's end, and the backfill fixes a member missing its account", async () => {
+  const { call, invite, keys, deps, stored } = planned();
+  const ends = Date.parse("2026-12-08T00:00:00Z");
+  deps.trialEndsOf = (id) => (stored.get(id) === "trial" ? ends : null);
+  const owner = await sha256(install(1));
+  deps.accounts.bind(owner, OWNER);
+  await keys.admin.setTier({ tokenHash: owner }, "developer");
+  const sam = await invite();
+  await call("POST", "/v1/account/redeem", install(2), { code: sam.code });
+  const member = await sha256(install(2));
+  assert.deepEqual(keys.members.get(member), { account: sam.account.id });
+  assert.deepEqual((await call("POST", `/admin/accounts/${sam.account.id}/plan`, ADMIN, { plan: "trial" })).body, { id: sam.account.id, plan: "trial", installs: 1, failed: 0 });
+  assert.deepEqual(keys.members.get(member), { account: sam.account.id, trialEndsAt: ends });
+  assert.equal(keys.members.has(owner), false, "a developer carries no account");
+  keys.members.delete(member);
+  const dry = (await call("POST", "/admin/admit?dry=1", ADMIN)).body;
+  assert.deepEqual([dry?.total, dry?.ok], [2, 1]);
+  assert.equal((await call("POST", "/admin/admit", ADMIN)).body?.ok, 2);
+  assert.deepEqual(keys.members.get(member), { account: sam.account.id, trialEndsAt: ends });
+});
+
+test("KAR-296: an Add more this month is binding-only, applies once per id, and reaches jarvis-keys on one install, past a failure but not past wrong_month", async () => {
+  const { call, invite, keys, deps, stored } = planned();
+  const given = new Map<string, Set<string>>();
+  deps.topup = (account, id) => {
+    if (!deps.accounts.list().some((row) => row.id === account)) return "not_found";
+    if (!stored.has(account)) return "no_plan";
+    const ids = given.get(account) ?? new Set<string>();
+    given.set(account, ids.add(id));
+    return { month: "2026-12", usage: { topups: ids.size } };
+  };
+  const pushed: number[] = [];
+  deps.usageChanged = () => void pushed.push(keys.calls.length);
+  const sam = await invite();
+  assert.deepEqual(await call("POST", `/admin/accounts/${sam.account.id}/topup`, ADMIN, { id: "early" }), { status: 409, body: { error: "no_installs" } });
+  assert.equal(given.size, 0, "a top-up for an account with no Mac isn't recorded, so its Live minutes aren't lost");
+  await call("POST", "/v1/account/redeem", install(1), { code: sam.code });
+  deps.accounts.bind(await sha256(install(2)), sam.account.id);
+  await keys.admin.setTier({ tokenHash: await sha256(install(2)) }, "member", undefined, { account: sam.account.id });
+  const path = `/admin/accounts/${sam.account.id}/topup`;
+  assert.deepEqual(await call("POST", path, CLI, { id: "buy-1" }), { status: 403, body: { error: "binding_only" } });
+  assert.deepEqual(await call("POST", path, ADMIN, { id: "buy-1" }), { status: 409, body: { error: "no_plan" } });
+  assert.deepEqual(await call("POST", "/admin/accounts/nope/topup", ADMIN, {}), { status: 404, body: { error: "not_found" } });
+  assert.equal((await call("POST", path, ADMIN, { id: "not an id!" })).status, 400);
+  stored.set(sam.account.id, "pro");
+  keys.calls.length = 0;
+  const added = { id: "buy-1", month: "2026-12", usage: { topups: 1 }, installs: 1, failed: 0 };
+  assert.deepEqual(await call("POST", path, ADMIN, { id: "buy-1" }), { status: 200, body: added });
+  assert.deepEqual(await call("POST", path, ADMIN, { id: "buy-1" }), { status: 200, body: added }, "the same id never applies twice");
+  assert.equal(keys.calls.length, 2, "one install each time");
+  assert.deepEqual(pushed, [1, 2], "the Home hears usage only after jarvis-keys has the top-up");
+  assert.equal(keys.topups.get(sam.account.id)?.size, 1);
+
+  const real = keys.admin.addTopup!;
+  let replies: ("throw" | "wrong_month")[] = ["throw"];
+  keys.admin.addTopup = async (ref, id, month) => {
+    const reply = replies.shift();
+    if (reply === "throw") throw new Error("rpc dropped");
+    return reply ? { ok: false, error: reply } : real(ref, id, month);
+  };
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    keys.calls.length = 0;
+    assert.deepEqual((await call("POST", path, ADMIN, { id: "buy-2" })).body, { id: "buy-2", month: "2026-12", usage: { topups: 2 }, installs: 1, failed: 1 });
+    assert.equal(keys.calls.length, 1, "the next install took it");
+    replies = ["wrong_month"];
+    assert.deepEqual((await call("POST", path, ADMIN, { id: "buy-3" })).body, { id: "buy-3", month: "2026-12", usage: { topups: 3 }, installs: 0, failed: 1 });
+    assert.equal(keys.calls.length, 1, "no fallback past wrong_month");
+    keys.admin.addTopup = undefined;
+    assert.deepEqual(await call("POST", path, ADMIN, {}).then((reply) => [reply.status, reply.body?.usage, reply.body?.installs, reply.body?.failed]), [200, { topups: 4 }, 0, 1]);
+  } finally {
+    console.error = errors;
+  }
 });
 
 test("the admin command puts an account on a paid plan and back on the beta's caps, and refuses unknown plans and accounts", async () => {

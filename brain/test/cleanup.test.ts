@@ -296,7 +296,7 @@ function cleanupHome(fake: ReturnType<typeof gmail>) {
   const sent: any[] = [];
   const ws = { serializeAttachment: (value: unknown) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment), send: (message: string) => { sent.push(JSON.parse(message)); } };
   sockets.push(ws);
-  const instance = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DIRECTORY: { idFromName: (name: string) => name, get: () => ({ spendCheck: async () => undefined, spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) }) } } as never);
+  const instance = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DIRECTORY: { idFromName: (name: string) => name, get: () => ({ spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) }) } } as never);
   const say = async (message: Record<string, unknown>) => {
     const original = globalThis.fetch;
     globalThis.fetch = send;

@@ -18,8 +18,8 @@ import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
-import { caps, type CallRefusal, INGEST_CENTS_PER_CHAR, type PlanUsage, type Refusal as SpendRefusal, type Service, Spend } from "./spend.ts";
-import { isPlan, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
+import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type PlanUsage, type Service, Spend } from "./spend.ts";
+import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
@@ -55,6 +55,8 @@ interface Env extends KeysEnv, BrainEnv {
   /** The model and reasoning effort for the simple-ask lane (src/simple.ts). */
   SIMPLE_MODEL?: string;
   SIMPLE_EFFORT?: string;
+  /** The soft landing's model once a paid home's budget is used, over src/plans.ts LIGHT_MODEL. */
+  LIGHT_MODEL?: string;
   /** admin.mjs's bearer token on the public URL, good only for its reads and the backfill; without it the public URL has no admin routes. */
   CLI_TOKEN?: string;
   /** Workers' rate limiter for admin calls on the public URL, keyed by the caller's IP; without it they're all refused. */
@@ -295,14 +297,12 @@ export class Directory extends DurableObject<Env> {
     return this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
   }
 
-  /** Whether a home may make another model call, holding `hold` cents of its day when it may; the refusal when it may not. */
-  spendCheck(home: string, hold = 0): SpendRefusal | undefined {
-    return this.spend.check(home, caps(this.env), hold);
-  }
-
-  /** The faster tier a paid home's next waited-on call may run on, from its day's speed allowance (src/spend.ts). */
-  speedTier(home: string): string | undefined {
-    return this.spend.speedTier(home);
+  /**
+   * Whether and how a home may make another model call (src/spend.ts admit), holding `hold` cents of its day when it
+   * may: `fast` when the person is waiting on it, `handoff` when it's an agent's.
+   */
+  spendCheck(home: string, hold = 0, fast = false, handoff = false): Admit {
+    return this.spend.admit(home, caps(this.env), hold, { fast, handoff });
   }
 
   /** The plan an account's home is on (src/plans.ts); null on the beta's caps. */
@@ -313,11 +313,11 @@ export class Directory extends DurableObject<Env> {
   /**
    * A paid home's request ended: counts it when it was a big job (analytics only), and returns its month so far, with
    * whether the month's one usage notice is due now: once the larger of its budget's percent and `livePercent`, the share
-   * of its Live minutes used, reaches NOTICE_PERCENT.
+   * of its Live minutes used, reaches NOTICE_PERCENT; and whether it's on the soft landing, its budget used.
    */
-  planFinished(home: string, task: boolean, livePercent = 0): { usage: PlanUsage; notice: boolean } | undefined {
+  planFinished(home: string, task: boolean, livePercent = 0): { usage: PlanUsage; notice: boolean; landing: boolean } | undefined {
     const usage = this.spend.finished(home, task);
-    return usage && { usage, notice: Math.max(usage.percent, livePercent) >= NOTICE_PERCENT && this.spend.notice(home) };
+    return usage && { usage, notice: Math.max(usage.percent, livePercent) >= NOTICE_PERCENT && this.spend.notice(home), landing: landed(usage) };
   }
 
   /** A paid home's month so far against its plan, for the owner's dashboard; undefined on the beta's caps. */
@@ -391,6 +391,17 @@ export class Directory extends DurableObject<Env> {
         return true;
       },
       planOf: (id) => this.spend.plan(id),
+      trialEndsOf: (id) => this.spend.trialEnds(id),
+      topup: (account, id) => {
+        if (!this.accounts.list().some((row) => row.id === account)) return "not_found";
+        if (!this.spend.plan(account)) return "no_plan";
+        const { month } = this.spend.topup(account, id);
+        return { month, usage: this.spend.planUsage(account)! };
+      },
+      usageChanged: (account) => {
+        const usage = this.spend.planUsage(account);
+        if (usage) this.ctx.waitUntil(this.env.HOME.get(this.env.HOME.idFromName(account)).usageChanged(usage).catch(() => {}));
+      },
       requests: {
         stats: this.requests,
         list: (home, filter) => this.env.HOME.get(this.env.HOME.idFromName(home)).turnList(filter) as Promise<TurnSummary[]>,
@@ -547,26 +558,41 @@ export class Home extends DurableObject<Env> {
   }
 
   /**
-   * The home's allowance for its model calls, kept by the Directory (src/spend.ts). The owner's is never checked, only
-   * counted. A call made while `waited` says the person is waiting on its run runs on a faster tier while SERVICE_TIER is
-   * set: the owner's on SERVICE_TIER, uncapped, and a paid home's from its day's speed allowance. Every other call runs
-   * at Standard.
+   * The home's allowance for its model calls, kept by the Directory (src/spend.ts) and asked once per call. The owner's
+   * is never checked, only counted. A call of a `run` the person is waiting on runs on a faster tier while SERVICE_TIER
+   * is set: the owner's on SERVICE_TIER, uncapped, and a paid home's from its day's speed allowance. Every other call
+   * runs at Standard. Once a paid home's budget is used, its calls run on the light model (LIGHT_MODEL) and big jobs
+   * pause: a handoff's first call is refused, and so is the reply whose steps take the request to TASK_STEPS.
    */
-  private budget(home: string | undefined, waited?: () => boolean): Budget | undefined {
+  private budget(home: string | undefined, run?: { waited: () => boolean; handoff: boolean }): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+    let steps = 0;
     return {
-      check: async (hold) => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
+      check: async (hold) => {
+        const fast = Boolean(this.env.SERVICE_TIER) && (run?.waited() ?? false);
+        if (home === OWNER) return { held: 0, ...(fast ? { tier: this.env.SERVICE_TIER } : {}) };
+        const admitted = (await directory.spendCheck(home, hold, fast && ACCOUNT.test(home), run?.handoff ?? false)) as Admit;
+        if ("refused" in admitted) return admitted;
+        return { held: admitted.held, ...(admitted.light ? { model: this.env.LIGHT_MODEL || LIGHT_MODEL } : {}), ...(admitted.tier ? { tier: admitted.tier } : {}) };
+      },
       charge: (cents, hold, checkedAt, premium) => {
         const held = home === OWNER ? 0 : hold;
         if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt, premium));
       },
-      tier: async () => {
-        if (!waited?.() || !this.env.SERVICE_TIER) return undefined;
-        if (home === OWNER) return this.env.SERVICE_TIER;
-        return ACCOUNT.test(home) ? directory.speedTier(home) : undefined;
+      steps: (asked, light) => {
+        steps += asked;
+        return light && steps >= TASK_STEPS ? "plan_big_job" : undefined;
       },
     };
+  }
+
+  /** The Directory changed a paid home's usage (a top-up): every socket hears `usage` with no id, and its install's Live minutes. */
+  async usageChanged(usage: PlanUsage): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      const live = await this.live(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).install);
+      ws.send(JSON.stringify({ type: "usage", usage, ...(live ? { live } : {}) }));
+    }
   }
 
   /** The plan an invited person's home is on; null for the owner, a home on the beta's caps, or one with no account. */
@@ -598,9 +624,10 @@ export class Home extends DurableObject<Env> {
 
   /**
    * A paid home's request ended (src/spend.ts): tells its windows `usage.notice` the first time in a month its budget or
-   * the requesting install's Live minutes reach NOTICE_PERCENT, and `usage.paused` after each request once the month's
-   * budget is used up, when tasks pause until the plan renews or is upgraded (Live has its own refusal). Both carry the
-   * month so far, `live` when jarvis-keys meters and caps the install, and `resets_at`, the next UTC month's start.
+   * the requesting install's Live minutes reach NOTICE_PERCENT, and `usage.paused` with `landing: "light"` after each
+   * request once the budget is used: big jobs pause and answers run on the light model until the plan renews or more is
+   * added (Live has its own refusal). Both carry the month so far, `live` when jarvis-keys meters and caps the install,
+   * and `resets_at`: the next UTC month's start, or a trial's end.
    */
   private async planned(home: string, task: boolean, install: string | undefined): Promise<void> {
     const live = await this.live(install);
@@ -610,10 +637,10 @@ export class Home extends DurableObject<Env> {
     });
     if (!ended) return;
     const { usage } = ended;
-    const type = usage.budget.cents >= usage.budget.limit ? "usage.paused" : ended.notice ? "usage.notice" : undefined;
+    const type = ended.landing ? "usage.paused" : ended.notice ? "usage.notice" : undefined;
     if (!type) return;
     const [year, month] = usage.month.split("-").map(Number);
-    const event = JSON.stringify({ type, usage, ...(live ? { live } : {}), resets_at: Date.UTC(year, month, 1) });
+    const event = JSON.stringify({ type, usage, ...(live ? { live } : {}), ...(ended.landing ? { landing: "light" } : {}), resets_at: usage.ends_at ?? Date.UTC(year, month, 1) });
     for (const ws of this.ctx.getWebSockets()) ws.send(event);
   }
 
@@ -670,7 +697,7 @@ export class Home extends DurableObject<Env> {
         const refused = await refill;
         if (refused && !this.allowances.get(service)?.left) {
           console.error(JSON.stringify({ event: "calls_refused", service, reason: refused }));
-          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : refused === "plan_monthly_limit" ? limitReply({ code: refused })! : CALLS_REFUSED.home);
+          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : refused === "plan_monthly_limit" || refused === "trial_ended" ? limitReply({ code: refused })! : CALLS_REFUSED.home);
         }
       }
     };
@@ -1997,7 +2024,7 @@ export class Home extends DurableObject<Env> {
     const plan = await this.plan(attachment.home);
     const waited = () => !handoff && [...this.runs.values()].filter((other) => !HANDOFF.test(other.request)).at(-1) === run;
     let cents = 0;
-    const budget = this.budget(attachment.home, waited);
+    const budget = this.budget(attachment.home, { waited, handoff });
     const client = keysClient(this.env, attachment.install, model, undefined, budget && {
       ...budget,
       charge: (spent, hold, checkedAt, premium) => {
