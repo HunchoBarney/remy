@@ -20,7 +20,7 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { consequentialPress, screenWrite, type Write } from "./done.ts";
-import { DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, TOOL_NAME } from "./devices.ts";
+import { DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 
 /** Arguments only the brain sets on a node call, never taken from the model, and never sent to a device other than the requester's. */
 const RESERVED = new Set(["approved", "approval", "agent", "private"]);
@@ -142,7 +142,7 @@ export class Turn {
   /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */
   receipted?: (action: AppAction) => boolean;
 
-  /** The other devices online in the home, whose tools the agent sees with their prefix. */
+  /** The other device he named, whose tools the agent sees with their prefix. */
   others: NodeLink[] = [];
 
   /** @param request what the person said this turn. */
@@ -165,7 +165,7 @@ export class Turn {
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
     const result = await this.node.call(tool, {
-      ...args, ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
+      ...Object.fromEntries(Object.entries(args).filter(([key]) => !RESERVED.has(key))), ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
     });
     this.toolMs += Date.now() - started;
     if (result.consent) {
@@ -187,8 +187,9 @@ export class Turn {
   }
 
   /**
-   * A step on another device in the home. That device asks for its own yes (docs/node-protocol.md), so no approval, agent
-   * or private flag from this run goes with it, and a consent it answers with is never put to the person here.
+   * A step on another device in the home. A consequential one is put to the person on this device through `asking`
+   * (docs/node-protocol.md), so no approval, agent or private flag from this run goes with it, and a consent it answers
+   * with, which asks for this run's own yes path, is refused.
    */
   private async callOn(node: NodeLink, tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
     const where = `${step} on the ${node.label ?? node.device}`;
@@ -494,7 +495,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const mac = (turn.node.kind ?? "mac") === "mac";
   const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
     name,
-    description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${t.description.slice(0, DEVICE_TOOL_DESCRIPTION)}`,
+    description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
     parameters: t.input_schema as any,
     strict: false,
     execute: async (args: any) => {
@@ -503,7 +504,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
     },
   });
-  const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name)).slice(0, DEVICE_TOOLS);
+  const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
   const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name)).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),

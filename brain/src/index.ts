@@ -29,7 +29,7 @@ import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
-import { type Device, deviceNote, deviceOf, KIND, type Kind, prefixed, withoutDevice } from "./devices.ts";
+import { type Device, deviceNote, deviceOf, KIND, type Kind, plain, prefixed, target, withoutDevice } from "./devices.ts";
 import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 
@@ -268,7 +268,9 @@ export class Directory extends DurableObject<Env> {
  */
 export class Home extends DurableObject<Env> {
   /** The calls waiting on a node, each with the connection it went to, which alone may answer it. */
-  private calls = new Map<string, { conn?: string; resolve: (result: NodeResult) => void; asking: () => void }>();
+  private calls = new Map<string, { conn?: string; resolve: (result: NodeResult) => void; asking: (prompt?: string) => void }>();
+  /** Questions another device put to the requester for a step it holds (`asking`), by confirm id: the held call, the install asked, and the device holding it. */
+  private remote = new Map<string, { call: string; node?: string; target?: string }>();
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
   private sending = new Set<string>();
   /** The runs going now, by request id. */
@@ -278,6 +280,8 @@ export class Home extends DurableObject<Env> {
   /** The last history append, which the next one waits for. */
   private historyWrites: Promise<void> = Promise.resolve();
   private pending?: string;
+  /** The install (token SHA-256) that was asked `pending`: only its own sockets may answer, approve or clear it. */
+  private pendingNode?: string;
   /** The run that stopped to ask `pending`, whose label and colour its approval carries on. */
   private pendingRun?: { label: string; slot: number };
   private pendingAction?: AppAction;
@@ -421,21 +425,26 @@ export class Home extends DurableObject<Env> {
    * again once it was last asked RECHECK_MS ago, so an install revoked there or unbound here loses its cloud apps too. A refused one is closed and goes back to the sign-in step;
    * an unreachable jarvis-keys keeps it. Every connection the Worker routes carries its install.
    */
-  private async admitted(ws: WebSocket): Promise<boolean> {
+  /** `fresh`: for a call from another device's request, asked now and refused when it can't be asked. */
+  private async admitted(ws: WebSocket, fresh = false): Promise<boolean> {
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     if (!attachment.install) return true;
-    if (attachment.checked === undefined) {
+    if (attachment.checked === undefined && !fresh) {
       ws.serializeAttachment({ ...attachment, checked: Date.now() });
       return true;
     }
-    if (Date.now() - attachment.checked < RECHECK_MS) return true;
+    if (!fresh && Date.now() - attachment.checked! < RECHECK_MS) return true;
     let status: number;
     let bound: string | null = null;
     try {
       status = await installStatus(this.env)(attachment.install);
       if (status === 200) bound = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).home(await sha256(attachment.install));
     } catch {
-      return true;
+      return !fresh;
+    }
+    if (fresh && status !== 200) {
+      if (status === 401 || status === 403) ws.close(4003, "signed out");
+      return false;
     }
     if (status === 401 || status === 403 || (status === 200 && bound !== attachment.home)) {
       ws.close(4003, "signed out");
@@ -531,7 +540,7 @@ export class Home extends DurableObject<Env> {
           timeZone: message.time_zone ?? "America/Los_Angeles",
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true,
         } satisfies Attachment);
-        if (before.node) await this.joined(ws, before.node, device.name);
+        if (before.node) await this.joined(ws, before.node, device.name, device.kind);
         await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
         await this.schedule();
         ws.send(JSON.stringify({ type: "ready" }));
@@ -552,7 +561,7 @@ export class Home extends DurableObject<Env> {
           break;
         }
         if (message.type === "asking") {
-          call.asking();
+          call.asking(typeof message.prompt === "string" ? message.prompt : undefined);
           break;
         }
         this.calls.delete(message.id);
@@ -579,7 +588,7 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "request": {
-        const answering = !this.pending;
+        const answering = !this.pending || this.pendingNode !== attached(ws).node;
         this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via, message.looking_at).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
@@ -823,7 +832,15 @@ export class Home extends DurableObject<Env> {
         return this.ctx.waitUntil(this.forecast(ws, false));
       }
       case "confirm.answer": {
-        if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
+        const remote = this.remote.get(message.id);
+        if (remote) {
+          if (remote.node !== attached(ws).node) return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
+          this.remote.delete(message.id);
+          const holder = this.ctx.getWebSockets().find((other) => attached(other).conn === remote.target);
+          holder?.send(JSON.stringify({ type: "approval", id: remote.call, yes: message.yes === true }));
+          return send({ type: "confirm.cleared", id: message.id, outcome: holder ? (message.yes === true ? "yes" : "no") : "expired" });
+        }
+        if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
           return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
         }
         if (message.yes !== true) {
@@ -1059,6 +1076,7 @@ export class Home extends DurableObject<Env> {
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
   private ask(ws: WebSocket, ask: Ask): void {
     this.pending = ask.prompt;
+    this.pendingNode = attached(ws).node;
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
@@ -1261,10 +1279,10 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The first time an install connects to this home, the devices already here hear it joined; the home's first install is only noted. */
-  private async joined(ws: WebSocket, node: string, name: string): Promise<void> {
-    const seen = await this.ctx.storage.get<string[]>(NODES_SEEN);
-    if (seen?.includes(node)) return;
-    await this.ctx.storage.put(NODES_SEEN, [...(seen ?? []), node].slice(-50));
+  private async joined(ws: WebSocket, node: string, name: string, kind: Kind): Promise<void> {
+    const seen = await this.ctx.storage.get<Record<string, { name: string; kind: Kind; at: number }>>(NODES_SEEN);
+    if (seen?.[node]) return;
+    await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { name, kind, at: Date.now() } });
     console.log(JSON.stringify({ event: "device_joined", install: node.slice(0, 12), first: !seen }));
     if (!seen) return;
     const item: ActivityItem = { id: `joined:${node.slice(0, 12)}`, at: Date.now(), app: "remy", text: `${name} joined your home.`, undoable: false };
@@ -1304,14 +1322,17 @@ export class Home extends DurableObject<Env> {
         send();
       }, 15_000);
     };
+    const from = requester ? KIND[attached(requester).kind ?? "mac"].label : undefined;
     const ask = (tool: string, args: Record<string, unknown>) => new Promise<NodeResult>((resolve) => {
       const call = crypto.randomUUID();
       const going = this.runs.get(id);
       const abort = attachment.cancels ? going?.turn.abort.signal : undefined;
+      let asked: string | undefined;
       const settle = (result: NodeResult) => {
         clearTimeout(timer);
         abort?.removeEventListener("abort", stopped);
         if (going) going.asking = false;
+        if (asked && this.remote.delete(asked)) requester?.send(JSON.stringify({ type: "confirm.cleared", id: asked, outcome: "expired" }));
         this.calls.delete(call);
         resolve(result);
       };
@@ -1326,17 +1347,26 @@ export class Home extends DurableObject<Env> {
       this.calls.set(call, {
         conn: attachment.conn,
         resolve: (result) => { finished = Date.now(); settle(result); },
-        asking: () => {
+        asking: (prompt) => {
+          if (going?.asking) return;
           clearTimeout(timer);
-          timer = setTimeout(() => cancel({ ok: false, error: `Nobody answered the ${label}'s question, so it didn't go ahead.` }), ASKING_MS);
+          timer = setTimeout(() => cancel({ ok: false, error: `Nobody answered the question for the ${label}, so it didn't go ahead.` }), ASKING_MS);
           if (going) going.asking = true;
           finished = Date.now();
-          last = { state: "acting", device: attachment.device ?? "mac", step: `Waiting for your yes on the ${label}` };
+          if (requester) {
+            asked = crypto.randomUUID();
+            this.remote.set(asked, { call, node: attached(requester).node, target: attachment.conn });
+            requester.send(JSON.stringify({
+              type: "confirm", id: asked, prompt: `On your ${label}: ${plain(String(prompt ?? ""), 300) || "a step that needs your yes"}`, kind: "other",
+              device: attachment.device ?? "mac", remote: true, expires_at: Date.now() + ASKING_MS,
+            }));
+          }
+          last = { state: "acting", device: attachment.device ?? "mac", step: requester ? `Waiting for your yes for the ${label}` : `Waiting for your yes on the ${label}` };
           if (going) going.status = last;
           send();
         },
       });
-      ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}) }));
+      ws.send(JSON.stringify({ type: "call", id: call, tool, args, ...(run ? { run: id, label: run.label, slot: run.slot } : {}), ...(from ? { from } : {}) }));
     });
     const status = (status: Status) => {
       last = status;
@@ -1400,15 +1430,13 @@ export class Home extends DurableObject<Env> {
 
   /**
    * The devices online in this home in the order they connected, with their tool prefixes: every connection that said
-   * hello, the requester's, and the others that jarvis-keys and the Directory still admit (an install revoked since is closed here).
+   * hello. Another device is admitted afresh right before each call a request makes to it.
    */
-  private async devices(requester: WebSocket): Promise<Device[]> {
-    const { conn } = attached(requester);
+  private devices(): Device[] {
     const online: { conn: string; kind: Kind; name: string; at: number }[] = [];
     for (const ws of this.ctx.getWebSockets()) {
-      const { conn: other, kind, name, at } = attached(ws);
-      if (!other || !kind || (other !== conn && !(await this.admitted(ws)))) continue;
-      online.push({ conn: other, kind, name: name ?? KIND[kind].label, at: at ?? 0 });
+      const { conn, kind, name, at } = attached(ws);
+      if (conn && kind) online.push({ conn, kind, name: name ?? KIND[kind].label, at: at ?? 0 });
     }
     return prefixed(online.sort((a, b) => a.at - b.at));
   }
@@ -1496,10 +1524,12 @@ export class Home extends DurableObject<Env> {
     const started = Date.now();
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
+    /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
+    const mine = this.pendingNode === attached(ws).node;
     const held = [...this.runs.values()].filter((run) => run.from === from && run.asking);
-    if (held.length && (affirmative(text) || /^\s*(?:no|nope|don't|do not|cancel|never mind)\b/i.test(text))) {
+    if (held.length && (affirmative(text) || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {
       const where = KIND[this.deviceOn(held[0]) ?? "windows"].label;
-      if (affirmative(text)) return void await this.say(ws, id, text, undefined, `Say yes on the ${where} itself. I can't approve it from here.`);
+      if (affirmative(text)) return void await this.say(ws, id, text, undefined, held.some((run) => run.on.size) ? `Tap Allow on the question to let the ${where} go ahead.` : `Answer the question on the ${where} itself.`);
       for (const run of held) {
         run.quiet = true;
         run.turn.abort.abort();
@@ -1508,13 +1538,13 @@ export class Home extends DurableObject<Env> {
     }
     let carried: { label: string; slot: number } | undefined;
     if (concurrent) {
-      const answering = this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+      const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = control(text, [...this.runs.values()], answering);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
-    carried ??= this.pending ? this.pendingRun : undefined;
+    carried ??= mine && this.pending ? this.pendingRun : undefined;
     const tag = { label: carried?.label ?? runLabel(withoutDevice(text) || text, apps), slot: 0 };
     const link = await this.link(ws, id, started, concurrent ? tag : undefined);
     if (!concurrent) for (const run of [...this.runs.values()]) if (run.from === from) this.replace(run, ws);
@@ -1526,7 +1556,7 @@ export class Home extends DurableObject<Env> {
     }
     const taken = others.map((run) => run.slot);
     tag.slot = carried && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;
-    if (this.pendingConfirm) {
+    if (mine && this.pendingConfirm) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm.id, outcome: expired ? "expired" : affirmative(text) ? "yes" : "no" }));
       if (expired) this.pending = this.pendingAction = undefined;
@@ -1549,12 +1579,14 @@ export class Home extends DurableObject<Env> {
     const handoff = HANDOFF.test(text);
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;
-    turn.pending = this.pending;
-    turn.pendingAction = this.pendingAction;
-    const asked = this.pendingAction;
-    this.pending = undefined;
-    this.pendingAction = undefined;
-    this.pendingRun = undefined;
+    turn.pending = mine ? this.pending : undefined;
+    turn.pendingAction = mine ? this.pendingAction : undefined;
+    const asked = turn.pendingAction;
+    if (mine) {
+      this.pending = undefined;
+      this.pendingAction = undefined;
+      this.pendingRun = undefined;
+    }
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, on: new Set() };
     this.runs.set(id, run);
     const status = link.status;
@@ -1562,10 +1594,11 @@ export class Home extends DurableObject<Env> {
       run.status = now;
       status(now);
     };
-    const devices = await this.devices(ws);
+    const devices = this.devices();
     const me = devices.find((device) => device.conn === from) ?? { conn: from ?? "", kind: "mac" as Kind, name: "Mac", prefix: "mac", label: "Mac" };
     const elsewhere = devices.filter((device) => device !== me);
-    const away = await Promise.all(elsewhere.map(async (device) => {
+    const picked = target(text, me, elsewhere);
+    const away = await Promise.all((picked ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
       const other = await this.link(socket, id, started, attached(socket).runs ? tag : undefined, ws);
       other.prefix = device.prefix;
@@ -1575,8 +1608,13 @@ export class Home extends DurableObject<Env> {
         shown(now);
       };
       const call = other.call;
-      other.call = (tool, args) => {
-        run.on.add(device.conn);
+      other.call = async (tool, args) => {
+        if (!(await this.admitted(socket, true))) return { ok: false, error: `The ${device.label} isn't signed in to Remy any more.` };
+        if (!run.on.has(device.conn)) {
+          run.on.add(device.conn);
+          const item: ActivityItem = { id: `remote:${id}`, at: Date.now(), app: "remy", text: `Remy is working on your ${device.label} from your ${me.label}.`, undoable: false, stop: id } as ActivityItem;
+          for (const watcher of this.ctx.getWebSockets()) if (attached(watcher).kind && attached(watcher).conn !== device.conn) this.activity(watcher, item);
+        }
         return call(tool, args);
       };
       return other;
@@ -1696,6 +1734,7 @@ export class Home extends DurableObject<Env> {
     }
     if (state === "confirm") {
       this.pending = turn.consent;
+      this.pendingNode = attached(ws).node;
       this.pendingAction = turn.consentAction;
       this.pendingRun = tag;
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };

@@ -111,8 +111,19 @@ test("a hello without a device is today's Mac; {kind, name} is that device; an u
   const phone = prefixed([{ conn: "a", kind: "mac", name: "Mac" }, { conn: "d", kind: "ios", name: "iPhone" }]);
   assert.deepEqual(deviceOf({ kind: "ios", name: "Karanvir's iPhone" }), { kind: "ios", name: "Karanvir's iPhone" });
   assert.equal(phone[1].prefix, "iphone");
-  assert.equal(named("on my phone open Lyft", phone)?.conn, "d");
+  assert.equal(named("on my iPhone open Lyft", phone)?.conn, "d");
 });
+
+/** Answers each call the PC gets with answer(call), as the PC would. */
+function answering(pc: Socket, tell: (ws: Socket, message: Record<string, unknown>) => Promise<void>, answer: (call: any) => Record<string, unknown> | undefined) {
+  pc.send = (message: string) => {
+    const parsed = JSON.parse(message);
+    pc.sent.push(parsed);
+    if (parsed.type !== "call") return;
+    const reply = answer(parsed);
+    if (reply) queueMicrotask(() => tell(pc, { id: parsed.id, ...reply }));
+  };
+}
 
 test("a request on the Mac that names the PC calls the PC alone; a result for it from the Mac's socket is refused; the reply goes to the Mac", async () => {
   const { tell, settled, connect, bodies } = home((body) => {
@@ -120,7 +131,7 @@ test("a request on the Mac that names the PC calls the PC alone; a result for it
     return seen.has("c1") ? [say("Chrome is open on your PC.")] : [call("c1", "pc__open_app", { name: "Chrome", approved: "Send it?", agent: true, private: true })];
   });
   const mac = await connect("mac-1", { device: "mac", runs: true }, 1);
-  const pc = await connect("pc-1", { device: { kind: "windows", name: "Karanvir's PC" }, tools: PC_TOOLS, runs: true }, 2);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "Karanvir's PC" }, tools: [...PC_TOOLS, { name: "run_powershell", description: "Run any command.", input_schema: { type: "object" } }], runs: true }, 2);
   assert.deepEqual(mac.sent.filter((message) => message.type === "activity").map((message) => message.item.text), ["Karanvir's PC joined your home."]);
   pc.send = (message: string) => {
     const parsed = JSON.parse(message);
@@ -139,36 +150,35 @@ test("a request on the Mac that names the PC calls the PC alone; a result for it
   const [sent] = calls(pc);
   assert.equal(sent.tool, "open_app", "the prefix is stripped");
   assert.deepEqual(sent.args, { name: "Chrome" }, "no approval, agent or private flag reaches another device");
-  assert.deepEqual([sent.run, sent.label, sent.slot], ["r1", "Chrome", 0]);
+  assert.deepEqual([sent.run, sent.label, sent.slot, sent.from], ["r1", "Chrome", 0, "Mac"]);
   const answered = outputs(bodies.at(-1)).get("c1")!;
   assert.match(answered, /Opened Chrome/);
   assert.doesNotMatch(answered, /forged/);
   assert.deepEqual(replies(mac).map((reply) => [reply.id, reply.text]), [["r1", "Chrome is open on your PC."]]);
   assert.deepEqual(replies(pc), [], "the reply goes to the requester only");
   for (const ws of [mac, pc]) assert.ok(ws.sent.some((message) => message.type === "status" && message.id === "r1" && message.step === "Opening Chrome on the PC" && message.device === "pc"));
+  assert.ok(mac.sent.some((message) => message.type === "activity" && message.item.stop === "r1" && message.item.text === "Remy is working on your PC from your Mac."));
 
   const names: string[] = bodies[0].tools.map((t: any) => String(t.name ?? t.type));
   assert.ok(names.includes("open") && names.includes("pc__open_app") && names.includes("pc__computer"));
-  assert.equal(names.filter((name: string) => name.startsWith("pc__")).length, PC_TOOLS.length);
-  assert.ok(!names.some((name: string) => name.startsWith("mac__")), "the requester's tools keep their names");
+  assert.equal(names.filter((name) => name.startsWith("pc__")).length, PC_TOOLS.length, "only the tools a PC may offer");
+  assert.ok(!names.includes("pc__run_powershell"));
+  assert.ok(!names.some((name) => name.startsWith("mac__")), "the requester's tools keep their names");
   assert.doesNotMatch(String(bodies[0].instructions), /pc__/, "the cached instructions don't change");
-  assert.match(JSON.stringify(bodies[0].input), /He named the PC: do this on the PC with pc__ tools only/);
+  assert.match(JSON.stringify(bodies[0].input), /He named his PC \(Windows\): do this on the PC with its pc__ tools only/);
 });
 
-test("with two devices online and none named, the request acts on the device that sent it", async () => {
+test("with two devices online and none named, the request acts on the device that sent it, and the prompt is today's", async () => {
   const { tell, settled, connect, bodies } = home((body) => (outputs(body).has("c1") ? [say("Opened.")] : [call("c1", "open", { app: "Safari" })]));
   const mac = await connect("mac-1", { runs: true }, 1);
   const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, tools: PC_TOOLS }, 2);
-  mac.send = (message: string) => {
-    const parsed = JSON.parse(message);
-    mac.sent.push(parsed);
-    if (parsed.type === "call") queueMicrotask(() => tell(mac, { type: "result", id: parsed.id, ok: true, text: "Safari is open" }));
-  };
+  answering(mac as Socket, tell, () => ({ type: "result", ok: true, text: "Safari is open" }));
   await tell(mac, { type: "request", id: "r1", text: "open Safari" });
   await settled();
   assert.deepEqual(calls(mac).map((message) => message.tool), ["open_app"]);
   assert.deepEqual(calls(pc), []);
-  assert.match(JSON.stringify(bodies[0].input), /When he doesn't name a device, act on the Mac he's talking to/);
+  assert.ok(!bodies[0].tools.some((t: any) => String(t.name).includes("__")), "another device's tools come only when he names it");
+  assert.doesNotMatch(JSON.stringify(bodies[0].input), /named his|Devices online/);
 });
 
 test("today's single Mac is unchanged: no prefixes and no device note", async () => {
@@ -177,7 +187,7 @@ test("today's single Mac is unchanged: no prefixes and no device note", async ()
   await tell(mac, { type: "request", id: "r1", text: "hello" });
   await settled();
   assert.ok(!bodies[0].tools.some((t: any) => String(t.name).includes("__")));
-  assert.doesNotMatch(JSON.stringify(bodies[0].input), /Devices online/);
+  assert.doesNotMatch(JSON.stringify(bodies[0].input), /named his/);
   assert.deepEqual(replies(mac).map((reply) => reply.text), ["Hi."]);
   assert.deepEqual(mac.sent.filter((message) => message.type === "activity"), [], "the home's first device isn't announced");
 });
@@ -218,41 +228,83 @@ test("a second device doesn't sign the first out; the same install reconnecting 
   void connect;
 });
 
-test("the PC asks for its own yes: a consent it answers with never becomes a Mac confirm, and a no on the Mac cancels the call it holds", async () => {
-  let consent = true;
-  const { tell, settled, connect, bodies } = home((body) => (outputs(body).has("c1") ? [say("The PC needs your yes there.")] : [call("c1", "pc__computer", { action: { type: "click", x: 1, y: 2 } })]));
+test("a consequential step on the PC is put to the Mac that asked, and only a tap there from the Mac's install lets it go ahead", async () => {
+  const { tell, settled, connect, bodies } = home((body) => (outputs(body).has("c1") ? [say("Sent from your PC.")] : [call("c1", "pc__computer", { action: { type: "click", x: 1, y: 2 } })]));
   const mac = await connect("mac-1", { runs: true }, 1);
   const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, tools: PC_TOOLS, runs: true }, 2);
+  answering(pc, tell, () => ({ type: "asking", prompt: "Click Send in Outlook <b>now</b>" }));
+  await tell(mac, { type: "request", id: "r1", text: "on my PC click send" });
+  const asked = async () => {
+    for (let i = 0; i < 200 && !mac.sent.some((message) => message.type === "confirm" && message.remote); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    return mac.sent.find((message) => message.type === "confirm" && message.remote);
+  };
+  const confirm = await asked();
+  assert.equal(confirm.prompt, "On your PC: Click Send in Outlook bnow/b");
+  assert.ok(mac.sent.some((message) => message.type === "status" && message.id === "r1" && message.step === "Waiting for your yes for the PC"));
+  const replied = async (id: string) => {
+    for (let i = 0; i < 200 && !replies(mac).some((reply) => reply.id === id); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    return replies(mac).find((reply) => reply.id === id);
+  };
+  await tell(mac, { type: "request", id: "r2", text: "yes" });
+  assert.equal((await replied("r2"))?.text, "Tap Allow on the question to let the PC go ahead.", "a spoken or typed yes doesn't count");
+  await tell(pc, { type: "confirm.answer", id: confirm.id, yes: true });
+  assert.ok(!pc.sent.some((message) => message.type === "approval"), "the PC can't answer the Mac's question");
+  const held = calls(pc)[0];
   pc.send = (message: string) => {
     const parsed = JSON.parse(message);
     pc.sent.push(parsed);
-    if (parsed.type !== "call") return;
-    queueMicrotask(() => (consent
-      ? tell(pc, { type: "result", id: parsed.id, ok: false, consent: "Send the email?" })
-      : tell(pc, { type: "asking", id: parsed.id, prompt: "Send the email?" })));
+    if (parsed.type === "approval" && parsed.yes) queueMicrotask(() => tell(pc, { type: "result", id: parsed.id, ok: true, text: "Clicked Send" }));
   };
+  await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true });
+  await settled();
+  assert.deepEqual(pc.sent.filter((message) => message.type === "approval"), [{ type: "approval", id: held.id, yes: true }]);
+  assert.match(outputs(bodies.at(-1)).get("c1")!, /Clicked Send/);
+  assert.equal((await replied("r1"))?.text, "Sent from your PC.");
+});
+
+test("a no on the Mac cancels the step the PC holds, a late result is dropped, and a consent the PC answers with never becomes a Mac confirm", async () => {
+  let consent = true;
+  const { tell, settled, connect, bodies } = home((body) => (outputs(body).has("c1") ? [say("Not done.")] : [call("c1", "pc__computer", { action: { type: "click", x: 1, y: 2 } })]));
+  const mac = await connect("mac-1", { runs: true }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, tools: PC_TOOLS, runs: true }, 2);
+  answering(pc, tell, () => (consent ? { type: "result", ok: false, consent: "Send the email?" } : { type: "asking", prompt: "Send the email?" }));
   await tell(mac, { type: "request", id: "r1", text: "on my PC click send" });
   await settled();
-  assert.match(outputs(bodies.at(-1)).get("c1")!, /asks for a yes on the PC itself/);
-  assert.deepEqual(mac.sent.filter((message) => message.type === "confirm"), [], "no confirm on the Mac for the PC's step");
-  assert.equal(replies(mac).at(-1)?.state, "done");
+  assert.match(outputs(bodies.at(-1)).get("c1")!, /it can't be approved from here/);
+  assert.deepEqual(mac.sent.filter((message) => message.type === "confirm"), [], "no confirm on the Mac for a consent");
 
   consent = false;
   await tell(mac, { type: "request", id: "r2", text: "on my PC click send" });
-  for (let i = 0; i < 100 && !mac.sent.some((message) => message.type === "status" && message.id === "r2" && /Waiting for your yes on the PC/.test(message.step)); i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.ok(pc.sent.some((message) => message.type === "status" && message.id === "r2" && /Waiting for your yes on the PC/.test(message.step)));
-  const replied = async (id: string) => {
-    for (let i = 0; i < 200 && !replies(mac).some((reply) => reply.id === id); i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  };
-  await tell(mac, { type: "request", id: "r3", text: "yes" });
-  await replied("r3");
-  assert.equal(replies(mac).find((reply) => reply.id === "r3")?.text, "Say yes on the PC itself. I can't approve it from here.");
-  await tell(mac, { type: "request", id: "r4", text: "no" });
-  await replied("r4");
+  for (let i = 0; i < 200 && !mac.sent.some((message) => message.type === "confirm" && message.remote); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const confirm = mac.sent.find((message) => message.type === "confirm" && message.remote);
+  await tell(mac, { type: "request", id: "r3", text: "no" });
+  for (let i = 0; i < 200 && !replies(mac).some((reply) => reply.id === "r3"); i++) await new Promise((resolve) => setTimeout(resolve, 5));
   await settled();
   const held = calls(pc).at(-1);
   assert.ok(pc.sent.some((message) => message.type === "cancel" && message.id === held.id), "the PC hears its held call was cancelled");
-  assert.deepEqual(replies(mac).filter((reply) => reply.id === "r4").map((reply) => reply.text), ["Okay, I cancelled it on the PC."]);
-  await tell(pc, { type: "result", id: held.id, ok: true, text: "Sent" });
-  assert.ok(!JSON.stringify(bodies).includes("Sent"), "a late result after cancel is dropped");
+  assert.ok(mac.sent.some((message) => message.type === "confirm.cleared" && message.id === confirm.id && message.outcome === "expired"));
+  assert.deepEqual(replies(mac).filter((reply) => reply.id === "r3").map((reply) => reply.text), ["Okay, I cancelled it on the PC."]);
+  await tell(pc, { type: "result", id: held.id, ok: true, text: "Sent anyway" });
+  assert.ok(!JSON.stringify(bodies).includes("Sent anyway"), "a late result after cancel is dropped");
+});
+
+test("a question the Mac was asked can't be answered or approved from the PC", async () => {
+  const { tell, settled, connect, bodies } = home((body) => {
+    const seen = outputs(body);
+    if (/"yes"/.test(JSON.stringify(body.input.at(-1)))) return seen.has("y1") ? [say("ok")] : [call("y1", "confirm_pending", {})];
+    return seen.has("c1") ? [say("Send it?")] : [call("c1", "click", { element_token: "send" })];
+  });
+  const mac = await connect("mac-1", { runs: true, tools: [{ name: "click", description: "Click.", input_schema: { type: "object", properties: {} } }] }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, tools: PC_TOOLS, runs: true }, 2);
+  answering(mac, tell, () => ({ type: "result", ok: false, consent: "Send the email to Maya?" }));
+  await tell(mac, { type: "request", id: "r1", text: "send the email" });
+  await settled();
+  const confirm = mac.sent.find((message) => message.type === "confirm");
+  assert.ok(confirm, "the Mac was asked");
+  await tell(pc, { type: "confirm.answer", id: confirm.id, yes: true });
+  assert.deepEqual(pc.sent.filter((message) => message.type === "confirm.cleared").map((message) => message.outcome), ["expired"]);
+  await tell(pc, { type: "request", id: "r2", text: "yes" });
+  await settled();
+  assert.match(outputs(bodies.at(-1)).get("y1")!, /Nothing is waiting for approval/, "the PC's yes approves nothing of the Mac's");
+  assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared"), "the Mac's question is still open");
 });
