@@ -73,6 +73,19 @@ A consequential step (send, pay, delete, quit, Terminal Return) needs a person's
 - Keep the install token in the OS credential store.
 - Each node gets its own security review before it ships.
 
+## Push (iOS)
+
+The iPhone app (`device.kind: "ios"`, tool prefix `iphone`) gets an APNs notification for what it would have missed while its socket was closed (src/push.ts).
+
+- **Register.** After hello the app sends `push.register {token, env: "sandbox" | "production"}`: its APNs device token in hex (64–200 characters) and the APNs environment that issued it. The brain answers `push.registered {env}`, or `error {error: "bad_push_token"}`. Any other kind of device gets `error {error: "push_refused"}`. The token is kept in the home under the install's SHA-256, never under anything the node says, and a new register replaces the old one. A revoked or unbound install loses its token, when its socket is signed out with 4003 and before any push to it.
+- **What's pushed.** Only for a request the iPhone made, and only while that install has no socket open: an open socket gets the message itself.
+  - A `confirm`, the iPhone's own or one for a step on another device (`remote: true`): alert "Remy needs your yes" with the prompt cut to 180 characters, category `REMY_CONFIRM`, interruption level `time-sensitive`, and `{confirm: id, expires_at}` beside `aps`. `apns-expiration` is the confirm's expiry.
+  - A `reply`: alert "Remy" with the reply cut to 180 characters, category `REMY_REPLY`, and `{request: id}`. A quiet or private reply, a stopped run's, and the reply that comes with a confirm aren't pushed.
+- **An iPhone's run outlives its socket.** A run the iPhone asked for keeps going when its socket closes (the app went to the background), so its reply can be pushed. A run from any other device still stops.
+- **Answering from a notification.** A tap usually opens a new socket. `confirm.answer {id, yes}` counts from any socket of the install the confirm went to, and from no other install or device.
+- APNs' 410, or 400 `BadDeviceToken`, drops the token. The brain logs `push_sent`, `push_failed {status, reason}` and `push_skipped {reason: "unconfigured"}`, never the token, the key or the alert.
+- A deployed Worker's fetch reaches APNs over HTTP/2 through Cloudflare's proxy. `wrangler dev` speaks only HTTP/1.1, so pushes fail locally.
+
 ## Close codes
 
 | Code | Meaning |

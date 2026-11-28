@@ -121,6 +121,12 @@ npx wrangler secret put COMPOSIO_API_KEY
 # Optional, for exact-track Spotify search:
 npx wrangler secret put SPOTIFY_CLIENT_ID
 npx wrangler secret put SPOTIFY_CLIENT_SECRET
+# Optional, for iPhone push (src/push.ts): an APNs auth key (.p8) piped from its file, its key id and the team id.
+npx wrangler secret put APNS_KEY
+npx wrangler secret put APNS_KEY_ID
+npx wrangler secret put APNS_TEAM_ID
 ```
+
+Without all three APNs secrets the brain pushes nothing and logs `push_skipped`. The key must be an APNs key: an App Store Connect API key gets 403 `InvalidProviderToken`. The `APNS_TOPIC` var is the iPhone app's bundle id and defaults to `com.karanvirkang.remy.ios`. Pushes need the deployed Worker, since `wrangler dev` can't speak HTTP/2 to APNs.
 
 Without the Spotify keys, `spotify_play` opens Spotify's search and the agent picks the song on screen.
