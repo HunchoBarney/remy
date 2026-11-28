@@ -92,7 +92,7 @@ test("KAR-286 K-02: an install that exists today never registers a key on its to
   const mac = await deviceKey();
   const { code, account } = await b.deps.accounts.invite({});
   assert.deepEqual(await b.redeem(install(1), code), { status: 200, body: { account } }, "today's Mac, which sends no key");
-  assert.deepEqual(await b.connect(install(1), await b.proven(install(1), thief)), { home: account.id, install: install(1) }, "a valid proof is admitted while DEVICE_KEYS is off");
+  assert.deepEqual(await b.connect(install(1), await b.proven(install(1), thief)), { home: account.id, install: install(1), proven: thief.key }, "a valid proof is admitted while DEVICE_KEYS is off, naming the key it proved for a re-link");
   assert.equal(await b.keyOf(install(1)), null, "but a connect never registers");
   assert.deepEqual(await b.redeem(install(1), code, await b.proven(install(1), thief, "redeem")), { status: 200, body: { account, device_key: "relink_required" } });
   assert.equal(await b.keyOf(install(1)), null, "nor does the same token redeeming its code again");

@@ -27,7 +27,11 @@ function brain() {
   const closed: string[] = [];
   const admission = {
     revoke: async ({ tokenHash }: { tokenHash: string }) => { calls.push(`revoke ${tokenHash.slice(0, 6)}`); revoked.add(tokenHash); return { ok: true }; },
-    setTier: async ({ tokenHash }: { tokenHash: string }, tier: string) => { calls.push(`tier ${tokenHash.slice(0, 6)} ${tier}`); return { ok: true }; },
+    setTier: async (ref: string | { tokenHash: string }, tier: string) => {
+      const tokenHash = typeof ref === "string" ? await sha256(ref) : ref.tokenHash;
+      calls.push(`tier ${tokenHash.slice(0, 6)} ${tier}`);
+      return { ok: true };
+    },
   };
   const deps: ApiDeps = {
     checkInstall: async (sent) => (revoked.has(await sha256(sent)) ? 401 : 200), accounts: new Accounts(sql), devices: new DeviceKeys(sql),

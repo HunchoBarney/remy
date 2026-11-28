@@ -333,7 +333,7 @@ test("a tester redeems their invite code once and reaches their own home from th
   assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 404, body: { error: "no_account" } });
   const typed = code.toLowerCase().replace(/-/g, " ").replace(/0/g, "o");
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code: typed }), { status: 200, body: { account: { id: account.id, name: "Sam" } } });
-  assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 200, body: { account: { id: account.id, name: "Sam" } } });
+  assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 200, body: { account: { id: account.id, name: "Sam" }, device_key: "none" } });
   assert.deepEqual(await connect(install(1)), { home: account.id, install: install(1) });
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 200, body: { account: { id: account.id, name: "Sam" } } });
 });
@@ -395,10 +395,10 @@ test("an account is on one Mac at a time: signing in on one signs the other out,
 test("the owner's install answers as the owner and can't be moved to another account", async () => {
   const { deps, call, invite } = brain();
   deps.accounts.bind(await sha256(install(1)), OWNER);
-  assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 200, body: { account: { id: OWNER } } });
+  assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 200, body: { account: { id: OWNER }, device_key: "none" } });
   const { code } = await invite();
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 409, body: { error: "already_bound" } });
-  assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 200, body: { account: { id: OWNER } } });
+  assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 200, body: { account: { id: OWNER }, device_key: "none" } });
 });
 
 test("wrong codes are refused, and an install that keeps guessing is held off for the hour", async () => {
@@ -748,7 +748,7 @@ test("KAR-242: an owner code signs one install in to the owner's home as a devel
   const { status, body } = await call("POST", "/admin/owner-code", ADMIN);
   assert.equal(status, 201);
   assert.match(body?.code, /^REMY-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
-  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code: body?.code }), { status: 200, body: { account: { id: OWNER } } });
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code: body?.code }), { status: 200, body: { account: { id: OWNER }, device_key: "none" } });
   assert.deepEqual(await connect(install(1)), { home: OWNER, install: install(1) });
   assert.deepEqual(await tier(install(1)), { tier: "developer", revoked: false });
   assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: body?.code })).status, 200);
