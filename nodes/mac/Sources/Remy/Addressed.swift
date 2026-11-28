@@ -46,9 +46,10 @@ struct VoiceRequest {
     let spokenThrough: [Int]
     let readyAt: ContinuousClock.Instant
 
+    var split: (request: String, aside: String) { Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough) }
+
     func finalized(at now: ContinuousClock.Instant) -> (request: String, aside: String)? {
-        guard now >= readyAt else { return nil }
-        return Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough)
+        now >= readyAt ? split : nil
     }
 }
 
@@ -56,14 +57,27 @@ struct VoiceRequest {
 final class VoiceRequestQueue {
     private var pending: [VoiceRequest] = []
     private var cancelled: Set<String> = []
+    private var sentEarly: Set<String> = []
     private var closedThrough: Int?
 
     func append(_ request: VoiceRequest) { pending.append(request) }
 
-    func consume(_ delta: LiveTranscriptDelta) -> Bool {
+    func dispatchEarly(_ id: String, fragments: Int? = nil, _ send: (String, String) -> Void) {
+        guard !cancelled.contains(id), !sentEarly.contains(id), let request = pending.first(where: { $0.id == id }),
+              fragments == nil || fragments == request.fragments.count else { return }
+        let split = request.split
+        guard !split.request.isEmpty, !LocalConsent.couldBeYes(split.request), sentEarly.insert(id).inserted else { return }
+        send(split.request, split.aside)
+    }
+
+    func consume(_ delta: LiveTranscriptDelta, appended: (String, Int) -> Void = { _, _ in }) -> Bool {
         if let closedThrough, Addressed.belongs(delta, to: closedThrough) { return true }
         guard let index = pending.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) else { return false }
-        if !cancelled.contains(pending[index].id) { pending[index].fragments.append(delta) }
+        let id = pending[index].id
+        if !cancelled.contains(id) {
+            pending[index].fragments.append(delta)
+            if !sentEarly.contains(id) { appended(id, pending[index].fragments.count) }
+        }
         return true
     }
 
@@ -74,18 +88,23 @@ final class VoiceRequestQueue {
         return true
     }
 
-    func reset() {
+    @discardableResult
+    func reset() -> Set<String> {
+        let interrupted = sentEarly
         pending.removeAll()
         cancelled.removeAll()
+        sentEarly.removeAll()
         closedThrough = nil
+        return interrupted
     }
 
-    func dispatch(_ id: String, at now: ContinuousClock.Instant, _ send: (VoiceRequest, String, String) -> Void) {
+    func dispatch(_ id: String, at now: ContinuousClock.Instant, _ send: (VoiceRequest, String, String, Bool) -> Void) {
         guard let index = pending.firstIndex(where: { $0.id == id }), now >= pending[index].readyAt else { return }
         let request = pending.remove(at: index)
         closedThrough = max(closedThrough ?? request.offsetMs, request.offsetMs)
+        let alreadySent = sentEarly.remove(id) != nil
         if cancelled.remove(id) == nil, let split = request.finalized(at: now) {
-            send(request, split.request, split.aside)
+            send(request, split.request, split.aside, alreadySent)
         }
     }
 }

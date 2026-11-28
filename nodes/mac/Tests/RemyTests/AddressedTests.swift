@@ -51,7 +51,7 @@ struct AddressedTests {
         let yes = heard([("yes", 100, 200)])
         let tail = heard([(", send it", 200, 400)])[0]
         var sent: [String] = []
-        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
+        let send: (VoiceRequest, String, String, Bool) -> Void = { _, text, _, _ in sent.append(text) }
 
         queue.append(VoiceRequest(id: "first", offsetMs: 500, fragments: yes, spokenThrough: [], readyAt: deadline))
         queue.dispatch("first", at: now, send)
@@ -67,9 +67,50 @@ struct AddressedTests {
         queue.dispatch("second", at: deadline, send)
         #expect(sent == ["hello"])
 
-        queue.append(VoiceRequest(id: "third", offsetMs: 3000, fragments: yes, spokenThrough: [], readyAt: deadline))
-        queue.reset()
+        queue.append(VoiceRequest(id: "third", offsetMs: 3000, fragments: heard([("run git status", 2500, 2900)]), spokenThrough: [], readyAt: deadline))
+        queue.dispatchEarly("third") { _, _ in }
+        #expect(queue.reset() == ["third"])
         queue.dispatch("third", at: deadline, send)
         #expect(sent == ["hello"])
+    }
+
+    @MainActor @Test func ordinarySpeechDispatchesImmediatelyButApprovalSpeechWaits() {
+        let queue = VoiceRequestQueue()
+        let now = ContinuousClock.now
+        let deadline = now + .milliseconds(600)
+        var early: [String] = []
+        var late: [String] = []
+        var settleOnly: [String] = []
+        let sendEarly: (String, String) -> Void = { text, _ in early.append(text) }
+        let sendFinal: (VoiceRequest, String, String, Bool) -> Void = { _, text, _, alreadySent in
+            if alreadySent { settleOnly.append(text) } else { late.append(text) }
+        }
+
+        queue.append(VoiceRequest(id: "ordinary", offsetMs: 1000, fragments: heard([("open Safari", 100, 300)]), spokenThrough: [], readyAt: deadline))
+        queue.dispatchEarly("ordinary", sendEarly)
+        queue.dispatch("ordinary", at: now, sendFinal)
+        #expect(early == ["open Safari"])
+        #expect(late.isEmpty)
+        #expect(settleOnly.isEmpty)
+        queue.dispatch("ordinary", at: deadline, sendFinal)
+        #expect(settleOnly == ["open Safari"])
+        #expect(late.isEmpty)
+
+        queue.append(VoiceRequest(id: "approval", offsetMs: 2400, fragments: heard([("go", 1800, 2000)]), spokenThrough: [], readyAt: deadline))
+        queue.dispatchEarly("approval", sendEarly)
+        #expect(early == ["open Safari"])
+        #expect(queue.consume(heard([(" ahead", 2100, 2300)])[0]))
+        queue.dispatch("approval", at: deadline, sendFinal)
+        #expect(late == ["go ahead"])
+
+        queue.append(VoiceRequest(id: "trailing", offsetMs: 4000, fragments: [], spokenThrough: [], readyAt: deadline))
+        queue.dispatchEarly("trailing", sendEarly)
+        #expect(early == ["open Safari"])
+        #expect(queue.consume(heard([("open", 3200, 3300)])[0]))
+        #expect(queue.consume(heard([(" Mail", 3400, 3600)])[0]))
+        queue.dispatchEarly("trailing", fragments: 1, sendEarly)
+        #expect(early == ["open Safari"])
+        queue.dispatchEarly("trailing", fragments: 2, sendEarly)
+        #expect(early == ["open Safari", "open Mail"])
     }
 }

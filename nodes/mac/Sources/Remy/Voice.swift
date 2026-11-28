@@ -32,7 +32,8 @@ final class Voice {
     private static let connectAllowance: TimeInterval = 1.5
 
     /// `aside`: what was said in the room before the request, background for it only (`Addressed`).
-    var onRequest: ((_ id: String, _ text: String, _ aside: String, _ quiet: Bool) -> Void)?
+    var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)?
+    var onSettledRequest: ((_ id: String, _ text: String?, _ quiet: Bool) -> Void)?
     var onState: ((RemyState) -> Void)?
     var onLevel: ((Double) -> Void)?
     /// True while something on the Mac still needs the person's voice, like a
@@ -136,7 +137,7 @@ final class Voice {
         onMac?.cancel()
         onMac = nil
         wakeWord.stop()
-        requests.reset()
+        resetRequests()
         captureStart = nil
         microphone.stop()
         record(turns.end())
@@ -170,7 +171,14 @@ final class Voice {
     }
 
     func cancelRequest(_ id: String) {
-        if requests.cancel(id) { working.remove(id) }
+        if requests.cancel(id) {
+            working.remove(id)
+            onSettledRequest?(id, nil, false)
+        }
+    }
+
+    private func resetRequests() {
+        for id in requests.reset() { onSettledRequest?(id, nil, false) }
     }
 
     // MARK: wake and session
@@ -239,7 +247,7 @@ final class Voice {
         heard = []
         spoke = []
         speech = []
-        requests.reset()
+        resetRequests()
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
         if hearsOnMac, runOnMac != nil, session == nil || !starting { return hearOnMac(since: moment) }
@@ -362,7 +370,13 @@ final class Voice {
         switch event {
         case .inputTranscript(let delta):
             record(turns.heard(delta))
-            if !requests.consume(delta) {
+            let consumed = requests.consume(delta) { id, fragments in
+                Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                    self?.dispatchEarly(id, fragments: fragments)
+                }
+            }
+            if !consumed {
                 heard.append(delta)
                 ambient = true
                 if let session, Self.dismisses(heard.map(\.text).joined()) {
@@ -392,6 +406,7 @@ final class Voice {
             requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine, spokenThrough: spoke, readyAt: readyAt))
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
             spoke.removeAll { $0 <= delegation.offsetMs }
+            dispatchEarly(delegation.id)
             Task { [weak self] in
                 do { try await Task.sleep(until: readyAt, clock: .continuous) } catch { return }
                 self?.finishRequest(delegation.id)
@@ -409,15 +424,26 @@ final class Voice {
         }
     }
 
+    private func dispatchEarly(_ id: String, fragments: Int? = nil) {
+        requests.dispatchEarly(id, fragments: fragments) { text, aside in
+            turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
+            onRequest?(id, text, aside, .provisional)
+        }
+    }
+
     private func finishRequest(_ id: String) {
-        requests.dispatch(id, at: .now) { request, text, aside in
+        requests.dispatch(id, at: .now) { request, text, aside, alreadySent in
+            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
+            if alreadySent {
+                onSettledRequest?(id, text, quiet)
+                return
+            }
             guard !text.isEmpty else {
                 reply(to: id, text: "I didn't catch that. Say it again?")
                 return
             }
-            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
             turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
-            onRequest?(id, text, aside, quiet)
+            onRequest?(id, text, aside, .final(quiet: quiet))
         }
     }
 
@@ -456,7 +482,7 @@ final class Voice {
         sessionReady = false
         awaitingConfirm = false
         gated = false
-        requests.reset()
+        resetRequests()
         heard = []
         spoke = []
         speech = []

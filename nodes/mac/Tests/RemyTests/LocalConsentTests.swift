@@ -459,6 +459,45 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertFalse(LocalConsent.isYes(final.request))
     }
 
+    func testAnEarlyCommandOnlyGetsAuthorityFromUnchangedQuietSpeech() async {
+        let consent = LocalConsent()
+        let instruction = "run git status"
+        consent.stageSpeech(instruction, run: "quiet")
+        XCTAssertTrue(consent.isStagingSpeech("quiet"))
+        XCTAssertNil(consent.said("quiet"))
+        let waiting = expectation(description: "the code gate has reached the speech wait")
+        var released = false
+        let waiter = Task {
+            waiting.fulfill()
+            released = await consent.waitForSpeech("quiet")
+        }
+        await fulfillment(of: [waiting], timeout: 1)
+        XCTAssertFalse(released, "the gate cannot proceed on provisional speech")
+        consent.settleSpeech(instruction, run: "quiet", quiet: true)
+        await waiter.value
+        XCTAssertTrue(released)
+        XCTAssertTrue(CodeSurfaces.named("git status", in: consent.said("quiet"), spoken: consent.spoke("quiet")))
+
+        consent.stageSpeech(instruction, run: "corrected")
+        consent.settleSpeech("don't run git status", run: "corrected", quiet: true)
+        XCTAssertNil(consent.said("corrected"))
+        consent.stageSpeech(instruction, run: "noisy")
+        consent.settleSpeech(instruction, run: "noisy", quiet: false)
+        XCTAssertNil(consent.said("noisy"))
+
+        consent.stageSpeech(instruction, run: "stopped")
+        let stopping = expectation(description: "the stopped code gate has reached the speech wait")
+        let stopped = Task {
+            stopping.fulfill()
+            return await consent.waitForSpeech("stopped")
+        }
+        await fulfillment(of: [stopping], timeout: 1)
+        consent.settleSpeech(nil, run: "stopped", quiet: false)
+        let mayContinue = await stopped.value
+        XCTAssertFalse(mayContinue)
+        XCTAssertNil(consent.said("stopped"))
+    }
+
     /// KAR-308 voice rule: words heard while Remy was speaking may be Remy, or the room under it.
     func testRemySpeakingOverTheWordsCounts() {
         let words = [LiveTranscriptDelta(text: "yes", startMs: 1000, endMs: 1400)]

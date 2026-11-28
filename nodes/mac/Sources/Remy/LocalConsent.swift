@@ -1,5 +1,10 @@
 import Foundation
 
+enum SpeechTrust {
+    case provisional
+    case final(quiet: Bool)
+}
+
 /// The consent questions this Mac asked, and the yes the Mac itself saw.
 ///
 /// Each question gets a random token bound to the exact step it stopped:
@@ -30,6 +35,11 @@ final class LocalConsent {
     private var open: [String: Ask] = [:]
     /// What the person said or typed for each recent request, by its id: the only words that can name a command (CodeSurfaces).
     private var words: [(run: String, text: String, spoken: Bool)] = []
+    private struct StagedSpeech {
+        let text: String
+        var waiters: [CheckedContinuation<Bool, Never>] = []
+    }
+    private var staged: [String: StagedSpeech] = [:]
     /// A clock that never goes back, whatever the Mac's date is set to.
     var now: () -> ContinuousClock.Instant = { .now }
 
@@ -52,13 +62,39 @@ final class LocalConsent {
     /// A fuller transcript that wasn't quiet takes back the yes its first part gave.
     func heard(_ text: String, run: String, spoken: Bool = false, quiet: Bool = true) {
         let trusted = !spoken || quiet
-        words = (words.filter { $0.run != run } + (trusted ? [(run, text, spoken)] : [])).suffix(16)
+        remember(trusted ? text : nil, run: run, spoken: spoken)
         guard Self.isYes(text) else { return clear() }
         guard trusted else {
             for (token, ask) in open where ask.yes?.run == run { open[token]?.yes = nil }
             return
         }
         approve(run: run)
+    }
+
+    func stageSpeech(_ text: String, run: String) {
+        remember(nil, run: run, spoken: true)
+        if !Self.couldBeYes(text) { clear() }
+        staged[run] = StagedSpeech(text: text, waiters: staged[run]?.waiters ?? [])
+    }
+
+    func settleSpeech(_ text: String?, run: String, quiet: Bool) {
+        guard let speech = staged.removeValue(forKey: run) else { return }
+        if quiet, let text, text == speech.text, !Self.couldBeYes(text) { remember(text, run: run, spoken: true) }
+        for waiter in speech.waiters { waiter.resume(returning: text != nil) }
+    }
+
+    func isStagingSpeech(_ run: String?) -> Bool { run.map { staged[$0] != nil } ?? false }
+
+    func waitForSpeech(_ run: String?) async -> Bool {
+        guard let run, staged[run] != nil else { return true }
+        return await withCheckedContinuation { continuation in
+            guard staged[run] != nil else { return continuation.resume(returning: false) }
+            staged[run]?.waiters.append(continuation)
+        }
+    }
+
+    private func remember(_ text: String?, run: String, spoken: Bool) {
+        words = (words.filter { $0.run != run } + (text.map { [(run, $0, spoken)] } ?? [])).suffix(16)
     }
 
     /// The person tapped Approve on this Mac; request `run` carries the yes.
@@ -96,18 +132,30 @@ final class LocalConsent {
         "one", "please", "thanks", "thank", "you", "remy", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good",
         "fine", "thats", "right", "now", "away", "and", "for", "send", "delete", "pay", "archive", "add", "move", "post", "close", "merge",
         "accept", "book", "run", "call", "allow"]
+    private static let yesOpeners = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay",
+                                    "delete it", "please do", "absolutely", "sounds good", "run it", "call", "allow"]
 
     /// A clear yes, the brain's `affirmative`: it opens with a yes or the step's own verb ("send it, thanks", "pay it",
     /// "please do") and says nothing else but politeness and that step, in a few words, with no doubt anywhere. A yes that
     /// names anyone or anything ("send it to Dad" for "Send to Jordan?") is a new request, so the question is asked again.
     static func isYes(_ text: String) -> Bool {
-        guard !text.contains("?"), !Consequence.hasNegation(text) else { return false }
+        guard let said = yesWords(text), said.allSatisfy(withYes.contains) else { return false }
+        let words = said.joined(separator: " ") + " "
+        return yesOpeners.contains { words.hasPrefix($0 + " ") }
+    }
+
+    static func couldBeYes(_ text: String) -> Bool {
+        guard let said = yesWords(text), let last = said.last, said.dropLast().allSatisfy(withYes.contains),
+              withYes.contains(where: { $0.hasPrefix(last) }) else { return false }
+        let words = said.joined(separator: " ")
+        return yesOpeners.contains { $0.hasPrefix(words) || (words + " ").hasPrefix($0 + " ") }
+    }
+
+    private static func yesWords(_ text: String) -> [String]? {
+        guard !text.contains("?"), !Consequence.hasNegation(text) else { return nil }
         let said = CuaPolicy.normalize(text.lowercased().replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\u{2019}", with: ""))
             .split(separator: " ").map(String.init)
-        let words = " " + said.joined(separator: " ") + " "
-        return !said.isEmpty && said.count <= 6 && said.allSatisfy(withYes.contains)
-            && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it",
-                "please do", "absolutely", "sounds good", "run it", "call", "allow"].contains { words.hasPrefix(" \($0) ") }
+        return !said.isEmpty && said.count <= 6 ? said : nil
     }
 
     private func approve(run: String) {
