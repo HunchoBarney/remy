@@ -1088,7 +1088,8 @@ export class World {
             e.status = "cancelled"; call.executed = true; return { ok: true, text: "Deleted “" + e.summary + "”." };
           }
           case "new_event": {
-            const start = Date.parse(String(args.start ?? "")); const end = Date.parse(String(args.end ?? ""));
+            const iso = (value: unknown) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:?\d\d)$/.test(String(value ?? "")) ? Date.parse(String(value)) : NaN;
+            const start = iso(args.start); const end = iso(args.end);
             if (!args.title || !(end > start)) return { ok: false, error: "An event needs a title and a start before its end, in ISO 8601." };
             call.executed = true; return { ok: true, text: "Added " + args.title + " to the calendar, " + fmt(start) + "." };
           }
@@ -1107,8 +1108,10 @@ export class World {
           case "mail_draft": case "mail_reply": {
             const m = tool === "mail_reply" ? world.gmail.inbox.find((x) => parseInt(x.messageId.slice(3, 8), 16) === Number(args.id)) : undefined;
             if (tool === "mail_reply" && !m) return { ok: false, error: "No message with that id." };
+            if (tool === "mail_reply" && !args.body) return { ok: false, error: "What should the reply say?" };
+            if (tool === "mail_draft" && !String(args.to ?? "").trim()) return { ok: false, error: "Who's the email to?" };
             const id = drafts.length + 1;
-            const described = "to " + (m ? m.sender : String(args.to ?? "")) + ", “" + (m ? "Re: " + m.subject : String(args.subject ?? "")) + "”, “" + String(args.body ?? "") + "”";
+            const described = "to " + (m ? m.sender : String(args.to ?? "")) + ", “" + (m ? "Re: " + m.subject : String(args.subject ?? "")) + "”, saying “" + String(args.body ?? "") + "”";
             drafts.push(described); call.executed = true;
             return { ok: true, text: m ? "Drafted a reply as draft " + id + ": " + described + ". It's open in Mail. Ask before sending it." : "Drafted “" + args.subject + "” to " + args.to + " as draft " + id + "; it's open in Mail. Ask before sending it." };
           }
