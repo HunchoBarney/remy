@@ -212,8 +212,14 @@ export const REMY_UNSUBSCRIBE = "REMY_UNSUBSCRIBE";
 /** How many of the biggest newsletter senders an unsubscribe looks at. */
 export const UNSUBSCRIBE_TOP = 10;
 
-/** One sender and how it takes an unsubscribe: an RFC 8058 one-click POST, or an email to its list address. */
-export interface Unsubscribe { name: string; count: number; post?: string; mailto?: { to: string; subject: string } }
+/**
+ * One sender and how it takes an unsubscribe: an RFC 8058 one-click POST, or an email to its list address. Either is
+ * on the sender's own `domain` (its registrable part), so a newsletter can't point the person's Gmail at anyone else.
+ */
+export interface Unsubscribe { name: string; count: number; domain: string; post?: string; mailto?: { to: string } }
+
+/** What an unsubscribe email says, whatever the newsletter asked for. */
+const UNSUBSCRIBE_MAIL = { subject: "unsubscribe", body: "unsubscribe" };
 
 /** A host fit for a POST from the brain: a name with a dot, never an address or localhost. */
 const publicHost = (url: URL) => {
@@ -224,9 +230,10 @@ const publicHost = (url: URL) => {
 /**
  * How a message's sender takes an unsubscribe, from its List-Unsubscribe and List-Unsubscribe-Post headers, wherever
  * Composio puts them (Gmail's payload.headers as name and value pairs, or plain keys). An https link counts only with
- * One-Click, since a plain link opens a page that wants clicks; otherwise a mailto address. Undefined when there's neither.
+ * One-Click, since a plain link opens a page that wants clicks; otherwise a mailto address. Either must be on the
+ * sender's own domain, from its From header or else `domain` (JARA-139-03, 16). Undefined when there's neither.
  */
-export function unsubscribeOf(message: unknown): Pick<Unsubscribe, "post" | "mailto"> | undefined {
+export function unsubscribeOf(message: unknown, domain?: string): Pick<Unsubscribe, "domain" | "post" | "mailto"> | undefined {
   const headers = new Map<string, string>();
   const look = (value: unknown, depth: number) => {
     if (!value || typeof value !== "object" || depth > 4) return;
@@ -243,15 +250,18 @@ export function unsubscribeOf(message: unknown): Pick<Unsubscribe, "post" | "mai
     }
   };
   look(message, 0);
+  const from = headers.get("from") ?? "";
+  const own = (from ? site(/<([^>]+)>/.exec(from)?.[1] ?? from) : "") || (domain ? site(`x@${domain}`) : "");
+  if (!own) return undefined;
   const links = [...(headers.get("list-unsubscribe") ?? "").matchAll(/<([^>]+)>/g)].map((match) => match[1].trim());
   const parse = (link: string) => { try { return new URL(link); } catch { return undefined; } };
   if (/list-unsubscribe=one-click/i.test(headers.get("list-unsubscribe-post") ?? "")) {
-    const post = links.map(parse).find((url) => url && publicHost(url));
-    if (post) return { post: post.href };
+    const post = links.map(parse).find((url) => url && publicHost(url) && site(`x@${url.hostname.replace(/\.$/, "")}`) === own);
+    if (post) return { domain: own, post: post.href };
   }
-  const mail = links.map(parse).find((url) => url?.protocol === "mailto:");
-  const to = mail ? decodeURIComponent(mail.pathname) : "";
-  return /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(to) ? { mailto: { to, subject: (mail!.searchParams.get("subject") ?? "").slice(0, 100) || "unsubscribe" } } : undefined;
+  const to = links.map(parse).filter((url) => url?.protocol === "mailto:").map((url) => { try { return decodeURIComponent(url!.pathname); } catch { return ""; } })
+    .find((address) => /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(address) && site(address) === own);
+  return to ? { domain: own, mailto: { to } } : undefined;
 }
 
 /** The biggest newsletter senders (promotions and forums), each with how it takes an unsubscribe, read from one of its emails. */
@@ -265,10 +275,10 @@ export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSC
   }
   const biggest = [...senders.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, top);
   const read = await Promise.all(biggest.map(([domain, sender]) => run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: sender.sample, format: "metadata" })
-    .then((message) => unsubscribeOf(message)).catch(() => undefined)
+    .then((message) => unsubscribeOf(message, domain)).catch(() => undefined)
     .then((how) => ({ name: [...sender.names].sort((a, b) => b[1] - a[1])[0]?.[0] ?? spokenName(undefined, domain), count: sender.count, how }))));
   return {
-    targets: read.filter((sender) => sender.how).map((sender) => ({ name: sender.name, count: sender.count, ...sender.how })),
+    targets: read.filter((sender) => sender.how).map((sender) => ({ name: sender.name, count: sender.count, ...sender.how! })),
     without: read.filter((sender) => !sender.how).map((sender) => sender.name),
     senders: senders.size,
     emails: scan.kinds.promotions.ids.length + scan.kinds.forums.ids.length,
@@ -282,8 +292,8 @@ export function unsubscribePlan(found: Awaited<ReturnType<typeof unsubscribeTarg
   const head = `${found.stopped ? `In the newest ${fmt(found.scanned)} emails I read` : `In all ${fmt(found.scanned)} emails in your inbox`}, newsletters come from ${counted(found.senders, "sender")} (${counted(found.emails, "email")}).`;
   const looked = found.targets.length + found.without.length;
   if (!found.targets.length) return { text: `${head} None of the biggest ${fmt(looked)} offer an unsubscribe I can do from here, so it has to be done from a link in one of their emails. I can archive their emails instead.` };
-  const named = listed(found.targets.map((target) => target.name));
-  const rest = found.without.length ? ` ${listed(found.without)} ${found.without.length === 1 ? "doesn't" : "don't"} offer one.` : "";
+  const named = listed(found.targets.map((target) => target.mailto ? `${target.name} (an email to ${target.mailto.to})` : target.name));
+  const rest = found.without.length ? ` ${listed(found.without)} ${found.without.length === 1 ? "doesn't" : "don't"} offer one I can use.` : "";
   const posts = found.targets.filter((target) => target.post).length;
   const mails = found.targets.length - posts;
   const how = [posts ? `${fmt(posts)} by one-click link` : "", mails ? `${fmt(mails)} by email to their list address` : ""].filter(Boolean).join(", ");
@@ -298,8 +308,9 @@ export async function runUnsubscribe(run: Execute, post: (url: string) => Promis
   const failed: string[] = [];
   for (const target of targets) {
     try {
-      if (target.post && publicHost(new URL(target.post))) { if (!(await post(target.post))) failed.push(target.name); }
-      else if (target.mailto) await run("GMAIL_SEND_EMAIL", { recipient_email: target.mailto.to, subject: target.mailto.subject, body: "unsubscribe" });
+      const ours = (host: string) => Boolean(target.domain) && site(`x@${host}`) === target.domain;
+      if (target.post && publicHost(new URL(target.post)) && ours(new URL(target.post).hostname.replace(/\.$/, ""))) { if (!(await post(target.post))) failed.push(target.name); }
+      else if (target.mailto && ours(target.mailto.to.split("@")[1] ?? "")) await run("GMAIL_SEND_EMAIL", { recipient_email: target.mailto.to, ...UNSUBSCRIBE_MAIL });
       else failed.push(target.name);
     } catch {
       failed.push(target.name);

@@ -199,8 +199,15 @@ const PLAYBACK = /^SPOTIFY_(START_RESUME_PLAYBACK|PAUSE_PLAYBACK|SKIP_[A-Z_]*(NE
 /** A tool that runs any GraphQL, such as LINEAR_RUN_QUERY_OR_MUTATION or a GitHub GraphQL query tool: a read only when its query is plainly a query. */
 const GRAPHQL = /_(MUTATION|GRAPHQL)(_|$)/;
 
-/** Whether a tool must be approved first: everything that isn't plainly a read or music playback. */
+/**
+ * The apps whose reads Remy knows by name. Any other app's tool asks first, whatever its name says, since a read-named
+ * tool elsewhere may change things or fetch a URL (JARA-139-13).
+ */
+const READ_APPS = new Set(["GMAIL", "GOOGLECALENDAR", "SLACK", "NOTION", "LINEAR", "GITHUB", "GOOGLEDRIVE", "TODOIST", "SPOTIFY", "OUTLOOK", "ASANA", "GOOGLETASKS"]);
+
+/** Whether a tool must be approved first: everything that isn't plainly a read of a known app, or music playback. */
 export function asksFirst(tool: string, args: Record<string, unknown> = {}): boolean {
+  if (!READ_APPS.has(tool.split("_")[0])) return true;
   if (GRAPHQL.test(tool)) {
     const query = String(args.query ?? "");
     return !/^\s*(query\b|\{)/.test(query) || /\bmutation\b/i.test(query);
@@ -208,20 +215,58 @@ export function asksFirst(tool: string, args: Record<string, unknown> = {}): boo
   return !READ_TOO.test(tool) && !PLAYBACK.test(tool) && (!READ.test(tool) || WRITE.test(tool));
 }
 
-/** Who an action reaches; these always appear in the question, however many other details it has. */
-const RECIPIENT = /(^|_)(to|cc|bcc|recipients?|emails?|attendees?|channels?|users?|invitees?|members?)(_|$)/i;
+/** Who an action reaches or what access it grants; these come first in the question, wherever they sit in the arguments. */
+const PRINCIPAL = /(^|_)(to|cc|bcc|recipients?|emails?|email_address(es)?|attendees?|channels?|users?|user_?names?|logins?|invitees?|members?|assignees?|collaborators?|owners?|reviewers?|roles?|permissions?|grantees?|shared_with)(_|$)/i;
 
-/** The question Remy asks before running `action` of `app`, built from the action alone. */
+/** A key as words ("extra_recipients", "removeLabelIds" -> "extra recipients", "removeLabelIds"), and as a PRINCIPAL test sees it. */
+const words = (key: string) => key.replaceAll("_", " ");
+const snake = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+/** Keys said in full and never counted, besides PRINCIPAL ones: the labels and access a change sets (JARA-148-01). */
+const IN_FULL = /label|permission|scope|role/i;
+/** A value said in full up to `max` characters, and saying in words how much was left out when it was cut. */
+const said = (value: unknown, max = Infinity) => {
+  const text = (typeof value === "string" ? value : JSON.stringify(value) ?? String(value)).replace(/\s+/g, " ");
+  return text.length > max ? `${text.slice(0, max)}… and ${(text.length - max).toLocaleString("en-US")} more characters I haven't read out` : text;
+};
+/** More nested objects and lists than a question can read out (JARA-148-01): such an action is refused rather than asked about. */
+export function tooLarge(value: unknown, budget = 500): boolean {
+  const stack = [value];
+  for (let seen = 0; stack.length; seen++) {
+    if (seen > budget) return true;
+    for (const inner of Object.values(stack.pop() ?? {})) if (inner && typeof inner === "object") stack.push(inner);
+  }
+  return false;
+}
+
+/**
+ * The question Remy asks before running `action` of `app`, built from the action alone. Every argument is in it
+ * (JARA-139-02): who it reaches or what access it grants first, including those nested inside objects, then the rest
+ * in order; objects are summarised, long values are cut with "…", and a long list of ids is counted.
+ */
 export function question(action: AppAction, app: App): string {
   const prefix = `${app.slug.toUpperCase()}_`;
   const what = (action.tool.startsWith(prefix) ? action.tool.slice(prefix.length) : action.tool).toLowerCase().replaceAll("_", " ");
-  const shown = Object.entries(action.arguments)
-    .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value) || Array.isArray(value));
-  const recipients = shown.filter(([key]) => RECIPIENT.test(key));
-  const details = [...recipients, ...shown.filter(([key]) => !RECIPIENT.test(key)).slice(0, Math.max(0, 4 - recipients.length))]
-    .map(([key, value]) => Array.isArray(value) && value.length > 3 && !RECIPIENT.test(key)
-      ? `${value.length} ${key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase()}`
-      : `${key.replaceAll("_", " ")} ${String(value).replace(/\s+/g, " ").slice(0, 80)}`);
+  const entries = Object.entries(action.arguments).filter(([, value]) => value !== undefined && value !== null);
+  const principal = ([key]: [string, unknown]) => PRINCIPAL.test(snake(key));
+  const nested: string[] = [];
+  const full = (key: string) => PRINCIPAL.test(snake(key)) || IN_FULL.test(key);
+  const plain = (value: unknown) => Array.isArray(value) && value.every((item) => item === null || typeof item !== "object");
+  const look = (value: unknown, path: string) => {
+    if (!value || typeof value !== "object") return;
+    for (const [key, inner] of Array.isArray(value) ? value.map((item, i) => [String(i), item] as const) : Object.entries(value)) {
+      if (full(key) && inner !== null && inner !== undefined && (typeof inner !== "object" || plain(inner))) nested.push(`${path} ${words(key)} ${Array.isArray(inner) ? inner.join(",") : said(inner)}`);
+      else look(inner, path);
+    }
+  };
+  for (const [key, value] of entries) if (value && typeof value === "object" && !principal([key, value])) look(value, words(key));
+  const detail = ([key, value]: [string, unknown]) => {
+    if (Array.isArray(value) && value.length > 3 && !full(key) && value.every((item) => typeof item === "string" || typeof item === "number")) {
+      return `${value.length} ${key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase()}`;
+    }
+    if (plain(value)) return `${words(key)} ${full(key) ? (value as unknown[]).join(",") : said((value as unknown[]).join(","), 160)}`;
+    return `${words(key)} ${principal([key, value]) ? said(value) : said(value, typeof value === "object" ? 160 : 120)}`;
+  };
+  const details = [...entries.filter(principal).map(detail), ...nested, ...entries.filter((entry) => !principal(entry)).map(detail)];
   return `${app.name}: ${what}${details.length ? ` (${details.join("; ")})` : ""}. Should I go ahead?`;
 }
 

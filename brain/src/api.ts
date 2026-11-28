@@ -87,6 +87,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   if (status === 401 || status === 403) return error(401, "unknown_install");
   if (status !== 200) return error(503, "unavailable");
   const install = await sha256(token);
+  if ((route === "POST /v1/feedback" || route === "POST /v1/crash-reports") && !deps.accounts.account(install)) return error(403, "no_account");
   switch (route) {
     case "GET /v1/account": {
       const account = deps.accounts.account(install);

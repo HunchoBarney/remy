@@ -24,6 +24,9 @@ const has = (name) => {
   if (at !== -1) rest.splice(at, 1);
   return at !== -1;
 };
+// Text from testers never reaches the terminal with its control characters (ESC, OSC and the rest), so it can't
+// rewrite the screen, set the clipboard or plant links.
+const safe = (value) => String(value ?? "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
 const flag = (name) => {
   const at = rest.indexOf(`--${name}`);
   return at === -1 ? undefined : rest.splice(at, 2)[1];
@@ -58,7 +61,7 @@ switch (command) {
   }
   case "accounts":
     for (const row of (await call("GET", "/admin/accounts")).accounts) {
-      console.log([row.id, row.name ?? "-", `${row.used}/${row.uses} installs`, row.signedIn ? "signed in" : "signed out", row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
+      console.log([row.id, safe(row.name ?? "-"), `${row.used}/${row.uses} installs`, row.signedIn ? "signed in" : "signed out", row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
     }
     break;
   case "usage": {
@@ -104,12 +107,12 @@ switch (command) {
   }
   case "feedback":
     for (const row of (await call("GET", `/admin/feedback?limit=${limit}`)).feedback) {
-      console.log(`${row.day}  ${row.app.version ?? "?"} (${row.app.build ?? "?"})  ${row.os ?? ""}  requests: ${row.requests.join(", ") || "-"}\n  ${row.text.replace(/\n/g, "\n  ")}${row.gaze ? `\n  gaze: ${JSON.stringify(row.gaze)}` : ""}\n`);
+      console.log(`${safe(row.day)}  ${safe(row.app.version ?? "?")} (${safe(row.app.build ?? "?")})  ${safe(row.os)}  requests: ${safe(row.requests.join(", ")) || "-"}\n  ${safe(row.text).replace(/\n/g, "\n  ")}${row.gaze ? `\n  gaze: ${JSON.stringify(row.gaze)}` : ""}\n`);
     }
     break;
   case "crashes":
     for (const row of (await call("GET", `/admin/crashes?limit=${limit}`)).crashes) {
-      console.log([row.id, row.day, `${row.app.version ?? "?"} (${row.app.build ?? "?"})`, row.os ?? "-", row.arch ?? "-", `${Math.round(row.bytes / 1024)} KB`].join("\t"));
+      console.log([row.id, row.day, `${row.app.version ?? "?"} (${row.app.build ?? "?"})`, row.os ?? "-", row.arch ?? "-", `${Math.round(row.bytes / 1024)} KB`].map(safe).join("\t"));
     }
     break;
   case "crash":
