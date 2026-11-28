@@ -2,13 +2,15 @@ import AppKit
 import ApplicationServices
 import AVFoundation
 import CoreGraphics
+import CoreLocation
 import PermissionFlow
 import RemyBuddy
 import SwiftUI
 
 /// What Remy needs from macOS, in the order first run asks for it.
+/// Location is optional: asked once, last, and never a reason to show first run.
 enum Permission: CaseIterable, Identifiable {
-    case microphone, accessibility, screenRecording, automation
+    case microphone, accessibility, screenRecording, automation, location
 
     var id: Self { self }
 
@@ -18,6 +20,7 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: "Accessibility"
         case .screenRecording: "Screen Recording"
         case .automation: "Automation"
+        case .location: "Location"
         }
     }
 
@@ -27,6 +30,7 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: "Let Remy use your apps"
         case .screenRecording: "Let Remy see your screen"
         case .automation: "Let Remy change settings"
+        case .location: "Let Remy know where you are"
         }
     }
 
@@ -36,6 +40,7 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: "So it can click and type in your apps, only when you ask."
         case .screenRecording: "So it can see what's on screen, only when a task needs it."
         case .automation: "So it can change settings like dark mode and Do Not Disturb."
+        case .location: "Location lets Remy answer local questions, like weather and what's nearby. If you skip it, Remy can use a rough estimate."
         }
     }
 
@@ -45,15 +50,21 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: AXIsProcessTrusted()
         case .screenRecording: CGPreflightScreenCaptureAccess()
         case .automation: Automation.status() == .granted
+        case .location: Self.whereabouts == .authorizedAlways
         }
     }
+
+    private static var whereabouts: CLAuthorizationStatus { MainActor.assumeIsolated { MacPlace.shared.authorizationStatus } }
 
     /// Missing in a way first run can fix. Automation counts only when macOS
     /// has an answer for System Events, so a Mac where it isn't running
     /// doesn't open the window for it; a request asks then instead.
     var missing: Bool {
-        guard self == .automation else { return !granted }
-        return [.denied, .notAsked].contains(Automation.status())
+        switch self {
+        case .automation: [.denied, .notAsked].contains(Automation.status())
+        case .location: Self.whereabouts == .notDetermined
+        default: !granted
+        }
     }
 
     /// Whether pressing Allow raises the system's own prompt rather than opening System Settings.
@@ -61,6 +72,7 @@ enum Permission: CaseIterable, Identifiable {
         switch self {
         case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
         case .automation: Automation.status() != .denied
+        case .location: Self.whereabouts == .notDetermined
         default: false
         }
     }
@@ -71,6 +83,7 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: "Privacy_Accessibility"
         case .screenRecording: "Privacy_ScreenCapture"
         case .automation: "Privacy_Automation"
+        case .location: "Privacy_LocationServices"
         }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
     }
@@ -92,6 +105,9 @@ enum Permission: CaseIterable, Identifiable {
             return
         case .automation:
             guard await Automation.ask() == .denied else { return }
+        case .location where Self.whereabouts == .notDetermined:
+            MacPlace.shared.requestPermission()
+            return
         default:
             break
         }
@@ -374,7 +390,7 @@ final class Onboarding {
     static func plan(account: Account.Status, missing: [Permission], resuming: Bool, at saved: Step? = nil) -> [Step] {
         var steps: [Step] = account == .signedOut ? [.signIn] : []
         steps += missing.map(Step.permission)
-        guard !steps.isEmpty || resuming else { return [] }
+        guard steps.contains(where: { $0 != .permission(.location) }) || resuming else { return [] }
         let rest: [Step] = [.apps, .devices, .hello]
         return steps + rest[(saved.flatMap { rest.firstIndex(of: $0) } ?? 0)...]
     }
@@ -859,6 +875,7 @@ private struct PermissionDemo: View {
         if prompt {
             switch permission {
             case .automation: PromptMock(title: "“Remy” wants access to control “System Events”.", detail: "So it can change settings when you ask.", press: press)
+            case .location: PromptMock(title: "“Remy” would like to use your current location.", detail: "So it can answer local questions.", press: press)
             default: PromptMock(title: "“Remy” would like to access the microphone.", detail: "It listens for “Hey Remy”.", press: press)
             }
         } else {
@@ -871,6 +888,8 @@ private struct PermissionDemo: View {
                 SettingsMock(pane: "Screen & System Audio Recording", symbol: "record.circle", tint: .red, detail: "Allow the apps below to record the screen.", row: "Remy", on: on)
             case .automation:
                 SettingsMock(pane: "Automation", symbol: "gearshape.2.fill", tint: .gray, detail: "Allow Remy to control these apps.", row: "System Events", on: on)
+            case .location:
+                SettingsMock(pane: "Location Services", symbol: "location.fill", tint: .blue, detail: "Allow the apps below to use your location.", row: "Remy", on: on)
             }
         }
     }
@@ -881,6 +900,7 @@ private struct PermissionDemo: View {
         case .accessibility: AgentColor.blue
         case .screenRecording: AgentColor.pink
         case .automation: AgentColor.red
+        case .location: AgentColor.green
         }
     }
 }
