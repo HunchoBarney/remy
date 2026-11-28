@@ -2,24 +2,6 @@
 import RemyKit
 import SwiftUI
 
-/// The app icon's art (`-preview icon`): the orb on a square the width of
-/// the screen, centred, which scripts/make-icon.sh crops to 1024 px.
-struct IconArt: View {
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let background: Color = scheme == .dark ? .black : .white
-        GeometryReader { geometry in
-            RemyOrb(state: .idle)
-                .frame(width: geometry.size.width * 0.72, height: geometry.size.width * 0.72)
-                .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-        }
-        .background(background)
-        .ignoresSafeArea()
-        .statusBarHidden()
-    }
-}
-
 /// Sample homes for SwiftUI previews and simulator stills: `-preview home`,
 /// `confirm`, `talk` or `signin` at launch. It never connects.
 extension Remy {

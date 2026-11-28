@@ -1,25 +1,19 @@
 #!/bin/bash
-# Renders the app icon from the orb: launches `-preview icon` on a booted
-# simulator in light and dark, crops the centred square and writes
+# The app icon is Remy's mark, the Mac app's (nodes/mac/Home/public/remy.svg),
+# on a white tile and a black one for dark mode. Writes
 # Remy/Assets.xcassets/AppIcon.appiconset/icon{,-dark}.png at 1024 px, opaque.
-# Usage: scripts/make-icon.sh <simulator id>, with a Debug build installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-SIM=$1
+MARK=../mac/Home/public/remy.svg
 SET=Remy/Assets.xcassets/AppIcon.appiconset
 TMP=$(mktemp -d)
+body=$(sed -E 's|^<svg[^>]*>||; s|</svg>$||; s|<style>.*</style>||' "$MARK")
 for mode in light dark; do
-  xcrun simctl ui "$SIM" appearance $mode
-  xcrun simctl terminate "$SIM" com.karanvirkang.remy.ios 2>/dev/null || true
-  xcrun simctl launch "$SIM" com.karanvirkang.remy.ios -preview icon > /dev/null
-  sleep 20
-  xcrun simctl io "$SIM" screenshot --type=png "$TMP/raw.png" > /dev/null 2>&1
-  width=$(sips -g pixelWidth "$TMP/raw.png" | awk '/pixelWidth/ {print $2}')
-  height=$(sips -g pixelHeight "$TMP/raw.png" | awk '/pixelHeight/ {print $2}')
-  sips -c "$width" "$width" --cropOffset $(( (height - width) / 2 )) 0 "$TMP/raw.png" --out "$TMP/square.png" > /dev/null
-  sips -z 1024 1024 -s format jpeg -s formatOptions 100 "$TMP/square.png" --out "$TMP/square.jpg" > /dev/null
-  name=icon; [ $mode = dark ] && name=icon-dark
-  sips -s format png "$TMP/square.jpg" --out "$SET/$name.png" > /dev/null
+  if [ $mode = light ]; then tile=#FFFFFF eye=#1B1E26 name=icon; else tile=#000000 eye=#F5F5F7 name=icon-dark; fi
+  printf '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-14 -14 128 128"><style>.fc{fill:%s}.ey{fill:%s}</style><rect x="-14" y="-14" width="128" height="128" fill="%s"/>%s</svg>' \
+    "$tile" "$eye" "$tile" "$body" > "$TMP/$name.svg"
+  qlmanage -t -s 1024 -o "$TMP" "$TMP/$name.svg" > /dev/null 2>&1
+  sips -s format jpeg -s formatOptions 100 "$TMP/$name.svg.png" --out "$TMP/$name.jpg" > /dev/null
+  sips -z 1024 1024 -s format png "$TMP/$name.jpg" --out "$SET/$name.png" > /dev/null
 done
-xcrun simctl terminate "$SIM" com.karanvirkang.remy.ios 2>/dev/null || true
 rm -rf "$TMP"

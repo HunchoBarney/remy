@@ -23,14 +23,6 @@ struct RootView: View {
     @Environment(Remy.self) private var remy
 
     var body: some View {
-        #if DEBUG
-        if Remy.previewScene == "icon" { IconArt() } else { screen }
-        #else
-        screen
-        #endif
-    }
-
-    @ViewBuilder private var screen: some View {
         switch remy.phase {
         case .starting: ProgressView()
         case .signedOut: SignInView()
