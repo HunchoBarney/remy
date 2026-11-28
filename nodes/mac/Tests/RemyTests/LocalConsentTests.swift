@@ -1,0 +1,193 @@
+import XCTest
+@testable import Remy
+
+/// KAR-246 (JARA-140 N-01, N-05, N-06): a consequential step goes ahead only
+/// with the Mac's own key for its question and a yes this Mac saw, once, in
+/// the run that yes started, within 30 seconds.
+@MainActor
+final class LocalConsentTests: XCTestCase {
+    private let send = Consequence.send.question(target: "Send")
+    private let step = "click|42|Send"
+
+    override func setUp() async throws { LocalConsent.shared.clear() }
+
+    func testTheEchoedQuestionOrTheKeyAloneNeverApproves() throws {
+        let tools = NodeTools(run: AgentRun(id: "yes-run", label: "Mail", slot: 0), consent: LocalConsent())
+        let asked = try XCTUnwrap(tools.confirm(send, step: "mail_send", approval: nil))
+        XCTAssertEqual(asked.consent, send)
+        XCTAssertEqual(asked.json["consent_token"] as? String, asked.consentToken)
+        let key = try XCTUnwrap(asked.consentToken)
+
+        XCTAssertEqual(tools.confirm(send, step: "mail_send", approval: send)?.consent, send, "the brain's echo of the question approved it")
+        XCTAssertEqual(tools.confirm(send, step: "mail_send", approval: key)?.consent, send, "the key approved it without a yes the Mac saw")
+    }
+
+    func testAYesTheMacHeardReleasesOneStepInItsOwnRun() throws {
+        let consent = LocalConsent()
+        let key = consent.ask(send, step: step)
+        consent.heard("Yes, send it", run: "yes-run")
+
+        XCTAssertFalse(consent.approves("forged", question: send, step: step, run: "yes-run"))
+        XCTAssertFalse(consent.approves(key, question: send, step: "click|42|Delete", run: "yes-run"), "another element")
+        XCTAssertFalse(consent.approves(key, question: send, step: "click|7|Send", run: "yes-run"), "another app")
+        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "other-run"), "another run")
+        XCTAssertFalse(consent.approves(key, question: send, step: step, run: nil), "a call outside any run")
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
+        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "yes-run"), "a yes is spent by its one step")
+    }
+
+    func testAYesLastsThirtySeconds() {
+        let consent = LocalConsent()
+        var now = ContinuousClock.now
+        consent.now = { now }
+        let key = consent.ask(send, step: step)
+        now += .seconds(10)
+        consent.heard("yes", run: "yes-run")
+        now += .seconds(31)
+        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "yes-run"))
+    }
+
+    func testAQuestionPastTheBrainsLifetimeCantBeApproved() {
+        let consent = LocalConsent()
+        var now = ContinuousClock.now
+        consent.now = { now }
+        let key = consent.ask(send, step: step)
+        now += LocalConsent.questionLifetime + .seconds(1)
+        consent.heard("yes", run: "yes-run")
+        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "yes-run"))
+    }
+
+    func testANoOrANewRequestDropsTheQuestion() {
+        let consent = LocalConsent()
+        let declined = consent.ask(send, step: step)
+        consent.heard("no, not yet", run: "no-run")
+        consent.heard("yes", run: "yes-run")
+        XCTAssertFalse(consent.approves(declined, question: send, step: step, run: "yes-run"))
+
+        let replaced = consent.ask(send, step: step)
+        consent.heard("what's the weather", run: "weather-run")
+        consent.tapped(run: "yes-run")
+        XCTAssertFalse(consent.approves(replaced, question: send, step: step, run: "yes-run"))
+    }
+
+    func testTheBrainsNoDropsEveryQuestion() {
+        let key = LocalConsent.shared.ask(send, step: step)
+        BrainLink(tools: NodeTools()).handle(.object(["type": .string("confirm.cleared"), "id": .string("c1"), "outcome": .string("no")]))
+        LocalConsent.shared.tapped(run: "yes-run")
+        XCTAssertFalse(LocalConsent.shared.approves(key, question: send, step: step, run: "yes-run"))
+    }
+
+    func testAYesWhileTwoQuestionsAreOpenApprovesNeither() {
+        let consent = LocalConsent()
+        let first = consent.ask(send, step: step)
+        let second = consent.ask(send, step: "click|42|Send again")
+        consent.tapped(run: "home-1")
+        XCTAssertFalse(consent.approves(first, question: send, step: step, run: "home-1"))
+        XCTAssertFalse(consent.approves(second, question: send, step: "click|42|Send again", run: "home-1"))
+        let again = consent.ask(send, step: step)
+        consent.heard("yes", run: "yes-run")
+        XCTAssertTrue(consent.approves(again, question: send, step: step, run: "yes-run"), "asked again alone, his yes counts")
+    }
+
+    func testAFullerTranscriptOfTheSameYesKeepsIt() {
+        let consent = LocalConsent()
+        let key = consent.ask(send, step: step)
+        consent.heard("yes", run: "yes-run")
+        consent.heard("yes, send it please", run: "yes-run")
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
+    }
+
+    func testTheYesGrammarMatchesTheBrainsOpeners() {
+        for yes in ["yes", "Yes, send it", "send it, thanks", "pay it", "please do", "delete it", "okay go ahead", "yeah", "sure", "run it", "approve"] {
+            XCTAssertTrue(LocalConsent.isYes(yes), yes)
+        }
+        for no in ["no", "not yet", "wait", "yes but send it to Dad instead", "don't send it", "what's the weather", "send it later", "stop",
+                   "send it to Dad", "yes, send it to Sam", "yes send it for Dad", "pay Jordan", "yes?", "yes play some music"] {
+            XCTAssertFalse(LocalConsent.isYes(no), no)
+        }
+    }
+
+    func testRemysOwnWindowsAreOffLimits() {
+        let tools = NodeTools(consent: LocalConsent())
+        let own = Double(ProcessInfo.processInfo.processIdentifier)
+        XCTAssertTrue(tools.touchesRemy(["pid": .number(own)]), "the Buddy's Approve sits in Remy's own process")
+        XCTAssertFalse(tools.touchesRemy(["pid": .number(1)]))
+        XCTAssertEqual(NodeTools.focusTools, ["type_text", "set_value", "browser_type", "press_key", "hotkey"])
+        XCTAssertTrue(tools.touchesRemy(["pid": .number(1), "observe": .object(["pid": .number(own)])]), "a check that reads Remy's window")
+        XCTAssertTrue(tools.touchesRemy(["pid": .number(1), "expect": .array([.object(["pid": .number(own)])])]))
+    }
+
+    /// JARA-164 R1: x/y clicks to focus before the key, so the focused field the check read isn't where the key lands.
+    func testAKeyThatClicksToFocusFirstIsRefused() {
+        let at: [String: JSONValue] = ["pid": .number(1), "x": .number(40), "y": .number(300)]
+        XCTAssertNotNil(NodeTools.pixelFocusRefusal("press_key", at.merging(["key": .string("return")]) { $1 }))
+        XCTAssertNotNil(NodeTools.pixelFocusRefusal("hotkey", at.merging(["keys": .array([.string("cmd"), .string("enter")])]) { $1 }))
+        XCTAssertNotNil(NodeTools.pixelFocusRefusal("type_text", at.merging(["text": .string("hi\n")]) { $1 }))
+        XCTAssertNil(NodeTools.pixelFocusRefusal("type_text", at.merging(["text": .string("hi")]) { $1 }), "typing without a newline sends nothing")
+        XCTAssertNil(NodeTools.pixelFocusRefusal("press_key", ["pid": .number(1), "key": .string("return")]), "no click: the focused field is checked")
+        XCTAssertNil(NodeTools.pixelFocusRefusal("press_key", at.merging(["key": .string("return"), "element_token": .string("s1:4")]) { $1 }))
+    }
+
+    /// JARA-164 R3: a batch refused for asking two things leaves no question open, so his next yes still counts.
+    func testADroppedQuestionLeavesTheOtherApprovable() {
+        let consent = LocalConsent()
+        consent.drop(consent.ask(send, step: "click|42|Send again"))
+        let key = consent.ask(send, step: step)
+        consent.heard("yes", run: "yes-run")
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
+    }
+
+    /// KAR-294: his yes starts a new run, which replays the Send by the element token the asking run read.
+    func testTheRunThatCarriesHisYesCanPressTheElementTheQuestionWasAbout() throws {
+        let link = BrainLink(tools: NodeTools())
+        let asking = link.start("ask-run", slot: 0, label: "Mail")
+        asking.remember(.object(["snapshot_id": .string("s9"), "elements": .array([.object(["element_token": .string("s9:3"), "title": .string("Send")])])]),
+                        pid: 42, window: 7)
+        let send = ["element_token": JSONValue.string("s9:3")]
+        XCTAssertNil(asking.foreignToken(send))
+        XCTAssertNotNil(asking.confirm(self.send, step: step, approval: nil)?.consent)
+        link.handle(.object(["type": .string("ended"), "id": .string("ask-run")]))
+
+        XCTAssertNotNil(link.start("weather-run", slot: 0, label: "Mail").foreignToken(send), "a run that carries no yes gets nothing")
+        LocalConsent.shared.heard("yes, send it", run: "yes-run")
+        XCTAssertNil(link.start("yes-run", slot: 0, label: "Mail").foreignToken(send))
+        XCTAssertNotNil(link.start("later-run", slot: 0, label: "Mail").foreignToken(send), "the reads go to one run, once")
+    }
+
+    /// KAR-294: the asking run's reads go only with a yes still inside its 30 seconds, and to that run once.
+    func testTheAskingRunsReadsGoOnlyWithAFreshYesAndOnlyOnce() throws {
+        var now = ContinuousClock.now
+        LocalConsent.shared.now = { now }
+        defer { LocalConsent.shared.now = { .now } }
+        let link = BrainLink(tools: NodeTools())
+        let send = ["element_token": JSONValue.string("s9:3")]
+        let asks = { (run: String) in
+            let asking = link.start(run, slot: 0, label: "Mail")
+            asking.remember(.object(["snapshot_id": .string("s9"), "elements": .array([.object(["element_token": .string("s9:3"), "title": .string("Send")])])]),
+                            pid: 42, window: 7)
+            XCTAssertNotNil(asking.confirm(self.send, step: self.step, approval: nil)?.consent)
+            link.handle(.object(["type": .string("ended"), "id": .string(run)]))
+        }
+
+        asks("ask-run")
+        LocalConsent.shared.heard("yes, send it", run: "stale-run")
+        now += LocalConsent.yesLifetime + .seconds(1)
+        XCTAssertNotNil(link.start("stale-run", slot: 0, label: "Mail").foreignToken(send), "a yes past its 30 seconds hands nothing over")
+
+        LocalConsent.shared.clear()
+        asks("ask-again")
+        LocalConsent.shared.heard("yes, send it", run: "yes-run")
+        XCTAssertNil(link.start("yes-run", slot: 0, label: "Mail").foreignToken(send))
+        link.handle(.object(["type": .string("ended"), "id": .string("yes-run")]))
+        XCTAssertNotNil(link.start("yes-run", slot: 0, label: "Mail").foreignToken(send), "the same run started again gets nothing more")
+    }
+
+    func testKeyboardAndMenuSendsAsk() {
+        let keys = { (names: [String]) in JSONValue.array(names.map { .string($0) }) }
+        XCTAssertEqual(CuaPolicy.consequentialPress(tool: "hotkey", args: ["keys": keys(["cmd", "shift", "d"])], elementText: nil)?.consequence, .send)
+        XCTAssertEqual(CuaPolicy.consequentialPress(tool: "press_key", args: ["key": .string("return"), "modifiers": keys(["cmd"])], elementText: nil)?.consequence, .send)
+        XCTAssertEqual(CuaPolicy.consequentialPress(tool: "hotkey", args: ["keys": keys(["cmd", "delete"])], elementText: nil)?.consequence, .delete)
+        XCTAssertEqual(CuaPolicy.decide(tool: "invoke_menu", args: ["path": keys(["Message", "Send"])], elementText: "Send", standingGrant: true), .askFirst(.send))
+        XCTAssertNil(CuaPolicy.consequentialPress(tool: "hotkey", args: ["keys": keys(["cmd", "c"])], elementText: nil))
+    }
+}

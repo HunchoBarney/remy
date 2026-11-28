@@ -67,7 +67,7 @@ export function brainSource(brain: Fetcher): Source {
   const usage = () => call<Usage>("GET", "/admin/usage");
   const names = async () => new Map<string, string>([[OWNER, "You"], ...(await accounts()).map((row): [string, string] => [row.id, row.name ?? "Unnamed"])]);
   const overview = () => optional(call<BrainOverview>("GET", "/admin/overview"));
-  const feedback = async () => (await call<{ feedback: { id: string; day: string; text: string; requests: string[]; app: { version?: string; build?: string }; os?: string; gaze?: Feedback["gaze"] }[] }>("GET", "/admin/feedback?limit=200")).feedback;
+  const feedback = async () => (await call<{ feedback: { id: string; day: string; text: string; requests: string[]; app: { version?: string; build?: string }; os?: string; gaze?: Feedback["gaze"]; home?: string }[] }>("GET", "/admin/feedback?limit=200")).feedback;
   const crashes = async () => (await call<{ crashes: { id: string; day: string; app: { version?: string; build?: string }; os?: string; arch?: string; bytes: number }[] }>("GET", "/admin/crashes?limit=200")).crashes;
 
   return {
@@ -124,10 +124,10 @@ export function brainSource(brain: Fetcher): Source {
     },
 
     async inbox(): Promise<Inbox> {
-      const [notes, reports] = await Promise.all([feedback(), crashes()]);
+      const [notes, reports, named] = await Promise.all([feedback(), crashes(), names()]);
       return {
         feedback: notes.map((row) => ({
-          id: row.id, day: row.day, text: row.text, requests: row.requests.length, requestIds: row.requests,
+          id: row.id, day: row.day, text: row.text, ...(row.home ? { home: row.home, person: named.get(row.home) ?? "Unknown" } : {}), requests: row.requests.length, requestIds: row.requests,
           ...(row.app.version ? { version: row.app.version } : {}), ...(row.app.build ? { build: row.app.build } : {}),
           ...(row.os ? { os: row.os } : {}), ...(row.gaze ? { gaze: row.gaze } : {}),
         })),
@@ -164,8 +164,8 @@ export function brainSource(brain: Fetcher): Source {
       const [found, named] = await Promise.all([optional(call<{ requests: BrainRequest[] }>("GET", `/admin/requests?${query}`)), names()]);
       return found ? found.requests.map((row) => ({ ...row, person: named.get(row.home) ?? "Unknown" })) : null;
     },
-    async request(id) {
-      const [{ steps, feedback: note, ...row }, named] = await Promise.all([action(call<BrainDetail>("GET", `/admin/requests/${encodeURIComponent(id)}`)), names()]);
+    async request(id, home) {
+      const [{ steps, feedback: note, ...row }, named] = await Promise.all([action(call<BrainDetail>("GET", `/admin/requests/${encodeURIComponent(id)}${home ? `?home=${encodeURIComponent(home)}` : ""}`)), names()]);
       return { ...row, person: named.get(row.home) ?? "Unknown", steps: steps.length, stepList: steps, ...(note ? { text: note.text, feedbackId: note.id } : {}) };
     },
     failures: async () => (await optional(call<{ groups: FailureGroup[] }>("GET", "/admin/failures?days=7")))?.groups ?? null,

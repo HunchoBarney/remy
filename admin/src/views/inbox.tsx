@@ -34,7 +34,7 @@ function Note({ note, focused, onRead, onRequest }: { note: Feedback; focused: b
       {/* React escapes text: tester feedback never becomes markup. */}
       <p className={clsx("whitespace-pre-wrap break-words text-[14px] leading-[21px]", note.read && "text-muted")}>{note.text}</p>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
-        <span>{[shortDay(note.day), note.version && `v${note.version}${note.build ? ` (${note.build})` : ""}`, note.os].filter(Boolean).join(" · ")}</span>
+        <span>{[note.person, shortDay(note.day), note.version && `v${note.version}${note.build ? ` (${note.build})` : ""}`, note.os].filter(Boolean).join(" · ")}</span>
         {note.requestIds?.map((id) => (
           <button key={id} type="button" className="font-medium text-ok hover:opacity-80" onClick={() => onRequest(id)}>Attached request</button>
         ))}
@@ -49,7 +49,7 @@ export function InboxView() {
   const { data, error, reload } = useResource<Inbox>("/api/inbox");
   const { params } = useRoute();
   const focus = params.get("id");
-  const [request, setRequest] = useState<string>();
+  const [request, setRequest] = useState<{ id: string; home?: string }>();
   const [fresh, setFresh] = useState<Set<string>>();
   useEffect(() => {
     if (!data?.newCrashes || fresh) return;
@@ -71,7 +71,7 @@ export function InboxView() {
         className="lg:col-span-2"
       >
         <ul className="mt-3 border-t border-line">
-          {data.feedback.map((note) => <Note key={note.id} note={note} focused={note.id === focus} onRead={() => read([note.id])} onRequest={setRequest} />)}
+          {data.feedback.map((note) => <Note key={note.id} note={note} focused={note.id === focus} onRead={() => read([note.id])} onRequest={(id) => setRequest({ id, home: note.home })} />)}
         </ul>
         {!data.feedback.length && <Empty>No feedback yet</Empty>}
       </Card>
@@ -86,7 +86,7 @@ export function InboxView() {
         </ul>
         {!data.crashes.length && <Empty>No crashes</Empty>}
       </Card>
-      {request && <RequestCard key={request} id={request} onClose={() => setRequest(undefined)} />}
+      {request && <RequestCard key={`${request.home} ${request.id}`} id={request.id} home={request.home} onClose={() => setRequest(undefined)} />}
     </div>
   );
 }

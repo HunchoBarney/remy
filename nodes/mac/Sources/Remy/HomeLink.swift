@@ -12,12 +12,12 @@ final class HomeLink {
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review",
+        "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "devices.list"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list"]
 
     let window = HomeWindow()
     var ask: ((_ id: String, _ text: String) -> Void)?
@@ -187,6 +187,12 @@ final class HomeLink {
         let id = message["id"] as? String ?? ""
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
+            var message = message
+            if type == "confirm.answer" {
+                let request = "home-" + UUID().uuidString
+                message["request"] = request
+                if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+            }
             return brain.forward(message) { [weak self] in
                 guard !Self.loads.contains(type) else { return }
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])

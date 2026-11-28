@@ -34,7 +34,7 @@ test("a no is never read as a yes", () => {
 
 test("JARA-139-10: only a short yes approves; a yes that goes on to ask for something else is a new request", () => {
   for (const said of ["ok what's the weather", "sure, but who is it going to?", "yes play some music", "yeah and also text mom", "okay so what's next on my calendar today"]) assert.equal(affirmative(said), false, said);
-  for (const said of ["yes", "yes please", "go ahead", "Yes, send it.", "yeah go ahead and send it", "ok do it", "sure thanks", "yep delete it", "absolutely"]) assert.equal(affirmative(said), true, said);
+  for (const said of ["yes", "yes please", "go ahead", "Yes, send it.", "yeah go ahead and send it", "ok do it", "sure thanks", "yep delete it", "absolutely", "yes, run it", "yes, call", "allow"]) assert.equal(affirmative(said), true, said);
 });
 
 test("Mission Control opens and closes through the node's own tool, never a key to an app", async () => {
