@@ -49,12 +49,14 @@ enum GoogleTV {
         } ?? GoogleTVIdentity.make()
         let wire = try await GoogleTVWire.open(host: tv.host, port: 6467, identity: identity, pin: nil)
         defer { wire.socket.close() }
+        let clientCertificate = identity.certificate
+        let peerCertificate = wire.peerCertificate
         try await GoogleTVPairingProtocol.run(wire, code: code) { entered in
-            try GoogleTVIdentity.proof(code: entered, client: identity.certificate, server: wire.peerCertificate)
+            try GoogleTVIdentity.proof(code: entered, client: clientCertificate, server: peerCertificate)
         }
-        guard let pin = GoogleTVWire.fingerprint(wire.peerCertificate) else { throw GoogleTVError.protocolError }
+        guard let pin = GoogleTVWire.fingerprint(peerCertificate) else { throw GoogleTVError.protocolError }
         await TVLink.shared.disconnect()
-        let record = GoogleTVPairingRecord(certificate: identity.certificate, privateKey: identity.privateKey, peerPin: pin)
+        let record = GoogleTVPairingRecord(certificate: clientCertificate, privateKey: identity.privateKey, peerPin: pin)
         try await MainActor.run {
             try Task.checkCancellation()
             guard pairingRevision == revision else { throw GoogleTVError.setupChanged }

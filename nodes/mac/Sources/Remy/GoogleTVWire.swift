@@ -164,7 +164,7 @@ struct GoogleTVWire: GoogleTVFramedLink {
 
 enum GoogleTVPairingProtocol {
     static func run(_ wire: any GoogleTVFramedLink, code: @Sendable () async -> String?,
-                    proof: (String) throws -> Data) async throws {
+                    proof: @Sendable (String) throws -> Data) async throws {
         typealias Message = GoogleTVMessage
         let encoding = Message.integer(1, 3) + Message.integer(2, 6)
         try await step(10, Message.string(1, "atvremote") + Message.string(2, "Remy"), expects: 11, wire: wire)
