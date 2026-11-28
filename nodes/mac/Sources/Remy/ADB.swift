@@ -61,6 +61,10 @@ enum ADBError: Error, Equatable {
     /// The connection dropped after the device started the command, so it may have run and isn't retried.
     case dropped
     case timedOut
+    /// The device connected without checking Remy's key. A Fire TV always checks, so this isn't one to trust.
+    case unauthenticated
+    /// The device sent more than the command could have written.
+    case tooLarge
 }
 
 /// Bytes to and from the device. Live it's a TCP connection; tests play the device.
@@ -228,6 +232,7 @@ actor ADBSession {
             }
             switch message.command {
             case ADBMessage.cnxn:
+                guard signed else { throw ADBError.unauthenticated }
                 banner = String(decoding: message.payload, as: UTF8.self).trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
                 return
             case ADBMessage.stls: throw ADBError.tlsRequired
@@ -247,19 +252,24 @@ actor ADBSession {
         }
     }
 
-    /// Runs a service such as "shell:input keyevent 3" or "exec:screencap -p" and returns everything it wrote.
-    func run(_ service: String, timeout: Duration = .seconds(15)) async throws -> Data {
+    /// The longest any one command may take, however the device trickles its answer.
+    static let longest: Duration = .seconds(60)
+
+    /// Runs a service such as "shell:input keyevent 3" or "exec:screencap -p" and returns everything it wrote, at most
+    /// `limit` bytes. `timeout` bounds each wait for the device; the whole command ends after `longest`.
+    func run(_ service: String, timeout: Duration = .seconds(15), limit: Int = 4 << 20) async throws -> Data {
         let previous = tail
         let task = Task { () throws -> Data in
             await previous?.value
-            return try await self.stream(service, timeout: timeout)
+            return try await self.stream(service, timeout: timeout, limit: limit)
         }
         tail = Task { _ = try? await task.value }
         return try await task.value
     }
 
-    private func stream(_ service: String, timeout: Duration) async throws -> Data {
+    private func stream(_ service: String, timeout: Duration, limit: Int) async throws -> Data {
         guard !broken else { throw ADBError.closed }
+        let deadline = ContinuousClock.now + Self.longest
         let local = nextLocal
         nextLocal &+= 1
         var remote: UInt32 = 0
@@ -267,12 +277,18 @@ actor ADBSession {
             try await write(ADBMessage(command: ADBMessage.open, arg0: local, arg1: 0, payload: Data((service + "\0").utf8)))
             var output = Data()
             while true {
-                let message = try await read(timeout: timeout)
-                guard message.arg1 == local else { continue }
+                let left = deadline - .now
+                guard left > .zero else { throw ADBError.timedOut }
+                let message = try await read(timeout: min(timeout, left))
+                guard message.arg1 == local else {
+                    if message.command == ADBMessage.clse { continue }
+                    throw ADBError.closed
+                }
                 switch message.command {
                 case ADBMessage.okay: remote = message.arg0
                 case ADBMessage.wrte:
                     remote = message.arg0
+                    guard output.count + message.payload.count <= limit else { throw ADBError.tooLarge }
                     output.append(message.payload)
                     try await write(ADBMessage(command: ADBMessage.okay, arg0: local, arg1: remote))
                 case ADBMessage.clse:

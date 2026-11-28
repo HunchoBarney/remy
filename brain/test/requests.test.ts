@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { Turn } from "../src/agent.ts";
 import { admin, type ApiDeps } from "../src/api.ts";
+import { DeviceKeys } from "../src/device-keys.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
 import { appOf, errorClass, recording, RequestStats, type Step, TurnLog, turnRow } from "../src/requests.ts";
@@ -121,6 +122,7 @@ function brain() {
   const deps: ApiDeps = {
     checkInstall: async () => 200,
     accounts,
+    devices: new DeviceKeys(sql),
     inbox: new Inbox(sql),
     cliToken: "cli-secret",
     signOut: async () => {},
@@ -153,7 +155,7 @@ test("admin request routes need the admin token, merge homes newest first, and s
   spend.charge(OWNER, 15, now);
   const installed = "f".repeat(64);
   deps.accounts.bind(installed, A);
-  assert.ok("id" in deps.inbox.feedback(installed, { text: "it clicked the wrong thing", requests: ["a1"] }));
+  assert.ok("id" in deps.inbox.feedback(installed, { text: "it clicked the wrong thing", requests: ["a1"] }, A));
 
   assert.equal((await call("/admin/requests", "GET", "nope")).status, 401);
   assert.deepEqual(await call("/admin/requests", "GET", "cli-secret"), { status: 403, body: { error: "binding_only" } });
@@ -211,4 +213,34 @@ test("a stored app name is one the brain can vouch for, and an error class is a 
   assert.equal(appOf("GOOGLECALENDAR_CREATE_EVENT"), "Google Calendar");
   assert.equal(errorClass("acme_merger_nda", "tool_failed"), "tool_failed");
   assert.equal(errorClass("Element_Not_Found", "tool_failed"), "element_not_found");
+});
+
+test("feedback attaches only its sender's own request with that id, and a revoked home's feedback is deleted", async () => {
+  const { deps, call, add } = brain();
+  add(A, "a1", Date.now() - 1000, "ok");
+  assert.ok("id" in deps.inbox.feedback("e".repeat(64), { text: "not yours", requests: ["a1"] }, B));
+  assert.equal((await call("/admin/requests/a1")).body?.attached, false);
+  assert.equal((await call("/admin/requests?limit=10")).body?.requests[0].attached, false);
+  assert.deepEqual(deps.inbox.feedbackList().map((note) => note.home), [B]);
+  deps.inbox.forget(B);
+  assert.deepEqual(deps.inbox.feedbackList(), []);
+});
+
+test("R-03: pruning drops request rows and day rollups past 30 days with no new requests, and keeps milestones until revoke", () => {
+  const D = 24 * 60 * 60 * 1000;
+  const sql = memorySql();
+  const log = new TurnLog(sql);
+  log.add(turnRow("old", NOW - 31 * D, [], "ok", undefined, 0, NOW - 31 * D + 800), NOW - 31 * D);
+  log.add(turnRow("new", NOW - D, [], "ok", undefined, 0, NOW - D + 800), NOW - D);
+  assert.equal(log.prune(NOW), NOW - D + 30 * D);
+  assert.deepEqual(sql.exec("SELECT id FROM turns").toArray().map((row) => row.id), ["new"]);
+  assert.equal(new TurnLog(memorySql()).prune(NOW), undefined);
+
+  const stats = new RequestStats(memorySql());
+  stats.recorded(A, { id: "r1", at: NOW - 31 * D, app: "Calendar", outcome: "ok", ms: 1000, cents: 0, steps: 1 }, NOW - 31 * D);
+  stats.started(B, "stuck", NOW - 2 * 60 * 60_000);
+  assert.equal(stats.prune(NOW), false);
+  assert.deepEqual(stats.failures(14, NOW), []);
+  assert.deepEqual(stats.live(NOW), []);
+  assert.ok(stats.funnel().some((row) => row.home === A && row.firstRequest === NOW - 31 * D), "milestones stay");
 });

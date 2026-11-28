@@ -9,7 +9,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { Home } = await import("../src/index.ts");
+const { CONTESTED_YES, Home } = await import("../src/index.ts");
 
 /** A home whose model calls hang until their run is stopped, so runs stay going; `sent` is everything the node got. */
 function setup(attachment: Record<string, unknown>, env: Record<string, unknown> = {}) {
@@ -73,6 +73,39 @@ test("on a node that runs several at once, a new request starts beside the run g
     assert.ok(statuses.some((status) => status.id === "r1" && status.slot === 0 && status.label === "Standing desk"));
     assert.ok(statuses.some((status) => status.id === "r2" && status.slot === 1 && status.label === "Table"));
     assert.equal(replies(sent).length, 0);
+  } finally {
+    await done();
+  }
+});
+
+test("while an agent works, the newest request that isn't a handoff (a correction's included) runs on SERVICE_TIER, and each run before it drops to Standard from its next call", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const calls: { tier: unknown; answer: (output: unknown[]) => void }[] = [];
+  const fetch = async (request: Request) => {
+    const body = await request.clone().json();
+    return new Promise<Response>((resolve, reject) => {
+      calls.push({ tier: body.service_tier ?? "standard", answer: (output) => resolve(Response.json({ id: `r${calls.length}`, object: "response", status: "completed", output, usage })) });
+      request.signal.addEventListener("abort", () => reject(request.signal.reason));
+    });
+  };
+  const recall = [{ type: "function_call", id: "fc1", call_id: "c1", name: "recall", arguments: "{}", status: "completed" }];
+  const { say, settle, done } = setup({ runs: true }, { KEYS: { fetch }, SERVICE_TIER: "ultrafast" });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await settle(() => calls.length === 1);
+    await say("r2", "book a table at Nopa for 8 tonight");
+    await settle(() => calls.length === 2);
+    calls[0].answer(recall);
+    await settle(() => calls.length === 3);
+    await say("r2b", "no, make it 9 instead");
+    await settle(() => calls.length === 4);
+    await say("r3", "have an agent find flights to Tokyo in the background");
+    await settle(() => calls.length === 5);
+    calls[3].answer(recall);
+    await settle(() => calls.length === 6);
+    calls[2].answer(recall);
+    await settle(() => calls.length === 7);
+    assert.deepEqual(calls.map((call) => call.tier), ["ultrafast", "ultrafast", "standard", "ultrafast", "standard", "ultrafast", "standard"]);
   } finally {
     await done();
   }
@@ -179,6 +212,46 @@ test("while Remy waits on a yes or no, \"cancel\" answers it and leaves the agen
     await settle();
     assert.equal(runs().get("r1")!.turn.abort.signal.aborted, false);
     assert.deepEqual([...runs().keys()], ["r1", "r2"]);
+  } finally {
+    await done();
+  }
+});
+
+test("JARA-174: when a second question is asked while the first still waits, a bare yes approves neither and asks him to say again", async () => {
+  const { say, settle, sent, home, ws, done } = setup({ runs: true, node: "n1" });
+  const ask = (prompt: string) => (home as unknown as { ask(ws: unknown, ask: unknown): void }).ask(ws, {
+    prompt, app: "Google Calendar", action: { tool: "REMY_DELETE_EVENT", arguments: { id: prompt } }, receipt: { app: "Google Calendar", text: prompt },
+  });
+  const state = () => home as unknown as { pending?: string; pendingAction?: unknown; pendingConfirm?: { id: string } };
+  try {
+    ask("Delete Lunch?");
+    ask("Delete Dinner?");
+    const asked = state().pendingConfirm!.id;
+    await say("r1", "yes");
+    await settle(() => replies(sent).some((reply) => reply.id === "r1"));
+    assert.equal(replies(sent).find((reply) => reply.id === "r1")?.text, CONTESTED_YES);
+    assert.deepEqual(sent.find((message) => message.type === "confirm.cleared"), { type: "confirm.cleared", id: asked, outcome: "expired" });
+    assert.deepEqual([state().pending, state().pendingAction, state().pendingConfirm], [undefined, undefined, undefined]);
+
+    ask("Delete Lunch?");
+    const one = state() as { pendingContested?: boolean };
+    assert.equal(one.pendingContested, false, "one question alone is answered as before");
+    Object.assign(home as object, { pendingConfirm: { id: "old", at: Date.now() - 6 * 60 * 1000 } });
+    ask("Delete Dinner?");
+    assert.equal((state() as { pendingContested?: boolean }).pendingContested, false, "a first question past its window doesn't count");
+  } finally {
+    await done();
+  }
+});
+
+test("JARA-174: tapping Yes on the confirm still approves its own question while two were waiting", async () => {
+  const { sent, home, ws, settle, runs, done } = setup({ runs: true, node: "n1" });
+  try {
+    Object.assign(home as object, { pending: "Send the Dinner invite?", pendingNode: "n1", pendingContested: true, pendingConfirm: { id: "c2", at: Date.now() } });
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: "c2", yes: true, request: "tap1" }));
+    await settle(() => runs().has("tap1"));
+    assert.ok(runs().has("tap1"), "the tap runs the question it names");
+    assert.equal(replies(sent).some((reply) => reply.text === CONTESTED_YES), false);
   } finally {
     await done();
   }

@@ -42,7 +42,7 @@ test("a hello bigger than a WebSocket attachment keeps its tools and readies the
   const home = new Home(ctx as never, {} as never);
   await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", tools, time_zone: "America/Los_Angeles", screen: true }));
 
-  assert.deepEqual(sent, [JSON.stringify({ type: "ready" }), JSON.stringify({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "eyes", "eyes.buttons"] }), JSON.stringify({ type: "quick", items: [] })]);
+  assert.deepEqual(sent, [JSON.stringify({ type: "ready" }), JSON.stringify({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons"] }), JSON.stringify({ type: "quick", items: [] })]);
   const link = await (home as unknown as { link(ws: unknown, id: string, started: number): Promise<{ device: string; tools: unknown[]; screen: boolean; close(): void }> }).link(ws, "r1", Date.now());
   link.close();
   assert.equal(link.device, "mac");
@@ -184,6 +184,7 @@ test("a request still ending after its home's wipe can't write its row back", as
 test("a revoke whose Composio account outlives its delete answers 502 wipe_failed through a real Home.wipe, with the home's storage kept", async () => {
   const { admin } = await import("../src/api.ts");
   const { Accounts } = await import("../src/accounts.ts");
+  const { DeviceKeys } = await import("../src/device-keys.ts");
   const { Inbox } = await import("../src/inbox.ts");
   const asked: string[] = [];
   const realFetch = globalThis.fetch;
@@ -207,7 +208,7 @@ test("a revoke whose Composio account outlives its delete answers 502 wipe_faile
     const accounts = new Accounts(sql);
     const { account } = await accounts.invite({});
     const reply = await admin(new Request(`https://brain/admin/accounts/${account.id}/revoke`, { method: "POST" }),
-      { checkInstall: async () => 200, accounts, inbox: new Inbox(sql), wipe: (name) => home.wipe(name) }, "binding");
+      { checkInstall: async () => 200, accounts, devices: new DeviceKeys(sql), inbox: new Inbox(sql), wipe: (name) => home.wipe(name) }, "binding");
     assert.deepEqual([reply?.status, await reply?.json()], [502, { error: "wipe_failed" }]);
     assert.equal(erased, false);
     assert.ok(asked.includes("DELETE /api/v3.1/connected_accounts/ca_1"), asked.join(", "));
