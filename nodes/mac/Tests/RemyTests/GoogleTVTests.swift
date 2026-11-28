@@ -73,7 +73,9 @@ struct GoogleTVTests {
         let link = FakeGoogleTVLink([Message.bytes(1, Message.integer(1, 0xffff)), Message.bytes(40, Message.integer(1, 1))])
         var remote = GoogleTVRemote(link: link)
         try await remote.start()
-        let confirm: (String) -> NodeResult? = { NodeResult(ok: false, consent: $0) }
+        let confirm: (String, GoogleTV.ConfirmedAction) -> NodeResult? = { question, _ in
+            NodeResult(ok: false, consent: question)
+        }
         let select = try await GoogleTV.command("tv_key", ["key": "select"], remote: &remote, confirm: confirm)
         let submit = try await GoogleTV.command("tv_type", ["text": "title", "submit": true], remote: &remote, confirm: confirm)
         #expect(select.consent?.contains("Select") == true)
@@ -82,5 +84,33 @@ struct GoogleTVTests {
         #expect(try await GoogleTV.command("tv_key", ["key": "home"], remote: &remote, confirm: confirm).ok)
         let last = try #require(await link.sent.last)
         #expect(try Message(last).message(10)?.integer(1) == 3)
+    }
+
+    @Test func approvalOnlyReleasesTheSameTVAndRemoteAction() async throws {
+        let link = FakeGoogleTVLink([Message.bytes(1, Message.integer(1, 0xffff)), Message.bytes(40, Message.integer(1, 1))])
+        var remote = GoogleTVRemote(link: link)
+        try await remote.start()
+        let consent = LocalConsent()
+        let host = "192.168.1.60"
+        let pin = Data(repeating: 1, count: 32)
+        func step(_ action: GoogleTV.ConfirmedAction, host: String = "192.168.1.60", pin: Data) -> String {
+            GoogleTV.confirmationStep(host: host, pin: pin, action: action)
+        }
+
+        var question: String?
+        var token: String?
+        _ = try await GoogleTV.command("tv_type", ["text": "title", "submit": true], remote: &remote) { asked, action in
+            question = asked
+            token = consent.ask(asked, step: step(action, host: host, pin: pin))
+            return NodeResult(ok: false, consent: asked)
+        }
+        let asked = try #require(question)
+        consent.tapped(run: "yes")
+        #expect(!consent.approves(token, question: asked, step: step(.submit("another title"), pin: pin), run: "yes"))
+        #expect(!consent.approves(token, question: asked, step: step(.submit("title"), host: "192.168.1.61", pin: pin), run: "yes"))
+        #expect(!consent.approves(token, question: asked, step: step(.submit("title"), pin: Data(repeating: 2, count: 32)), run: "yes"))
+        #expect(!consent.approves(token, question: asked, step: step(.key(66), pin: pin), run: "yes"))
+        #expect(consent.approves(token, question: asked, step: step(.submit("title"), pin: pin), run: "yes"))
+        #expect(await link.sent.count == 1)
     }
 }

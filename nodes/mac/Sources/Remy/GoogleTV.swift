@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 protocol GoogleTVPairingStore: Sendable {
@@ -60,7 +61,7 @@ enum GoogleTV {
     @MainActor
     static func run(_ tool: String, _ args: [String: JSONValue], settings: TVSettings,
                     store: any GoogleTVPairingStore = KeychainGoogleTVPairing(),
-                    confirm: (String) -> NodeResult?) async -> NodeResult {
+                    confirm: (String, String) -> NodeResult?) async -> NodeResult {
         guard settings.enabled else { return .failed("TV control is off on this Mac.") }
         guard settings.brand == TVFound.Brand.googleTV.rawValue, let host = settings.host, TV.cleanHost(host) == host,
               let record = store.load() else { return .failed(GoogleTVError.notPaired.localizedDescription) }
@@ -73,7 +74,9 @@ enum GoogleTV {
             defer { wire.socket.close() }
             var remote = GoogleTVRemote(link: wire)
             try await remote.start()
-            return try await command(tool, args, remote: &remote, confirm: confirm)
+            return try await command(tool, args, remote: &remote) { question, action in
+                confirm(question, confirmationStep(host: host, pin: record.peerPin, action: action))
+            }
         } catch let error as GoogleTVError {
             return .failed(error.localizedDescription)
         } catch ADBError.refused {
@@ -83,9 +86,22 @@ enum GoogleTV {
         }
     }
 
+    enum ConfirmedAction {
+        case key(Int)
+        case submit(String)
+    }
+
+    static func confirmationStep(host: String, pin: Data, action: ConfirmedAction) -> String {
+        let effect = switch action {
+        case .key(let code): "key|\(code)"
+        case .submit(let text): "submit|\(SHA256.hash(data: Data(text.utf8)))"
+        }
+        return "google_tv|\(host)|\(pin.base64EncodedString())|\(effect)"
+    }
+
     @MainActor
     static func command(_ tool: String, _ args: [String: JSONValue], remote: inout GoogleTVRemote,
-                        confirm: (String) -> NodeResult?) async throws -> NodeResult {
+                        confirm: (String, ConfirmedAction) -> NodeResult?) async throws -> NodeResult {
         switch tool {
         case "tv_setup": return NodeResult(text: "Remy connected to your paired Google TV.")
         case "tv_status":
@@ -129,7 +145,7 @@ enum GoogleTV {
             let submit = args["submit"]?.bool == true
             guard !text.isEmpty, text.utf16.count <= 200, !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { return .failed("Say up to 200 characters to type.") }
-            if submit, let ask = confirm("Google TV doesn’t show what Enter will choose. Type the text and press it?") { return ask }
+            if submit, let ask = confirm("Google TV doesn’t show what Enter will choose. Type the text and press Enter?", .submit(text)) { return ask }
             guard try await remote.type(text) else { return .failed("Put the cursor in a text field on the Google TV first.") }
             if submit { try await remote.key(66) }
             return NodeResult(text: submit ? "Typed the text and pressed Enter on the TV." : "Typed the text on the TV.")
@@ -179,7 +195,7 @@ enum GoogleTV {
 
     @MainActor
     private static func press(_ names: [String], times: Int, long: Bool, remote: GoogleTVRemote,
-                              confirm: (String) -> NodeResult?) async throws -> NodeResult {
+                              confirm: (String, ConfirmedAction) -> NodeResult?) async throws -> NodeResult {
         guard remote.features.contains(.key) else { return .failed("The Google TV didn’t offer remote buttons.") }
         let codes = names.compactMap { TV.keys[$0] }
         guard !codes.isEmpty, codes.count == names.count else { return .failed("Say which remote button to press.") }
@@ -187,7 +203,8 @@ enum GoogleTV {
             guard names.count == 1, times == 1, !long else {
                 return .failed("Press Select on its own, once, so Remy can ask first.")
             }
-            if let ask = confirm("Google TV doesn’t show me what Select will choose. Press it?") { return ask }
+            let button = codes[0] == 66 ? "Enter" : "Select"
+            if let ask = confirm("Google TV doesn’t show me what \(button) will choose. Press it?", .key(codes[0])) { return ask }
         }
         guard !long else { return .failed("Google TV Remote only supports a short press from Remy.") }
         for code in codes {

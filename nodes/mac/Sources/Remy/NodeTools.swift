@@ -186,7 +186,9 @@ final class NodeTools {
                 if !TV.reads.contains(tool) { try claimTV() }
                 let settings = TVSettings(.standard)
                 if settings.brand == TVFound.Brand.googleTV.rawValue {
-                    return await GoogleTV.run(tool, args, settings: settings, confirm: confirm)
+                    return await GoogleTV.run(tool, args, settings: settings) { question, step in
+                        self.confirm(question, step: step, approval: approval)
+                    }
                 }
                 if tool == "tv_setup", settings.enabled, let address = args["host"]?.string.flatMap(TV.cleanHost),
                    address != settings.host, await GoogleTV.answers(address) {
