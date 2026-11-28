@@ -7,35 +7,57 @@ import SwiftUI
 extension Remy {
     static var previewScene: String? {
         let arguments = ProcessInfo.processInfo.arguments
-        return arguments.firstIndex(of: "-preview").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+        guard let at = arguments.firstIndex(of: "-preview"), arguments.indices.contains(at + 1) else { return nil }
+        return arguments[at + 1]
     }
 
     func preview(_ scene: String) {
-        let now = Date.now.timeIntervalSince1970 * 1000
-        func item(_ json: [String: JSONValue]) -> FeedItem? { try? JSONValue.object(json).decode(FeedItem.self) }
-        let person = { (name: String) in JSONValue.object(["name": .string(name)]) }
-        if scene == "signin" { return showPreview(phase: .signedOut) }
-        showPreview(phase: .ready, feed: [
-            item(["id": "slack:1", "app": "slack", "kind": "reply", "from": person("Maya Chen"), "title": "Can you look at the Q4 deck before the 3 pm review?",
-                  "at": .number(now - 2 * 3_600_000), "chip": "no reply 2 h", "rank": 0, "draft": "Yes, I'll send my notes by 2:30.",
-                  "thread": .array([.object(["from": person("Maya Chen"), "at": .number(now - 2 * 3_600_000), "app": "slack",
-                                             "text": "Can you look at the Q4 deck before the 3 pm review? Mostly the pricing slide."])])]),
-            item(["id": "gmail:2", "app": "gmail", "kind": "due", "from": person("Jordan Lee"), "title": "Lease renewal, signature needed",
-                  "at": .number(now - 26 * 3_600_000), "due_at": .number(now + 20 * 3_600_000), "rank": 1]),
-            item(["id": "googlecalendar:3", "app": "googlecalendar", "kind": "invite", "from": person("Priya Shah"), "title": "Design sync",
-                  "at": .number(now - 5 * 3_600_000), "chip": "Thu 2 PM", "rank": 2]),
-            item(["id": "github:4", "app": "github", "kind": "review", "from": person("Sam Ortiz"), "title": "Review requested: Push to the iPhone",
-                  "at": .number(now - 40 * 60_000), "rank": 3]),
-            item(["id": "slack:5", "app": "slack", "kind": "waiting", "from": person("Alex Kim"), "title": "Still need the vendor contract back",
-                  "at": .number(now - 3 * 86_400_000), "chip": "no reply 3 d", "rank": 4]),
-        ].compactMap { $0 },
-        confirm: scene == "confirm" ? try? JSONValue.object([
-            "id": "c1", "prompt": "Send to Maya Chen in Slack: \"Yes, I'll send my notes by 2:30.\"", "app": "slack", "kind": "send",
-            "expires_at": .number(now + 4 * 60_000),
-        ]).decode(Confirm.self) : nil,
-        lines: scene == "talk" ? [Line(id: "1", who: .you, text: "What's on my calendar this afternoon?"),
-                                  Line(id: "2", who: .remy, text: "Two things: the Q4 review at 3, and a call with Jordan at 4:30.")] : [],
-        working: scene == "talk" ? ["r": "Checking Google Calendar"] : [:])
+        guard scene != "signin" else { return showPreview(phase: .signedOut) }
+        let talking = scene == "talk"
+        showPreview(phase: .ready, feed: Self.sampleFeed(), confirm: scene == "confirm" ? Self.sampleConfirm() : nil,
+                    lines: talking ? Self.sampleLines : [], working: talking ? ["r": "Checking Google Calendar"] : [:])
+    }
+
+    private static var sampleLines: [Line] {
+        [Line(id: "1", who: .you, text: "What's on my calendar this afternoon?"),
+         Line(id: "2", who: .remy, text: "Two things: the Q4 review at 3, and a call with Jordan at 4:30.")]
+    }
+
+    private static func sample(_ id: String, _ app: String, _ kind: String, from: String, title: String, hoursAgo: Double,
+                               extra: [String: JSONValue] = [:]) -> FeedItem? {
+        let at = Date.now.addingTimeInterval(-hoursAgo * 3600).timeIntervalSince1970 * 1000
+        var json: [String: JSONValue] = ["id": .string(id), "app": .string(app), "kind": .string(kind),
+                                         "from": .object(["name": .string(from)]), "title": .string(title), "at": .number(at)]
+        json.merge(extra) { $1 }
+        return try? JSONValue.object(json).decode(FeedItem.self)
+    }
+
+    private static func sampleFeed() -> [FeedItem] {
+        let soon = Date.now.addingTimeInterval(20 * 3600).timeIntervalSince1970 * 1000
+        let message: JSONValue = .object(["from": .object(["name": .string("Maya Chen")]), "app": .string("slack"),
+                                          "at": .number(Date.now.addingTimeInterval(-7200).timeIntervalSince1970 * 1000),
+                                          "text": .string("Can you look at the Q4 deck before the 3 pm review? Mostly the pricing slide.")])
+        let items: [FeedItem?] = [
+            sample("slack:1", "slack", "reply", from: "Maya Chen", title: "Can you look at the Q4 deck before the 3 pm review?", hoursAgo: 2,
+                   extra: ["chip": .string("no reply 2 h"), "rank": .number(0), "draft": .string("Yes, I'll send my notes by 2:30."),
+                           "thread": .array([message])]),
+            sample("gmail:2", "gmail", "due", from: "Jordan Lee", title: "Lease renewal, signature needed", hoursAgo: 26,
+                   extra: ["due_at": .number(soon), "rank": .number(1)]),
+            sample("googlecalendar:3", "googlecalendar", "invite", from: "Priya Shah", title: "Design sync", hoursAgo: 5,
+                   extra: ["chip": .string("Thu 2 PM"), "rank": .number(2)]),
+            sample("github:4", "github", "review", from: "Sam Ortiz", title: "Review requested: Push to the iPhone", hoursAgo: 0.7,
+                   extra: ["rank": .number(3)]),
+            sample("slack:5", "slack", "waiting", from: "Alex Kim", title: "Still need the vendor contract back", hoursAgo: 72,
+                   extra: ["chip": .string("no reply 3 d"), "rank": .number(4)]),
+        ]
+        return items.compactMap { $0 }
+    }
+
+    private static func sampleConfirm() -> Confirm? {
+        let json: JSONValue = .object(["id": .string("c1"), "prompt": .string("Send to Maya Chen in Slack: \"Yes, I'll send my notes by 2:30.\""),
+                                       "app": .string("slack"), "kind": .string("send"),
+                                       "expires_at": .number(Date.now.addingTimeInterval(240).timeIntervalSince1970 * 1000)])
+        return try? json.decode(Confirm.self)
     }
 }
 
