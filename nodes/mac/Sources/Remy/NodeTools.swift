@@ -121,6 +121,7 @@ final class NodeTools {
     // MARK: dispatch
 
     func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
+        guard !finished else { return .failed("This request was stopped or ended.") }
         var result = await perform(tool, args)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
@@ -259,7 +260,8 @@ final class NodeTools {
     /// ahead: screenshots name what the model clicks, and asking about every
     /// unnamed pixel made the old app unusable. Typing that holds a newline
     /// presses Return, so it's checked as Return too.
-    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil) -> NodeResult? {
+    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil) async -> NodeResult? {
+        guard !finished else { return .failed("This request was stopped or ended.") }
         let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
         if let file = CodeSurfaces.runnable(tool, args, app: pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, label: label),
@@ -268,6 +270,12 @@ final class NodeTools {
             let pending = CodeSurfaces.pending(in: pid)
             let clipboard = { NSPasteboard.general.string(forType: .string) }
             let command = CodeSurfaces.command(tool, args, kind: kind, pending: pending, screen: codeText(in: pid, kind: kind), label: label, clipboard: clipboard)
+            if let command, CodeSurfaces.canWaitForSpeech(tool, args), consent.stagedSpeechMayName(command, run: run?.id) {
+                guard await canContinueAfterSpeechSettles() else { return .failed("This request was stopped.") }
+                if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
+                let currentLabel = Self.focusTools.contains(tool) && args["element_token"]?.string == nil ? focusedLabel(in: pid) : label
+                return await check(tool, args, label: currentLabel, pid: pid, approval: approval, near: near)
+            }
             if let command, !CodeSurfaces.named(command, in: consent.said(run?.id), spoken: consent.spoke(run?.id)) {
                 let step = [tool, String(pid), args["window_id"]?.integer.map(String.init) ?? "", "code", command].joined(separator: "|")
                 if let stop = confirm(CodeSurfaces.question(command, kind: kind, app: app.localizedName ?? "that app"), step: step, approval: approval) { return stop }
@@ -295,8 +303,12 @@ final class NodeTools {
         }
         let typed = CuaPolicy.typingTools.contains(tool) ? (args["text"] ?? args["value"])?.string ?? "" : ""
         guard typed.contains(where: \.isNewline) else { return nil }
-        return check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null, "element_token": args["element_token"] ?? .null],
+        return await check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null, "element_token": args["element_token"] ?? .null],
                      label: label, pid: pid, approval: approval)
+    }
+
+    func canContinueAfterSpeechSettles() async -> Bool {
+        await consent.waitForSpeech(run?.id) && !Task.isCancelled && !finished
     }
 
     /// The step a press's yes releases: the control, and where it is (its element token, pixel, menu path or drag points),
@@ -515,7 +527,7 @@ final class NodeTools {
             let hit = hitElement(atPixel: x, y)
             let label = hit.flatMap(Self.pressLabel)
             let tool = kind == "double_click" ? "double_click" : "click"
-            if let stop = check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left"), "x": .number(x), "y": .number(y)],
+            if let stop = await check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left"), "x": .number(x), "y": .number(y)],
                                 label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
@@ -524,7 +536,7 @@ final class NodeTools {
         case "type":
             let text = action["text"]?.string ?? ""
             if focusedIsSecure(in: shot.pid) { return .failed("Refused: I never type passwords.") }
-            if let stop = check("type_text", ["text": .string(text), "window_id": .number(Double(shot.windowID))], label: focusedLabel(in: shot.pid),
+            if let stop = await check("type_text", ["text": .string(text), "window_id": .number(Double(shot.windowID))], label: focusedLabel(in: shot.pid),
                                 pid: shot.pid, approval: approval) { return stop }
             for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index > 0 { _ = try await cuaCall("press_key", window.merging(["key": .string("return")]) { $1 }) }
@@ -533,7 +545,7 @@ final class NodeTools {
             return NodeResult(text: "Typed \(text.count) characters.")
         case "keypress":
             let keys = (action["keys"]?.array ?? []).compactMap(\.string).map(Self.keyName)
-            if let stop = check(keys.count > 1 ? "hotkey" : "press_key", ["keys": .array(keys.map { .string($0) }), "window_id": .number(Double(shot.windowID))],
+            if let stop = await check(keys.count > 1 ? "hotkey" : "press_key", ["keys": .array(keys.map { .string($0) }), "window_id": .number(Double(shot.windowID))],
                                 label: focusedLabel(in: shot.pid), pid: shot.pid, approval: approval) { return stop }
             let modifierNames: Set<String> = ["cmd", "shift", "option", "ctrl", "fn"]
             guard let key = keys.last(where: { !modifierNames.contains($0) }) else { return .failed("No key to press.") }
@@ -559,7 +571,7 @@ final class NodeTools {
             guard let from = path.first, let to = path.last, path.count >= 2 else { return .failed("A drag needs two points.") }
             let points: [String: JSONValue] = ["from_x": .number(from.0), "from_y": .number(from.1), "to_x": .number(to.0), "to_y": .number(to.1)]
             let drop = hitElement(atPixel: to.0, to.1)
-            if let stop = check("drag", points.merging(["window_id": .number(Double(shot.windowID))]) { $1 }, label: drop.flatMap(Self.pressLabel), pid: shot.pid,
+            if let stop = await check("drag", points.merging(["window_id": .number(Double(shot.windowID))]) { $1 }, label: drop.flatMap(Self.pressLabel), pid: shot.pid,
                                 approval: approval, near: { drop.flatMap(Self.nearby) }) { return stop }
             return try await cuaCall("drag", window.merging(points) { $1 })
         default:
@@ -669,6 +681,8 @@ final class NodeTools {
         await connection.close()
         self.connection = nil
     }
+
+    func invalidate() { finished = true }
 
     private var scroller: Task<Void, Never>?
     /// Notches per step of a continuous scroll; "faster" and "slower" change it.
@@ -973,7 +987,7 @@ final class NodeTools {
                     return .failed("An earlier step may move focus, so I can't check where this lands. Give it the field's element_token, or run it in its own call.")
                 }
                 acted = true
-                guard let stop = check(name, stepArgs, label: label, pid: pid, approval: approval) else { continue }
+                guard let stop = await check(name, stepArgs, label: label, pid: pid, approval: approval) else { continue }
                 guard stop.consent != nil else { return stop }
                 questions.append(stop)
             }
@@ -1005,7 +1019,7 @@ final class NodeTools {
             let token = args["element_token"]?.string
             let label = token.flatMap { labels[$0] } ?? (tool == "invoke_menu" ? args["path"]?.array?.last?.string : nil)
                 ?? (Self.focusTools.contains(tool) ? focusedLabel(in: pid) : nil)
-            if let stop = check(tool, args, label: label, pid: pid, approval: approval) { return stop }
+            if let stop = await check(tool, args, label: label, pid: pid, approval: approval) { return stop }
         }
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
@@ -1355,7 +1369,7 @@ final class NodeTools {
               ["http", "https", "x-apple.systempreferences"].contains(scheme) else {
             return .failed("Only web addresses and Settings pages open this way.")
         }
-        if let stop = check("browser_navigate", ["url": .string(url)], label: app, pid: nil, approval: nil) { return stop }
+        if let stop = await check("browser_navigate", ["url": .string(url)], label: app, pid: nil, approval: nil) { return stop }
         if Self.carriesCopied(url),
            let stop = confirm("Open \(parsed.host() ?? "that page") with what you copied in its address? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}.",
                               step: "open_url|\(url)", approval: approval) { return stop }
