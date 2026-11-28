@@ -174,3 +174,13 @@ test("a check that comes back without a verdict, cut off or empty, can't look: n
   assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), UNCONFIRMED);
   assert.equal(inputs.length, 1);
 });
+
+test("a long window outline is cut inside its untrusted wrapper, so the wrapper always closes", async () => {
+  const { node } = mac();
+  const turn = new Turn(node, ASKED);
+  node.call = async (tool) => tool === "get_window_state" ? { ok: true, text: "x".repeat(20_000) } : CLICKED;
+  const { client, bodies } = model({ achieved: true, evidence: "off" });
+  const { run } = agent(turn, { steps: [["click", BUTTON]], reply: "Done." });
+  await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED));
+  assert.match(bodies[0].input[0].content[0].text, /<\/untrusted_data>$/);
+});

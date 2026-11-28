@@ -84,7 +84,7 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
       ? await turn.call("get_window_state", { pid, window_id }, "Checking it worked")
       : turn.node.screen ? await turn.call("computer", { action: { type: "screenshot" } }, "Checking it worked") : undefined;
     if (!looked?.ok || (!looked.text && !looked.image)) return undefined;
-    const content: any[] = [{ type: "input_text", text: `The person asked: ${goal}\n\nThe window now:\n${untrusted(turn.node.device, looked.text ?? "(a screenshot)").slice(0, 12_000)}` }];
+    const content: any[] = [{ type: "input_text", text: `The person asked: ${goal}\n\nThe window now:\n${untrusted(turn.node.device, (looked.text ?? "(a screenshot)").slice(0, 12_000))}` }];
     if (looked.image) content.push({ type: "input_image", image_url: `data:image/png;base64,${looked.image}`, detail: "low" });
     const response = await client.responses.create({
       model, reasoning: { effort: "low" }, max_output_tokens: 800, store: false, ...(tier ? { service_tier: tier as "priority" } : {}),
