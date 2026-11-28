@@ -137,6 +137,23 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
     }
 
+    /// KAR-294: his yes starts a new run, which replays the Send by the element token the asking run read.
+    func testTheRunThatCarriesHisYesCanPressTheElementTheQuestionWasAbout() throws {
+        let link = BrainLink(tools: NodeTools())
+        let asking = link.start("ask-run", slot: 0, label: "Mail")
+        asking.remember(.object(["snapshot_id": .string("s9"), "elements": .array([.object(["element_token": .string("s9:3"), "title": .string("Send")])])]),
+                        pid: 42, window: 7)
+        let send = ["element_token": JSONValue.string("s9:3")]
+        XCTAssertNil(asking.foreignToken(send))
+        XCTAssertNotNil(asking.confirm(self.send, step: step, approval: nil)?.consent)
+        link.handle(.object(["type": .string("ended"), "id": .string("ask-run")]))
+
+        XCTAssertNotNil(link.start("weather-run", slot: 0, label: "Mail").foreignToken(send), "a run that carries no yes gets nothing")
+        LocalConsent.shared.heard("yes, send it", run: "yes-run")
+        XCTAssertNil(link.start("yes-run", slot: 0, label: "Mail").foreignToken(send))
+        XCTAssertNotNil(link.start("later-run", slot: 0, label: "Mail").foreignToken(send), "the reads go to one run, once")
+    }
+
     func testKeyboardAndMenuSendsAsk() {
         let keys = { (names: [String]) in JSONValue.array(names.map { .string($0) }) }
         XCTAssertEqual(CuaPolicy.consequentialPress(tool: "hotkey", args: ["keys": keys(["cmd", "shift", "d"])], elementText: nil)?.consequence, .send)

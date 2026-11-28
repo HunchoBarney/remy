@@ -56,6 +56,8 @@ final class NodeTools {
 
     /// The questions this Mac asked and the yes it saw; tests pass their own.
     let consent: LocalConsent
+    /// This run stopped on a question to the person, so the run that carries his yes takes its window reads (`handOff`).
+    private(set) var asked = false
 
     init(run: AgentRun? = nil, consent: LocalConsent = .shared) {
         self.run = run
@@ -260,7 +262,18 @@ final class NodeTools {
     /// person's own yes on this Mac for this run.
     func confirm(_ question: String, step: String, approval: String?) -> NodeResult? {
         if consent.approves(approval, question: question, step: step, run: run?.id) { return nil }
-        return NodeResult(ok: false, consent: question, consentToken: consent.ask(question, step: step))
+        asked = true
+        return NodeResult(ok: false, consent: question, consentToken: consent.ask(question, step: step, by: run?.id))
+    }
+
+    /// The person's yes to this run's question starts a new run, which replays the step it asked about. It can press
+    /// that step's element token and see the same label and app only with this run's window reads, so it takes them.
+    func handOff(to next: NodeTools) {
+        next.snapshots.formUnion(snapshots)
+        next.snapshotApps.merge(snapshotApps) { mine, _ in mine }
+        next.labels.merge(labels) { mine, _ in mine }
+        next.fields.merge(fields) { mine, _ in mine }
+        next.workingPID = next.workingPID ?? workingPID
     }
 
     /// Claims the app with `pid` for this run, so no other run acts in it; throws when another run holds it. The Mac's own tools claim nothing.
