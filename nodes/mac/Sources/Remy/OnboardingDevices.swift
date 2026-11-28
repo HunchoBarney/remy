@@ -363,7 +363,7 @@ private struct TVPanel: View {
             case .needsDebugging(let found):
                 title(found.name)
                 steps(tv.steps(found, "needsDebugging"))
-                waiting("Waiting for ADB debugging…")
+                waiting(found.brand == .roku ? "Waiting for Control by mobile apps…" : "Waiting for ADB debugging…")
             case .needsCode(let found, let length):
                 title(found.name)
                 steps(tv.steps(found, "needsCode"))

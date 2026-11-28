@@ -33,6 +33,22 @@ struct TVPairingTests {
         #expect(seen.firstIndex(of: .needsDebugging(tv))! < seen.firstIndex(of: .waitingForAllow(tv))!)
     }
 
+    @Test func aRokuWaitsWhileControlIsLimitedThenConnectsWithoutAPrompt() async {
+        let tries = OSAllocatedUnfairLock(initialState: 0)
+        let roku = TVFound(name: "Living Room Roku", host: "192.168.1.60", brand: .roku)
+        let pairing = TVPairing(find: { found in found(roku); return [roku] },
+                                probe: { _ in Issue.record("a Roku has no adb port"); return nil },
+                                pair: { _, _, _ in Issue.record("a Roku doesn't pair over adb") },
+                                pairRoku: { _ in if tries.withLock({ $0 += 1; return $0 <= 2 }) { throw TVError.rokuLimited } },
+                                every: .milliseconds(10))
+        var seen: [TVPairing.State] = []
+        pairing.onChange = { seen.append($0) }
+        pairing.start()
+        #expect(await until(pairing) { $0 == .connected(roku) })
+        #expect(seen.contains(.needsDebugging(roku)) && !seen.contains(.waitingForAllow(roku)))
+        #expect(pairing.steps(roku, "needsDebugging").first?.contains("Control by mobile apps") == true)
+    }
+
     @Test func severalTVsWaitForAPickAndNoneSaysSo() async {
         let (a, b) = (living, bedroom)
         let paired = OSAllocatedUnfairLock(initialState: [String]())
@@ -51,7 +67,7 @@ struct TVPairingTests {
     }
 
     @Test func aTypedAddressOffHisNetworkAndATVThatNeverAllowsFail() async {
-        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in throw TVError.allowPrompt })
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in throw TVError.allowPrompt }, isRoku: { _ in false })
         pairing.pick(address: "8.8.8.8")
         #expect(pairing.state == .failed(nil, "That isn't an address on this Wi-Fi."))
         pairing.pick(address: " 192.168.1.20 ")
@@ -60,6 +76,15 @@ struct TVPairingTests {
         let off = TVPairing(find: { _ in [] }, probe: { _ in .unreachable }, pair: { _, _, _ in })
         off.pick(tv)
         #expect(await until(off) { $0 == .failed(tv, TVError.off("192.168.1.20").errorDescription!) })
+    }
+
+    @Test func aTypedAddressWhereARokuAnswersIsSetUpAsARoku() async {
+        let roku = TVFound(name: "192.168.1.60", host: "192.168.1.60", brand: .roku)
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in Issue.record("a Roku has no adb port"); return nil },
+                                pair: { _, _, _ in Issue.record("a Roku doesn't pair over adb") },
+                                pairRoku: { _ in }, isRoku: { $0 == "192.168.1.60" })
+        pairing.pick(address: "192.168.1.60")
+        #expect(await until(pairing) { $0 == .connected(roku) })
     }
 
     @Test func aCodeTheTVShowsIsAskedForAndTypedIn() async {
@@ -161,7 +186,7 @@ struct TVPairingTests {
 
     @Test func turningTVOffStopsSetupAndClosesTheConnection() async {
         let defaults = UserDefaults(suiteName: "tv-off-\(UUID().uuidString)")!
-        let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in }, every: .milliseconds(10))
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in }, isRoku: { _ in false }, every: .milliseconds(10))
         let tv = TVFound(name: "192.168.1.246", host: "192.168.1.246")
         #expect(await pairing.handle("tv.settings", ["on": true], defaults: defaults, disconnect: {}))
         _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)
@@ -206,8 +231,8 @@ struct TVPairingTests {
         try await link.pair(living, promptWait: .seconds(1)) { prompted.withLock { $0 += 1 } }
         #expect(prompted.withLock { $0 } == 1)
         #expect(store.string(forKey: "tv.host") == "192.168.1.246" && store.string(forKey: "tv.name") == "Living Room TV")
-        #expect(store.string(forKey: "tv.service") == "amzn.dmgr:AD5C" && store.string(forKey: "tv.mac") == "d8:e7:43:4a:81:31")
+        #expect(store.string(forKey: "tv.service") == "amzn.dmgr:AD5C" && store.string(forKey: "tv.mac") == "d8:e7:43:4a:81:31" && store.string(forKey: "tv.brand") == "fire_tv")
         await link.forget()
-        #expect(store.string(forKey: "tv.host") == nil && store.string(forKey: "tv.name") == nil && store.string(forKey: "tv.mac") == nil)
+        #expect(store.string(forKey: "tv.host") == nil && store.string(forKey: "tv.name") == nil && store.string(forKey: "tv.mac") == nil && store.string(forKey: "tv.brand") == nil)
     }
 }
