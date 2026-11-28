@@ -848,17 +848,19 @@ final class NodeTools {
         return Self.nearby(element)
     }
 
-    /// What a pixel drag drops on, from this run's newest read of its window: the smallest labelled element whose screenshot
-    /// frame holds the drop point. cua-driver drags by pixel only, so no element token names it.
+    /// What a pixel drag drops on, from this run's newest read of its window: among the elements whose screenshot frame
+    /// holds the drop point, the smallest whose label a drop asks about (a compose area holding a labelled chip still
+    /// sends), else the smallest of them all, nil when it has no label so it asks as unnamed. cua-driver drags by pixel
+    /// only, so no element token names it.
     func dropLabel(_ args: [String: JSONValue], pid: Int32?) -> String? {
         guard let pid, let window = args["window_id"]?.integer, let read = latestRead[window],
               let x = args["to_x"]?.double, let y = args["to_y"]?.double else { return nil }
         let under = pixels.filter { token, rect in
             guard token.split(separator: ":").first.map(String.init) == read, let field = fields[token], Int32(exactly: field.pid) == pid,
-                  field.window == window, labels[token] != nil else { return false }
+                  field.window == window else { return false }
             return rect.contains(CGPoint(x: x, y: y))
-        }
-        return under.min { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }.flatMap { labels[$0.key] }
+        }.sorted { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }
+        return under.compactMap { labels[$0.key] }.first { CuaPolicy.dropConsequence($0) != nil } ?? under.first.flatMap { labels[$0.key] }
     }
 
     /// The label a run_steps step's check reads. A drag's is only what its drop point lands on in this run's reads, never

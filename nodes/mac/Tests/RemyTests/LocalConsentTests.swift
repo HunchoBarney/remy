@@ -335,6 +335,14 @@ final class LocalConsentTests: XCTestCase {
         ])]), pid: 999_994, window: 51)
         XCTAssertEqual(tools.dropLabel(drag(40, 620), pid: 999_994), "Documents", "only the newest read of the window, after the Trash moved")
         XCTAssertEqual(tools.dropLabel(drag(920, 620), pid: 999_994), "Trash")
+        let bare: JSONValue = .object(["element_token": .string("f3:4"), "frame": .object(["x": .number(10), "y": .number(300), "w": .number(40), "h": .number(20)]),
+                                       "screenshot_frame": .object(["x": .number(20), "y": .number(600), "w": .number(80), "h": .number(40)])])
+        tools.remember(.object(["snapshot_id": .string("f3"), "elements": .array([
+            element("f3:1", "Desktop", 0, 0, 1000, 800), element("f3:2", "Message", 300, 100, 600, 300), element("f3:3", "report.pdf", 320, 120, 100, 20), bare,
+        ])]), pid: 999_994, window: 51)
+        XCTAssertEqual(tools.dropLabel(drag(340, 130), pid: 999_994), "Message", "a labelled chip inside a compose area still drops in it")
+        XCTAssertNil(tools.dropLabel(drag(40, 620), pid: 999_994), "an icon-only target inside a labelled container asks as unnamed")
+        XCTAssertEqual(tools.dropLabel(drag(600, 700), pid: 999_994), "Desktop")
     }
 
     /// JARA-174 gap 12: his yes releases the press of one element, never another control with the same label in that window.
