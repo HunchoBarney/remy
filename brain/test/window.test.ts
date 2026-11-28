@@ -1800,6 +1800,31 @@ test("a paid home's task count carries a run's steps and handoff across its cons
   assert.equal(used(), 2);
 });
 
+test("a paid home's yes in the Home window counts the approved app action as a step of the request that asked", async () => {
+  const shared = directory();
+  shared.spend.setPlan(PAID_STANDARD, "standard");
+  const { say, ws, instance, sql } = home({ DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_STANDARD });
+  const used = () => shared.spend.planUsage(PAID_STANDARD)!.tasks.used;
+  const asked = (id: string, steps: number, handoff: boolean) => {
+    sql.exec("INSERT INTO remy_events (id, title, start_at, end_at, all_day, by_remy) VALUES (?, 'Lunch', 0, 1, 0, 1)", `remy:${id}`);
+    Object.assign(instance as object, {
+      pending: "Delete it?", pendingAction: { tool: "REMY_DELETE_EVENT", arguments: { id: `remy:${id}` } }, pendingConfirm: { id, at: Date.now() },
+      pendingSteps: steps, pendingHandoff: handoff,
+    });
+  };
+
+  asked("c1", 1, false);
+  await say({ type: "confirm.answer", id: "c1", yes: true });
+  assert.equal(used(), 1);
+  asked("c2", 0, false);
+  await say({ type: "confirm.answer", id: "c2", yes: true });
+  assert.equal(used(), 1);
+  asked("c3", 0, true);
+  await say({ type: "confirm.answer", id: "c3", yes: true });
+  assert.equal(used(), 2);
+});
+
 test("a reply costs what jarvis-keys bills for it: cached input, the tier it ran on and its web searches", () => {
   const usage = (input: number, cached: number, output: number) => ({ input_tokens: input, output_tokens: output, input_tokens_details: { cached_tokens: cached } });
   assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 0) }), 200);

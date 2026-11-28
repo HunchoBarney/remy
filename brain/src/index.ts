@@ -878,7 +878,11 @@ export class Home extends DurableObject<Env> {
           await this.answer(ws, crypto.randomUUID(), "yes", [], "typed");
           return;
         }
+        const steps = this.pendingSteps + 1;
+        const handedOff = this.pendingHandoff;
         this.pending = this.pendingAction = this.pendingConfirm = undefined;
+        this.pendingSteps = 0;
+        this.pendingHandoff = false;
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const apps = await this.apps(home);
         const ran = this.local(action, { home, receipt: (item) => this.activity(ws, item) }) ?? apps?.run(action);
@@ -888,7 +892,14 @@ export class Home extends DurableObject<Env> {
         const unsure = result.unsure === true;
         const name = app?.name ?? "The app";
         const actions = [`${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed" : "failed"}`];
-        const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : "That didn't work.", actions });
+        const used = home && (await this.plan(home))
+          ? await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planFinished(home, result.ok && (steps >= TASK_STEPS || (HANDOFF_IS_TASK && handedOff))).catch((error) => {
+            console.error(JSON.stringify({ event: "plan_count_failed", error: error instanceof Error ? error.name : "error" }));
+            return undefined;
+          })
+          : undefined;
+        const said = result.ok ? "Done." : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : "That didn't work.";
+        const turn = this.transcript.add({ who: "remy", text: used?.warn ? `${said} You've used ${used.percent}% of this month's plan.` : said, actions });
         const history = await this.history();
         history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : `failed (${untrusted(app?.name ?? "app", result.text.slice(0, 160))})`}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
@@ -1103,6 +1114,8 @@ export class Home extends DurableObject<Env> {
   private ask(ws: WebSocket, ask: Ask): void {
     this.pending = ask.prompt;
     this.pendingAction = ask.action;
+    this.pendingSteps = 0;
+    this.pendingHandoff = false;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
     ws.send(JSON.stringify({ type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS }));
