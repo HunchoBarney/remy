@@ -226,6 +226,20 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertNil(tools.formSubmit("press_key", key("k1:1", "space"), pid: 999_992), "Space in a named field types a space")
     }
 
+    /// The question names the Send, Pay or Delete it saw, and the run that carries his yes must ask the same question to
+    /// release the step, so the choice can't depend on a dictionary's order.
+    func testTheRunThatCarriesTheYesSeesTheSameNearbyControl() {
+        let tools = NodeTools(consent: LocalConsent())
+        let frame: JSONValue = .object(["x": .number(10), "y": .number(10), "w": .number(40), "h": .number(20)])
+        tools.remember(.object(["snapshot_id": .string("d1"), "elements": .array((1...24).map { index in
+            .object(["element_token": .string("d1:\(index)"), "title": .string(index.isMultiple(of: 2) ? "Delete \(index)" : "Send \(index)"), "frame": frame])
+        })]), pid: 999_993, window: 41)
+        let next = NodeTools(consent: LocalConsent())
+        tools.handOff(to: next)
+        XCTAssertEqual(tools.readConsequence(pid: 999_993, window: 41), "Send 1")
+        XCTAssertEqual(next.readConsequence(pid: 999_993, window: 41), "Send 1")
+    }
+
     private final class Box {
         let role: String, label: String?
         var children: [Box] = []

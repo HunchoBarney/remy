@@ -768,8 +768,10 @@ final class NodeTools {
     func readConsequence(pid: Int32?, window: Int?, around token: String? = nil) -> String? {
         guard let pid else { return nil }
         let area = token.flatMap { fields[$0]?.rect }.map { $0.insetBy(dx: -240, dy: -160) }
-        for (token, field) in fields where Int32(exactly: field.pid) == pid && (window == nil || field.window == window) && area.map({ $0.intersects(field.rect) }) != false {
-            if let label = labels[token], Self.submits(label) { return label }
+        for token in fields.keys.sorted() {
+            guard let field = fields[token], Int32(exactly: field.pid) == pid, window == nil || field.window == window,
+                  area.map({ $0.intersects(field.rect) }) != false, let label = labels[token], Self.submits(label) else { continue }
+            return label
         }
         return nil
     }
