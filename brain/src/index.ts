@@ -1174,6 +1174,7 @@ export class Home extends DurableObject<Env> {
         const action = this.pendingAction;
         if (!action || action.tool === REMY_MAC) {
           const request = typeof message.request === "string" && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
+          this.pendingContested = false;
           await this.answer(ws, request, "yes", [], "typed");
           return;
         }

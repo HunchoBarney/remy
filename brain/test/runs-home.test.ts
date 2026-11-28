@@ -244,6 +244,19 @@ test("JARA-174: when a second question is asked while the first still waits, a b
   }
 });
 
+test("JARA-174: tapping Yes on the confirm still approves its own question while two were waiting", async () => {
+  const { sent, home, ws, settle, runs, done } = setup({ runs: true, node: "n1" });
+  try {
+    Object.assign(home as object, { pending: "Send the Dinner invite?", pendingNode: "n1", pendingContested: true, pendingConfirm: { id: "c2", at: Date.now() } });
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: "c2", yes: true, request: "tap1" }));
+    await settle(() => runs().has("tap1"));
+    assert.ok(runs().has("tap1"), "the tap runs the question it names");
+    assert.equal(replies(sent).some((reply) => reply.text === CONTESTED_YES), false);
+  } finally {
+    await done();
+  }
+});
+
 test("runs that finish together each keep their turn in the conversation", async () => {
   const { say, settle, runs, stored, done, home, ws } = setup({ runs: true });
   try {
