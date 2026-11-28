@@ -30,6 +30,9 @@ final class BrainLink {
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
     var onFrame: ((String, String?) -> Void)?
+    /// The brain refused the connection with 403: this install isn't
+    /// signed in, or its account moved to another Mac.
+    var onRefused: (() -> Void)?
     private(set) var connected = false
 
     private let tools: NodeTools
@@ -99,9 +102,11 @@ final class BrainLink {
                 self.socket = socket
                 socket.resume()
                 let tools = await self.tools.describeTools()
-                send(["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
-                      "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
-                      "tv": TVSettings(.standard).enabled])
+                var hello: [String: Any] = ["type": "hello", "device": "mac", "tools": tools, "time_zone": TimeZone.current.identifier,
+                                            "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
+                                            "tv": TVSettings(.standard).enabled]
+                if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
+                send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
                 let pinger = Task { [weak socket] in
                     while !Task.isCancelled {
@@ -124,6 +129,7 @@ final class BrainLink {
                 try await receive(on: socket)
             } catch {
                 Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
+                if (socket?.response as? HTTPURLResponse)?.statusCode == 403 { onRefused?() }
             }
             guard generation == self.generation else { return }
             finishRuns()

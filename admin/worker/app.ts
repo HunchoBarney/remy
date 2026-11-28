@@ -80,7 +80,7 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
   if (path === "/api/passkey/verify") {
     return {
       name: "passkey.verify",       run: async (input) => {
-        const done = await passkeyVerify(store, request, who.session, demo, input.response);
+        const done = await passkeyVerify(store, request, who.session, demo, input.response, deps.enroll);
         return { reply: { until: done.until }, detail: done.kind };
       },
     };
@@ -185,7 +185,7 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     }
     if (STEP_UP_ACTIONS.has(found.name) && !(await deps.store.consumeGrant(who.session, found.name, found.target ?? "", await bodyHash(input), Date.now()))) {
       await log("refused", "step_up");
-      return json({ error: "step_up", action: found.name, target: found.target ?? "", label: await approval(found.name, found.target ?? "", input, deps.source) }, 403);
+      return json({ error: "step_up", action: found.name, target: found.target ?? "" }, 403);
     }
     if (found.name !== "passkey.options") {
       try {

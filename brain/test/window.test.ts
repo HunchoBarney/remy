@@ -15,7 +15,7 @@ import { memorySql } from "./sqlite.ts";
 /** A model input sent inside untrusted(), without its tags. */
 const unwrapped = (input: string) => input.replace(/^<untrusted_data[^>]*>\n/, "").replace(/\n<\/untrusted_data>$/, "");
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }

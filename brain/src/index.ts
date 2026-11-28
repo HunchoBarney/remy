@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
@@ -11,7 +11,7 @@ import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { api } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
@@ -51,11 +51,11 @@ interface Env extends KeysEnv, BrainEnv {
   /** The model and reasoning effort for the simple-ask lane (src/simple.ts). */
   SIMPLE_MODEL?: string;
   SIMPLE_EFFORT?: string;
-  /** The owner's admin command's bearer token (scripts/admin.mjs); without it there are no admin routes. */
-  ADMIN_TOKEN?: string;
-  /** "on" lets the admin command re-issue an account's code; off until admin calls leave the public URL (KAR-269). */
-  ADMIN_REISSUE?: string;
-  /** "on" lets the admin command put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
+  /** admin.mjs's bearer token on the public URL, good only for its reads and the backfill; without it the public URL has no admin routes. */
+  CLI_TOKEN?: string;
+  /** Workers' rate limiter for admin calls on the public URL, keyed by the caller's IP; without it they're all refused. */
+  ADMIN_RATE?: { limit(options: { key: string }): Promise<{ success: boolean }> };
+  /** "on" lets the dashboard put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
   ADMIN_OWNER_GRANT?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
   GAZE?: string;
@@ -174,7 +174,19 @@ const CALLS_REFUSED = {
 const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
-const DIRECTORY_ROUTES = /^\/(admin\/|v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+/** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
+export function limitKey(ip: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped) return mapped[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...left, ...Array(Math.max(8 - left.length - right.length, 0)).fill("0"), ...right] : left;
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
 /** How often a connected install is checked with jarvis-keys again, so a revocation there closes its socket. */
 const RECHECK_MS = 5 * 60 * 1000;
 
@@ -197,6 +209,11 @@ export default {
         { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
+    if (pathname.startsWith("/admin/")) {
+      const { success } = (await env.ADMIN_RATE?.limit({ key: limitKey(request.headers.get("cf-connecting-ip") ?? "") })) ?? { success: false };
+      if (!success) return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
+      return directory.admin(request, "cli");
+    }
     if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
@@ -213,6 +230,17 @@ export default {
     return home(found.home).fetch(new Request(request, { headers }));
   },
 };
+
+/**
+ * The owner's dashboard (the remy-admin Worker) reaches the admin routes only through this entrypoint, bound by
+ * service binding: nothing from the internet can call it, so the binding is what authenticates the caller.
+ */
+export class BrainAdmin extends WorkerEntrypoint<Env> {
+  async fetch(request: Request): Promise<Response> {
+    if (!new URL(request.url).pathname.startsWith("/admin/")) return new Response("Not found\n", { status: 404 });
+    return this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).admin(request, "binding");
+  }
+}
 
 /**
  * Which home each install belongs to, by the SHA-256 of its token, and the
@@ -290,14 +318,22 @@ export class Directory extends DurableObject<Env> {
     this.requests.milestone(home, kind);
   }
 
-  /** Sign-in, feedback and crash reports from Macs, and the owner's admin command (src/api.ts). */
+  /** Sign-in, feedback and crash reports from Macs (src/api.ts). */
   async fetch(request: Request): Promise<Response> {
-    return (await api(request, {
+    return (await api(request, this.deps())) ?? new Response("Not found\n", { status: 404 });
+  }
+
+  /** The owner's admin routes (src/api.ts), from the dashboard over BrainAdmin or from admin.mjs on the public URL. */
+  admin(request: Request, via: AdminVia): Promise<Response> {
+    return admin(request, this.deps(), via);
+  }
+
+  private deps(): ApiDeps {
+    return {
       checkInstall: installStatus(this.env),
       accounts: this.accounts,
       inbox: this.inbox,
-      adminToken: this.env.ADMIN_TOKEN,
-      reissue: this.env.ADMIN_REISSUE === "on",
+      cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
@@ -314,7 +350,7 @@ export class Directory extends DurableObject<Env> {
         spend: (since) => this.spend.history(since),
       },
       wipe: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).wipe(home),
-    })) ?? new Response("Not found\n", { status: 404 });
+    };
   }
 
   catalog(request: CatalogRequest, statuses: Record<string, "connected" | "needs_auth" | "error">): Promise<CatalogPage> {

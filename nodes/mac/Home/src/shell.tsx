@@ -18,6 +18,7 @@ import { Chat } from "@/views/chat"
 import { Memory } from "@/views/memory"
 import { Activity } from "@/views/activity"
 import { SettingsView } from "@/views/settings"
+import { FeedbackDialog } from "@/components/feedback"
 import { DetailHost } from "@/components/details"
 import { HomeDither } from "@/components/home-dither"
 import { useClient, useRemyState } from "@/state"
@@ -165,6 +166,7 @@ export function Shell({ native }: { native: boolean }) {
   const [view, setView] = useState<View>("home")
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [palette, setPalette] = useState(false)
+  const [feedback, setFeedback] = useState(false)
   const [query, setQuery] = useState("")
   const sidebar = useSidebar()
   const m = useMotions(Boolean(useReducedMotionConfig()))
@@ -251,6 +253,7 @@ export function Shell({ native }: { native: boolean }) {
         </div>
       </main>
       <DetailHost container={root} go={setView} />
+      <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
       <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Jump to a section or run an action">
         <Command filter={(value, search) => (value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 1 : 0)}>
@@ -275,6 +278,7 @@ export function Shell({ native }: { native: boolean }) {
             <CommandItem value="Talk to Remy" onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy <CommandShortcut>⌃⌥Space</CommandShortcut></CommandItem>
             <CommandItem value="Stop everything" onSelect={() => run(() => { client.send({ type: "stop" }, "stop-all"); toast("Stopped everything Remy was doing") })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
+            <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
             <CommandItem value="Toggle appearance dark light" onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>
           </CommandGroup>
           {query.trim() && (
