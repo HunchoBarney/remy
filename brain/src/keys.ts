@@ -66,6 +66,22 @@ export function limitReply(error: unknown): string | undefined {
   }
 }
 
+/** A model call that may work if asked again: a timeout, a 5xx or a dropped connection. A refusal with a limit code never is. */
+export function transient(error: unknown): boolean {
+  if (limitReply(error)) return false;
+  const status = (error as { status?: unknown } | null | undefined)?.status;
+  if (typeof status === "number") return status >= 500 || status === 408;
+  return error instanceof Error && /timed? ?out|timeout|connection|network|fetch failed|socket|ECONNRESET/i.test(`${error.name} ${error.message}`);
+}
+
+/** The one sentence a failed run ends on: what failed and what to do, never the error's own text. */
+export function failedReply(error: unknown, acted: boolean): string {
+  if (acted) return "Something went wrong partway through, so check what changed before you try again.";
+  if (transient(error)) return "I couldn't finish that because my model didn't answer. Try again in a moment.";
+  if (error instanceof Error && error.name === "MaxTurnsExceededError") return "I couldn't finish that because it took too many steps. Try asking for one part at a time.";
+  return "I couldn't finish that because something went wrong on my side. Try again in a moment.";
+}
+
 /** Standard prices in cents per million tokens, as jarvis-keys bills them (CredentialService/src/config.ts); a model not listed is priced as Sol. */
 const PRICES: Record<string, { input: number; cachedInput: number; output: number }> = {
   "gpt-6.1-terra": { input: 100, cachedInput: 5, output: 500 },

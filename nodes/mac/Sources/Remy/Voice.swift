@@ -32,7 +32,7 @@ final class Voice {
     private static let connectAllowance: TimeInterval = 1.5
 
     /// `aside`: what was said in the room before the request, background for it only (`Addressed`).
-    var onRequest: ((_ id: String, _ text: String, _ aside: String) -> Void)?
+    var onRequest: ((_ id: String, _ text: String, _ aside: String, _ quiet: Bool) -> Void)?
     var onState: ((RemyState) -> Void)?
     var onLevel: ((Double) -> Void)?
     /// True while something on the Mac still needs the person's voice, like a
@@ -50,6 +50,11 @@ final class Voice {
     /// What Live heard since the last delegation, and where each of Live's own words ended.
     private var heard: [LiveTranscriptDelta] = []
     private var spoke: [Int] = []
+    /// When Live spoke, on the transcript clock, and whether another app played sound since the last request: a request
+    /// heard over either may be the room, so it never names a command or says yes (KAR-308). Live's speech is kept until
+    /// the next delegation, since the words of a request usually arrive after its own delegation.
+    private var speech: [Range<Int>] = []
+    private var noisy = false
     private var working: Set<String> = []
     /// When the person last spoke to Remy (a wake or a request) or Remy last
     /// spoke. Speech that gets no answer doesn't count: that's the room.
@@ -67,7 +72,7 @@ final class Voice {
     /// Connected in Standby but not hearing the room: only the wake word listens.
     private var gated = false
     /// The request just sent, which a trailing transcript completes.
-    private var inFlight: (id: String, heard: [LiveTranscriptDelta], offsetMs: Int, spoke: [Int], at: TimeInterval)?
+    private var inFlight: (id: String, heard: [LiveTranscriptDelta], offsetMs: Int, spoke: [Int], at: TimeInterval, quiet: Bool)?
     private var resend: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var meter: Task<Void, Never>?
@@ -231,6 +236,8 @@ final class Voice {
         wokeAt = moment
         heard = []
         spoke = []
+        speech = []
+        noisy = false
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
         if hearsOnMac, runOnMac != nil, session == nil || !starting { return hearOnMac(since: moment) }
@@ -353,8 +360,11 @@ final class Voice {
         switch event {
         case .inputTranscript(let delta):
             record(turns.heard(delta))
+            let playing = RoomAudio.othersPlaying() != false
+            if playing { noisy = true }
             if var flight = inFlight, now - flight.at < Self.trailing, Addressed.belongs(delta, to: flight.offsetMs) {
                 flight.heard.append(delta)
+                flight.quiet = flight.quiet && !playing && !Self.overlaps([delta], speech)
                 inFlight = flight
                 resend?.cancel()
                 resend = Task { [weak self] in
@@ -362,7 +372,7 @@ final class Voice {
                     guard !Task.isCancelled, let self, let flight = self.inFlight else { return }
                     let split = Addressed.split(flight.heard, offsetMs: flight.offsetMs, liveSpoke: flight.spoke)
                     self.turns.requested(flight.id, at: ProcessInfo.processInfo.systemUptime)
-                    self.onRequest?(flight.id, split.request, split.aside)
+                    self.onRequest?(flight.id, split.request, split.aside, flight.quiet)
                 }
             } else {
                 heard.append(delta)
@@ -377,6 +387,7 @@ final class Voice {
         case .outputTranscript(let delta):
             turns.spoke(delta, at: now)
             spoke.append(delta.endMs)
+            speech.append(delta.startMs..<max(delta.endMs, delta.startMs + 1))
             lastActivity = now
             if let wokeAt {
                 Self.log.notice("live_first_word after=\(self.since(wokeAt), privacy: .public)s")
@@ -390,12 +401,15 @@ final class Voice {
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
             let split = Addressed.split(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke)
-            inFlight = (delegation.id, mine, delegation.offsetMs, spoke, now)
+            let quiet = !noisy && RoomAudio.othersPlaying() == false && !Self.overlaps(mine, speech)
+            noisy = false
+            if let previous = inFlight?.offsetMs { speech.removeAll { $0.upperBound <= previous } }
+            inFlight = (delegation.id, mine, delegation.offsetMs, spoke, now, quiet)
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
             spoke.removeAll { $0 <= delegation.offsetMs }
             if !split.request.isEmpty {
                 turns.requested(delegation.id, at: now)
-                onRequest?(delegation.id, split.request, split.aside)
+                onRequest?(delegation.id, split.request, split.aside, quiet)
                 return
             }
             // Nothing transcribed yet: it trails the delegation by a moment.
@@ -454,6 +468,8 @@ final class Voice {
         inFlight = nil
         heard = []
         spoke = []
+        speech = []
+        noisy = false
         working.removeAll()
         wokeAt = nil
         microphone.relay.stop()
@@ -509,6 +525,11 @@ final class Voice {
     }
 
     /// Whole words only, so "not talking to your sister" isn't a dismissal.
+    /// Whether Live was speaking during any of the words, on the transcript clock.
+    static func overlaps(_ fragments: [LiveTranscriptDelta], _ speech: [Range<Int>]) -> Bool {
+        fragments.contains { fragment in speech.contains { $0.overlaps(fragment.startMs..<max(fragment.endMs, fragment.startMs + 1)) } }
+    }
+
     static func dismisses(_ said: String) -> Bool {
         let words = said.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
             .components(separatedBy: CharacterSet.letters.union(CharacterSet(charactersIn: "'")).inverted)
