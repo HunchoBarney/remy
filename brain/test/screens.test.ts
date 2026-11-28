@@ -392,6 +392,7 @@ test("a session a restart lost from memory is still revoked, counted and ended a
     await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
     await settled();
     const [start] = of(mac, "screen.start");
+    for (const session of (instance as any).screenSessions.values()) for (const timer of session.timers) clearTimeout(timer);
     (instance as any).screenSessions.clear();
     await tell(phone, { type: "screen.devices.get", id: "d1" });
     await settled();

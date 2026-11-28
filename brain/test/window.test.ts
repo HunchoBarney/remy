@@ -3,13 +3,13 @@ import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
-import { type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
-import { NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, ULTRAFAST_SHARE } from "../src/plans.ts";
+import { type Admit, type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
+import { CEILING_PERCENT, LIGHT_MODEL, NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, TOPUP, ULTRAFAST_SHARE } from "../src/plans.ts";
 import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
-import { FORGET_ALL_QUESTION } from "../src/tools/memory.ts";
+import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
 /** A model input sent inside untrusted(), without its tags. */
@@ -256,8 +256,7 @@ function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
     spend,
     idFromName: (name: string) => name,
     get: () => ({
-      spendCheck: async (home: string, hold?: number) => spend.check(home, caps, hold),
-      speedTier: async (home: string) => spend.speedTier(home),
+      spendCheck: async (home: string, hold?: number, fast?: boolean, handoff?: boolean) => spend.admit(home, caps, hold, { fast, handoff }),
       plan: async (home: string) => spend.plan(home),
       planFinished: async (home: string, task: boolean, livePercent?: number) => Directory.prototype.planFinished.call({ spend } as never, home, task, livePercent),
       planUsage: async (home: string) => spend.planUsage(home),
@@ -266,6 +265,9 @@ function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
     }),
   };
 }
+
+/** A Directory check's refusal, if it refused. */
+const refusal = (admitted: Admit) => ("refused" in admitted ? admitted.refused : undefined);
 
 function home(env: Record<string, unknown> = {}) {
   env = { DIRECTORY: directory(), ...env };
@@ -328,7 +330,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready" }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -1649,7 +1651,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -1885,14 +1887,14 @@ test("a tester's home stops making model calls at Remy's daily limit, and the ow
 test("once every tester together reaches the beta's daily limit, each tester's home is refused, even one that spent nothing", async () => {
   const shared = directory(undefined, { home: 200, all: 500 });
   for (const n of [1, 2, 3]) shared.spend.charge("acct_" + String(n).repeat(20), 199);
-  const check = (home: string) => shared.get().spendCheck(home);
+  const check = async (home: string) => refusal(await shared.get().spendCheck(home));
   assert.equal(await check("acct_" + "4".repeat(20)), "beta_service_limit");
   assert.equal(await check("owner"), undefined);
   const quiet = directory(undefined, { home: 200, all: 500 });
   quiet.spend.charge("acct_" + "1".repeat(20), 199);
-  assert.equal(await quiet.get().spendCheck("acct_" + "1".repeat(20)), undefined);
+  assert.equal(refusal(await quiet.get().spendCheck("acct_" + "1".repeat(20))), undefined);
   quiet.spend.charge("acct_" + "1".repeat(20), 1);
-  assert.equal(await quiet.get().spendCheck("acct_" + "1".repeat(20)), "beta_daily_limit");
+  assert.equal(refusal(await quiet.get().spendCheck("acct_" + "1".repeat(20))), "beta_daily_limit");
 });
 
 test("cache writes cost 1.25x input for 30 minutes and 2.5x for 12 hours, and never more than the uncached input there is", () => {
@@ -1906,7 +1908,7 @@ test("cache writes cost 1.25x input for 30 minutes and 2.5x for 12 hours, and ne
   assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 1_000_000), service_tier: "ultrafast" }, Date.parse("2026-12-01")), 750);
 });
 
-test("a paid home is refused only once its month's budget is used, its daily guard drops it to Standard speed, and its spend stays out of the beta's all-homes total", () => {
+test("a paid home lands softly once its month's budget is used and is refused only past CEILING_PERCENT, its daily guard drops it to Standard speed, and its spend stays out of the beta's all-homes total", () => {
   const spend = new Spend(memorySql());
   const caps = { home: 200, all: 500 };
   const dec1 = Date.parse("2026-12-01T12:00:00Z");
@@ -1921,8 +1923,11 @@ test("a paid home is refused only once its month's budget is used, its daily gua
   spend.charge(PAID_STANDARD, PLANS.standard.monthCents - PLANS.standard.dayCents - 1, dec1 + DAY);
   assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1 + DAY), undefined);
   spend.charge(PAID_STANDARD, 1, dec1 + 2 * DAY);
-  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1 + 2 * DAY), "plan_monthly_limit");
-  assert.equal(spend.speedTier(PAID_STANDARD, dec1 + 2 * DAY), undefined);
+  assert.deepEqual(spend.admit(PAID_STANDARD, caps, 5, { fast: true }, dec1 + 3 * DAY), { held: 5, light: true }, "the budget used: light, at Standard");
+  assert.deepEqual(spend.admit(PAID_STANDARD, caps, 5, { handoff: true }, dec1 + 3 * DAY), { refused: "plan_big_job" });
+  spend.charge(PAID_STANDARD, (PLANS.standard.monthCents * (CEILING_PERCENT - 100)) / 100 - 5, dec1 + 3 * DAY);
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1 + 3 * DAY), "plan_monthly_limit", "the ceiling counts the holds just taken");
+  assert.equal(spend.speedTier(PAID_STANDARD, dec1 + 3 * DAY), undefined);
   assert.equal(spend.check(PAID_STANDARD, caps, 0, Date.parse("2027-01-01T00:00:00Z")), undefined);
   spend.setPlan(PAID_STANDARD, null);
   assert.equal(spend.plan(PAID_STANDARD), null);
@@ -1936,6 +1941,66 @@ test("a paid home is refused only once its month's budget is used, its daily gua
   beta.charge("acct_" + "2".repeat(20), caps.all, dec1);
   assert.equal(beta.check(TESTER, caps, 0, dec1), "beta_service_limit");
   assert.equal(beta.usage(caps, dec1).testers, caps.all);
+});
+
+test("an Add more this month raises a paid home's limit by TOPUP's budget once per id, for that UTC month, and lifts the soft landing", () => {
+  const spend = new Spend(memorySql());
+  const caps = { home: 200, all: 500 };
+  const dec1 = Date.parse("2026-12-01T12:00:00Z");
+  spend.setPlan(PAID_STANDARD, "standard", dec1);
+  spend.charge(PAID_STANDARD, PLANS.standard.monthCents, dec1);
+  assert.deepEqual(spend.admit(PAID_STANDARD, caps, 5, {}, dec1), { held: 5, light: true });
+  assert.deepEqual(spend.topup(PAID_STANDARD, "buy-1", dec1), { month: "2026-12", added: true });
+  assert.deepEqual(spend.topup(PAID_STANDARD, "buy-1", dec1 + DAY), { month: "2026-12", added: false }, "the same id never counts twice");
+  const usage = spend.planUsage(PAID_STANDARD, dec1)!;
+  assert.deepEqual([usage.budget.limit, usage.topups], [PLANS.standard.monthCents + TOPUP.budgetCents, 1]);
+  assert.deepEqual(spend.admit(PAID_STANDARD, caps, 5, { handoff: true }, dec1), { held: 5 }, "back off the soft landing: big jobs run again");
+  spend.topup(PAID_STANDARD, "buy-2", dec1);
+  assert.equal(spend.planUsage(PAID_STANDARD, dec1)!.budget.limit, PLANS.standard.monthCents + 2 * TOPUP.budgetCents, "it can be bought again");
+  assert.deepEqual(spend.planUsage(PAID_STANDARD, Date.parse("2027-01-02T00:00:00Z"))!.budget, { cents: 0, limit: PLANS.standard.monthCents });
+});
+
+test("a trial's budget spans its days from when it began, top-ups bought during it add to it, and once it ends every call is refused with trial_ended", () => {
+  const spend = new Spend(memorySql());
+  const caps = { home: 200, all: 500 };
+  const began = Date.parse("2026-12-30T12:00:00Z");
+  const ends = began + PLANS.trial.days! * DAY;
+  spend.setPlan(PAID_STANDARD, "trial", began);
+  spend.setPlan(PAID_STANDARD, "trial", began + DAY);
+  assert.equal(spend.trialEnds(PAID_STANDARD), ends, "setting the trial again never restarts it");
+  spend.charge(PAID_STANDARD, PLANS.trial.monthCents / 2, began);
+  spend.charge(PAID_STANDARD, PLANS.trial.monthCents / 2, began + 3 * DAY);
+  const usage = spend.planUsage(PAID_STANDARD, began + 3 * DAY)!;
+  assert.deepEqual([usage.name, usage.budget, usage.ends_at, usage.percent], ["Remy trial", { cents: PLANS.trial.monthCents, limit: PLANS.trial.monthCents }, ends, 100], "across the new month");
+  assert.deepEqual(spend.admit(PAID_STANDARD, caps, 5, {}, began + 3 * DAY), { held: 5, light: true });
+  spend.topup(PAID_STANDARD, "buy-1", began + 3 * DAY);
+  assert.equal(spend.planUsage(PAID_STANDARD, began + 3 * DAY)!.budget.limit, PLANS.trial.monthCents + TOPUP.budgetCents);
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, ends), "trial_ended");
+  assert.equal(spend.planUsage(PAID_STANDARD, ends)!.percent, 100);
+  assert.equal(spend.take(PAID_STANDARD, "composio", 1, caps, ends).refused, "trial_ended");
+  spend.setPlan(PAID_STANDARD, "standard", ends);
+  assert.equal(spend.trialEnds(PAID_STANDARD), null);
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, ends), undefined);
+  assert.deepEqual(spend.planUsage(PAID_STANDARD, ends)!.budget.limit, PLANS.standard.monthCents, "the trial's top-up doesn't count again on the plan after it");
+  for (const away of ["standard", null] as const) {
+    spend.setPlan(PAID_STANDARD, away, ends + DAY);
+    spend.setPlan(PAID_STANDARD, "trial", ends + 2 * DAY);
+    assert.equal(spend.trialEnds(PAID_STANDARD), ends, `going back to the trial from ${away} never restarts it`);
+    assert.equal(spend.check(PAID_STANDARD, caps, 0, ends + 2 * DAY), "trial_ended");
+  }
+});
+
+test("jarvis-keys' 403 trial_ended reaches the person as the trial's reply, and a Home's usageChanged pushes usage to every window", async () => {
+  const KEYS = { fetch: async () => Response.json({ error: { code: "trial_ended", message: "x" } }, { status: 403 }) };
+  const { instance, sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r", text: "what do you remember about me", via: "voice" });
+  const reply = sent.find((message) => message.type === "reply" && message.id === "r");
+  assert.deepEqual([reply?.text, reply?.state], ["Your trial has ended. Choose a plan in Settings to keep going.", "error"]);
+  const usage = new Spend(memorySql());
+  usage.setPlan(PAID_PRO, "pro");
+  await instance.usageChanged(usage.planUsage(PAID_PRO)!);
+  assert.deepEqual(sent.at(-1), { type: "usage", usage: usage.planUsage(PAID_PRO) });
 });
 
 test("a paid home's speed tier is Ultrafast until ULTRAFAST_SHARE of the day's allowance is spent, then Fast until all of it is, then Standard until the next UTC day", () => {
@@ -1969,7 +2034,7 @@ test("a paid home's month so far reads its budget, today's guard, speed and big 
   spend.settle(PAID_PRO, 0, 0, dec1, dec1, 3);
   spend.finished(PAID_PRO, true, dec1);
   assert.deepEqual(spend.planUsage(PAID_PRO, dec1), {
-    plan: "pro", month: "2026-12", budget: { cents: PLANS.pro.monthCents * 0.5, limit: PLANS.pro.monthCents },
+    plan: "pro", name: "Remy Pro", month: "2026-12", budget: { cents: PLANS.pro.monthCents * 0.5, limit: PLANS.pro.monthCents }, topups: 0,
     today: { cents: PLANS.pro.monthCents * 0.5, guard: PLANS.pro.dayCents }, speed: { cents: 3, allowance: PLANS.pro.speedCents }, tasks: 1, percent: 50,
   });
   assert.equal(spend.finished(PAID_PRO, false, dec1)!.tasks, 1);
@@ -1984,15 +2049,15 @@ test("a paid home's month so far reads its budget, today's guard, speed and big 
   assert.equal(new Spend(memorySql()).usage(DEFAULT_CAPS).homes.some((home) => "plan" in home), false);
 });
 
-test("a paid home's windows hear usage.notice the first time in a month it reaches NOTICE_PERCENT and usage.paused after each request once its budget is used, and usage.get reads its month", async () => {
+test("a paid home's windows hear usage.notice the first time in a month it reaches NOTICE_PERCENT and usage.paused, landing light, after each request once its budget is used, Remy pauses past the ceiling, and usage.get reads its month", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
   const task = (n: number) => ({ type: "function_call", id: `fc${n}`, call_id: `c${n}`, name: "add_task", arguments: JSON.stringify({ title: `Task ${n}` }), status: "completed" });
   const said = (text: string) => ({ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] });
   let script: unknown[][] = [];
-  let calls = 0;
-  const KEYS = { fetch: async () => {
-    calls++;
-    return Response.json({ id: `r${calls}`, object: "response", status: "completed", output: script.shift() ?? [said("Done.")], usage });
+  const models: unknown[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    models.push((await request.json()).model);
+    return Response.json({ id: `r${models.length}`, object: "response", status: "completed", output: script.shift() ?? [said("Done.")], usage });
   } };
   const shared = directory();
   shared.spend.setPlan(PAID_PRO, "pro");
@@ -2021,14 +2086,17 @@ test("a paid home's windows hear usage.notice the first time in a month it reach
   await ask("again");
   assert.deepEqual(events(), [], "the notice comes once a month");
 
-  shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
-  const made = calls;
-  const paused = await ask("paused");
-  assert.deepEqual([paused?.text, paused?.state], ["I've paused tasks until your plan renews. You can upgrade in Settings to keep going.", "error"]);
-  assert.equal(calls, made, "no model call once the budget is used");
-  assert.deepEqual(events(), [{ type: "usage.paused", usage: shared.spend.planUsage(PAID_PRO), resets_at }]);
+  shared.spend.charge(PAID_PRO, (PLANS.pro.monthCents * (100 - NOTICE_PERCENT)) / 100);
+  assert.equal((await ask("landed"))?.text, "Done.");
+  assert.equal(models.at(-1), LIGHT_MODEL);
+  assert.deepEqual(events(), [{ type: "usage.paused", usage: shared.spend.planUsage(PAID_PRO), landing: "light", resets_at }]);
   await ask("still");
   assert.deepEqual(events().map((event) => event.type), ["usage.paused"]);
+  shared.spend.charge(PAID_PRO, (PLANS.pro.monthCents * (CEILING_PERCENT - 100)) / 100);
+  const made = models.length;
+  const paused = await ask("paused");
+  assert.deepEqual([paused?.text, paused?.state], ["I've paused Remy until your plan renews. You can add more this month in Settings.", "error"]);
+  assert.equal(models.length, made, "no model call past the ceiling");
 
   sent.length = 0;
   await say({ type: "usage.get", id: "u1" });
@@ -2132,6 +2200,47 @@ test("a paid home's reply doesn't wait for jarvis-keys' Live minutes", async () 
   release();
   await asked;
   assert.ok(sent.some((message) => message.type === "usage.notice"), "the notice still follows once Live answers");
+});
+
+test("once a paid home's budget is used its calls run on the light model at Standard: answers and single steps run, the step that makes a big job and a handoff are refused", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const task = (n: number) => ({ type: "function_call", id: `fc${n}`, call_id: `c${n}`, name: "add_task", arguments: JSON.stringify({ title: `Task ${n}` }), status: "completed" });
+  const said = (text: string) => ({ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] });
+  let script: unknown[][] = [];
+  const bodies: Record<string, unknown>[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    bodies.push(await request.json());
+    return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", output: script.shift() ?? [said("Done.")], usage });
+  } };
+  const shared = directory();
+  shared.spend.setPlan(PAID_PRO, "pro");
+  shared.spend.charge(PAID_PRO, PLANS.pro.monthCents);
+  const { sent, say, ws, sql } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", SERVICE_TIER: "ultrafast", LIGHT_MODEL: "light-test", DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_PRO });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const ask = async (id: string, text: string) => {
+    await say({ type: "request", id, text, via: "voice" });
+    const reply = sent.find((message) => message.type === "reply" && message.id === id);
+    return [reply?.text, reply?.state];
+  };
+  const rows = () => Number(sql.exec("SELECT COUNT(*) AS n FROM remy_tasks").toArray()[0].n);
+  const BIG = "That's a bigger job, and those are paused until your plan renews. You can add more this month in Settings.";
+
+  assert.deepEqual(await ask("answer", "what do you remember about me"), ["Done.", "done"]);
+  assert.deepEqual(bodies.map((body) => [body.model, body.service_tier]), [["light-test", undefined]], "the light model, at Standard though the person is waiting");
+  script = [[task(1)], [said("Added it.")]];
+  assert.deepEqual(await ask("single", "add a task"), ["Added it.", "done"]);
+  assert.equal(rows(), 1);
+  script = [[task(2)], [task(3)], [said("Added both.")]];
+  assert.deepEqual(await ask("big", "add two tasks"), [BIG, "error"]);
+  assert.equal(rows(), 2, "the first step ran, the one that made it a big job didn't");
+  script = [[task(4), task(5)], [said("Added both.")]];
+  assert.deepEqual(await ask("parallel", "add two tasks"), [BIG, "error"]);
+  assert.equal(rows(), 2);
+  const made = bodies.length;
+  assert.deepEqual(await ask("handoff", "have an agent add a task in the background"), [BIG, "error"]);
+  assert.equal(bodies.length, made, "a handoff is refused before its first call");
+  assert.ok(bodies.every((body) => body.model === "light-test"));
 });
 
 test("a paid home's yes in the Home window tells its windows usage.paused once its budget is used", async () => {
@@ -2403,7 +2512,7 @@ test("JARA-139-12: model calls checked at once can't all pass under the cap: eac
   const tester = "acct_" + "9".repeat(20);
   shared.spend.charge(tester, 199);
   const checks = await Promise.all([1, 2, 3, 4].map(() => shared.get().spendCheck(tester, 5)));
-  assert.deepEqual(checks.filter((refused) => refused === undefined).length, 1);
+  assert.deepEqual(checks.filter((admitted) => refusal(admitted) === undefined).length, 1);
   await shared.get().spendCharge(tester, 2 - 5);
   assert.equal(shared.spend.usage(DEFAULT_CAPS).homes[0].cents, 201);
 });
@@ -2471,7 +2580,7 @@ test("JARA-139-12: a model call let through settles its hold exactly once: its c
   const charged: number[] = [];
   let refuse: string | undefined;
   let fail = false;
-  const budget = { check: async () => refuse, charge: (cents: number) => { charged.push(cents); } };
+  const budget = { check: async (hold: number) => (refuse ? { refused: refuse } : { held: hold }), charge: (cents: number) => { charged.push(cents); } };
   const KEYS = { fetch: async () => fail
     ? Response.json({ error: { message: "bad" } }, { status: 400 })
     : Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1000, output_tokens: 1000, total_tokens: 2000 } }) };
@@ -2490,7 +2599,7 @@ test("JARA-139-12: a model call let through settles its hold exactly once: its c
 test("JARA-139-12: a retried or thrown model call settles its hold once, and a retried answer counts its tokens once", async () => {
   const usage = { input_tokens: 1000, output_tokens: 1000, total_tokens: 2000, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
   const charged: number[] = [];
-  const budget = { check: async () => undefined, charge: (cents: number) => { charged.push(cents); } };
+  const budget = { check: async (hold: number) => ({ held: hold }), charge: (cents: number) => { charged.push(cents); } };
   const stats: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
   let replies: (() => Response)[] = [];
   const KEYS = { fetch: async () => replies.shift()!() };
@@ -2572,7 +2681,7 @@ test("JARA-139-12: a model call holds what it could cost at most, so big calls c
   const tester = "acct_" + "4".repeat(20);
   shared.spend.charge(tester, 180);
   const checks = await Promise.all([1, 2, 3, 4].map(() => shared.get().spendCheck(tester, holdCents(body))));
-  assert.equal(checks.filter((refused) => refused === undefined).length, 1);
+  assert.equal(checks.filter((admitted) => refusal(admitted) === undefined).length, 1);
 });
 
 test("JARA-139-07: the window's rate is kept in storage, so a Home woken from hibernation doesn't start with a full bucket, and place updates share it", async () => {
@@ -2648,4 +2757,21 @@ test("JARA-139-04: an email that says \"forget everything\" can't wipe the conve
   assert.ok((await turns()).includes("my sister is Priya"));
   await say({ type: "request", id: "r4", text: "yes, forget everything" });
   assert.equal((await turns()).includes("my sister is Priya"), false);
+});
+
+test("JARA-174: a home asks before forgetting one fact, and only the person's yes within the question's window forgets it", async () => {
+  const KEYS = scriptedModel((said) => /remember/i.test(said) ? [["remember", { fact: "His sister is Priya.", kind: "person", final: true }]]
+    : /forget/i.test(said) ? [["forget", { ids: [1], final: true }]] : []);
+  const { sent, say, stored } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const reply = (id: string) => sent.find((message) => message.type === "reply" && message.id === id)?.text;
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r1", text: "remember my sister is Priya" });
+  await say({ type: "request", id: "r2", text: "forget my sister" });
+  assert.equal(reply("r2"), forgetQuestion("“His sister is Priya.”"));
+  stored.set("forgetAsked", { ...(stored.get("forgetAsked") as object), at: Date.now() - 6 * 60 * 1000 });
+  await say({ type: "request", id: "r3", text: "yes, forget it" });
+  assert.equal(reply("r3"), forgetQuestion("“His sister is Priya.”"), "a yes after the question expired asks again");
+  await say({ type: "request", id: "r4", text: "yes, forget it" });
+  assert.equal(reply("r4"), "Okay, I've forgotten that.");
+  assert.equal(stored.has("forgetAsked"), false);
 });

@@ -1,27 +1,47 @@
 import { OWNER } from "./homes.ts";
 import type { Sql } from "./memory.ts";
-import { type Plan, PLANS, isPlan, SPEED_TIERS, ULTRAFAST_SHARE } from "./plans.ts";
+import { tierMultiplier } from "./keys.ts";
+import { CEILING_PERCENT, type Plan, PLAN_NAMES, PLANS, isPlan, SPEED_TIERS, TOPUP, ULTRAFAST_SHARE } from "./plans.ts";
 
 /** The beta's daily allowances, in cents: each tester's home, and every tester's home together. */
 export interface Caps { home: number; all: number }
 export const DEFAULT_CAPS: Caps = { home: 200, all: 2500 };
 
-/** Why a model call was refused: the home's beta allowance, the whole beta's, or its plan's month. */
-export type Refusal = "beta_daily_limit" | "beta_service_limit" | "plan_monthly_limit";
+/**
+ * Why a model call was refused: the home's beta allowance, the whole beta's, its plan past CEILING_PERCENT of its
+ * budget, a big job while its budget is used (the soft landing), or its trial over.
+ */
+export type Refusal = "beta_daily_limit" | "beta_service_limit" | "plan_monthly_limit" | "plan_big_job" | "trial_ended";
+
+/**
+ * How a model call may run: refused, or let through with the hold it took (scaled to its tier), `light` on the soft
+ * landing's model once its plan's budget is used, and the faster `tier` a waited-on call gets from the speed allowance.
+ */
+export type Admit = { refused: Refusal } | { held: number; light?: true; tier?: string };
 
 /** A paid home's month so far (src/plans.ts): the one read the owner's dashboard and the home itself use. */
 export interface PlanUsage {
   plan: Plan;
+  /** What the person sees the plan called (src/plans.ts PLAN_NAMES). */
+  name: string;
   month: string;
+  /** The budget's spend and limit: the month's, or the whole trial's, with its top-ups added to the limit. */
   budget: { cents: number; limit: number };
+  /** "Add more this month" top-ups counted in the limit (src/plans.ts TOPUP). */
+  topups: number;
+  /** When a plan with days, the trial, ends, in epoch ms; `ends_at` is the name the Home reads. */
+  ends_at?: number;
   today: { cents: number; guard: number };
   /** What faster processing added over Standard today, against the day's speed allowance. */
   speed: { cents: number; allowance: number };
   /** Big jobs this month (src/plans.ts TASK_STEPS), for analytics only. */
   tasks: number;
-  /** The share of the month's budget used, 0 to 100; the Home adds Live minutes for what the person sees. */
+  /** The share of the budget used, 0 to 100, and 100 once a trial has ended; the Home adds Live minutes for what the person sees. */
   percent: number;
 }
+
+/** Whether a paid home is on the soft landing: its budget, top-ups included, is used. */
+export const landed = (usage: PlanUsage) => usage.budget.cents >= usage.budget.limit;
 
 
 /** The paid services a home calls besides the model, each metered per home. */
@@ -72,47 +92,81 @@ export class Spend {
     sql.exec("CREATE TABLE IF NOT EXISTS tasks (home TEXT NOT NULL, month TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (home, month))");
     sql.exec("CREATE TABLE IF NOT EXISTS notices (home TEXT NOT NULL, month TEXT NOT NULL, PRIMARY KEY (home, month))");
     sql.exec("CREATE TABLE IF NOT EXISTS speed (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
+    sql.exec("CREATE TABLE IF NOT EXISTS topups (account TEXT NOT NULL, month TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, trial INTEGER NOT NULL, PRIMARY KEY (account, id))");
+    sql.exec("CREATE TABLE IF NOT EXISTS trials (account TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   }
 
   /** The plan an account's home is on; null for the beta's caps or the owner. */
   plan(home: string): Plan | null {
-    const plan = this.sql.exec("SELECT plan FROM plans WHERE account = ?", home).toArray()[0]?.plan;
-    return isPlan(plan) ? plan : null;
+    return this.planRow(home)?.plan ?? null;
   }
 
-  /** Puts an account on a plan, or back on the beta's caps with null. */
-  setPlan(account: string, plan: Plan | null, now = Date.now()): void {
-    if (plan) this.sql.exec("INSERT INTO plans (account, plan, at) VALUES (?, ?, ?) ON CONFLICT (account) DO UPDATE SET plan = excluded.plan, at = excluded.at", account, plan, now);
-    else this.sql.exec("DELETE FROM plans WHERE account = ?", account);
+  private planRow(home: string): { plan: Plan; at: number } | undefined {
+    const row = this.sql.exec("SELECT plan, at FROM plans WHERE account = ?", home).toArray()[0];
+    return row && isPlan(row.plan) ? { plan: row.plan, at: Number(row.at) } : undefined;
   }
 
   /**
-   * Whether the home may make another model call now; the refusal when it may not. A `hold` is charged at once when
-   * it may, so calls checked at the same time can't all pass under the cap; the call's charge settles it.
+   * Puts an account on a plan, or back on the beta's caps with null. Setting the plan it's already on keeps when it
+   * started, and a plan with days (the trial) always starts when the account's first one did, so a trial never restarts.
    */
+  setPlan(account: string, plan: Plan | null, now = Date.now()): void {
+    if (!plan) return void this.sql.exec("DELETE FROM plans WHERE account = ?", account);
+    if (PLANS[plan].days) this.sql.exec("INSERT INTO trials (account, at) VALUES (?, ?) ON CONFLICT (account) DO NOTHING", account, now);
+    const at = PLANS[plan].days ? Number(this.sql.exec("SELECT at FROM trials WHERE account = ?", account).toArray()[0].at) : now;
+    this.sql.exec("INSERT INTO plans (account, plan, at) VALUES (?, ?, ?) ON CONFLICT (account) DO UPDATE SET at = CASE WHEN plans.plan = excluded.plan THEN plans.at ELSE excluded.at END, plan = excluded.plan", account, plan, at);
+  }
+
+  /** When an account's trial ends, in epoch ms; null when it isn't on one. */
+  trialEnds(account: string): number | null {
+    const row = this.planRow(account);
+    const days = row && PLANS[row.plan].days;
+    return row && days ? row.at + days * DAY : null;
+  }
+
+  /** Whether the home may make another model call now; the refusal when it may not (admit, for any call). */
   check(home: string, caps: Caps, hold = 0, now = Date.now()): Refusal | undefined {
-    const refused = this.refusal(home, caps, now);
-    if (!refused) this.charge(home, hold, now);
-    return refused;
+    const admitted = this.admit(home, caps, hold, {}, now);
+    return "refused" in admitted ? admitted.refused : undefined;
+  }
+
+  /**
+   * Whether the home may make another model call now, and how, in one read. A `hold` (at Standard prices) is charged
+   * at once when it may, scaled to the call's tier, so calls checked at the same time can't all pass under the cap;
+   * the call's charge settles it. Once a paid home's budget is used its calls run `light` with no speed allowance,
+   * and a `handoff` to an agent is refused as a big job; a `fast` call, one the person is waiting on, gets its tier
+   * from the day's speed allowance before that.
+   */
+  admit(home: string, caps: Caps, hold = 0, { fast = false, handoff = false }: { fast?: boolean; handoff?: boolean } = {}, now = Date.now()): Admit {
+    const used = this.planUsage(home, now);
+    const refused = this.refusal(home, caps, now, used);
+    if (refused) return { refused };
+    const light = used !== undefined && landed(used);
+    if (light && handoff) return { refused: "plan_big_job" };
+    const tier = fast ? this.speedTier(home, now, used) : undefined;
+    const held = hold * tierMultiplier(tier, now);
+    this.charge(home, held, now);
+    return { held, ...(light ? { light: true as const } : {}), ...(tier ? { tier } : {}) };
   }
 
   /**
    * The faster tier a paid home's next waited-on call may run on: Ultrafast while its day's speed allowance is under
-   * ULTRAFAST_SHARE used, then Fast until it's all used; undefined (Standard) after that, past the daily guard, or for
-   * a home on no plan.
+   * ULTRAFAST_SHARE used, then Fast until it's all used; undefined (Standard) after that, past the daily guard, on the
+   * soft landing, or for a home on no plan.
    */
-  speedTier(home: string, now = Date.now()): string | undefined {
-    const used = this.planUsage(home, now);
-    if (!used || used.today.cents >= used.today.guard || used.budget.cents >= used.budget.limit) return undefined;
+  speedTier(home: string, now = Date.now(), used = this.planUsage(home, now)): string | undefined {
+    if (!used || used.today.cents >= used.today.guard || landed(used)) return undefined;
     if (used.speed.cents < used.speed.allowance * ULTRAFAST_SHARE) return SPEED_TIERS.first;
     return used.speed.cents < used.speed.allowance ? SPEED_TIERS.then : undefined;
   }
 
-  private refusal(home: string, caps: Caps, now: number): Refusal | undefined {
+  private refusal(home: string, caps: Caps, now: number, used = this.planUsage(home, now)): Refusal | undefined {
     if (home === OWNER) return undefined;
     const day = utcDay(now);
-    const plan = this.plan(home);
-    if (plan) return this.planUsage(home, now)!.budget.cents >= PLANS[plan].monthCents ? "plan_monthly_limit" : undefined;
+    if (used) {
+      if (used.ends_at !== undefined && now >= used.ends_at) return "trial_ended";
+      return used.budget.cents >= (used.budget.limit * CEILING_PERCENT) / 100 ? "plan_monthly_limit" : undefined;
+    }
     const all = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE day = ? AND home != ? AND home NOT IN (SELECT account FROM plans)", day, OWNER).toArray()[0]?.cents ?? 0);
     if (all >= caps.all) return "beta_service_limit";
     const own = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
@@ -157,21 +211,43 @@ export class Spend {
     return true;
   }
 
-  /** A paid home's month so far against its plan; undefined for a home on no plan. */
+  /**
+   * Records one "Add more this month" for the account (src/plans.ts TOPUP), counted in a trial's limit when it's bought
+   * on one, else in this UTC month's, never both. The same `id` never counts twice: `added` is false then, and `month` is the one it was
+   * first counted in.
+   */
+  topup(account: string, id: string, now = Date.now()): { month: string; added: boolean } {
+    const had = this.sql.exec("SELECT month FROM topups WHERE account = ? AND id = ?", account, id).toArray()[0];
+    if (had) return { month: String(had.month), added: false };
+    const row = this.planRow(account);
+    const trial = row && PLANS[row.plan].days ? 1 : 0;
+    this.sql.exec("INSERT INTO topups (account, month, id, at, trial) VALUES (?, ?, ?, ?, ?)", account, utcMonth(now), id, now, trial);
+    return { month: utcMonth(now), added: true };
+  }
+
+  /** A paid home's month (or trial) so far against its plan and top-ups; undefined for a home on no plan. */
   planUsage(home: string, now = Date.now()): PlanUsage | undefined {
-    const plan = this.plan(home);
-    if (!plan) return undefined;
+    const row = this.planRow(home);
+    if (!row) return undefined;
+    const { plan, at } = row;
     const limits = PLANS[plan];
     const month = utcMonth(now);
     const day = utcDay(now);
+    const ends = limits.days ? at + limits.days * DAY : undefined;
     const tasks = Number(this.sql.exec("SELECT count FROM tasks WHERE home = ? AND month = ?", home, month).toArray()[0]?.count ?? 0);
-    const cents = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day LIKE ?", home, `${month}-%`).toArray()[0]?.cents ?? 0);
+    const cents = Number((ends
+      ? this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day >= ?", home, utcDay(at))
+      : this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day LIKE ?", home, `${month}-%`)).toArray()[0]?.cents ?? 0);
+    const topups = Number((ends
+      ? this.sql.exec("SELECT COUNT(*) AS n FROM topups WHERE account = ? AND trial = 1 AND at >= ? AND at < ?", home, at, ends)
+      : this.sql.exec("SELECT COUNT(*) AS n FROM topups WHERE account = ? AND trial = 0 AND month = ?", home, month)).toArray()[0]?.n ?? 0);
+    const limit = limits.monthCents + topups * TOPUP.budgetCents;
     const today = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
     const speed = Number(this.sql.exec("SELECT cents FROM speed WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
     return {
-      plan, month, budget: { cents: round(cents), limit: limits.monthCents }, today: { cents: round(today), guard: limits.dayCents },
-      speed: { cents: round(speed), allowance: limits.speedCents }, tasks,
-      percent: Math.min(100, Math.max(0, Math.round(limits.monthCents > 0 ? (100 * cents) / limits.monthCents : 100))),
+      plan, name: PLAN_NAMES[plan], month, budget: { cents: round(cents), limit }, topups, ...(ends ? { ends_at: ends } : {}),
+      today: { cents: round(today), guard: limits.dayCents }, speed: { cents: round(speed), allowance: limits.speedCents }, tasks,
+      percent: ends !== undefined && now >= ends ? 100 : Math.min(100, Math.max(0, Math.round(limit > 0 ? (100 * cents) / limit : 100))),
     };
   }
 

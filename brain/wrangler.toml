@@ -71,6 +71,8 @@ SERVICE_TIER = "ultrafast"
 # The simple-ask lane (src/simple.ts): one short call for a question the home's own data answers, such as the weather here.
 SIMPLE_MODEL = "gpt-6.2-sol"
 SIMPLE_EFFORT = "low"
+# The soft landing's model once a paid home's budget is used (src/plans.ts LIGHT_MODEL, gpt-6-luna, while it's unset).
+# LIGHT_MODEL = "gpt-6-luna"
 # Screens (src/screens.ts): one device's screen on another, view-only, each session after a yes on the sending device.
 # Unset is off. "staging" works only where ENVIRONMENT is "staging" (remy-brain-staging: --var SCREENS:staging --var ENVIRONMENT:staging);
 # production needs SCREENS = "on", which stays off until the device PRs are approved. Away

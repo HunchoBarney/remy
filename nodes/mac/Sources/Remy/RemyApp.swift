@@ -28,7 +28,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
-    private var onboarding = Onboarding()
+    private let tvPairing = TVPairing()
+    private lazy var onboarding = Onboarding(tv: tvPairing)
     /// Sign-in reopens at most once a launch, so closing it doesn't loop.
     private var askedToSignIn = false
     private let feedback = FeedbackWindow()
@@ -40,6 +41,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let nextEvent = NextEventItem()
     private let place = MacPlace()
     private let eyes = Eyes()
+    /// Whether the brain offers TV control to this home, which shows it in Labs.
+    private var tvAllowed = false
     private var hotKey: HotKey?
     private let diagnostics = Diagnostics()
     private lazy var updates = Updates()
@@ -64,15 +67,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
             self?.home.connected(up)
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
+            if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
             if up { self?.place.report { message in self?.brain.forward(message) {} } }
         }
         brain.onRefused = { [weak self] in self?.signInAgain() }
         brain.onHome = { [weak self] message in
             guard let self else { return }
-            if let object = message.foundation as? [String: Any], self.onboarding.apps.fromBrain(object) { return }
+            if let object = message.foundation as? [String: Any], self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
             self.home.fromBrain(message)
         }
-        onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        wireOnboarding()
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }
@@ -88,6 +92,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
         voice.onRequest = { [weak self] id, text, aside in self?.request(id: id, text: text, aside: aside) }
+        voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
         voice.onLevel = { [weak self] level in
@@ -115,8 +120,37 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.showEyesMenu()
         }
         brain.onFeatures = { [weak self] types in
-            self?.eyes.allowed = types.contains("eyes")
-            self?.eyes.buttons = types.contains("eyes.buttons")
+            self?.eyes.allowed = Eyes.shipped && types.contains("eyes")
+            self?.eyes.buttons = Eyes.shipped && types.contains("eyes.buttons")
+            self?.tvAllowed = types.contains("tv")
+            self?.onboarding.tvEnabled = types.contains("tv") || TVSettings(.standard).enabled
+            self?.onboarding.devicesEnabled = types.contains("devices.link")
+            self?.home.settingsChanged()
+        }
+        home.tv = { [weak self] in self?.tvAllowed == true ? TVPairing.homeSettings() : nil }
+        home.tvRequest = { [weak self] type, message in
+            guard let self else { return }
+            Task {
+                guard await self.tvPairing.handle(type, message) else { return }
+                self.home.settingsChanged()
+                if type == "tv.settings", !self.paused {
+                    self.brain.stop()
+                    self.brain.start()
+                }
+            }
+        }
+        tvPairing.onChange = { [weak self] state in
+            guard let self else { return }
+            if let message = TVPairing.homeMessage(state) { self.home.window.send(message) }
+            guard case .connected = state else { return }
+            if !TVSettings(.standard).enabled {
+                UserDefaults.standard.set(true, forKey: "tv.enabled")
+                if !self.paused {
+                    self.brain.stop()
+                    self.brain.start()
+                }
+            }
+            self.home.settingsChanged()
         }
         Feedback.gaze = { [weak self] in self?.eyes.diagnostics ?? [:] }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
@@ -141,6 +175,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// First run's steps that talk to the brain, over its socket.
+    private func wireOnboarding() {
+        onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+    }
+
     /// The brain stopped taking this Mac (its account was signed in on
     /// another Mac): stop retrying and show the sign-in step again.
     private func signInAgain() {
@@ -150,7 +190,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             askedToSignIn = true
             onboarding.finish()
             brain.stop()
-            onboarding = Onboarding()
+            onboarding = Onboarding(tv: tvPairing)
+            wireOnboarding()
             onboarding.show([.signIn]) { [weak self] in
                 guard let self, !self.paused else { return }
                 self.brain.start()
@@ -281,12 +322,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// A short command (scroll, Back, sleep) runs here at once; anything else
-    /// goes to the brain. A request can arrive twice when its transcript
-    /// trailed the delegation; the second, fuller text wins.
+    /// A short command (scroll, Back, sleep, open an app) runs here at once;
+    /// anything else goes to the brain. A request can arrive twice when its
+    /// transcript trailed the delegation; the second, fuller text wins.
     private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "") {
         home.requested(id: id, text: text)
-        guard let command = LaneCommand.match(text, scrolling: tools.scrolling) else {
+        guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
@@ -295,10 +336,39 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }
         local.insert(id)
-        Task { await runLane(command, id: id, text: text) }
+        Task {
+            let (result, said) = await runLane(command, id: id, text: text)
+            if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
+            if command == .sleep {
+                try? await Task.sleep(for: .seconds(3))
+                voice.sleep()
+            }
+        }
     }
 
-    private func runLane(_ command: LaneCommand, id: String, text: String) async {
+    /// Words the Mac heard after "Hey Remy" with no session open: one exact
+    /// command runs here and nothing is said, since he sees it happen. True
+    /// when it worked; nil (not one) or false opens Live on the same breath.
+    /// A scroll that keeps going goes to Live, which keeps hearing the room
+    /// for his "stop". Its id never goes to the brain, so no brain reply
+    /// comes back for it.
+    private func runOnMac(id: String, text: String) async -> Bool? {
+        guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
+        if case .keepScrolling = command { return nil }
+        let (result, said) = await runLane(command, id: id, text: text, shown: false)
+        home.ranOnMac(id: id, text: text, reply: said, ok: result.ok)
+        return result.ok
+    }
+
+    /// The one app on this Mac a spoken name means, else nil.
+    private func appNamed(_ said: String) -> String? {
+        guard case .one(let found) = AppNames.match(said, among: AppNames.running.compactMap(\.localizedName) + AppNames.installed) else { return nil }
+        return found
+    }
+
+    /// Runs one lane command and returns its result with the words for it.
+    /// `shown`: Home gets its reply here.
+    private func runLane(_ command: LaneCommand, id: String, text: String, shown: Bool = true) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
         var result: NodeResult
         do {
@@ -316,6 +386,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .media(let key): result = await tools.media(key)
             case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
             case .desktop(let to): result = await Desktops.go(to: to)
+            case .open(let name): result = await tools.run("open_app", ["name": .string(name)])
+            case .window(let action, let app): result = await tools.run("window", ["action": .string(action), "app": .string(app)])
+            case .timer(let seconds): result = await tools.run("set_timer", ["seconds": .number(Double(seconds))])
             }
         } catch {
             result = .failed(error.localizedDescription)
@@ -325,13 +398,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
         let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
-        if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
-        home.replied(id: id, text: said, state: result.ok ? "done" : "error")
+        if shown { home.replied(id: id, text: said, state: result.ok ? "done" : "error") }
         await tools.endRun()
-        if command == .sleep {
-            try? await Task.sleep(for: .seconds(3))
-            voice.sleep()
-        }
+        return (result, said)
     }
 
     /// The buddy's Approve and Decline, and Home's Allow and Not now, answer
