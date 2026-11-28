@@ -149,6 +149,8 @@ const CONFIRM_TTL_MS = 5 * 60 * 1000;
 const MEMORY_PAGE = 200;
 /** The calendar a window gets before it has asked for a range: a week from today. */
 const CALENDAR_DAYS = 7;
+/** How often the Directory drops request rollups past their 30 days. */
+const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 /** A run with no finished step for this long is shown as stuck. */
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
@@ -313,8 +315,14 @@ export class Directory extends DurableObject<Env> {
     this.requests.working(home, request, app);
   }
 
-  requestRecorded(home: string, row: TurnSummary): void {
+  async requestRecorded(home: string, row: TurnSummary): Promise<void> {
     this.requests.recorded(home, row);
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+  }
+
+  /** Once a day while any request rollup is kept, drops what is past its 30 days (src/requests.ts). */
+  async alarm(): Promise<void> {
+    if (this.requests.prune()) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
   }
 
   milestone(home: string, kind: Milestone): void {
@@ -346,6 +354,7 @@ export class Directory extends DurableObject<Env> {
         this.spend.setPlan(id, plan);
         return true;
       },
+      planOf: (id) => this.spend.plan(id),
       requests: {
         stats: this.requests,
         list: (home, filter) => this.env.HOME.get(this.env.HOME.idFromName(home)).turnList(filter) as Promise<TurnSummary[]>,
@@ -579,6 +588,7 @@ export class Home extends DurableObject<Env> {
   private recordTurn(home: string | undefined, row: TurnRow): void {
     if (this.wiped || !isRequestId(row.id)) return;
     this.turns.add(row);
+    this.ctx.waitUntil(this.schedule().catch(() => {}));
     if (home) this.tell((directory) => directory.requestRecorded(home, { ...row, steps: row.steps.length }));
   }
 
@@ -703,7 +713,7 @@ export class Home extends DurableObject<Env> {
     await this.schedule();
   }
 
-  /** One alarm serves both the chat's expiry and the next proactive check, whichever comes first. */
+  /** One alarm serves the chat's expiry, the next proactive check and the request log's 30 days, whichever comes first. */
   private async schedule(): Promise<void> {
     const historyAt = await this.ctx.storage.get<number>("historyAt");
     const timeZone = await this.ctx.storage.get<string>("timeZone");
@@ -717,7 +727,8 @@ export class Home extends DurableObject<Env> {
       check = undefined;
     }
     await this.ctx.storage.put("checkAt", check ?? Number.MAX_SAFE_INTEGER);
-    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity);
+    const expires = this.turns.prune(now);
+    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 

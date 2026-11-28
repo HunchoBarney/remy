@@ -1502,6 +1502,30 @@ test("a burst that jarvis-keys refuses with rate_limited is answered as too many
   assert.deepEqual(sent.filter((reply) => reply.type === "reply").map((reply) => [reply.text, reply.state]), [["Too many requests at once. Try again in a moment.", "error"]]);
 });
 
+for (const [code, retry, reply] of [
+  ["daily_limit", 3600, "You've reached today's limit. It resets at midnight UTC."],
+  ["monthly_limit", 86_400 * 3, "I've paused tasks until your plan renews. You can upgrade in Settings to keep going."],
+] as const) {
+  test(`KAR-262: jarvis-keys' ${code} refusal is answered once, without retrying, as "${reply}"`, async () => {
+    let calls = 0;
+    const KEYS = { fetch: async () => {
+      calls++;
+      return Response.json({ error: { code, message: "This Mac reached its limit." } }, { status: 429, headers: { "retry-after": String(retry) } });
+    } };
+    const { sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+    await say({ type: "hello", device: "mac", tools: [] });
+    const failures = console.error;
+    console.error = () => {};
+    try {
+      await say({ type: "request", id: "r1", text: "what do you remember about me" });
+    } finally {
+      console.error = failures;
+    }
+    assert.equal(calls, 1);
+    assert.deepEqual(sent.filter((reply) => reply.type === "reply").map((reply) => [reply.text, reply.state]), [[reply, "error"]]);
+  });
+}
+
 test("the window opens a feed card's detail from one cached read, a waiting thread's nudge is drafted once and pushed, and done never marks his own mail read", async () => {
   const executed: any[] = [];
   const models: any[] = [];
