@@ -1600,8 +1600,11 @@ final class NodeTools {
               let end = args["end"]?.string.flatMap(iso.date(from:)), end > start else {
             return .failed("An event needs a title and a start before its end, in ISO 8601.")
         }
-        switch await integrations.addEvent(title, start, end) {
-        case .saved: return NodeResult(text: "Added \(title) to the calendar, \(CalendarTool.when(start, allDay: false)).")
+        let allDay = args["all_day"]?.bool ?? false
+        let event = AppIntegrations.NewEvent(title: title, start: start, end: end, allDay: allDay, place: args["place"]?.string, notes: args["notes"]?.string)
+        switch await integrations.addEvent(event) {
+        case .saved: return NodeResult(text: "Added \(title) to the calendar, \(CalendarTool.when(start, allDay: allDay)).")
+        case .exists: return NodeResult(text: "\(title) is already on the calendar, \(CalendarTool.when(start, allDay: allDay)).")
         case .denied: return .failed("Remy isn't allowed to use Calendar.")
         case .failed: return .failed("Calendar didn't save the event.")
         }

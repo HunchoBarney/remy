@@ -1820,7 +1820,7 @@ test("a run's last status lists what it changed, and Undo takes back the event a
   const KEYS = { fetch: async () => {
     calls++;
     const output = calls === 1 ? [
-      { type: "function_call", id: "fc1", call_id: "c1", name: "add_event", arguments: JSON.stringify({ title: "Dentist", start: "2026-12-04T15:00:00" }), status: "completed" },
+      { type: "function_call", id: "fc1", call_id: "c1", name: "add_event", arguments: JSON.stringify({ title: "Dentist", start: "2026-12-04T15:00:00", calendar: "Remy" }), status: "completed" },
       { type: "function_call", id: "fc2", call_id: "c2", name: "add_task", arguments: JSON.stringify({ title: "Buy milk" }), status: "completed" },
     ] : [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Added both.", annotations: [] }] }];
     return Response.json({ id: "r" + calls, object: "response", status: "completed", output, usage });
