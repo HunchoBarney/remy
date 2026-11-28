@@ -6,6 +6,8 @@ import { ComposioError } from "../src/apps.ts";
 import { type Bulk, REMY_BULK, REMY_BULK_UNDO, runBulk, scanAll, undoBulk } from "../src/bulk.ts";
 import { archive, cleanupPlan, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, site, type Unsubscribe, unsubscribeOf, unsubscribePlan, unsubscribeTargets } from "../src/cleanup.ts";
 import { inboxTool } from "../src/tools/inbox.ts";
+import { CASES } from "../evals/cases.ts";
+import { World } from "../evals/world.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -166,7 +168,7 @@ test("a bulk change that fails part way keeps an undo for every batch it sent, a
     console.error = original;
   }
   assert.deepEqual([done.ok, done.unsure, done.done], [true, true, 1000]);
-  assert.equal(done.text, "I archived and marked read 1,000 of 2,500 emails, then the app stopped answering, so some of the rest may have gone through too. Say undo to take it back.");
+  assert.equal(done.text, "I archived and marked read 1,000 of 2,500 emails: 1,000 didn't confirm, so they may have gone through; 500 weren't tried. Say undo to take it back.");
   assert.equal((done.restore!.arguments.steps as any[])[0].ids.length, 2000);
   assert.deepEqual((done.restore!.arguments.steps as any[])[1].ids, []);
   assert.deepEqual(errors.map((line) => JSON.parse(line)), [{ event: "bulk_failed", app: "gmail", tool: "GMAIL_BATCH_MODIFY_MESSAGES", done: 1000, of: 2500, unsure: true }]);
@@ -252,27 +254,39 @@ const PLAN_15K = "Your inbox has 15,000 emails, 14,764 unread. Of those, 9,395 a
   + "Another 282 automated emails in Primary are over a year old; say if you want those cleared too. Archive those 12,935 and mark them read?";
 
 /** A Home over `fake` Gmail, with a model that plans on "clean up", approves on "yes" and undoes on "undo". */
-function cleanupHome(fake: ReturnType<typeof gmail>) {
+function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { reask?: boolean; keyed?: boolean; requireKey?: boolean } = {}) {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
   let made = 0;
+  let modelCalls = 0;
   const KEYS = { fetch: async (request: Request) => {
+    modelCalls++;
     const input = ((await request.json()) as { input: any[] }).input;
     const last = input.findLastIndex((item) => item.role === "user");
     const said = JSON.stringify(input[last]?.content ?? "");
     const answered = input.slice(last).some((item) => item.type === "function_call_output");
     const call = (name: string, args: unknown) => ({ type: "function_call", id: `fc${++made}`, call_id: `c${made}`, name, arguments: JSON.stringify(args), status: "completed" });
-    const output = answered ? [{ type: "message", id: `m${++made}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] }]
-      : said.includes("clean up") ? [call("inbox_cleanup", { action: "plan" })]
-      : said.includes("yes") ? [call("confirm_pending", {})]
+    const text = (text: string) => [{ type: "message", id: `m${++made}`, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }];
+    const output = answered ? text("Done.")
+      : /clean (?:it )?up/.test(said) ? [call("inbox_cleanup", { action: "plan" })]
+      : said.includes("yes") ? options.reask ? text("Just to confirm, should I archive the emails?") : [call("confirm_pending", {})]
       : [call("inbox_cleanup", { action: "undo" })];
     return Response.json({ id: `r${made}`, object: "response", status: "completed", output, usage });
   } };
+  let account = "ca";
+  const accounts: unknown[] = [];
   const send = (async (url: string, init: RequestInit) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
-    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
-    if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: await fake.run(body.tool_slug, body.arguments) });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: account } }] });
+    if (path.endsWith("/execute")) {
+      accounts.push(body.account);
+      try { return Response.json({ result_type: "completed", data: await fake.run(body.tool_slug, body.arguments) }); }
+      catch (error) {
+        if (!(error instanceof ComposioError)) throw error;
+        return Response.json({ error: { message: "Fixture error" } }, { status: error.status });
+      }
+    }
     return Response.json({ error: { message: "unexpected " + path } }, { status: 500 });
   }) as unknown as typeof fetch;
   const stored = new Map<string, unknown>();
@@ -292,23 +306,185 @@ function cleanupHome(fake: ReturnType<typeof gmail>) {
     getWebSockets: () => sockets,
     waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
   };
-  let attachment: unknown = { home: "owner" };
+  let attachment = { home: "owner", node: "fixture-mac", conn: "fixture-connection", keyed: options.keyed };
   const sent: any[] = [];
-  const ws = { serializeAttachment: (value: unknown) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  const ws = { serializeAttachment: (value: typeof attachment) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment), send: (message: string) => { sent.push(JSON.parse(message)); } };
   sockets.push(ws);
-  const instance = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DIRECTORY: { idFromName: (name: string) => name, get: () => ({ spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) }) } } as never);
-  const say = async (message: Record<string, unknown>) => {
+  const make = () => new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DEVICE_KEYS: options.requireKey ? "approvals" : undefined, DIRECTORY: { idFromName: (name: string) => name, get: () => ({ spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) }) } } as never);
+  let instance = make();
+  const say = async (...messages: Record<string, unknown>[]) => {
     const original = globalThis.fetch;
     globalThis.fetch = send;
     try {
-      await instance.webSocketMessage(ws as never, JSON.stringify(message));
+      await Promise.all(messages.map((message) => instance.webSocketMessage(ws as never, JSON.stringify(message))));
       while (work.length) await work.shift();
     } finally {
       globalThis.fetch = original;
     }
   };
-  return { sent, say, instance };
+  return { sent, say, accounts, get instance() { return instance; }, restart: () => { instance = make(); }, modelCalls: () => modelCalls,
+    account: (id: string) => { account = id; }, attach: (patch: Partial<typeof attachment>) => { attachment = { ...attachment, ...patch }; } };
 }
+
+test("a typed yes with a mistyped count approves the saved 12,974-email plan once, even after the Home restarts", async () => {
+  const eligible = Array.from({ length: 12_974 }, (_, i) => mail(`eligible-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
+  const protectedMail = Array.from({ length: 2_926 }, (_, i) => mail(`kept-${i}`, "Person <person@gmail.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
+  const fake = gmail([...eligible, ...protectedMail]);
+  const home = cleanupHome(fake, { reask: true, requireKey: true, keyed: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "big-plan", text: "clean up my Gmail", via: "typed" });
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  assert.match(confirm.prompt, /Archive those 12,974/);
+  const reads = fake.executed.length;
+  const calls = home.modelCalls();
+  home.sent.length = 0;
+  home.restart();
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  assert.equal(home.sent.find((message) => message.type === "confirm").id, confirm.id);
+  home.sent.length = 0;
+  await home.say({ type: "request", id: "big-yes", text: "yes archive those 12,1974 emails", via: "typed" });
+  assert.equal(home.modelCalls(), calls);
+  const batches = fake.executed.slice(reads);
+  assert.deepEqual(batches.map((call) => [call.tool, call.args.messageIds.length]),
+    [...Array(12).fill(["GMAIL_BATCH_MODIFY_MESSAGES", 1000]), ["GMAIL_BATCH_MODIFY_MESSAGES", 974]]);
+  assert.deepEqual(batches.flatMap((call) => call.args.messageIds), eligible.map((item) => item.messageId));
+  assert.ok(home.accounts.every((account) => account === "ca"));
+  assert.equal(home.sent.find((message) => message.type === "reply" && message.id === "big-yes").text, "Archived and marked read 12,974 emails. Say undo to take it back.");
+  assert.ok(home.sent.some((message) => message.id === "big-yes" && message.step === "Working: 12,000 of 12,974 emails"));
+  assert.equal(home.sent.filter((message) => message.type === "confirm").length, 0);
+  home.restart();
+  await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap" });
+  assert.equal(fake.executed.length, reads + 13);
+});
+
+test("the promotional inbox eval exercises the production Home approval after eviction", async () => {
+  const scenario = CASES.find((item) => item.id === "gmail-cleanup-typed-yes")!;
+  const world = new World(Date.now());
+  const apps = world.apps();
+  const home = cleanupHome({ run: apps.execute.bind(apps) }, { reask: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  for (const [turn, step] of scenario.turns.entries()) {
+    world.turn = turn;
+    if (turn) {
+      assert.equal(home.sent.find((message) => message.type === "reply" && message.id === "eval-0").state, "confirm");
+      home.restart();
+    }
+    await home.say({ type: "request", id: `eval-${turn}`, text: typeof step === "string" ? step : step.say, via: "typed" });
+  }
+  assert.equal(scenario.check?.(world.calls, world), undefined);
+  const archived = world.gmail.inbox.filter((message) => !message.labelIds.includes("INBOX")).length;
+  const reply = home.sent.find((message) => message.type === "reply" && message.id === "eval-1");
+  assert.equal(reply.text, `Archived and marked read ${archived.toLocaleString("en-US")} emails. Say undo to take it back.`);
+  assert.equal(home.modelCalls(), 1);
+});
+
+test("ambiguous and untrusted replies keep the question; a trusted spoken do it claims it once", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake, { reask: true, requireKey: true, keyed: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "voice-plan", text: "clean up my Gmail", via: "typed" });
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  const reads = fake.executed.length;
+  const calls = home.modelCalls();
+  for (const [i, text] of ["yes?", "yes, only the promotions", "yes, delete it instead", "yes, archive those but leave them unread"].entries()) {
+    await home.say({ type: "request", id: `unclear-${i}`, text, via: "typed" });
+    assert.match(home.sent.find((message) => message.type === "reply" && message.id === `unclear-${i}`).text, /use the Gmail cleanup plan as shown, or change/);
+  }
+  await home.say({ type: "request", id: "room", text: "yes archive those", via: "voice", quiet: false, final: true });
+  assert.match(home.sent.find((message) => message.type === "reply" && message.id === "room").text, /Use the confirmation card/);
+  assert.equal(home.sent.filter((message) => message.type === "confirm.cleared").length, 0);
+  assert.equal(fake.executed.length, reads);
+  await home.say(
+    { type: "request", id: "spoken-agree", text: "do it", via: "voice", quiet: true, final: true },
+    { type: "confirm.answer", id: confirm.id, request: "tap-agree", yes: true, source: "tap" },
+  );
+  assert.equal(fake.executed.length, reads + 1);
+  assert.equal(home.modelCalls(), calls);
+  assert.equal(home.sent.filter((message) => message.type === "confirm.cleared" && message.outcome === "yes").length, 1);
+});
+
+test("durable archive approval refuses another device or a missing device key", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake, { reask: true, requireKey: true, keyed: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "keyed-plan", text: "clean up my Gmail", via: "typed" });
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  const reads = fake.executed.length;
+  home.restart();
+  home.attach({ node: "other-mac", conn: "other-connection" });
+  await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap" });
+  assert.equal(home.sent.at(-1).outcome, "expired");
+  home.attach({ node: "fixture-mac", conn: "fixture-new-connection", keyed: false });
+  await home.say({ type: "request", id: "unkeyed-yes", text: "yes", via: "typed" });
+  assert.ok(home.sent.some((message) => message.type === "confirm.cleared" && message.outcome === "refused"));
+  assert.equal(fake.executed.length, reads);
+});
+
+test("a canceled or expired plan cannot be used from a stale card after eviction", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake, { reask: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  for (const expire of [false, true]) {
+    home.sent.length = 0;
+    await home.say({ type: "request", id: `plan-${expire}`, text: "clean up my Gmail", via: "typed" });
+    const confirm = home.sent.find((message) => message.type === "confirm");
+    const reads = fake.executed.length;
+    if (expire) {
+      const now = Date.now;
+      try { Date.now = () => confirm.expires_at + 1; home.restart(); }
+      finally { Date.now = now; }
+    } else {
+      await home.say({ type: "request", id: "no", text: "no", via: "typed" });
+      assert.ok(home.sent.some((message) => message.type === "confirm.cleared" && message.outcome === "no"));
+      home.restart();
+    }
+    await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap" });
+    assert.equal(home.sent.at(-1).outcome, "expired");
+    assert.equal(fake.executed.length, reads);
+  }
+});
+
+test("switching Gmail accounts after planning refuses the old archive without touching either account", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake, { reask: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "account-plan", text: "clean up my Gmail", via: "typed" });
+  const reads = fake.executed.length;
+  home.restart();
+  home.account("other");
+  await home.say({ type: "request", id: "account-yes", text: "yes archive those", via: "typed" });
+  const reply = home.sent.find((message) => message.type === "reply" && message.id === "account-yes");
+  assert.equal(reply.state, "error");
+  assert.match(reply.text, /couldn't verify the Gmail account.*archived 0 emails/);
+  assert.equal(fake.executed.length, reads);
+});
+
+test("the card reports confirmed, refused and untried counts, then undoes only the confirmed batch", async () => {
+  const mailIds = Array.from({ length: 2500 }, (_, i) => mail(`promo-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
+  let writes = 0;
+  const fake = gmail(mailIds, { fail: (tool, args) => {
+    if (tool !== "GMAIL_BATCH_MODIFY_MESSAGES" || !args.removeLabelIds) return;
+    writes++;
+    if (writes === 1) return new ComposioError(429, "/execute", "rate limited");
+    if (writes === 3) return new ComposioError(400, "/execute", "rejected");
+  } });
+  const home = cleanupHome(fake, { reask: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "partial-plan", text: "clean up my Gmail", via: "typed" });
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  await home.say({ type: "confirm.answer", id: confirm.id, request: "partial-archive", yes: true, source: "tap" });
+  const calls = fake.executed.filter((call) => call.args.removeLabelIds);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0].args.messageIds, calls[1].args.messageIds);
+  const reply = home.sent.find((message) => message.type === "reply" && message.id === "partial-archive");
+  assert.equal(reply.text, "I archived and marked read 1,000 of 2,500 emails: the app refused 1,000; 500 weren't tried. Say undo to take it back.");
+  assert.equal(home.modelCalls(), 1);
+  await home.say({ type: "run.review", id: "partial-undo", run: "partial-archive", keep: false });
+  const restored = fake.executed.filter((call) => call.args.addLabelIds);
+  assert.deepEqual(restored.map((call) => [call.args.addLabelIds, call.args.messageIds]),
+    [[["INBOX"], calls[1].args.messageIds], [["UNREAD"], calls[1].args.messageIds]]);
+  assert.ok(home.accounts.every((account) => account === "ca"));
+});
 
 test("in a home: the plan is the confirm, one yes archives the batch, the run card's Undo puts it back, and a spoken undo then finds nothing", async () => {
   const fake = gmail(SMALL, { sent: SENT });
@@ -334,7 +510,7 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
     const card = sent.filter((message) => message.type === "status" && message.id === "r2").pop();
     assert.deepEqual(card.changes.map((change: { app: string; text: string }) => [change.app, change.text]), [["gmail", "Archived and marked read 6 emails"]]);
     assert.ok(sent.some((message) => message.type === "status" && message.id === "r2" && /^Working: 0 of 6 emails$/.test(message.step ?? "")));
-    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r2").text, "Done.");
+    assert.equal(sent.find((message) => message.type === "reply" && message.id === "r2").text, "Archived and marked read 6 emails. Say undo to take it back.");
     const scanned = instance.turn("r1");
     assert.equal(scanned?.app, "Gmail");
     assert.deepEqual(scanned?.steps.map((step) => step.tool), fake.executed.slice(0, reads).map((call) => call.tool));

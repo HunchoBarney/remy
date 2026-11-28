@@ -383,9 +383,18 @@ export class ComposioApps implements Apps {
     return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url };
   }
 
+  private async connectedToolkits(): Promise<{ slug: string; name: string; connected_account?: { id?: string } }[]> {
+    const { items } = await this.call<{ items: { slug: string; name: string; connected_account?: { id?: string } }[] }>("GET", "/toolkits?is_connected=true&limit=50");
+    return items;
+  }
+
   async connected(): Promise<App[]> {
-    const { items } = await this.call<{ items: { slug: string; name: string; connected_account: unknown }[] }>("GET", "/toolkits?is_connected=true&limit=50");
+    const items = await this.connectedToolkits();
     return items.filter((item) => item.connected_account).map(({ slug, name }) => ({ slug, name }));
+  }
+
+  async connectedAccount(slug: string): Promise<string | undefined> {
+    return (await this.connectedToolkits()).find((item) => item.slug === slug)?.connected_account?.id;
   }
 
   /** Every app this home has a Composio account for, with whether it works: connected, waiting for a sign-in, or failed. */
@@ -446,8 +455,8 @@ export class ComposioApps implements Apps {
   }
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
-  async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args }, signal);
+  async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string): Promise<unknown> {
+    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args, ...(account ? { account } : {}) }, signal);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
     const data = done.data as { data?: unknown; successful?: unknown } | undefined;
     if (data && typeof data === "object" && data.successful === false) throw Object.assign(new Error(`${tool} wasn't successful`), { name: "AppError" });
