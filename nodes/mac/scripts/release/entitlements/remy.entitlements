@@ -5,9 +5,6 @@
 	<!-- the microphone: Vosk's wake word and the Live voice -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
-	<!-- the camera: Eyes, only when he turns eye tracking on -->
-	<key>com.apple.security.device.camera</key>
-	<true/>
 	<!-- AppleScript Remy runs (Spotify, Notes, Mail, Messages, System Events) and the Apple Events cua-driver sends; macOS attributes them to Remy -->
 	<key>com.apple.security.automation.apple-events</key>
 	<true/>
