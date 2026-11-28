@@ -278,7 +278,7 @@ test("unknown installs and an unreachable jarvis-keys are refused before anythin
   assert.deepEqual(await call("POST", "/v1/feedback", install(2), { text: "hi" }), { status: 503, body: { error: "unavailable" } });
 });
 
-test("feedback is stored with nothing that says who sent it, and an email address, phone number or home folder in it is taken out", async () => {
+test("feedback is stored with the home that sent it and nothing else that says who, and an email address, phone number or home folder in it is taken out", async () => {
   const { sql, call, signIn } = brain();
   await signIn(1);
   const sent = await call("POST", "/v1/feedback", install(1), {
@@ -290,7 +290,7 @@ test("feedback is stored with nothing that says who sent it, and an email addres
   assert.deepEqual(row, {
     id: sent.body?.id, day: row.day,
     text: "Mail to [email] failed, call me on [phone]. Log at ~/Library/Logs. Build 2026-11-25 v1.2.3",
-    requests: ["req_1", "req-2"], app: { version: "1.0", build: "42" }, os: "macOS 26.1",
+    requests: ["req_1", "req-2"], app: { version: "1.0", build: "42" }, os: "macOS 26.1", home: OWNER,
   });
   const everything = JSON.stringify(["feedback", "crashes", "sent_today"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()));
   for (const personal of [install(1), "samlee", "example.co.uk", "555"]) assert.equal(everything.includes(personal), false, personal);

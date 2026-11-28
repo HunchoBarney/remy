@@ -153,7 +153,7 @@ test("admin request routes need the admin token, merge homes newest first, and s
   spend.charge(OWNER, 15, now);
   const installed = "f".repeat(64);
   deps.accounts.bind(installed, A);
-  assert.ok("id" in deps.inbox.feedback(installed, { text: "it clicked the wrong thing", requests: ["a1"] }));
+  assert.ok("id" in deps.inbox.feedback(installed, { text: "it clicked the wrong thing", requests: ["a1"] }, A));
 
   assert.equal((await call("/admin/requests", "GET", "nope")).status, 401);
   assert.deepEqual(await call("/admin/requests", "GET", "cli-secret"), { status: 403, body: { error: "binding_only" } });
@@ -211,4 +211,15 @@ test("a stored app name is one the brain can vouch for, and an error class is a 
   assert.equal(appOf("GOOGLECALENDAR_CREATE_EVENT"), "Google Calendar");
   assert.equal(errorClass("acme_merger_nda", "tool_failed"), "tool_failed");
   assert.equal(errorClass("Element_Not_Found", "tool_failed"), "element_not_found");
+});
+
+test("feedback attaches only its sender's own request with that id, and a revoked home's feedback is deleted", async () => {
+  const { deps, call, add } = brain();
+  add(A, "a1", Date.now() - 1000, "ok");
+  assert.ok("id" in deps.inbox.feedback("e".repeat(64), { text: "not yours", requests: ["a1"] }, B));
+  assert.equal((await call("/admin/requests/a1")).body?.attached, false);
+  assert.equal((await call("/admin/requests?limit=10")).body?.requests[0].attached, false);
+  assert.deepEqual(deps.inbox.feedbackList().map((note) => note.home), [B]);
+  deps.inbox.forget(B);
+  assert.deepEqual(deps.inbox.feedbackList(), []);
 });

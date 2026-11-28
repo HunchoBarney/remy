@@ -34,7 +34,7 @@ function Note({ note, focused, onRead, onRequest }: { note: Feedback; focused: b
       {/* React escapes text: tester feedback never becomes markup. */}
       <p className={clsx("whitespace-pre-wrap break-words text-[14px] leading-[21px]", note.read && "text-muted")}>{note.text}</p>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
-        <span>{[shortDay(note.day), note.version && `v${note.version}${note.build ? ` (${note.build})` : ""}`, note.os].filter(Boolean).join(" · ")}</span>
+        <span>{[note.person, shortDay(note.day), note.version && `v${note.version}${note.build ? ` (${note.build})` : ""}`, note.os].filter(Boolean).join(" · ")}</span>
         {note.requestIds?.map((id) => (
           <button key={id} type="button" className="font-medium text-ok hover:opacity-80" onClick={() => onRequest(id)}>Attached request</button>
         ))}
