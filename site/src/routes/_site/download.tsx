@@ -23,6 +23,7 @@ const needs = [
 
 function Download() {
   const { url, ready } = siteConfig.download;
+  const windows = siteConfig.windowsDownload;
   return (
     <div className="mx-auto max-w-3xl px-5 md:px-6">
       <header className="py-16 md:py-24">
@@ -49,12 +50,32 @@ function Download() {
               Download for Mac
             </span>
           )}
+          {windows.ready ? (
+            <a
+              href={windows.url}
+              className="pressable inline-flex h-12 items-center rounded-full border border-border px-6 text-[15px] font-medium hover:bg-bg-raised"
+            >
+              Download for Windows (beta)
+            </a>
+          ) : (
+            <span
+              aria-disabled="true"
+              className="inline-flex h-12 items-center rounded-full border border-border px-6 font-medium text-fg-muted"
+            >
+              Download for Windows (beta)
+            </span>
+          )}
           <span className="text-fg-muted">
             {ready
               ? `${siteConfig.macOS} or later`
               : "The first beta build is on its way. Invited testers get an email when it’s ready."}
           </span>
         </div>
+        <p className="mt-4 text-sm text-fg-muted">
+          Windows needs an invite too, the same as the Mac. Until the installer
+          is signed, Windows may show &ldquo;Windows protected your PC&rdquo;:
+          choose More info, then Run anyway.
+        </p>
       </header>
 
       <section>
