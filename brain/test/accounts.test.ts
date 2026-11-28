@@ -35,7 +35,9 @@ function brain(statuses: Record<string, number> = {}) {
     ownsNode: async () => false,
   };
   const connect = (token: string) => route(new Request("https://brain/v1/node", { headers: { authorization: `Bearer ${token}` } }), routing);
-  return { sql, deps, call, invite, connect, signedOut };
+  /** Signs installs in to the owner's home, as feedback and crash reports need. */
+  const signIn = async (...ns: number[]) => { for (const n of ns) deps.accounts.bind(await sha256(install(n)), OWNER); };
+  return { sql, deps, call, invite, connect, signedOut, signIn };
 }
 
 test("a tester redeems their invite code once and reaches their own home from then on", async () => {
@@ -127,7 +129,8 @@ test("unknown installs and an unreachable jarvis-keys are refused before anythin
 });
 
 test("feedback is stored with nothing that says who sent it, and an email address, phone number or home folder in it is taken out", async () => {
-  const { sql, call } = brain();
+  const { sql, call, signIn } = brain();
+  await signIn(1);
   const sent = await call("POST", "/v1/feedback", install(1), {
     text: "Mail to sam.lee+x@example.co.uk failed, call me on +1 (415) 555-0134. Log at /Users/samlee/Library/Logs. Build 2026-11-25 v1.2.3",
     requests: ["req_1", "req-2"], app: { version: "1.0", build: "42" }, os: "macOS 26.1", sentAt: "2026-11-25T20:00:00Z",
@@ -144,7 +147,8 @@ test("feedback is stored with nothing that says who sent it, and an email addres
 });
 
 test("gaze diagnostics on feedback keep only known counts and flags, never text", async () => {
-  const { sql, call } = brain();
+  const { sql, call, signIn } = brain();
+  await signIn(1, 2);
   const sent = await call("POST", "/v1/feedback", install(1), {
     text: "Gaze picked the wrong button",
     gaze: {
@@ -176,7 +180,8 @@ test("a feedback table from before gaze gains the column and keeps its rows", as
 });
 
 test("feedback it can't use is refused, and each install sends at most 20 a day", async () => {
-  const { call } = brain();
+  const { call, signIn } = brain();
+  await signIn(1, 2);
   assert.equal((await call("POST", "/v1/feedback", install(1), { text: " " })).status, 400);
   assert.equal((await call("POST", "/v1/feedback", install(1), { text: "x".repeat(4001) })).status, 400);
   assert.equal((await call("POST", "/v1/feedback", install(1), { text: "hi", requests: ["a b"] })).status, 400);
@@ -189,7 +194,8 @@ test("feedback it can't use is refused, and each install sends at most 20 a day"
 });
 
 test("a crash report is kept without its install id or home folder names, and one the Mac shouldn't retry is refused", async () => {
-  const { sql, call } = brain();
+  const { sql, call, signIn } = brain();
+  await signIn(1);
   const envelope = {
     schema: 1, kind: "diagnostic", install: "5B1C9E2A-1111-4222-8333-944455556666",
     app: { bundle: "com.karanvirkang.jarvis", version: "1.0", build: "42" }, os: "macOS 26.1", arch: "arm64", sentAt: "2026-11-25T20:00:00Z",
@@ -209,7 +215,8 @@ test("a crash report is kept without its install id or home folder names, and on
 });
 
 test("a streamed body with no length is cut off at the limit instead of read to the end", async () => {
-  const { deps } = brain();
+  const { deps, signIn } = brain();
+  await signIn(1);
   let pulled = 0;
   const endless = new ReadableStream<Uint8Array>({ pull: (controller) => { pulled += 1; controller.enqueue(new Uint8Array(64 * 1024).fill(32)); } });
   const reply = await api(new Request("https://brain/v1/feedback", {
@@ -244,4 +251,41 @@ test("redaction keeps dates, versions and short numbers", () => {
   assert.equal(redact("Call 4155550134 2125550199"), "Call [phone] [phone]");
   assert.equal(redact("Call 4155550134 (2026-11-25)").includes("4155550134"), false);
   assert.equal(redact("order 12345678901234567890"), "order 12345678901234567890");
+});
+
+test("JARA-139-08: feedback and crash reports need a signed-in Mac; an anonymous install is refused before its body is read", async () => {
+  const { call, invite, signIn } = brain();
+  const envelope = { schema: 1, kind: "diagnostic", app: { bundle: "com.karanvirkang.jarvis" }, payload: {} };
+  assert.deepEqual(await call("POST", "/v1/feedback", install(1), { text: "hi" }), { status: 403, body: { error: "no_account" } });
+  assert.deepEqual(await call("POST", "/v1/crash-reports", install(1), envelope), { status: 403, body: { error: "no_account" } });
+  const { code, account } = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  assert.equal((await call("POST", "/v1/feedback", install(1), { text: "hi" })).status, 201);
+  assert.equal((await call("POST", "/v1/crash-reports", install(1), envelope)).status, 201);
+  await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN);
+  assert.equal((await call("POST", "/v1/feedback", install(1), { text: "hi" })).status, 403);
+  await signIn(2);
+  assert.equal((await call("POST", "/v1/feedback", install(2), { text: "hi" })).status, 201);
+});
+
+test("JARA-139-08: every install together stops at 500 reports and 25 MB of crash payloads a day, so the Directory can't be filled", () => {
+  const inbox = new Inbox(memorySql());
+  for (let n = 0; n < 500; n++) assert.ok("id" in inbox.feedback(`install-${n}`, { text: "hi" }));
+  assert.deepEqual(inbox.feedback("install-new", { text: "hi" }), { status: 429, error: "rate_limited" });
+  const crashes = new Inbox(memorySql());
+  const big = { schema: 1, kind: "diagnostic", app: { bundle: "com.karanvirkang.jarvis" }, payload: { blob: "x".repeat(500 * 1024) } };
+  let stored = 0;
+  for (let n = 0; n < 100; n++) if ("id" in crashes.crash(`install-${n}`, big)) stored++;
+  assert.equal(stored, 51);
+});
+
+test("JARA-139-14: feedback is stored without control characters, so ESC and OSC sequences can't reach the owner's terminal", async () => {
+  const { call, signIn } = brain();
+  await signIn(1);
+  const evil = "Looks fine\u001b[2J\u001b]52;c;cm0gLXJmIH4=\u0007 click \u001b]8;;https://evil.test\u001b\\here\u001b]8;;\u001b\\\u009b31m\r\nline two\ttab";
+  assert.equal((await call("POST", "/v1/feedback", install(1), { text: evil, app: { version: "1.0\u001b[31m" }, os: "macOS\u0007" })).status, 201);
+  const [row] = (await call("GET", "/admin/feedback", ADMIN)).body?.feedback;
+  assert.equal(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/.test(JSON.stringify([row.text, row.app, row.os]).replace(/\\[nt]/g, "")), false);
+  assert.equal(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/.test(row.text + row.app.version + row.os), false);
+  assert.match(row.text, /^Looks fine\[2J\]52;c;cm0gLXJmIH4= click \]8;;https:\/\/evil\.test\\here\]8;;\\31m\nline two\ttab$/);
 });

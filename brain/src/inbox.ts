@@ -2,6 +2,9 @@ import type { Sql } from "./memory.ts";
 
 /** Feedback and crash reports each install may send in a UTC day. */
 const PER_DAY = 20;
+/** Feedback and crash reports every install together may send in a UTC day, and the crash bytes they may store, so the Directory can't be filled. */
+const ALL_PER_DAY = 500;
+const CRASH_BYTES_PER_DAY = 25 * 1024 * 1024;
 /** Crash reports older than this are dropped. */
 const KEEP_CRASH_DAYS = 30;
 const DAY = 24 * 60 * 60 * 1000;
@@ -38,7 +41,12 @@ export function gazeDiagnostics(value: unknown): Record<string, unknown> | undef
 }
 
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
-const short = (value: unknown, max = 64) => (typeof value === "string" ? value.slice(0, max) : undefined);
+const short = (value: unknown, max = 64) => (typeof value === "string" ? printable(value).slice(0, max) : undefined);
+
+/** Control characters other than newline and tab (C0, DEL and C1), which could drive a terminal that prints the text. */
+const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
+/** `text` with no control characters left: escape sequences lose their ESC and can't rewrite the owner's terminal. */
+export const printable = (text: string) => text.replace(CONTROL, "");
 
 /** A home folder, `/Users/<name>`, becomes `~`, so a path never carries a person's account name. */
 export const scrubPaths = (text: string) => text.replace(/\/Users\/[^/\s"'\\]+/g, "~");
@@ -71,14 +79,21 @@ export class Inbox {
     sql.exec("CREATE TABLE IF NOT EXISTS sent_today (key TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (key, day))");
   }
 
-  /** Counts one of today's sends of `kind` from `install`; false once it's over the day's allowance. */
-  private allow(kind: string, install: string, now: number): boolean {
+  /**
+   * Counts one of today's sends of `kind` from `install` (and `bytes` toward the day's crash bytes); false once the
+   * install, or every install together, is over the day's allowance.
+   */
+  private allow(kind: string, install: string, now: number, bytes = 0): boolean {
     const day = utcDay(now);
     this.sql.exec("DELETE FROM sent_today WHERE day < ?", day);
-    const key = `${kind}:${install}`;
-    const sent = Number(this.sql.exec("SELECT count FROM sent_today WHERE key = ? AND day = ?", key, day).toArray()[0]?.count ?? 0);
-    if (sent >= PER_DAY) return false;
-    this.sql.exec("INSERT INTO sent_today (key, day, count) VALUES (?, ?, 1) ON CONFLICT (key, day) DO UPDATE SET count = count + 1", key, day);
+    const sent = (key: string) => Number(this.sql.exec("SELECT count FROM sent_today WHERE key = ? AND day = ?", key, day).toArray()[0]?.count ?? 0);
+    const own = `${kind}:${install}`;
+    if (sent(own) >= PER_DAY || sent("all") >= ALL_PER_DAY || sent("crash_bytes") + bytes > CRASH_BYTES_PER_DAY) return false;
+    const add = (key: string, count: number) =>
+      this.sql.exec("INSERT INTO sent_today (key, day, count) VALUES (?, ?, ?) ON CONFLICT (key, day) DO UPDATE SET count = count + excluded.count", key, day, count);
+    add(own, 1);
+    add("all", 1);
+    if (bytes) add("crash_bytes", bytes);
     return true;
   }
 
@@ -92,7 +107,7 @@ export class Inbox {
     const id = crypto.randomUUID();
     const gaze = gazeDiagnostics(body.gaze);
     this.sql.exec("INSERT INTO feedback (id, day, text, requests, app, os, gaze, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      id, utcDay(now), redact(text.trim()), JSON.stringify(requests),
+      id, utcDay(now), redact(printable(text).trim()), JSON.stringify(requests),
       JSON.stringify({ version: short(version.version), build: short(version.build) }), short(os, 128) ?? null, gaze ? JSON.stringify(gaze) : null, now);
     return { id };
   }
@@ -102,12 +117,13 @@ export class Inbox {
     const app = body.app && typeof body.app === "object" ? body.app as Record<string, unknown> : {};
     if (body.schema !== 1 || body.kind !== "diagnostic" || typeof app.bundle !== "string" || !CRASH_BUNDLES.has(app.bundle)
       || !body.payload || typeof body.payload !== "object") return { status: 422, error: "invalid" };
-    if (!this.allow("crash", install, now)) return { status: 429, error: "rate_limited" };
+    const payload = scrubPaths(JSON.stringify(body.payload));
+    if (!this.allow("crash", install, now, payload.length)) return { status: 429, error: "rate_limited" };
     const id = crypto.randomUUID();
     this.expireCrashes(now);
     this.sql.exec("INSERT INTO crashes (id, day, app, os, arch, payload, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       id, utcDay(now), JSON.stringify({ bundle: app.bundle, version: short(app.version), build: short(app.build) }),
-      short(body.os, 128) ?? null, short(body.arch, 32) ?? null, scrubPaths(JSON.stringify(body.payload)), now);
+      short(body.os, 128) ?? null, short(body.arch, 32) ?? null, payload, now);
     return { id };
   }
 
