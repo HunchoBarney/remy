@@ -83,6 +83,15 @@ export const SERVICE_TIER_MULTIPLIERS: Record<string, number> = {
 export const ULTRAFAST_RISE = { at: Date.parse("2027-03-01T08:00:00Z"), multiplier: 6 };
 
 /**
+ * What a prompt-cache write costs as a multiple of the model's input price,
+ * by the lifetime the request chose with `prompt_cache_options.ttl` or a
+ * `prompt_cache_breakpoint.ttl` (30 minutes by default), from
+ * https://developers.openai.com/api/docs/guides/prompt-caching (read
+ * 2026-11-28). These are the whole write price, not a surcharge on input.
+ */
+export const CACHE_WRITE_MULTIPLIERS = { "30m": 1.25, "12h": 2.5 };
+
+/**
  * What bounds a Responses call's cost before OpenAI answers, from OpenAI's
  * model and vision docs (read 2026-11-27). Both allowed models take at most
  * 922,000 input tokens. An image is billed by 32-pixel patches, at most
@@ -141,7 +150,11 @@ export const DEFAULT_TIERS: Record<string, Tier> = {
   developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
 };
 
-/** Reads TIERS and DEFAULT_TIER. Throws when either is malformed. */
+/** The plans a `member` install can be on (remy#113), with their default Live minutes a month. */
+export const MEMBER_PLANS = ["standard", "pro", "max"] as const;
+export const DEFAULT_MEMBER_LIVE_MINUTES: Record<(typeof MEMBER_PLANS)[number], number> = { standard: 200, pro: 700, max: 1_200 };
+
+/** Reads TIERS, DEFAULT_TIER and MEMBER_PLAN_LIVE_MINUTES. Throws when one is malformed. */
 export function loadPlans(env: Record<string, unknown>): Plans {
   const raw = typeof env.TIERS === "string" ? env.TIERS.trim() : env.TIERS;
   const bad = new Error(
@@ -162,7 +175,17 @@ export function loadPlans(env: Record<string, unknown>): Plans {
   }
   const defaultTier = typeof env.DEFAULT_TIER === "string" && env.DEFAULT_TIER.trim() ? env.DEFAULT_TIER.trim() : "jarvis";
   if (!Object.hasOwn(tiers, defaultTier)) throw new Error(`DEFAULT_TIER names no tier in TIERS: ${defaultTier}.`);
-  return { tiers: tiers as Record<string, Tier>, defaultTier };
+  const minutesBad = new Error("MEMBER_PLAN_LIVE_MINUTES must be a JSON object of standard, pro and max, each a number of minutes.");
+  let minutes: unknown = {};
+  const rawMinutes = typeof env.MEMBER_PLAN_LIVE_MINUTES === "string" ? env.MEMBER_PLAN_LIVE_MINUTES.trim() : "";
+  if (rawMinutes) {
+    try { minutes = JSON.parse(rawMinutes); } catch { throw minutesBad; }
+  }
+  if (!minutes || typeof minutes !== "object" || Array.isArray(minutes)
+    || !Object.entries(minutes).every(([plan, value]) => (MEMBER_PLANS as readonly string[]).includes(plan) && amount(value, false))) {
+    throw minutesBad;
+  }
+  return { tiers: tiers as Record<string, Tier>, defaultTier, memberLiveMinutes: { ...DEFAULT_MEMBER_LIVE_MINUTES, ...minutes } };
 }
 
 /** Reads the Worker's secrets and vars. Throws when a required secret is missing. */
@@ -193,6 +216,21 @@ export function loadConfig(env: Record<string, unknown>): Config {
   const globalDailyCents = number("GLOBAL_DAILY_CENTS", 500);
   const anonymousDailyCents = number("ANONYMOUS_DAILY_CENTS", globalDailyCents);
   if (anonymousDailyCents > globalDailyCents) throw new Error("ANONYMOUS_DAILY_CENTS must be at most GLOBAL_DAILY_CENTS.");
+  const noPlan = { dailyCents: number("MEMBER_DAILY_CENTS", 300), monthlyCents: number("MEMBER_MONTHLY_CENTS", 4_000) };
+  const capsBad = new Error("MEMBER_PLAN_CAPS must be a JSON object of standard, pro and max, each { dailyCents, monthlyCents }.");
+  let planCaps: unknown = {};
+  if (text("MEMBER_PLAN_CAPS")) {
+    try { planCaps = JSON.parse(text("MEMBER_PLAN_CAPS")); } catch { throw capsBad; }
+  }
+  const cents = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (!planCaps || typeof planCaps !== "object" || Array.isArray(planCaps) || !Object.entries(planCaps).every(([plan, cap]) =>
+    (MEMBER_PLANS as readonly string[]).includes(plan) && cap && typeof cap === "object" && Object.keys(cap).length === 2
+      && cents((cap as Record<string, unknown>).dailyCents) && cents((cap as Record<string, unknown>).monthlyCents))) {
+    throw capsBad;
+  }
+  const memberCaps: Record<string, { dailyCents: number; monthlyCents: number }> = {
+    none: noPlan, ...Object.fromEntries(MEMBER_PLANS.map((plan) => [plan, noPlan])), ...planCaps,
+  };
   return {
     openAIKey: secret("OPENAI_API_KEY"),
     typeSafeKey: secret("TYPESAFE_API_KEY"),
@@ -218,8 +256,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
         global: number("RESPONSES_IN_FLIGHT_GLOBAL", 64),
       },
       installDailyCents: number("INSTALL_DAILY_CENTS", 100),
-      memberDailyCents: number("MEMBER_DAILY_CENTS", 300),
-      memberMonthlyCents: number("MEMBER_MONTHLY_CENTS", 4_000),
+      memberCaps,
       globalDailyCents,
       anonymousDailyCents,
       registrationsPerIPPerDay: number("REGISTRATIONS_PER_IP_PER_DAY", 20),

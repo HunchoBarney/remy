@@ -1,16 +1,19 @@
 import { sha256Hex } from "./app.ts";
+import { MEMBER_PLANS } from "./config.ts";
 import type { LedgerClient, Tier } from "./ledger.ts";
 
 /** The tiers the brain assigns: `developer` for the owner, `member` for an invited person, `none` to take access away. */
 export const INSTALL_TIERS = ["developer", "member", "none"] as const;
 export type InstallTier = (typeof INSTALL_TIERS)[number];
+/** A `member` install's plan, which sets its Live minutes (MEMBER_PLAN_LIVE_MINUTES) and spend caps (MEMBER_PLAN_CAPS). */
+export type MemberPlan = (typeof MEMBER_PLANS)[number];
 
 /** An install, named by its raw `jv1_` token or by that token's SHA-256 in lowercase hex. */
 export type InstallRef = string | { tokenHash: string };
 
 export type InstallState =
-  | { ok: true; installID: string; tier: string | null; revoked: boolean }
-  | { ok: false; error: "unknown_install" | "unknown_tier" };
+  | { ok: true; installID: string; tier: string | null; plan: string | null; revoked: boolean }
+  | { ok: false; error: "unknown_install" | "unknown_tier" | "unknown_plan" };
 
 const TOKEN_HASH = /^[0-9a-f]{64}$/;
 
@@ -32,10 +35,11 @@ export function createInstallAdmin(deps: {
     }
     return tokenHash !== undefined && TOKEN_HASH.test(tokenHash) ? ledger.installState({ tokenHash }) : null;
   };
-  const state = (found: { installID: string; tier: string | null; revoked: boolean }): InstallState => ({ ok: true, ...found });
+  const state = (found: { installID: string; tier: string | null; plan: string | null; revoked: boolean }): InstallState =>
+    ({ ok: true, ...found });
   const unknown: InstallState = { ok: false, error: "unknown_install" };
-  const log = (action: string, installID: string, tier?: string) =>
-    deps.log(JSON.stringify({ event: "install_admin", action, installID, tier }));
+  const log = (action: string, installID: string, tier?: string, plan?: string) =>
+    deps.log(JSON.stringify({ event: "install_admin", action, installID, tier, plan }));
 
   return {
     async getInstall(install: InstallRef): Promise<InstallState> {
@@ -43,18 +47,27 @@ export function createInstallAdmin(deps: {
       return found ? state(found) : unknown;
     },
 
-    /** Puts an install on `tier`. Idempotent; it never restores a revoked install. */
-    async setTier(install: InstallRef, tier: InstallTier): Promise<InstallState> {
+    /**
+     * Puts an install on `tier`, and a `member` install on `plan` or, when
+     * it's omitted, on no plan (a free beta tester: standard's Live minutes,
+     * the no-plan spend caps); a plan with any other tier is refused.
+     * Idempotent; it never restores a revoked install.
+     */
+    async setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan): Promise<InstallState> {
       if (!(INSTALL_TIERS as readonly unknown[]).includes(tier) || !Object.hasOwn(deps.tiers, tier)) {
         return { ok: false, error: "unknown_tier" };
       }
+      if (plan !== undefined && (tier !== "member" || !(MEMBER_PLANS as readonly unknown[]).includes(plan))) {
+        return { ok: false, error: "unknown_plan" };
+      }
       const found = await find(install);
       if (!found) return unknown;
-      if (found.tier !== tier) {
-        await ledger.setTier({ installID: found.installID, tier });
-        log("set_tier", found.installID, tier);
+      const stored = tier === "member" ? plan ?? null : null;
+      if (found.tier !== tier || found.plan !== stored) {
+        await ledger.setTier({ installID: found.installID, tier, plan: stored ?? undefined });
+        log("set_tier", found.installID, tier, stored ?? undefined);
       }
-      return state({ ...found, tier });
+      return state({ ...found, tier, plan: stored });
     },
 
     /** Turns an install off: every route answers it with 403 `revoked`. Idempotent. */

@@ -6,9 +6,11 @@ export interface Limits {
   inFlight: { perInstall: number; global: number };
   /** Estimated spend per install per UTC day, except `member` and `developer` installs. */
   installDailyCents: number;
-  /** A `member` install's daily and monthly spend caps; `developer` has no per-install cap. */
-  memberDailyCents: number;
-  memberMonthlyCents: number;
+  /**
+   * A `member` install's daily and monthly spend caps by its plan, and under
+   * `none` for one on no plan; `developer` has no per-install cap.
+   */
+  memberCaps: Record<string, { dailyCents: number; monthlyCents: number }>;
   /** The whole service's daily spend ceiling, which every install's spend counts toward. */
   globalDailyCents: number;
   /**
@@ -69,6 +71,8 @@ export interface Tier {
 export interface Plans {
   tiers: Record<string, Tier>;
   defaultTier: string;
+  /** Live minutes a month for each plan a `member` install can be on; `standard`'s for one on no plan. */
+  memberLiveMinutes: Record<string, number>;
 }
 
 export interface LiveStatus {
@@ -127,6 +131,10 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS install_tiers (
     install_id TEXT PRIMARY KEY,
     tier TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS install_plans (
+    install_id TEXT PRIMARY KEY,
+    plan TEXT NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS live_usage (
     install_id TEXT NOT NULL,
@@ -311,8 +319,9 @@ export class Ledger {
    * the tier's monthly minutes, so it skips the install's daily cap and its
    * spend is booked apart from it; the global cap still applies. An install
    * in the anonymous pool (see `pool`) must also fit `anonymousDailyCents`.
-   * A `member` install's daily cap is `memberDailyCents`, and its month's
-   * spend, Live included, must fit `memberMonthlyCents`; a `developer`
+   * A `member` install's daily cap is its plan's `memberCaps` (`none` with no
+   * plan), and its month's spend, Live included, must fit that plan's monthly
+   * cap; a `developer`
    * install has no per-install cap, only the global one.
    * A call admitted with an `inFlight` id also takes one of the install's
    * and the service's in-flight slots until `charge` settles it with that
@@ -346,9 +355,10 @@ export class Ledger {
       return serviceLimit;
     }
     if (this.pool(install.id) === "anonymous" && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
-    const { tier } = this.subject(install.id);
+    const { tier, plan } = this.subject(install.id);
     const own = this.spendScope(install.id);
-    if (!live && tier !== "developer" && overCap(own, tier === "member" ? limits.memberDailyCents : limits.installDailyCents)) {
+    const caps = tier === "member" ? limits.memberCaps[plan ?? "none"] ?? limits.memberCaps.none : undefined;
+    if (!live && tier !== "developer" && overCap(own, caps?.dailyCents ?? limits.installDailyCents)) {
       return {
         status: 429,
         code: "daily_limit",
@@ -356,10 +366,10 @@ export class Ledger {
         retryAfter: untilTomorrow(now),
       };
     }
-    if (tier === "member") {
+    if (caps) {
       const month = this.sql.all<{ cents: number }>(
         "SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE scope IN (?, ?) AND day LIKE ?", own, `live:${own}`, `${utcPeriod(now)}-%`)[0];
-      if ((month?.cents ?? 0) + reserveCents > limits.memberMonthlyCents) {
+      if ((month?.cents ?? 0) + reserveCents > caps.monthlyCents) {
         const date = new Date(now);
         return {
           status: 429,
@@ -462,21 +472,34 @@ export class Ledger {
     return { installID: install.id };
   }
 
-  /** Puts an install on a tier; false for an unknown install. The caller checks the tier exists. */
-  setTier(input: { installID: string; tier: string }): boolean {
+  /**
+   * Puts an install on a tier, and a `member` install on `plan`, or on no
+   * plan when it's omitted; false for an unknown install. The caller checks
+   * both exist.
+   */
+  setTier(input: { installID: string; tier: string; plan?: string }): boolean {
     if (this.sql.all("SELECT id FROM installs WHERE id = ?", input.installID).length === 0) return false;
     this.sql.all(
       "INSERT INTO install_tiers (install_id, tier) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET tier = excluded.tier",
       input.installID, input.tier);
+    if (input.tier === "member" && input.plan !== undefined) {
+      this.sql.all(
+        "INSERT INTO install_plans (install_id, plan) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET plan = excluded.plan",
+        input.installID, input.plan);
+    } else {
+      this.sql.all("DELETE FROM install_plans WHERE install_id = ?", input.installID);
+    }
     return true;
   }
 
-  /** A registered install's own tier and revocation, by its token's hash; null for none. */
-  installState(input: { tokenHash: string }): { installID: string; tier: string | null; revoked: boolean } | null {
-    const row = this.sql.all<{ id: string; revoked_at: number | null; tier: string | null }>(
-      "SELECT i.id, i.revoked_at, t.tier FROM installs i LEFT JOIN install_tiers t ON t.install_id = i.id WHERE i.token_hash = ?",
+  /** A registered install's own tier, its plan when on `member`, and revocation, by its token's hash; null for none. */
+  installState(input: { tokenHash: string }): { installID: string; tier: string | null; plan: string | null; revoked: boolean } | null {
+    const row = this.sql.all<{ id: string; revoked_at: number | null; tier: string | null; plan: string | null }>(
+      `SELECT i.id, i.revoked_at, t.tier, p.plan FROM installs i LEFT JOIN install_tiers t ON t.install_id = i.id
+       LEFT JOIN install_plans p ON p.install_id = i.id WHERE i.token_hash = ?`,
       input.tokenHash)[0];
-    return row ? { installID: row.id, tier: row.tier, revoked: row.revoked_at !== null } : null;
+    if (!row) return null;
+    return { installID: row.id, tier: row.tier, plan: row.tier === "member" ? row.plan : null, revoked: row.revoked_at !== null };
   }
 
   /**
@@ -626,13 +649,15 @@ export class Ledger {
    * Whose usage and tier an install draws on: its account's when signed in,
    * else its Mac's usage (see `spendScope`) with its own tier.
    */
-  private subject(installID: string): { key: string; tier?: string } {
+  private subject(installID: string): { key: string; tier?: string; plan?: string } {
     const linked = this.sql.all<{ id: string; tier: string | null }>(
       "SELECT a.id, a.tier FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?",
       installID)[0];
     if (linked) return { key: `account:${linked.id}`, tier: linked.tier ?? undefined };
-    const tier = this.sql.all<{ tier: string }>("SELECT tier FROM install_tiers WHERE install_id = ?", installID)[0]?.tier;
-    return { key: this.spendScope(installID), tier };
+    const own = this.sql.all<{ tier: string; plan: string | null }>(
+      "SELECT t.tier, p.plan FROM install_tiers t LEFT JOIN install_plans p ON p.install_id = t.install_id WHERE t.install_id = ?",
+      installID)[0];
+    return { key: this.spendScope(installID), tier: own?.tier, plan: own?.plan ?? undefined };
   }
 
   /**
@@ -710,7 +735,9 @@ export class Ledger {
     const period = utcPeriod(now);
     const used = this.sql.all<{ seconds: number }>(
       "SELECT seconds FROM live_usage WHERE install_id = ? AND period = ?", subject.key, period)[0]?.seconds ?? 0;
-    const limit = tier.liveMinutes === null ? null : tier.liveMinutes * 60;
+    const minutes = name === "member" ? this.plans.memberLiveMinutes[subject.plan ?? "standard"] ?? this.plans.memberLiveMinutes.standard
+      : tier.liveMinutes;
+    const limit = minutes === null ? null : minutes * 60;
     return {
       tier: name,
       period,

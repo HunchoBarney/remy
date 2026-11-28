@@ -1,5 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { createInstallAdmin, type InstallRef, type InstallTier } from "./admin.ts";
+import { createInstallAdmin, type InstallRef, type InstallTier, type MemberPlan } from "./admin.ts";
 import { type AlertDelivery, createApp, type CrashStore, type RateLimiter } from "./app.ts";
 import { type Config, loadConfig, loadPlans } from "./config.ts";
 import { type Alert, Ledger, type LedgerClient, type Sql } from "./ledger.ts";
@@ -192,7 +192,7 @@ export class InstallAdmin extends WorkerEntrypoint<Env> {
   }
 
   getInstall(install: InstallRef) { return this.admin().getInstall(install); }
-  setTier(install: InstallRef, tier: InstallTier) { return this.admin().setTier(install, tier); }
+  setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan) { return this.admin().setTier(install, tier, plan); }
   revoke(install: InstallRef) { return this.admin().revoke(install); }
 }
 

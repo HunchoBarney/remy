@@ -55,10 +55,18 @@ RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol"
 JEV_MODELS = "jev-latest,jev-1.14.0"
 INSTALL_DAILY_CENTS = "100"
 # Set by Remy CEO for about 20 member testers, the owner and his ~$15 eval runs.
-# A member install (tier set by the brain) may spend 300¢ a day and 4,000¢ a
-# month; the owner's developer install has no per-install cap, only the global one.
+# A member install (tier set by the brain) on no plan, a free beta tester, may
+# spend 300¢ a day and 4,000¢ a month; the owner's developer install has no per-install cap, only the global one.
 MEMBER_DAILY_CENTS = "300"
 MEMBER_MONTHLY_CENTS = "4000"
+# A member on a plan instead gets that plan's caps (Remy CEO, provisional until
+# KAR-279): a backstop above the brain's plan budgets against a bug or abuse,
+# never a wall a legitimate user hits. A plan this leaves out gets the no-plan caps.
+MEMBER_PLAN_CAPS = '{"standard":{"dailyCents":1000,"monthlyCents":2800},"pro":{"dailyCents":2500,"monthlyCents":10000},"max":{"dailyCents":5000,"monthlyCents":20000}}'
+# Live minutes a month for each plan the brain puts a member install on
+# (setTier(install, "member", plan), remy#113); no plan is standard. The numbers
+# may still move (JARA-169), so they live here rather than in TIERS.
+MEMBER_PLAN_LIVE_MINUTES = '{"standard":200,"pro":700,"max":1200}'
 GLOBAL_DAILY_CENTS = "3500"
 # Anonymous installs (no plan, member or developer tier) share 300¢ of it, so
 # 3,200¢ a day stays for members and the owner whatever strangers spend.

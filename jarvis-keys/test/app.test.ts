@@ -91,7 +91,7 @@ function harness(vars: Record<string, string> = {}, options: {
     return (await body(response)) as { installID: string; token: string };
   };
   return {
-    db, calls, request, register, config, local, ledger, meters, crashes, background,
+    app, db, calls, request, register, config, local, ledger, meters, crashes, background,
     now: () => clock,
     setReply: (next: typeof reply) => { reply = next; },
     advance: (ms: number) => { clock += ms; },
@@ -970,7 +970,7 @@ describe("reservations", () => {
     const h = harness();
     const { token } = await h.register();
     h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
-    const large = { ...sol, max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(400_000) }] };
+    const large = { ...sol, max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(300_000) }] };
     const refused = await h.request("/v1/responses", { token, body: { ...large, service_tier: "ultrafast" } });
     expect(refused.status).toBe(429);
     expect((await body(refused)).error.code).toBe("daily_limit");
@@ -1184,6 +1184,7 @@ describe("Live metering and tiers", () => {
         developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
       },
       defaultTier: "jarvis",
+      memberLiveMinutes: { standard: 200, pro: 700, max: 1_200 },
       warnFraction: 0.8,
       activeCentsPerMinute: 5,
       graceSeconds: 60,
@@ -2063,12 +2064,12 @@ describe("brain admin interface (KAR-213)", () => {
     const { admin, lines } = adminOf(h);
     const a = await h.register();
     const b = await h.register();
-    expect(await admin.getInstall(a.token)).toEqual({ ok: true, installID: a.installID, tier: null, revoked: false });
-    expect(await admin.setTier(a.token, "member")).toEqual({ ok: true, installID: a.installID, tier: "member", revoked: false });
+    expect(await admin.getInstall(a.token)).toEqual({ ok: true, installID: a.installID, tier: null, plan: null, revoked: false });
+    expect(await admin.setTier(a.token, "member")).toEqual({ ok: true, installID: a.installID, tier: "member", plan: null, revoked: false });
     const byHash = { tokenHash: hashed(b.token) };
-    expect(await admin.setTier(byHash, "developer")).toEqual({ ok: true, installID: b.installID, tier: "developer", revoked: false });
-    expect(await admin.setTier(byHash, "developer")).toEqual({ ok: true, installID: b.installID, tier: "developer", revoked: false });
-    expect(await admin.getInstall(byHash)).toEqual({ ok: true, installID: b.installID, tier: "developer", revoked: false });
+    expect(await admin.setTier(byHash, "developer")).toEqual({ ok: true, installID: b.installID, tier: "developer", plan: null, revoked: false });
+    expect(await admin.setTier(byHash, "developer")).toEqual({ ok: true, installID: b.installID, tier: "developer", plan: null, revoked: false });
+    expect(await admin.getInstall(byHash)).toEqual({ ok: true, installID: b.installID, tier: "developer", plan: null, revoked: false });
     expect(lines).toHaveLength(2);
     for (const missing of ["jv1_unknown", "", { tokenHash: hashed("jv1_unknown") }, { tokenHash: hashed(a.token).toUpperCase() },
       { tokenHash: "abc" }, undefined, 42]) {
@@ -2113,11 +2114,11 @@ describe("brain admin interface (KAR-213)", () => {
     const { admin, lines } = adminOf(h);
     const install = await h.register();
     await admin.setTier(install.token, "member");
-    expect(await admin.revoke(install.token)).toEqual({ ok: true, installID: install.installID, tier: "member", revoked: true });
+    expect(await admin.revoke(install.token)).toEqual({ ok: true, installID: install.installID, tier: "member", plan: null, revoked: true });
     expect(await admin.revoke({ tokenHash: hashed(install.token) }))
-      .toEqual({ ok: true, installID: install.installID, tier: "member", revoked: true });
+      .toEqual({ ok: true, installID: install.installID, tier: "member", plan: null, revoked: true });
     expect(await admin.setTier(install.token, "developer"))
-      .toEqual({ ok: true, installID: install.installID, tier: "developer", revoked: true });
+      .toEqual({ ok: true, installID: install.installID, tier: "developer", plan: null, revoked: true });
     for (const [path, init] of [
       ["/v1/jev", { body: jev }], ["/v1/responses", { body: terra }], ["/v1/live/sessions", { body: live }], ["/v1/usage", { method: "GET" }],
     ] as const) {
@@ -2177,6 +2178,90 @@ describe("brain admin interface (KAR-213)", () => {
     expect(await jevCall(member.token)).toBe(200);
   });
 
+  it("gives a member install its plan's Live minutes, standard's on no plan, and refuses past them", async () => {
+    const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none", MEMBER_PLAN_LIVE_MINUTES: '{"standard":2,"pro":7,"max":12}' });
+    const { admin } = adminOf(h);
+    for (const [plan, minutes] of [[undefined, 2], ["standard", 2], ["pro", 7], ["max", 12]] as const) {
+      const install = await h.register();
+      expect(await admin.setTier(install.token, "member", plan))
+        .toEqual({ ok: true, installID: install.installID, tier: "member", plan: plan ?? null, revoked: false });
+      const usage = async () => body(await h.request("/v1/usage", { method: "GET", token: install.token }));
+      expect(await usage()).toMatchObject({ tier: "member", liveSeconds: 0, liveSecondsLimit: minutes * 60, capped: false });
+      expect((await h.request("/v1/live/sessions", { token: install.token, body: live })).status).toBe(201);
+      await h.local.addLiveUsage({ installID: install.installID, sessionID: `live_${install.installID}`, weightedSeconds: minutes * 60, cents: 0, now: h.now() });
+      expect(await usage()).toMatchObject({ liveSeconds: minutes * 60, liveSecondsLimit: minutes * 60, capped: true });
+      const refused = await h.request("/v1/live/sessions", { token: install.token, body: live });
+      expect(refused.status).toBe(429);
+      expect((await body(refused)).error.code).toBe("live_limit");
+    }
+  });
+
+  it("keeps the default plan minutes in wrangler order, and moves a member between plans", async () => {
+    const h = harness({ LIVE_METERING: "1" });
+    expect(h.config.metering.memberLiveMinutes).toEqual({ standard: 200, pro: 700, max: 1_200 });
+    const { admin, lines } = adminOf(h);
+    const install = await h.register();
+    const limit = async () => (await body(await h.request("/v1/usage", { method: "GET", token: install.token }))).liveSecondsLimit;
+    await admin.setTier(install.token, "member", "max");
+    expect(await limit()).toBe(1_200 * 60);
+    expect((await admin.setTier(install.token, "member", "max") as { plan: string }).plan).toBe("max");
+    await admin.setTier(install.token, "member");
+    expect(await limit()).toBe(200 * 60);
+    await admin.setTier(install.token, "member", "pro");
+    await admin.setTier(install.token, "developer");
+    expect(await admin.getInstall(install.token)).toEqual({ ok: true, installID: install.installID, tier: "developer", plan: null, revoked: false });
+    expect(await limit()).toBe(null);
+    expect(lines.map((line) => JSON.parse(line).plan)).toEqual(["max", undefined, "pro", undefined]);
+    for (const [tier, plan] of [["developer", "pro"], ["none", "standard"], ["member", "gold"], ["member", "Pro"]] as const) {
+      expect(await admin.setTier(install.token, tier as InstallTier, plan as never)).toEqual({ ok: false, error: "unknown_plan" });
+    }
+    for (const minutes of ["not json", '{"gold":5}', '{"pro":-1}', '{"max":null}', "[]"]) {
+      expect(() => loadConfig({ OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", MEMBER_PLAN_LIVE_MINUTES: minutes }))
+        .toThrow(/MEMBER_PLAN_LIVE_MINUTES/);
+    }
+  });
+
+  it("caps each member plan at its own daily and monthly spend, and a member on no plan at the no-plan caps", async () => {
+    const h = harness({
+      GLOBAL_DAILY_CENTS: "100000", INSTALL_DAILY_CENTS: "50", JEV_CALL_CENTS: "100", MEMBER_DAILY_CENTS: "200", MEMBER_MONTHLY_CENTS: "300",
+      MEMBER_PLAN_CAPS: JSON.stringify({
+        standard: { dailyCents: 300, monthlyCents: 400 }, pro: { dailyCents: 400, monthlyCents: 600 }, max: { dailyCents: 500, monthlyCents: 900 },
+      }),
+    });
+    const { admin } = adminOf(h);
+    const plans = [[undefined, 2, 3], ["standard", 3, 4], ["pro", 4, 6], ["max", 5, 9]] as const;
+    const installs = await Promise.all(plans.map(async ([plan]) => {
+      const install = await h.register();
+      await admin.setTier(install.token, "member", plan);
+      return install;
+    }));
+    const jevCall = async (token: string) => {
+      const response = await h.request("/v1/jev", { token, body: jev });
+      return response.status === 200 ? 200 : (await body(response)).error.code;
+    };
+    for (const [i, [, daily]] of plans.entries()) {
+      for (let call = 0; call < daily; call++) expect(await jevCall(installs[i].token)).toBe(200);
+      expect(await jevCall(installs[i].token)).toBe("daily_limit");
+    }
+    h.setClock(Date.UTC(2026, 10, 21, 12, 0, 0));
+    for (const [i, [, daily, monthly]] of plans.entries()) {
+      for (let call = daily; call < monthly; call++) expect(await jevCall(installs[i].token)).toBe(200);
+      expect(await jevCall(installs[i].token)).toBe("monthly_limit");
+    }
+  });
+
+  it("gives plans the no-plan caps until MEMBER_PLAN_CAPS names them, and refuses a malformed one", async () => {
+    const base = { OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", MEMBER_DAILY_CENTS: "300", MEMBER_MONTHLY_CENTS: "4000" };
+    const noPlan = { dailyCents: 300, monthlyCents: 4_000 };
+    expect(loadConfig(base).limits.memberCaps).toEqual({ none: noPlan, standard: noPlan, pro: noPlan, max: noPlan });
+    expect(loadConfig({ ...base, MEMBER_PLAN_CAPS: '{"pro":{"dailyCents":2500,"monthlyCents":10000}}' }).limits.memberCaps)
+      .toEqual({ none: noPlan, standard: noPlan, pro: { dailyCents: 2_500, monthlyCents: 10_000 }, max: noPlan });
+    for (const caps of ["not json", "[]", '{"none":{"dailyCents":1,"monthlyCents":1}}', '{"pro":{"dailyCents":1}}',
+      '{"pro":{"dailyCents":-1,"monthlyCents":1}}', '{"pro":{"dailyCents":1,"monthlyCents":1,"extra":1}}']) {
+      expect(() => loadConfig({ ...base, MEMBER_PLAN_CAPS: caps })).toThrow(/MEMBER_PLAN_CAPS/);
+    }
+  });
+
   it("can't be reached by any HTTP request", async () => {
     const h = harness();
     const { admin } = adminOf(h);
@@ -2190,12 +2275,102 @@ describe("brain admin interface (KAR-213)", () => {
         }
       }
     }
-    expect(await admin.getInstall(install.token)).toEqual({ ok: true, installID: install.installID, tier: null, revoked: false });
+    expect(await admin.getInstall(install.token)).toEqual({ ok: true, installID: install.installID, tier: null, plan: null, revoked: false });
     const worker = readFileSync(new URL("../src/worker.ts", import.meta.url), "utf8");
     const entrypoint = worker.slice(worker.indexOf("export class InstallAdmin"), worker.indexOf("export default"));
     expect(entrypoint).toMatch(/extends WorkerEntrypoint/);
     expect(entrypoint).not.toMatch(/\bfetch\b/);
     expect(worker.slice(worker.indexOf("export default"))).not.toMatch(/InstallAdmin|createInstallAdmin/);
     expect(readFileSync(new URL("../src/app.ts", import.meta.url), "utf8")).not.toMatch(/admin\.ts|createInstallAdmin/);
+  });
+});
+
+describe("prompt-cache writes and the Responses body (KAR-262)", () => {
+  const cents = async (h: ReturnType<typeof harness>, installID: string) =>
+    (await body(await h.admin("/admin/usage", "GET"))).top.find((row: { installID: string }) => row.installID === installID)?.cents;
+  const reply = (details: Record<string, unknown>) => () => Response.json({
+    output: [], usage: { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 200_000, ...details }, output_tokens: 100_000 },
+  });
+
+  it("bills cache writes at 1.25x the input price, and 2.5x for the 12-hour lifetime OpenAI reports", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "10000", GLOBAL_DAILY_CENTS: "100000" });
+    const { installID, token } = await h.register();
+    h.setReply(reply({ cache_write_tokens: 500_000, cache_write_tokens_details: { ttl_30m_tokens: 300_000, ttl_12h_tokens: 200_000 } }));
+    expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
+    // 300k ordinary at 200, 200k read at 10, 300k 30m writes at 250, 200k 12h writes at 500, 100k output at 1000 (per MTok)
+    expect(await cents(h, installID)).toBe(60 + 2 + 75 + 100 + 100);
+  });
+
+  it("bills writes OpenAI doesn't split by lifetime at the rate the request asked for", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "10000", GLOBAL_DAILY_CENTS: "100000" });
+    h.setReply(reply({ cache_write_tokens: 500_000 }));
+    const breakpoint = { role: "developer", content: [{ type: "input_text", text: "rules", prompt_cache_breakpoint: { ttl: "12h" } }] };
+    for (const [request, expected] of [
+      [sol, 60 + 2 + 125 + 100],
+      [{ ...sol, prompt_cache_options: { ttl: "30m" } }, 60 + 2 + 125 + 100],
+      [{ ...sol, prompt_cache_options: { ttl: "12h" } }, 60 + 2 + 250 + 100],
+      [{ ...sol, input: [breakpoint] }, 60 + 2 + 250 + 100],
+    ] as const) {
+      const { installID, token } = await h.register();
+      expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+      expect(await cents(h, installID)).toBe(expected);
+    }
+  });
+
+  it("never bills more cached and written tokens than the call's input", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "10000", GLOBAL_DAILY_CENTS: "100000" });
+    const { installID, token } = await h.register();
+    h.setReply(() => Response.json({ output: [], usage: {
+      input_tokens: 1_000_000, output_tokens: 0,
+      input_tokens_details: { cached_tokens: 600_000, cache_write_tokens: 900_000, cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 900_000 } },
+    } }));
+    expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
+    expect(await cents(h, installID)).toBe(6 + 200);
+  });
+
+  it("reserves every input token as a cache write, at 2.5x when the request can write a 12-hour entry", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "120" });
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    const large = { ...sol, max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(300_000) }] };
+    const breakpoint = { type: "input_text", text: "x".repeat(300_000), prompt_cache_breakpoint: { ttl: "12h" } };
+    for (const request of [{ ...large, prompt_cache_options: { ttl: "12h" } }, { ...large, input: [{ role: "user", content: [breakpoint] }] }]) {
+      const refused = await h.request("/v1/responses", { token: (await h.register()).token, body: request });
+      expect(refused.status).toBe(429);
+      expect((await body(refused)).error.code).toBe("daily_limit");
+    }
+    expect(h.calls).toHaveLength(0);
+    expect((await h.request("/v1/responses", { token: (await h.register()).token, body: large })).status).toBe(200);
+    expect((await h.request("/v1/responses", { token: (await h.register()).token, body: { ...large, prompt_cache_options: { ttl: "30m" } } }))
+      .status).toBe(200);
+  });
+
+  it("passes prompt_cache_options through only with a known ttl and mode", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    for (const options of [{ ttl: "24h" }, { ttl: 12 }, { retention: "24h" }, { mode: "always" }, "12h", null, []]) {
+      const refused = await h.request("/v1/responses", { token, body: { ...sol, prompt_cache_options: options } });
+      expect(refused.status).toBe(400);
+      expect((await body(refused)).error.code).toBe("field_not_allowed");
+    }
+    expect(h.calls).toHaveLength(0);
+    const options = { ttl: "12h", mode: "explicit" };
+    expect((await h.request("/v1/responses", { token, body: { ...sol, prompt_cache_options: options } })).status).toBe(200);
+    expect(h.calls[0].body.prompt_cache_options).toEqual(options);
+  });
+
+  it("turns away an unknown or revoked install before reading its body", async () => {
+    const h = harness();
+    const revoked = await h.register();
+    h.local.setRevoked({ installID: revoked.installID, revoked: true, now: h.now() });
+    for (const [token, code] of [[`jv1_${"a".repeat(43)}`, "unknown_install"], [revoked.token, "revoked"]]) {
+      let read = false;
+      const stream = new ReadableStream({ pull(controller) { read = true; controller.enqueue(new TextEncoder().encode(JSON.stringify(sol))); controller.close(); } },
+        { highWaterMark: 0 });
+      const refused = await h.app.request("/v1/responses", {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: stream, duplex: "half",
+      } as RequestInit);
+      expect((await body(refused)).error.code).toBe(code);
+      expect(read).toBe(false);
+    }
   });
 });

@@ -68,7 +68,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | --- | --- | --- |
 | `POST /v1/installs` | none | `{ device? }` → `{ installID, token }`. `device` is the app's 32-hex-character device id; apps before it send no body |
 | `POST /v1/live/sessions` | install token | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold?, speaks_first? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through. `speaks_first: true` starts inference at once, with no wake policy, so Remy can say a line before anyone speaks. GPT-Live's standby exists only under the speech wake policy, so such a session stays active until it closes: it needs Live metering, takes no `idle_timeout_s` or `vad_threshold`, counts against `LIVE_SPEAKS_FIRST_PER_DAY` per Mac (`speaks_first_limit` past it), and its meter closes it after `LIVE_SPEAKS_FIRST_MAX_SECONDS` |
-| `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no streaming. The Worker sets `safety_identifier` to the install's hashed id, as Live does, and drops `user`, whatever the app sends. `tools` may hold only `function` and `computer` tools (the Mac runs both) and OpenAI's `web_search`, at most 32; other hosted tools such as file search, code interpreter, MCP, shell or image generation are `field_not_allowed`. `tool_choice` is `auto`, `none`, `required` or a function, computer or web_search tool, `parallel_tool_calls` a boolean, and `include` may hold only `reasoning.encrypted_content`. A request with `web_search` gets `max_tool_calls: 3` |
+| `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no streaming. The Worker sets `safety_identifier` to the install's hashed id, as Live does, and drops `user`, whatever the app sends. `tools` may hold only `function` and `computer` tools (the Mac runs both) and OpenAI's `web_search`, at most 32; other hosted tools such as file search, code interpreter, MCP, shell or image generation are `field_not_allowed`. `tool_choice` is `auto`, `none`, `required` or a function, computer or web_search tool, `parallel_tool_calls` a boolean, and `include` may hold only `reasoning.encrypted_content`, and `prompt_cache_options` only `ttl` (`30m` or `12h`) and `mode` (`implicit` or `explicit`). A request with `web_search` gets `max_tool_calls: 3`. The install is looked up before its body is read, and the body (at most `MAX_RESPONSES_BYTES`) is read and parsed once |
 | `POST /v1/jev` | install token | TypeSafe System One, allowed models only |
 | `GET /v1/usage` | install token | Not charged: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is OpenAI's billed seconds, in which a Standby second counts 0.4; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
 | `GET /v1/auth/google/start?code_challenge&state` | none | Redirects to Google with the app's PKCE S256 challenge, scope `openid email`; until sign-in is set up, back to `remy-auth://google?error=sign_in_unavailable` |
@@ -114,19 +114,23 @@ entrypoint = "InstallAdmin"
 ```ts
 type InstallTier = "developer" | "member" | "none";
 type InstallRef = string /* raw jv1_ token */ | { tokenHash: string /* sha256Hex(token), 64 lowercase hex */ };
+type MemberPlan = "standard" | "pro" | "max";
 type InstallState =
-  | { ok: true; installID: string; tier: string | null; revoked: boolean }
-  | { ok: false; error: "unknown_install" | "unknown_tier" };
+  | { ok: true; installID: string; tier: string | null; plan: MemberPlan | null; revoked: boolean }
+  | { ok: false; error: "unknown_install" | "unknown_tier" | "unknown_plan" };
 
 env.KEYS_ADMIN.getInstall(install: InstallRef): Promise<InstallState>;
-env.KEYS_ADMIN.setTier(install: InstallRef, tier: InstallTier): Promise<InstallState>;
+env.KEYS_ADMIN.setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan): Promise<InstallState>;
 env.KEYS_ADMIN.revoke(install: InstallRef): Promise<InstallState>;
 ```
 
 - A token is hashed on arrival and found by its stored hash. Log lines
   (`install_admin`) name only the install id.
 - `developer` is the owner: no monthly Live limit. `member` is an invited
-  person: the `member` tier in `TIERS` (200 Live minutes a month) under
+  person: Live minutes a month by plan from `MEMBER_PLAN_LIVE_MINUTES`
+  (`standard` 200, `pro` 700, `max` 1,200; a member on no plan gets
+  standard's, and a plan with another tier is `unknown_plan`), under its
+  plan's `MEMBER_PLAN_CAPS` or, on no plan, under
   `MEMBER_DAILY_CENTS` and `MEMBER_MONTHLY_CENTS`. Both draw on the member
   pool, so `ANONYMOUS_DAILY_CENTS` never refuses them, and both stay under
   `GLOBAL_DAILY_CENTS`. `none` takes the grant away, and the
@@ -164,17 +168,19 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `STRIPE_PORTAL_CONFIGURATION` | none | The Customer Portal configuration (cancel at period end, switch between the two prices); none uses the account's default |
 | `GOOGLE_CLIENT_ID` | none | The Web application OAuth client whose redirect URI is this Worker's `/v1/auth/google/callback` |
 | `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1), except `member` and `developer` installs. Metered Live isn't counted: the tier's monthly minutes bound it |
-| `MEMBER_DAILY_CENTS` / `MEMBER_MONTHLY_CENTS` | 300 / 4000 | A `member` install's spend per UTC day ($3, metered Live not counted) and per UTC month ($40, metered Live included): 429 `daily_limit` / `monthly_limit`. A `developer` install has no per-install cap |
+| `MEMBER_DAILY_CENTS` / `MEMBER_MONTHLY_CENTS` | 300 / 4000 | A `member` install on no plan: its spend per UTC day ($3, metered Live not counted) and per UTC month ($40, metered Live included): 429 `daily_limit` / `monthly_limit`. A `developer` install has no per-install cap |
+| `MEMBER_PLAN_CAPS` | none (wrangler.toml: standard 1000 / 2800, pro 2500 / 10000, max 5000 / 20000) | A JSON object of `{ dailyCents, monthlyCents }` per plan, replacing the no-plan caps above for a `member` on that plan; a plan it leaves out keeps the no-plan caps |
+| `MEMBER_PLAN_LIVE_MINUTES` | `{"standard":200,"pro":700,"max":1200}` | Live minutes a month for each plan a `member` install is on; no plan is `standard`. A `member` install's limit comes from here, not from `TIERS` |
 | `GLOBAL_DAILY_CENTS` | 500 (3500 in wrangler.toml) | Estimated spend across all installs per day ($5 default, $35 deployed), metered Live included. At the cap new paid calls are refused and Live calls hang up like a capped month |
 | `ANONYMOUS_DAILY_CENTS` | `GLOBAL_DAILY_CENTS` | The part of the global cap that anonymous installs share per day, metered Live included: those whose tier wasn't assigned by Stripe or the admin, or is `none`, signed-in accounts with no plan among them. Past it they get 503 `service_daily_limit` while paid and developer accounts keep at least `GLOBAL_DAILY_CENTS` minus this. Must be at most `GLOBAL_DAILY_CENTS`; wrangler.toml sets 300 |
 | `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 20 / 120 | Requests per install per minute, and per signed-in account across its Macs. The `IP_LIMITER` binding also allows 300 `/v1` requests per network per minute |
 | `REGISTRATIONS_PER_IP_PER_DAY` / `REGISTRATIONS_PER_NETWORK_MAX` | 20 / 200 | New Macs per network (an IPv4 address or IPv6 /64) per UTC day, plus one per account signed in on an install from that network, up to the maximum. A Mac seen before doesn't count |
 | `REGISTRATIONS_PER_DEVICE_PER_DAY` / `NEW_DEVICES_PER_ACCOUNT_PER_DAY` / `REGISTRATIONS_PER_DAY` | 10 / 5 / 500 | Registrations per Mac, new Macs signed in at registration per account, and registrations in all |
 | `LIVE_SESSION_CENTS` | 8 | Charged per GPT-Live session (an estimate: a 0.8-minute conversation plus the 90 s Standby tail, until metering replaces it) |
-| `RESPONSES_RESERVE_CENTS` | 5 | The least a Responses call holds against the budgets while it runs. Each call holds its worst case at its `service_tier`: every input token its body can be billed for (text by its bytes, a PNG by its size in patches, any other image at OpenAI's 30,000-patch limit, a file as the whole 922,000-token context), the capped `max_output_tokens` and, with `web_search`, three searches' fees, content and passes (`RESPONSES_BOUNDS` in `src/config.ts`). It then settles to its `usage` |
+| `RESPONSES_RESERVE_CENTS` | 5 | The least a Responses call holds against the budgets while it runs. Each call holds its worst case at its `service_tier`: every input token its body can be billed for (text by its bytes, a PNG by its size in patches, any other image at OpenAI's 30,000-patch limit, a file as the whole 922,000-token context) as a prompt-cache write, at 2.5× the input price when the request can write a 12-hour entry (`prompt_cache_options.ttl` or any `prompt_cache_breakpoint.ttl` of `12h`) and 1.25× otherwise, the capped `max_output_tokens` and, with `web_search`, three searches' fees, content and passes (`RESPONSES_BOUNDS` in `src/config.ts`). It then settles to its `usage` |
 | `RESPONSES_IN_FLIGHT_PER_INSTALL` / `RESPONSES_IN_FLIGHT_GLOBAL` | 4 / 64 | Responses calls running at once per install (`too_many_in_flight`) and across the service (`service_busy`). A call whose settlement never arrives frees its slot after 10 minutes and keeps its reserve charged |
 | `WEB_SEARCH_CALL_CENTS` | 1 | Charged per `web_search_call` in a Responses reply, on top of its tokens (OpenAI's $10 per 1,000 searches) |
-| `RESPONSES_CENTS_PER_MTOK` | `{"gpt-6.1-terra":{"input":100,"cachedInput":5,"output":500},"gpt-6.2-sol":{"input":200,"cachedInput":10,"output":1000}}` | Cents per million tokens per model, charged from each response's `usage`: uncached input, `input_tokens_details.cached_tokens` and output. A model named here replaces its default and the others keep theirs; every model in `RESPONSES_MODELS` needs a price |
+| `RESPONSES_CENTS_PER_MTOK` | `{"gpt-6.1-terra":{"input":100,"cachedInput":5,"output":500},"gpt-6.2-sol":{"input":200,"cachedInput":10,"output":1000}}` | Cents per million tokens per model, charged from each response's `usage`: uncached input, `input_tokens_details.cached_tokens` at `cachedInput`, cache writes at 1.25× `input` for 30 minutes and 2.5× for 12 hours (`cache_write_tokens_details.ttl_30m_tokens` / `ttl_12h_tokens`; `cache_write_tokens` OpenAI doesn't split takes the lifetime the request asked for), and output. A model named here replaces its default and the others keep theirs; every model in `RESPONSES_MODELS` needs a price |
 | `JEV_CALL_CENTS` | 0.5 | Charged per Jev call |
 | `LIVE_MODEL` | `gpt-live-1.1` | The only GPT-Live model a session uses |
 | `MAX_LIVE_BYTES` | 262144 | Largest Live session request (offer, instructions and history) |

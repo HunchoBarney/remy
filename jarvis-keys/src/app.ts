@@ -1,5 +1,5 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
+import { CACHE_WRITE_MULTIPLIERS, RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
 import type { Denial, LedgerClient, Route } from "./ledger.ts";
 import { PAUSED } from "./ledger.ts";
 
@@ -38,12 +38,17 @@ const MAX_CRASH_REPORT_BYTES = 512 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
-type Env = { Variables: { installID: string; spentCents: number; liveSlot: string } };
+type Env = {
+  Variables: {
+    installID: string; spentCents: number; liveSlot: string;
+    responsesBody: { denial: Denial } | { value: Record<string, unknown> };
+  };
+};
 
 const TOKEN = /^jv1_[A-Za-z0-9_-]{43}$/;
 const RESPONSES_FIELDS_ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store", "stream",
-  "metadata", "temperature", "top_p", "truncation", "prompt_cache_key", "safety_identifier", "user",
+  "metadata", "temperature", "top_p", "truncation", "prompt_cache_key", "prompt_cache_options", "safety_identifier", "user",
   "tools", "tool_choice", "parallel_tool_calls", "include", "service_tier",
 ]);
 /**
@@ -201,6 +206,12 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
   if (include !== undefined && !(Array.isArray(include) && include.every((item) => RESPONSES_INCLUDES.has(item)))) {
     return "`include` may hold only reasoning.encrypted_content.";
   }
+  const cache = request.prompt_cache_options as Record<string, unknown> | undefined;
+  if (cache !== undefined && !(cache && typeof cache === "object" && !Array.isArray(cache)
+    && Object.entries(cache).every(([key, value]) => (key === "ttl" && Object.hasOwn(CACHE_WRITE_MULTIPLIERS, value as string))
+      || (key === "mode" && (value === "implicit" || value === "explicit"))))) {
+    return "`prompt_cache_options` may hold only ttl (30m or 12h) and mode (implicit or explicit).";
+  }
   if (serviceTierMultiplier(request.service_tier, 0) === undefined) {
     return "`service_tier` may be default, auto, fast, priority or ultrafast.";
   }
@@ -251,6 +262,20 @@ function imageTokens(url: string): number {
     }
   }
   return Math.ceil(patches * tokensPerPatch);
+}
+
+/** Whether a request can write 12-hour cache entries: by its `prompt_cache_options`, or a breakpoint anywhere in it. */
+function writesLongCache(request: Record<string, unknown>): boolean {
+  const options = request.prompt_cache_options as { ttl?: unknown } | null | undefined;
+  if (options && typeof options === "object" && options.ttl === "12h") return true;
+  const visit = (value: unknown): boolean => {
+    if (Array.isArray(value)) return value.some(visit);
+    if (!value || typeof value !== "object") return false;
+    const item = value as Record<string, unknown>;
+    if ((item.prompt_cache_breakpoint as { ttl?: unknown } | null | undefined)?.ttl === "12h") return true;
+    return Object.values(item).some(visit);
+  };
+  return visit(request.input);
 }
 
 const searchesWeb = (request: Record<string, unknown>) =>
@@ -797,6 +822,11 @@ export function createApp(deps: Deps) {
   const admitted = (route: Route, reserve: number | ((c: Context<Env>) => Promise<number>)): MiddlewareHandler<Env> => async (c, next) => {
     const token = bearer(c);
     if (!TOKEN.test(token)) return fail(c, UNKNOWN_INSTALL);
+    const tokenHash = await sha256Hex(token);
+    if (typeof reserve !== "number") {
+      const found = await ledger.lookup({ tokenHash });
+      if ("status" in found) return fail(c, found);
+    }
     const reserveCents = typeof reserve === "number" ? reserve : await reserve(c);
     const admittedAt = now();
     const live = route === "live" && config.metering.enabled;
@@ -805,7 +835,7 @@ export function createApp(deps: Deps) {
       ? { id: crypto.randomUUID(), perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
       : undefined;
     const result = await ledger.admit({
-      tokenHash: await sha256Hex(token), route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot,
+      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot,
     });
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
@@ -935,15 +965,18 @@ export function createApp(deps: Deps) {
   /**
    * Responses calls reserve their worst case at their requested
    * `service_tier`'s multiple of the model's Standard price: every input
-   * token the body can be billed for (see `inputTokens`) at the full input
-   * price, the capped `max_output_tokens`, and with web search, each search's
-   * fee, its content and another pass over the input. Never less than
-   * RESPONSES_RESERVE_CENTS at that multiple. They pay the multiple of the
-   * tier OpenAI reports serving, which a project default or a downgrade can
-   * change.
+   * token the body can be billed for (see `inputTokens`) as a cache write,
+   * at the 12-hour rate when the request can write one and the 30-minute
+   * rate otherwise (both above the plain input price), the capped
+   * `max_output_tokens`, and with web search, each search's fee, its content
+   * and another pass over the input. Never less than RESPONSES_RESERVE_CENTS
+   * at that multiple. They pay the multiple of the tier OpenAI reports
+   * serving, which a project default or a downgrade can change. The body is
+   * read once, here, and kept for the route.
    */
   const responsesReserve = async (c: Context<Env>) => {
     const parsed = await readJSON(c, config.maxResponsesBytes);
+    c.set("responsesBody", parsed);
     const request = "value" in parsed ? parsed.value : {};
     const multiplier = serviceTierMultiplier(request.service_tier, now()) ?? 1;
     const floor = config.prices.responsesReserveCents * multiplier;
@@ -954,13 +987,14 @@ export function createApp(deps: Deps) {
     const bytes = (await c.req.arrayBuffer()).byteLength;
     const pass = Math.min(inputTokens(request.input, bytes) + searches * RESPONSES_BOUNDS.webSearchContentTokens,
       RESPONSES_BOUNDS.maxInputTokens);
-    const worst = multiplier * ((searches + 1) * pass * price.input + outputTokens(request) * price.output) / 1e6
+    const write = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
+    const worst = multiplier * ((searches + 1) * pass * price.input * write + outputTokens(request) * price.output) / 1e6
       + searches * config.prices.webSearchCallCents;
     return Math.max(floor, worst);
   };
 
   app.post("/v1/responses", admitted("responses", responsesReserve), async (c) => {
-    const parsed = await readJSON(c, config.maxResponsesBytes);
+    const parsed = c.get("responsesBody");
     if ("denial" in parsed) return fail(c, parsed.denial);
     const request = parsed.value;
     if (typeof request.model !== "string" || !config.responsesModels.includes(request.model)) {
@@ -982,18 +1016,37 @@ export function createApp(deps: Deps) {
     const text = await reply.text();
     if (reply.status === 400) return c.body(text, 400, { "content-type": "application/json" });
     if (!reply.ok) return fail(c, upstreamFailure(reply.status));
-    let usage: { input_tokens?: unknown; output_tokens?: unknown; input_tokens_details?: { cached_tokens?: unknown } } | undefined;
+    let usage: {
+      input_tokens?: unknown; output_tokens?: unknown;
+      input_tokens_details?: {
+        cached_tokens?: unknown; cache_write_tokens?: unknown;
+        cache_write_tokens_details?: { ttl_30m_tokens?: unknown; ttl_12h_tokens?: unknown } | null;
+      };
+    } | undefined;
     let served: unknown;
     let items: unknown;
     try { ({ usage, service_tier: served, output: items } = JSON.parse(text) ?? {}); } catch {}
     const searches = Array.isArray(items) ? items.filter((item) => item?.type === "web_search_call").length : 0;
     const input = tokens(usage?.input_tokens);
-    const cached = Math.min(tokens(usage?.input_tokens_details?.cached_tokens), input);
+    const details = usage?.input_tokens_details;
+    const cached = Math.min(tokens(details?.cached_tokens), input);
+    let left = input - cached;
+    const take = (count: number) => {
+      const taken = Math.min(count, left);
+      left -= taken;
+      return taken;
+    };
+    const split = details?.cache_write_tokens_details;
+    const long = take(tokens(split?.ttl_12h_tokens));
+    const short = take(tokens(split?.ttl_30m_tokens));
+    const unsplit = take(Math.max(tokens(details?.cache_write_tokens) - long - short, 0));
+    const unsplitRate = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
+    const writes = long * CACHE_WRITE_MULTIPLIERS["12h"] + short * CACHE_WRITE_MULTIPLIERS["30m"] + unsplit * unsplitRate;
     const output = usage ? tokens(usage.output_tokens) : (request.max_output_tokens as number);
     const price = config.prices.responses[request.model];
     const tier = typeof served === "string" && Object.hasOwn(SERVICE_TIER_MULTIPLIERS, served) ? served : request.service_tier;
     const multiplier = serviceTierMultiplier(tier, now()) ?? 1;
-    c.set("spentCents", multiplier * ((input - cached) * price.input + cached * price.cachedInput + output * price.output) / 1e6
+    c.set("spentCents", multiplier * ((left + writes) * price.input + cached * price.cachedInput + output * price.output) / 1e6
       + searches * config.prices.webSearchCallCents);
     return c.body(text, 200, { "content-type": "application/json" });
   });
