@@ -1,0 +1,81 @@
+import { actionHash, type ApprovalKeys } from "./approval-keys.ts";
+
+/**
+ * The brain's part of a yes for a step another device asked for (remote-yes v3, docs/node-protocol.md). An ordinary
+ * consequential step is approved by a tap or voice yes on the requester; JARA-165's relay owns that. Buying or paying
+ * needs the requester's approval key (Face ID, Touch ID or Windows Hello): its signature over this confirm and the
+ * action's hash. Either way the yes is bound to the action hash, recomputed from what the brain will forward.
+ */
+
+/**
+ * A held remote step as the relay keeps it: `args` exactly as forwarded, `prompt` exactly as shown, `said` the
+ * consequence label the target's `asking` carried (`kind`), and `overLimit` when the requester is past
+ * REMOTE_CONSEQUENTIAL_PER_HOUR, which puts every step in the pay tier.
+ */
+export interface RemoteStep {
+  confirm: string;
+  requester: string;
+  target: string;
+  home: string;
+  tool: string;
+  args: Record<string, unknown>;
+  prompt: string;
+  expires: number;
+  said?: string;
+  overLimit?: boolean;
+}
+/** What `remoteConfirm` added to the confirm, which the relay keeps on the step and passes back to `remoteYes`. */
+export interface RemoteFields { action: string; approval?: { nonce: string; expires: number; target: string; action: string } }
+
+/**
+ * The pay tier fails closed (JARA-116 P-1): a false positive only asks for Face ID, Touch ID or Hello, so anything that
+ * might move money is in it. The consequence labels a target may send that keep a step out of it; a missing or unknown
+ * label puts the step in.
+ */
+const NOT_PAY = new Set(["send", "delete", "other"]);
+/** Toolkits that move money: payments, banking, crypto, commerce, travel booking, rides and delivery. Every action counts. */
+const MONEY_TOOLKIT = /(^|_)(STRIPE|PAYPAL|SQUARE|SQUAREUP|VENMO|CASHAPP|CASH_APP|ZELLE|WISE|REVOLUT|MONZO|PLAID|BRAINTREE|ADYEN|RAZORPAY|PADDLE|CHARGEBEE|RECURLY|LEMON_?SQUEEZY|GUMROAD|KLARNA|AFFIRM|BREX|RAMP|MERCURY|CHIME|QUICKBOOKS|XERO|COINBASE|KRAKEN|BINANCE|ROBINHOOD|ALPACA|ETORO|METAMASK|SHOPIFY|AMAZON|EBAY|ETSY|WALMART|TARGET|BESTBUY|INSTACART|DOORDASH|UBER|UBEREATS|UBER_EATS|LYFT|GRUBHUB|POSTMATES|DELIVEROO|OPENTABLE|RESY|AIRBNB|EXPEDIA|BOOKING|BOOKING_COM|KAYAK|SKYSCANNER|HOTELS|TICKETMASTER|EVENTBRITE|STUBHUB|SEATGEEK|FANDANGO)(_|$)/i;
+/** Words in a tool's name that buy, pay, book or bill, in any app. */
+const PAY_TOOL = /(^|_)(PAY|PAYS|PAYMENT|PAYMENTS|PAYOUT|PAYOUTS|PURCHASE|CHECKOUT|BUY|ORDER|ORDERS|SUBSCRIBE|SUBSCRIPTION|SUBSCRIPTIONS|BILLING|INVOICE|INVOICES|CHARGE|CHARGES|REFUND|REFUNDS|TRANSFER|TRANSFERS|WITHDRAW|WITHDRAWAL|DEPOSIT|SEND_MONEY|SEND_CRYPTO|CRYPTO|TIP|TIPS|DONATE|DONATION|BOOK|BOOKING|RESERVE|RESERVATION|RENEW|RENEWAL|UPGRADE|BID|RENT|TOPUP|TOP_UP|RIDE|DELIVERY|CART)(_|$)/i;
+/** The same, and the money apps, in the question shown or the action's arguments. */
+const PAY_WORDS = /\b(pay|pays|paid|payment|payout|amount|price|prices|total|subtotal|cost|fee|fees|fare|card number|credit card|debit card|cvv|cvc|buy|purchase|checkout|check out|order|subscribe|subscription|billing|invoice|charge|refund|transfer|withdraw|deposit|tip|donate|donation|book|booking|reserve|reservation|renew|renewal|upgrade|bid|rent|top up|send money|crypto|bitcoin|wallet|venmo|zelle|paypal|cash app|apple pay|google pay)\b/i;
+/** A currency symbol or code anywhere, an amount in a currency's name, or a card number. */
+const CURRENCY = /[$€£¥₹₩₽₺₪฿₿¢]|\b\d[\d,]*(?:\.\d+)?\s?(?:usd|eur|gbp|cad|aud|jpy|inr|mxn|chf|dollars?|bucks|euros?|pounds?|yen|rupees?|btc|eth|usdc|usdt|sats?)\b|\b(?:usd|eur|gbp|cad|aud|jpy|inr|mxn|chf|btc|eth|usdc|usdt)\b|\b(?:\d[ -]?){13,19}\b/i;
+
+/** Whether a remote step is in the pay tier, so its yes needs the approval key. The target can raise the tier but never lower it. */
+export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" | "overLimit">): boolean {
+  if (step.overLimit === true || step.said === undefined || !NOT_PAY.has(step.said)) return true;
+  const tool = step.tool.replace(/^[a-z0-9]+__/i, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_");
+  let args: string;
+  try {
+    args = JSON.stringify(step.args) ?? "";
+  } catch {
+    return true;
+  }
+  const text = `${step.prompt}\n${args}`.replace(/([a-z])([A-Z])/g, "$1 $2");
+  return MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool) || PAY_WORDS.test(text) || CURRENCY.test(text);
+}
+
+/** The fields a remote confirm carries: the action's hash, and for the pay tier a single-use approve nonce good until the confirm expires. */
+export async function remoteConfirm(approvals: ApprovalKeys, step: RemoteStep, now = Date.now()): Promise<RemoteFields> {
+  const action = await actionHash(step);
+  if (!pays(step) || !approvals.trusted(step.requester, step.home)) return { action };
+  const issued = approvals.nonce(step.requester, "approve", Math.max(step.expires - now, 0), now);
+  return issued ? { action, approval: { nonce: issued.nonce, expires: step.expires, target: step.target, action } } : { action };
+}
+
+export type RemoteYes = "ok" | "approval_key_required" | "refused";
+
+/**
+ * Whether a yes may release a held remote step. The action is recomputed from the step the brain holds and must match
+ * what its confirm showed. A pay-tier step also needs the requester's trusted approval key to sign the brain's own
+ * nonce, expiry, target and action (never the client's). `enabled` is APPROVAL_KEYS: off, every pay-tier step is refused.
+ */
+export async function remoteYes(approvals: ApprovalKeys, step: RemoteStep & RemoteFields, signature: unknown, enabled: boolean, now = Date.now()): Promise<RemoteYes> {
+  if (step.expires < now || (await Promise.resolve(step).then(actionHash).catch(() => null)) !== step.action) return "refused";
+  if (!pays(step)) return "ok";
+  if (!enabled || !approvals.trusted(step.requester, step.home)) return "approval_key_required";
+  if (!step.approval || step.approval.action !== step.action || step.approval.target !== step.target || step.approval.expires !== step.expires) return "refused";
+  const approved = await approvals.approve(step.requester, step.home, { confirm: step.confirm, nonce: step.approval.nonce, target: step.target, expires: step.expires, action: step.action, signature }, now);
+  return approved ? "ok" : "refused";
+}

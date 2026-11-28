@@ -19,7 +19,7 @@ const HOUR = 60 * 60 * 1000;
 export const OWNER_CODE_MS = 15 * 60 * 1000;
 
 export interface Account { id: string; name?: string }
-export type Redeemed = { account: Account } | { status: 400 | 409 | 410 | 429; error: "invalid" | "already_bound" | "used_up" | "rate_limited" };
+export type Redeemed = { account: Account } | { status: 400 | 401 | 409 | 410 | 429; error: "invalid" | "device_proof_invalid" | "already_bound" | "used_up" | "rate_limited" };
 
 /** The 8 characters of an invite code, however it was typed: any case, spaces, dashes, the REMY prefix, O for 0 and I or L for 1. */
 export function normalizeCode(code: string): string | null {
@@ -56,20 +56,29 @@ export class Accounts {
     } catch (error) {
       if (!/duplicate column/i.test(String(error))) throw error;
     }
-    try {
-      sql.exec("ALTER TABLE homes ADD COLUMN kind TEXT");
-    } catch (error) {
-      if (!/duplicate column/i.test(String(error))) throw error;
+    for (const column of ["kind", "name"]) {
+      try {
+        sql.exec(`ALTER TABLE homes ADD COLUMN ${column} TEXT`);
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error))) throw error;
+      }
     }
   }
 
   /**
    * The kind of device an install was registered as: the one bind-owner named, or else what its first hello said, which
-   * every later hello must match. Null when it isn't bound.
+   * every later hello must match. Null when it isn't bound. A hello of that kind also keeps the device's `name` for the dashboard.
    */
-  kind(install: string, said: string): string | null {
+  kind(install: string, said: string, name?: string): string | null {
     this.sql.exec("UPDATE homes SET kind = ? WHERE install = ? AND kind IS NULL", said, install);
+    if (name) this.sql.exec("UPDATE homes SET name = ? WHERE install = ? AND kind = ?", name, install, said);
     return (this.sql.exec("SELECT kind FROM homes WHERE install = ?", install).toArray()[0]?.kind as string | null | undefined) ?? null;
+  }
+
+  /** What a bound install's last hello said it is, for the dashboard: its kind and the device's own name. */
+  device(install: string): { kind: string | null; name: string | null } {
+    const found = this.sql.exec("SELECT kind, name FROM homes WHERE install = ?", install).toArray()[0];
+    return { kind: (found?.kind as string | null | undefined) ?? null, name: (found?.name as string | null | undefined) ?? null };
   }
 
   /** Registers the kind of device a bound install is, unless it's pinned already. */
@@ -155,9 +164,10 @@ export class Accounts {
   /**
    * Signs `install` in to the account whose code this is, and its other Macs out. A code is spent by the first install
    * that redeems it; that install redeeming it again changes nothing. Wrong codes are limited per install and for
-   * every install together, since installs are free.
+   * every install together, since installs are free. `claim` runs in the same synchronous step that spends the code, just
+   * before it does (D-03): the redeem registers the device's key there, and false refuses without spending anything.
    */
-  async redeem(install: string, code: string, now = Date.now()): Promise<Redeemed> {
+  async redeem(install: string, code: string, now = Date.now(), claim: () => boolean = () => true): Promise<Redeemed> {
     const plain = normalizeCode(code);
     const hash = plain ? await sha256(plain) : undefined;
     const hour = Math.floor(now / HOUR);
@@ -169,6 +179,7 @@ export class Accounts {
       if (owner.install === install && bound === OWNER) return { account: { id: OWNER } };
       if (owner.install !== null || Number(owner.expires) < now) return { status: 410, error: "used_up" };
       if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
+      if (!claim()) return { status: 401, error: "device_proof_invalid" };
       this.sql.exec("UPDATE owner_codes SET install = ? WHERE code = ?", install, hash!);
       this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, OWNER, now);
       console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
@@ -187,6 +198,7 @@ export class Accounts {
     const bound = this.home(install);
     if (bound === account.id && row.code_install === install) return { account };
     if (bound && bound !== account.id && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
+    if (!claim()) return { status: 401, error: "device_proof_invalid" };
     this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ?", install, account.id);
     this.sql.exec("DELETE FROM homes WHERE home = ?", account.id);
     this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, account.id, now);
