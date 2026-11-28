@@ -25,7 +25,7 @@ const SHOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAA
  * One request on a Mac with the screen allowed: the model answers its nth call with model(n), an output or a status to
  * fail with, and the node answers each tool call with node(tool, args).
  */
-async function request(text: string, model: (n: number) => unknown[] | number, node: (tool: string, args: any) => Record<string, unknown>, prepare?: (home: any) => void) {
+async function request(text: string, model: (n: number) => unknown[] | number, node: (tool: string, args: any) => Record<string, unknown>, prepare?: (home: InstanceType<typeof Home>) => void) {
   const stored = new Map<string, unknown>();
   const work: Promise<unknown>[] = [];
   const ctx = {
@@ -75,6 +75,8 @@ async function request(text: string, model: (n: number) => unknown[] | number, n
 
 const screenOffered = (body: any) => (body.tools ?? []).some((t: any) => /computer/.test(t.type) || ["get_window_state", "click", "type_text"].includes(t.name));
 const screenshots = (calls: [string, any][]) => calls.filter(([tool, args]) => tool === "computer" && args.action?.type === "screenshot").length;
+const busy = { ok: false, error: "Mail's Accessibility window is in use by another run.", busy: { app: "Mail", run: "other" } };
+const skipBusyWait = (home: InstanceType<typeof Home>) => home["waits"].set("other", "r");
 
 test("KAR-320: a screenshot that fails twice reruns the request without the screen, and a direct tool does it", async () => {
   const { reply, bodies, calls } = await request("open Safari", (n) => (n === 1 ? look : n === 2 ? said("Your screen looks blank.") : open({ app: "Safari", final: true })),
@@ -115,9 +117,9 @@ test("KAR-320: a screenshot that fails once and then works is retried, and the r
 
 test("KAR-320: a click that misses, or an app another run holds, isn't a broken screen, so there's no fallback run", async () => {
   const click = [{ type: "computer_call", id: "cc1", call_id: "cc1", action: { type: "click", x: 10, y: 10, button: "left" }, pending_safety_checks: [], status: "completed" }];
-  for (const failed of [{ ok: false, error: "Nothing to click at that point." }, { ok: false, error: "Mail is in use by another run.", busy: { app: "Mail", run: "other" } }]) {
+  for (const failed of [{ ok: false, error: "Nothing to click at that point." }, busy]) {
     const { reply, bodies } = await request("click send", (n) => (n === 1 ? click : said("I couldn't click it.")),
-      (_tool, args) => (args.action?.type === "screenshot" ? { ok: true, image: SHOT } : failed));
+      (_tool, args) => (args.action?.type === "screenshot" ? { ok: true, image: SHOT } : failed), skipBusyWait);
     assert.equal(bodies.length, 2, "no fallback run");
     assert.equal(screenOffered(bodies[1]), true);
     assert.deepEqual([reply.text, reply.state], ["I couldn't click it.", "done"]);
@@ -126,9 +128,18 @@ test("KAR-320: a click that misses, or an app another run holds, isn't a broken 
 
 test("KAR-320: a screenshot of an app another run holds isn't retried or taken for a broken screen", async () => {
   const { reply, bodies, calls } = await request("what's in Mail", (n) => (n === 1 ? look : said("Mail is busy with another run.")),
-    () => ({ ok: false, error: "Mail is in use by another run.", busy: { app: "Mail", run: "other" } }),
-    (home) => home.waits.set("other", "r"));
+    () => busy, skipBusyWait);
   assert.equal(screenshots(calls), 1, "a busy app isn't asked again");
+  assert.equal(bodies.length, 2, "no fallback run");
+  assert.equal(screenOffered(bodies[1]), true);
+  assert.deepEqual([reply.text, reply.state], ["Mail is busy with another run.", "done"]);
+});
+
+test("KAR-320: a screenshot retry that finds a busy app isn't taken for a broken screen", async () => {
+  let shots = 0;
+  const { reply, bodies, calls } = await request("what's in Mail", (n) => (n === 1 ? look : said("Mail is busy with another run.")),
+    () => (++shots === 1 ? { ok: false, error: "No screenshot." } : busy), skipBusyWait);
+  assert.equal(screenshots(calls), 2, "only the initial failure gets a retry");
   assert.equal(bodies.length, 2, "no fallback run");
   assert.equal(screenOffered(bodies[1]), true);
   assert.deepEqual([reply.text, reply.state], ["Mail is busy with another run.", "done"]);

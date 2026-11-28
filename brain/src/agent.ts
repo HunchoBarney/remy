@@ -288,9 +288,12 @@ class RemoteComputer implements Computer {
 
   /** A screenshot is only a read, so a failed one is tried once more before the run is told the screen failed. */
   async screenshot(): Promise<string> {
-    const look = () => this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
+    const look = async () => {
+      const result = await this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
+      if (result.busy) throw new Error(untrusted(this.turn.node.device, result.error ?? "no screenshot"));
+      return result;
+    };
     let result = await look();
-    if (result.busy) throw new Error(untrusted(this.turn.node.device, result.error ?? "no screenshot"));
     if (!result.ok || !result.image) {
       await new Promise((resolve) => setTimeout(resolve, SCREENSHOT_RETRY_MS));
       result = await look();
