@@ -4,11 +4,11 @@ import XCTest
 
 @MainActor
 final class RemoteConfirmationsTests: XCTestCase {
-    private let hash = String(repeating: "a", count: 64)
+    private let actionDigest = String(repeating: "a", count: 64)
 
     private func card(_ id: String = "step", tier: String = "ordinary", expires: Double = 61_000) -> [String: Any] {
         ["type": "confirm", "remote": true, "id": id, "prompt": "Demo PC: Click Send?",
-         "tier": tier, "action": hash, "expires_at": expires]
+         "tier": tier, "action": actionDigest, "expires_at": expires]
     }
 
     func testOnlyAnAcceptedPhysicalEventCanEchoTheExactAction() {
@@ -29,7 +29,7 @@ final class RemoteConfirmationsTests: XCTestCase {
         confirmations.answer("step", yes: true)
         XCTAssertEqual(answers.count, 1)
         XCTAssertEqual(answers[0]["id"] as? String, "step")
-        XCTAssertEqual(answers[0]["action"] as? String, hash)
+        XCTAssertEqual(answers[0]["action"] as? String, actionDigest)
         XCTAssertEqual(answers[0]["source"] as? String, "tap")
         XCTAssertEqual(answers[0]["yes"] as? Bool, true)
         XCTAssertTrue(confirmations.fromBrain(card()))
