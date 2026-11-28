@@ -142,6 +142,7 @@ export class Accounts {
       if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
       this.sql.exec("UPDATE owner_codes SET install = ? WHERE code = ?", install, hash!);
       this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, OWNER, now);
+      console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
       return { account: { id: OWNER } };
     }
     const row = hash ? this.sql.exec("SELECT id, name, revoked_at, code_install FROM accounts WHERE code = ?", hash).toArray()[0] : undefined;

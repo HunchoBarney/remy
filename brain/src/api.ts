@@ -235,7 +235,11 @@ async function admin(request: Request, pathname: string, method: string, deps: A
       if (state.revoked) return error(410, "revoked");
     }
     if (!(await setTier(deps.admission, { tokenHash: install }, "developer"))) return error(502, "keys_unavailable");
-    if (deps.accounts.home(install) !== bound) return error(409, "already_bound");
+    const current = deps.accounts.home(install);
+    if (current !== bound) {
+      if (!(await setTier(deps.admission, { tokenHash: install }, tierFor(current)))) console.error(JSON.stringify({ event: "restore_tier_failed", install: install.slice(0, 12) }));
+      return error(409, "already_bound");
+    }
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);
     console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
