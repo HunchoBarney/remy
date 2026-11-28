@@ -371,6 +371,11 @@ test("binding a device to the owner's home needs Touch ID for that full install 
   assert.equal(await bind({ install, kind: "windows" }), 200);
   assert.deepEqual(bound, [[install, "windows"]]);
   assert.ok(!JSON.stringify(log).includes(install), "the audit keeps only the 12-character prefix");
+  for (const kind of ["constructor", "toString", ["mac"]]) {
+    await store.allow("install.owner", `owner/${install.slice(0, 12)}`, "s1", undefined, { install, kind });
+    assert.equal(await bind({ install, kind }), 400, `${String(kind)} isn't a kind`);
+  }
+  assert.deepEqual(bound, [[install, "windows"]], "nothing unknown reaches the brain");
 
   const calls: string[] = [];
   const brain = { fetch: async (url: string, init: RequestInit) => (calls.push(`${init.method} ${new URL(url).pathname}${new URL(url).search}`), Response.json({ bound: true })) } as unknown as Fetcher;

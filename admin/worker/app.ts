@@ -62,7 +62,7 @@ async function approval(name: string, target: string, input: Record<string, unkn
     case "install.revoke": return `Sign out Mac ${short} (${who})`;
     case "home.allowance": return typeof input.cents === "number" ? `Give ${who} $${(input.cents / 100).toFixed(2)} more today` : `Give ${who} more today`;
     case "account.plan": return `Move ${who} to ${PLAN_NAMES[String(input.plan)] ?? "Beta"}`;
-    case "install.owner": return input.kind ? `Add ${KIND_NAMES[String(input.kind)]} ${short} to your home` : `Add device ${short} to your home, its kind pinned on first connect`;
+    case "install.owner": return Object.hasOwn(KIND_NAMES, String(input.kind)) ? `Add ${KIND_NAMES[String(input.kind)]} ${short} to your home` : `Add device ${short} to your home, its kind pinned on first connect`;
     default: return "Add a Mac to your home";
   }
 }
@@ -111,7 +111,7 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
       name: "install.owner", target: `owner/${install.slice(0, 12)}`,
       run: async (input) => {
         const kind = input.kind ?? undefined;
-        if (input.install !== install || (kind !== undefined && !(String(kind) in KIND_NAMES))) throw new SourceError(400, "invalid");
+        if (input.install !== install || (kind !== undefined && !(typeof kind === "string" && Object.hasOwn(KIND_NAMES, kind)))) throw new SourceError(400, "invalid");
         await source.bindOwner(install, kind as DeviceKind | undefined);
         return { reply: { bound: true }, detail: String(kind ?? "first_hello") };
       },
