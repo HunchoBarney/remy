@@ -211,6 +211,43 @@ test("a sign-out stops every run the install asked for, one whose socket has alr
   assert.equal(setup.pushes.length, 0, "a stopped run's reply isn't pushed");
 });
 
+test("one provider token serves every Home for 50 minutes, and a 403 mints a new one only after 20", async () => {
+  const key = await apnsKey();
+  const env = { APNS_KEY: key.pem, APNS_KEY_ID: "SHARED0001", APNS_TEAM_ID: "TEAM123456" };
+  let status = 200;
+  const used: string[] = [];
+  const transport: Transport = async (request) => {
+    used.push(request.headers.authorization);
+    return status === 200 ? { status } : { status, reason: "InvalidProviderToken" };
+  };
+  const to = { token: TOKEN, env: "sandbox" as const, key: Buffer.alloc(32).toString("base64url") };
+  const note = confirmPush("c1", "Send it?", Date.now());
+  const real = Date.now;
+  let offset = 0;
+  Date.now = () => real() + offset;
+  try {
+    await new Push(env, transport).send(to, "n", note);
+    await new Push(env, transport).send(to, "n", note);
+    assert.equal(new Set(used).size, 1, "a second Home reuses the first's token");
+    offset = 49 * 60 * 1000;
+    await new Push(env, transport).send(to, "n", note);
+    assert.equal(new Set(used).size, 1, "still good at 49 minutes");
+    offset = 51 * 60 * 1000;
+    status = 403;
+    await new Push(env, transport).send(to, "n", note);
+    assert.equal(new Set(used).size, 2, "a new one after 50 minutes");
+    offset += 19 * 60 * 1000;
+    status = 200;
+    await new Push(env, transport).send(to, "n", note);
+    assert.equal(new Set(used).size, 2, "a 403 doesn't mint again within 20 minutes");
+    offset += 2 * 60 * 1000;
+    await new Push(env, transport).send(to, "n", note);
+    assert.equal(new Set(used).size, 3, "after 20 minutes a refused token is replaced");
+  } finally {
+    Date.now = real;
+  }
+});
+
 test("with any APNs secret missing nothing is sent and push_skipped is logged", async () => {
   const logged: string[] = [];
   const log = console.log;

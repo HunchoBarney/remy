@@ -39,8 +39,11 @@ export const fetchTransport: Transport = async ({ url, headers, body }) => {
 };
 
 export const TOPIC = "com.karanvirkang.remy.ios";
-/** A provider token is good for an hour at APNs; a new one is made after 50 minutes. */
+/** A provider token is good for an hour at APNs; a new one is made after 50 minutes, and never within 20 of the last, even after a 403. */
 const JWT_MS = 50 * 60 * 1000;
+const MINT_MS = 20 * 60 * 1000;
+/** Provider tokens by team, key id and key, shared by every Home in this isolate, since APNs refuses a provider that mints too often. */
+const minted = new Map<string, { value: string; at: number; refused?: boolean }>();
 const ALERT_CHARS = 180;
 const HOSTS = { sandbox: "api.sandbox.push.apple.com", production: "api.push.apple.com" };
 
@@ -85,8 +88,6 @@ async function sealed(alert: Notification["alert"], key: string, node: string): 
 
 /** Sends notifications to APNs with an ES256 provider token made from the Worker's secrets. */
 export class Push {
-  private jwt?: { value: string; at: number };
-
   constructor(private readonly env: PushEnv, private readonly transport: Transport = fetchTransport) {}
 
   /** "gone": APNs says the token is dead (410, or BadDeviceToken), so the caller drops it. Never logs the token, the keys or the alert. */
@@ -133,21 +134,27 @@ export class Push {
       console.log(JSON.stringify({ event: "push_sent", kind: note.kind, status: 200 }));
       return "sent";
     }
-    if (answer.status === 403 && answer.reason?.endsWith("ProviderToken")) this.jwt = undefined;
+    const cached = minted.get(this.minter());
+    if (answer.status === 403 && answer.reason?.endsWith("ProviderToken") && cached?.value === jwt) cached.refused = true;
     console.error(JSON.stringify({ event: "push_failed", kind: note.kind, status: answer.status, ...(answer.reason ? { reason: answer.reason } : {}) }));
     return answer.status === 410 || answer.reason === "BadDeviceToken" ? "gone" : "failed";
   }
 
-  /** The provider token: ES256 over {alg, kid}.{iss, iat}, signed with the .p8 key, reused for 50 minutes. */
+  private minter = () => `${this.env.APNS_TEAM_ID}:${this.env.APNS_KEY_ID}:${this.env.APNS_KEY}`;
+
+  /** The provider token: ES256 over {alg, kid}.{iss, iat}, signed with the .p8 key, reused for 50 minutes (20 once APNs refused it). */
   private async token(): Promise<string> {
-    if (this.jwt && Date.now() - this.jwt.at < JWT_MS) return this.jwt.value;
+    const cached = minted.get(this.minter());
+    const age = cached ? Date.now() - cached.at : Infinity;
+    if (cached && (age < MINT_MS || (!cached.refused && age < JWT_MS))) return cached.value;
     const pem = this.env.APNS_KEY!.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, "").replace(/\\n|\s/g, "");
     const der = Uint8Array.from(atob(pem), (char) => char.charCodeAt(0));
     const key = await crypto.subtle.importKey("pkcs8", der, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
     const at = Date.now();
     const signed = base64url(JSON.stringify({ alg: "ES256", kid: this.env.APNS_KEY_ID })) + "." + base64url(JSON.stringify({ iss: this.env.APNS_TEAM_ID, iat: Math.floor(at / 1000) }));
     const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(signed)));
-    this.jwt = { value: signed + "." + base64url(signature), at };
-    return this.jwt.value;
+    const value = signed + "." + base64url(signature);
+    minted.set(this.minter(), { value, at });
+    return value;
   }
 }
