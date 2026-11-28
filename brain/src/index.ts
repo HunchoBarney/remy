@@ -3348,10 +3348,6 @@ export class Home extends DurableObject<Env> {
         reply = turn.consent;
         state = "confirm";
       } else if (turn.abort.signal.aborted) {
-        if (run.replaced) {
-          this.recordTurn(attachment.home, turnRow(id, started, turn.steps, "stopped", "replaced", cents));
-          return;
-        }
         stopped = true;
         reply = "Okay, I stopped.";
       } else {
@@ -3373,7 +3369,7 @@ export class Home extends DurableObject<Env> {
       if (!run.replaced) for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id }));
     }
     const confirm: NonNullable<Home["pendingConfirm"]> = { id: crypto.randomUUID(), at: Date.now() };
-    if (state === "confirm" && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
+    if (!run.replaced && state === "confirm" && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
       const { tool, arguments: args } = turn.consentAction;
       const step = node && home && keyed === true ? {
@@ -3391,13 +3387,18 @@ export class Home extends DurableObject<Env> {
       }
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
-    if (confirm.cloud && (run.stopped || run.replaced || requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester))) {
+    clearTimeout(run.alone);
+    if (run.replaced) {
+      this.recordTurn(attachment.home, turnRow(id, started, turn.steps, "stopped", "replaced", cents));
+      return;
+    }
+    if ((confirm.cloud || isCleanup(turn.consentAction)) && (run.stopped
+        || (confirm.cloud && (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester))))) {
       state = "done";
       stopped = true;
       reply = "Okay, I stopped.";
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
-    clearTimeout(run.alone);
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;

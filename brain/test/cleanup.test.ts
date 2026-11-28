@@ -553,6 +553,36 @@ test("the card reports confirmed, refused and untried counts, then undoes only t
   assert.ok(home.accounts.every((account) => account === "ca"));
 });
 
+test("a replaced cleanup keeps its partial undo but does not reply over the replacement", async () => {
+  const firstBatch = Promise.withResolvers<void>();
+  const finishBatch = Promise.withResolvers<void>();
+  const ids = Array.from({ length: 1_001 }, (_, i) => mail(`promo-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
+  const fake = gmail(ids);
+  const home = cleanupHome({ run: async (tool, args) => {
+    if (args.removeLabelIds) {
+      firstBatch.resolve();
+      await finishBatch.promise;
+    }
+    return fake.run(tool, args);
+  } });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "replace-plan", text: "clean up my Gmail", via: "typed" });
+  const archived = home.say({ type: "request", id: "replaced-archive", text: "yes", via: "typed" });
+  try {
+    await firstBatch.promise;
+    await home.say({ type: "request", id: "replacement", text: "undo", via: "typed" });
+  } finally {
+    finishBatch.resolve();
+    await archived;
+  }
+  assert.ok(home.sent.some((message) => message.type === "ended" && message.id === "replaced-archive"));
+  assert.ok(home.sent.some((message) => message.type === "reply" && message.id === "replacement"));
+  assert.ok(!home.sent.some((message) => message.type === "reply" && message.id === "replaced-archive"));
+  assert.deepEqual(fake.executed.filter((call) => call.args.removeLabelIds).map((call) => call.args.messageIds.length), [1000]);
+  await home.say({ type: "run.review", id: "replaced-undo", run: "replaced-archive", keep: false });
+  assert.deepEqual(fake.executed.filter((call) => call.args.addLabelIds).map((call) => call.args.messageIds.length), [1000, 1000]);
+});
+
 test("in a home: the plan is the confirm, one yes archives the batch, the run card's Undo puts it back, and a spoken undo then finds nothing", async () => {
   const fake = gmail(SMALL, { sent: SENT });
   const { sent, say, instance } = cleanupHome(fake);
