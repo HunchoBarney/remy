@@ -143,8 +143,12 @@ enum CodeSurfaces {
     /// in order, so a `;`, a pipe, a `$(…)` or a backtick he didn't say
     /// never matches, and with no doubt or question around them ("don't run
     /// …", "what does … do?"). A command over several lines is never named.
-    static func named(_ command: String, in words: String?) -> Bool {
+    /// Spoken words could come from a video or a call, so they never name a
+    /// command that fetches or installs code, and a question never names one
+    /// (KAR-308 voice rule); typed words keep the rule above.
+    static func named(_ command: String, in words: String?, spoken: Bool = false) -> Bool {
         guard let words, !command.contains(where: \.isNewline), !(words.contains("?") && !command.contains("?")) else { return false }
+        if spoken, fetchesCode(command) || asks(words) { return false }
         let wanted = command.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         let said = words.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard !wanted.isEmpty, wanted.count <= said.count else { return false }
@@ -159,6 +163,26 @@ enum CodeSurfaces {
             guard said[span].map(plain) == wanted else { return false }
             return !Consequence.hasNegation((said[..<start] + said[span.upperBound...]).joined(separator: " "))
         }
+    }
+
+    /// Whether a command fetches or installs code: a package manager, a download, a clone, or any URL or web address.
+    static func fetchesCode(_ command: String) -> Bool {
+        let lower = command.lowercased()
+        if lower.contains("://") || lower.contains("www.") { return true }
+        if lower.range(of: #"[a-z0-9-]\.(com|net|org|io|dev|ai|co|xyz|me|ly|gg|ru|cn|info|biz|site|online|top|tk)\b"#, options: .regularExpression) != nil {
+            return true
+        }
+        let words = lower.split(whereSeparator: { !($0.isLetter || $0.isNumber || "-_.".contains($0)) }).map(String.init)
+        let fetchers: Set<String> = ["pip", "pip3", "pipx", "uv", "uvx", "npm", "pnpm", "yarn", "npx", "bun", "bunx", "brew", "port", "gem", "conda",
+                                     "curl", "wget", "mas", "softwareupdate", "installer"]
+        let pairs: Set<String> = ["git clone", "git pull", "git fetch", "git submodule", "go install", "go get", "cargo install", "gh extension", "gh repo"]
+        return words.contains(where: fetchers.contains) || zip(words, words.dropFirst()).contains { pairs.contains("\($0) \($1)") }
+    }
+
+    /// Whether spoken words ask about something rather than tell Remy to do it: "what does … do", "is … safe".
+    private static func asks(_ words: String) -> Bool {
+        let first = CuaPolicy.normalize(words.lowercased()).split(separator: " ").first.map(String.init) ?? ""
+        return ["what", "whats", "why", "how", "does", "is", "are", "who", "where", "when", "which", "should"].contains(first)
     }
 
     static func question(_ command: String, kind: Kind, app: String) -> String {

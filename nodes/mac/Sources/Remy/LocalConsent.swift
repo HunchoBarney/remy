@@ -29,7 +29,7 @@ final class LocalConsent {
     }
     private var open: [String: Ask] = [:]
     /// What the person said or typed for each recent request, by its id: the only words that can name a command (CodeSurfaces).
-    private var words: [(run: String, text: String)] = []
+    private var words: [(run: String, text: String, spoken: Bool)] = []
     /// A clock that never goes back, whatever the Mac's date is set to.
     var now: () -> ContinuousClock.Instant = { .now }
 
@@ -45,10 +45,15 @@ final class LocalConsent {
     /// What the person said or typed on this Mac, as request `run`. A clear
     /// yes approves the open question for that run; anything else is a new
     /// request, and drops every question. A fuller transcript of the same
-    /// request replaces the first one's answer.
-    func heard(_ text: String, run: String) {
-        words = (words.filter { $0.run != run } + [(run, text)]).suffix(16)
+    /// request replaces the first one's answer. Words spoken while the room
+    /// wasn't `quiet` (another app playing sound, or Remy talking over them)
+    /// could be a video or a call: they never name a command, and their yes
+    /// approves nothing and leaves the question open (KAR-308 voice rule).
+    func heard(_ text: String, run: String, spoken: Bool = false, quiet: Bool = true) {
+        let trusted = !spoken || quiet
+        words = (words.filter { $0.run != run } + (trusted ? [(run, text, spoken)] : [])).suffix(16)
         guard Self.isYes(text) else { return clear() }
+        guard trusted else { return }
         approve(run: run)
     }
 
@@ -66,6 +71,9 @@ final class LocalConsent {
 
     /// The person's own words for request `run`, when this Mac heard or saw them.
     func said(_ run: String?) -> String? { words.last { $0.run == run }?.text }
+
+    /// Whether those words were spoken rather than typed.
+    func spoke(_ run: String?) -> Bool { words.last { $0.run == run }?.spoken ?? false }
 
     /// The run that asked the question the person's yes in request `run` answered, while that yes is fresh.
     func asker(ofYes run: String) -> String? {
