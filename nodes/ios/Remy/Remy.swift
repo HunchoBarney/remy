@@ -206,7 +206,6 @@ final class Remy {
         case .signedOut:
             PushContent.forget()
             Services.forgetInstall()
-            UserDefaults.standard.set(false, forKey: "approvalKeyRegistered")
             phase = .signedOut
             account = nil
             UserDefaults.standard.set(false, forKey: "signedIn")
@@ -340,7 +339,7 @@ final class Remy {
         do {
             let install = try await Services.installID()
             let context = try await ApprovalKey.authenticate(reason: confirm.remote ? "Approve this on your \(confirm.device.map(Self.deviceLabel) ?? "other device")" : "Approve this payment")
-            if !UserDefaults.standard.bool(forKey: "approvalKeyRegistered") {
+            if !ApprovalKey.registered {
                 guard let nonce = await registrationNonce() else { throw RemyError("Remy couldn't set up approvals. Try again.") }
                 let made = try ApprovalKey.registration(nonce: nonce, install: install, context: context)
                 guard link.send(["type": "approval_key.register", "id": nextID("key"), "alg": "es256", "key": made.key, "signature": made.signature]) else {
@@ -526,14 +525,14 @@ final class Remy {
                 }
             }
             if ["approval_key_required", "approval_key_invalid"].contains(message["error"]?.string) {
-                UserDefaults.standard.set(false, forKey: "approvalKeyRegistered")
+                ApprovalKey.registered = false
             }
             notice = message["error"]?.string
         case "push.registered":
             guard let key = message["key"]?.string else { return }
             Task { if let install = try? await Services.installID() { PushContent.save(key: key, install: install) } }
         case "approval_key.registered":
-            UserDefaults.standard.set(true, forKey: "approvalKeyRegistered")
+            ApprovalKey.registered = true
         case "approval_key.challenge":
             guard let id = message["id"]?.string else { return }
             waitingNonces.removeValue(forKey: id)?.resume(returning: message["nonce"]?.string)
