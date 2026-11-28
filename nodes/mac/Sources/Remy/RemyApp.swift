@@ -142,7 +142,15 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tvPairing.onChange = { [weak self] state in
             guard let self else { return }
             if let message = TVPairing.homeMessage(state) { self.home.window.send(message) }
-            if case .connected = state { self.home.settingsChanged() }
+            guard case .connected = state else { return }
+            if !TVSettings(.standard).enabled {
+                UserDefaults.standard.set(true, forKey: "tv.enabled")
+                if !self.paused {
+                    self.brain.stop()
+                    self.brain.start()
+                }
+            }
+            self.home.settingsChanged()
         }
         Feedback.gaze = { [weak self] in self?.eyes.diagnostics ?? [:] }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
