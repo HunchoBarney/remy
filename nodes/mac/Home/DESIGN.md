@@ -11,6 +11,7 @@ Rules the owner set. Each one quotes him. Read this before you change any visibl
 ## Interaction
 
 - **Anything a row or card opens appears as one centred card over the dimmed window, growing out of the row that opened it. Never a side sheet, a drawer or a new page.** The card is `components/detail-card.tsx` (Radix Dialog, opened with `openDetail` from `lib/detail.ts`). Esc or a click outside closes it, and Reduce Motion turns the grow into a fade.
+- The one exception is a list-and-detail tab such as Devices, where selecting a row shows its detail in the pane beside the list. Anything that detail opens is still the centred card.
 - Why (owner, 2026-11-25, on the rev 5 side sheet): "i dont like how when i click on something it opens on the right it should like a card that pops up in the center".
 
 ## Content
