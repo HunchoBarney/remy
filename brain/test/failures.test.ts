@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { screenTrouble } from "../src/agent.ts";
+import { failedReply, transient } from "../src/keys.ts";
+import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+
+const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+const said = (text: string) => [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }];
+const look = [{ type: "computer_call", id: "cc1", call_id: "cc1", action: { type: "screenshot" }, pending_safety_checks: [], status: "completed" }];
+const open = (args: Record<string, unknown>) => [{ type: "function_call", id: "fc1", call_id: "c1", name: "open", arguments: JSON.stringify(args), status: "completed" }];
+const CUA_DOWN = "Install Cua Driver in Applications before connecting.";
+const HELPER = "I can't control the screen right now because Remy's screen helper didn't start. Quit and reopen Remy, then try again.";
+const SHOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+/**
+ * One request on a Mac with the screen allowed: the model answers its nth call with model(n), an output or a status to
+ * fail with, and the node answers each tool call with node(tool, args).
+ */
+async function request(text: string, model: (n: number) => unknown[] | number, node: (tool: string, args: any) => Record<string, unknown>) {
+  const stored = new Map<string, unknown>();
+  const work: Promise<unknown>[] = [];
+  const ctx = {
+    storage: {
+      sql: memorySql(),
+      get: async (key: string) => structuredClone(stored.get(key)),
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string" ? [[key, value]] : Object.entries(key)) stored.set(k as string, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      setAlarm: async () => {},
+    },
+    getWebSockets: () => [],
+    waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
+  };
+  const bodies: any[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    bodies.push(await request.json());
+    const output = model(bodies.length);
+    if (typeof output === "number") return Response.json({ error: { message: "upstream exploded at keys.internal:8443" } }, { status: output });
+    return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", output, usage });
+  } };
+  const directory = { spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) };
+  const home = new Home(ctx as never, {
+    KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test",
+    DIRECTORY: { idFromName: () => "directory", get: () => directory },
+  } as never);
+  const sent: any[] = [];
+  const calls: [string, any][] = [];
+  const ws = {
+    serializeAttachment() {},
+    deserializeAttachment: () => ({ home: "owner", device: "mac", timeZone: "UTC", screen: true }),
+    send: (message: string) => {
+      const parsed = JSON.parse(message);
+      sent.push(parsed);
+      if (parsed.type !== "call") return;
+      calls.push([parsed.tool, parsed.args]);
+      setTimeout(() => home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: parsed.id, ...node(parsed.tool, parsed.args) })), 0);
+    },
+  };
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id: "r", text }));
+  for (let i = 0; i < 600 && !sent.some((message) => message.type === "reply"); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  await Promise.allSettled(work);
+  return { reply: sent.find((message) => message.type === "reply"), bodies, calls };
+}
+
+const screenOffered = (body: any) => (body.tools ?? []).some((t: any) => /computer/.test(t.type) || ["get_window_state", "click", "type_text"].includes(t.name));
+const screenshots = (calls: [string, any][]) => calls.filter(([tool, args]) => tool === "computer" && args.action?.type === "screenshot").length;
+
+test("KAR-320: a screenshot that fails twice reruns the request without the screen, and a direct tool does it", async () => {
+  const { reply, bodies, calls } = await request("open Safari", (n) => (n === 1 ? look : n === 2 ? said("Your screen looks blank.") : open({ app: "Safari", final: true })),
+    (tool) => (tool === "computer" ? { ok: false, error: CUA_DOWN } : { ok: true, text: "Opened Safari." }));
+  assert.equal(screenshots(calls), 2, "the failed screenshot is tried once more");
+  assert.equal(bodies.length, 3);
+  assert.equal(screenOffered(bodies[0]), true);
+  assert.equal(screenOffered(bodies[2]), false, "the fallback run is offered no computer tool");
+  assert.match(JSON.stringify(bodies[2].input), /The screen can't be used this turn/);
+  assert.deepEqual([reply.text, reply.state], ["Opened Safari.", "done"]);
+});
+
+test("KAR-320: a screenshot that fails twice with no other way through says the screen helper didn't start, never the node's words", async () => {
+  const { reply, bodies } = await request("click the blue button", (n) => (n === 1 ? look : n === 2 ? said("Done.") : 502),
+    () => ({ ok: false, error: CUA_DOWN }));
+  assert.equal(bodies.length, 3);
+  assert.ok(JSON.stringify(bodies[2].input).includes(HELPER), "the fallback run is told the sentence to say");
+  assert.deepEqual([reply.text, reply.state], [HELPER, "error"]);
+  assert.doesNotMatch(reply.text, /Cua Driver|Applications|connecting|keys\.internal/);
+});
+
+test("KAR-320: a screenshot that fails once and then works is retried, and the run carries on with the screen", async () => {
+  let shots = 0;
+  const { reply, bodies, calls } = await request("what's on my screen", (n) => (n === 1 ? look : said("Safari is showing the news.")),
+    () => (++shots === 1 ? { ok: false, error: "Cua timed out. A dispatched action may have completed; inspect before retrying." } : { ok: true, image: SHOT }));
+  assert.equal(screenshots(calls), 2);
+  assert.equal(bodies.length, 2, "no fallback run");
+  assert.match(JSON.stringify(bodies[1].input), /data:image\/png;base64,iVBOR/);
+  assert.deepEqual([reply.text, reply.state], ["Safari is showing the news.", "done"]);
+});
+
+test("KAR-320: a model 5xx before anything was done is retried once; after a step it isn't, and the reply says to check", async () => {
+  const fresh = await request("hi there", (n) => (n === 1 ? 502 : said("Hi.")), () => ({ ok: true }));
+  assert.deepEqual([fresh.bodies.length, fresh.reply.text, fresh.reply.state], [2, "Hi.", "done"]);
+
+  const twice = await request("hi there", () => 502, () => ({ ok: true }));
+  assert.deepEqual([twice.bodies.length, twice.reply.text, twice.reply.state], [2, "I couldn't finish that because my model didn't answer. Try again in a moment.", "error"]);
+
+  const partway = await request("open Notes and write a list", (n) => (n === 1 ? open({ app: "Notes" }) : 502), () => ({ ok: true, text: "Opened Notes." }));
+  assert.equal(partway.bodies.length, 2, "not retried once a step ran");
+  assert.deepEqual([partway.reply.text, partway.reply.state], ["Something went wrong partway through, so check what changed before you try again.", "error"]);
+});
+
+test("KAR-320: screenTrouble turns the node's error into one plain sentence that says what to do", () => {
+  assert.equal(screenTrouble("Remy can't see the screen without Screen Recording. Use the accessibility tools instead."),
+    "I can't see your screen because Remy doesn't have Screen Recording. Turn it on in System Settings, Privacy & Security, Screen Recording.");
+  assert.equal(screenTrouble("Remy needs Accessibility to click."),
+    "I can't control the screen because Remy doesn't have Accessibility. Turn it on in System Settings, Privacy & Security, Accessibility.");
+  for (const error of [CUA_DOWN, "The required Cua Driver Local build is missing from Applications. Restore the pinned migration dependency before connecting.", "driver crashed"]) {
+    assert.equal(screenTrouble(error), HELPER, error);
+  }
+  assert.equal(screenTrouble("no screenshot"), "I couldn't use the screen just now. Try again in a moment.");
+});
+
+test("KAR-320: only timeouts, 5xx and dropped connections are worth asking again, and no reply repeats the error", () => {
+  assert.equal(transient(Object.assign(new Error("Internal"), { status: 502 })), true);
+  assert.equal(transient(Object.assign(new Error("Bad"), { status: 400 })), false);
+  assert.equal(transient(Object.assign(new Error("limit"), { status: 429, code: "daily_limit" })), false);
+  assert.equal(transient(new Error("Request timed out.")), true);
+  assert.equal(transient(new Error("Connection error.")), true);
+  assert.equal(transient(new Error("needs consent")), false);
+  const leaked = new Error("ECONNRESET at keys.internal:8443 token=jv1_secret");
+  for (const acted of [false, true]) assert.doesNotMatch(failedReply(leaked, acted), /ECONNRESET|keys\.internal|jv1_/);
+});

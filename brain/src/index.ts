@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
-import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
+import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
+import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -17,7 +17,7 @@ import { OwnerPasskeys } from "./passkeys.ts";
 import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
-import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
+import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
 import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type PlanUsage, type Service, Spend } from "./spend.ts";
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
@@ -2266,9 +2266,24 @@ export class Home extends DurableObject<Env> {
       if (simple) reply = spoken(simple);
       else {
         turn.abort.signal.throwIfAborted();
-        const answer = await checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }),
-          [...history, system(notes), user(text)], windowCheck(client, this.env.MODEL, turn, goal(history, text)));
-        reply = spoken(answer) || "Done.";
+        const input = [...history, system(notes), user(text)];
+        const check = windowCheck(client, this.env.MODEL, turn, goal(history, text));
+        const attempt = (agent: Agent, input: AgentInputItem[]) =>
+          checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }), input, check);
+        let answer: string | undefined;
+        for (let retried = false; answer === undefined && !turn.screenFailed; retried = true) {
+          try {
+            answer = await attempt(agent, input);
+          } catch (error) {
+            if (turn.consent || turn.abort.signal.aborted || (!turn.screenFailed && (retried || turn.actions.length || !transient(error)))) throw error;
+          }
+        }
+        if (turn.screenFailed) {
+          turn.screenless = true;
+          answer = await attempt(buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup),
+            [...input, system(screenlessNote(turn, screenTrouble(turn.screenFailed)))]);
+        }
+        reply = spoken(answer ?? "") || "Done.";
       }
     } catch (error) {
       if (turn.consent) {
@@ -2291,7 +2306,7 @@ export class Home extends DurableObject<Env> {
         }));
         const code = (error as { code?: unknown } | null | undefined)?.code;
         failure = typeof code === "string" && limitReply(error) ? code : error instanceof ComposioError ? "app_error" : errorClass(error, "run_failed");
-        reply = limitReply(error) ?? "Sorry, that didn't work.";
+        reply = limitReply(error) ?? (turn.screenless && turn.screenFailed ? screenTrouble(turn.screenFailed) : failedReply(error, turn.actions.length > 0));
         state = "error";
       }
     } finally {
