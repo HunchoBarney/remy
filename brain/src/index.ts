@@ -1487,7 +1487,8 @@ export class Home extends DurableObject<Env> {
     const bound = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).home(node).catch(() => undefined);
     if (bound === undefined) return;
     if (bound !== home) return void await this.ctx.storage.delete(pushKey(node));
-    if ((await this.push.send(to, note)) === "gone") await this.ctx.storage.delete(pushKey(node));
+    if ((await this.push.send(to, note)) !== "gone") return;
+    if ((await this.ctx.storage.get<Registration>(pushKey(node)))?.token === to.token) await this.ctx.storage.delete(pushKey(node));
   }
 
   /** The first time an install connects to this home, the devices already here hear it joined; the home's first install is only noted. */

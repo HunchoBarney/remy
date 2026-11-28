@@ -350,6 +350,22 @@ test("APNs' 410 or BadDeviceToken drops the stored token, and so does an install
     assert.equal(stored.has("push:" + "phone-1".padEnd(64, "0")), answer.status === 500, answer.reason);
   }
 
+  {
+    const NEWER = "cd".repeat(32);
+    const setup = await home(() => [say("Done.")], () => {
+      setup.stored.set("push:" + "phone-1".padEnd(64, "0"), { token: NEWER, env: "sandbox" });
+      return { status: 410, reason: "Unregistered" };
+    });
+    const phone = await setup.connect("phone-1", IOS);
+    await setup.tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
+    const request = setup.tell(phone, { type: "request", id: "r1", text: "turn on dark mode" });
+    await setup.close(phone);
+    await request;
+    await setup.settled();
+    assert.equal(setup.pushes.length, 1);
+    assert.deepEqual(setup.stored.get("push:" + "phone-1".padEnd(64, "0")), { token: NEWER, env: "sandbox" }, "a token registered while APNs refused the old one stays");
+  }
+
   const { tell, connect, close, settled, stored, pushes, directory } = await home(() => [say("Done.")]);
   const phone = await connect("phone-1", IOS);
   await tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
