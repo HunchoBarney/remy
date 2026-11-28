@@ -14,6 +14,8 @@ import { keysClient, replyCents } from "../src/keys.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { untrusted } from "../src/untrusted.ts";
 import { spoken } from "../src/tools/web-search.ts";
+import { locationNote } from "../src/location.ts";
+import { shape, weatherNote } from "../src/weather.ts";
 import { memorySql } from "../test/sqlite.ts";
 import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
 import { archiveReply, archiveResult, isCleanup, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, type Unsubscribe, unsubscribeTargets } from "../src/cleanup.ts";
@@ -69,6 +71,11 @@ async function play(test: Case): Promise<Result> {
   const memory = new SqlMemory(memorySql());
   const { tally, budget } = meter();
   const started = Date.now();
+  const local = test.localWeather;
+  const timeZone = local?.place.tz ?? TZ;
+  const forecast = local && shape([0, 1, 2].map((day) => ({
+    at: started + day * 86_400_000, temp: day === 1 ? local.tomorrow : 12, humidity: 40, wind: 0, symbol1: "clearsky_day",
+  })), local.place, started, timeZone);
   let history: AgentInputItem[] = [];
   let pending: { consent?: string; action?: Turn["pendingAction"] } = {};
   const turns: TurnLog[] = [];
@@ -77,6 +84,7 @@ async function play(test: Case): Promise<Result> {
     if (typeof step !== "string" && step.when === "asked" && !(turns.at(-1)?.state === "confirm" || ASK.test(turns.at(-1)?.reply ?? ""))) continue;
     world.turn = turns.length;
     const turn = new Turn(node, said);
+    turn.location = local?.place;
     const archive = isCleanup(pending.action) ? pending.action : undefined;
     const archiveAnswer = archive ? archiveReply(said) : undefined;
     if (!archive) {
@@ -93,6 +101,7 @@ async function play(test: Case): Promise<Result> {
       scan: (progress, signal) => scanInbox(execute, { signal, progress }), undo: async () => "There's no inbox cleanup from the last week to undo.",
       targets: (scan) => unsubscribeTargets(execute, scan),
     };
+    const notes = [NOTES, ...(local ? [locationNote(local.place)] : []), ...(forecast ? [weatherNote(forecast, timeZone)] : []), clock(new Date(), timeZone)].join("\n\n");
     const t0 = Date.now();
     const callsBefore = world.calls.length;
     let reply = "";
@@ -110,8 +119,8 @@ async function play(test: Case): Promise<Result> {
           reply = "Should I use the Gmail cleanup plan as shown, or change what it includes?";
           pending = prior;
         } else {
-          const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, TZ, memory, apps, undefined, cleanup);
-          const result = await new Runner({ tracingDisabled: true, callModelInputFilter: cacheable }).run(agent, [...history, system(`${NOTES}\n\n${clock(new Date(), TZ)}`), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
+          const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, timeZone, memory, apps, undefined, cleanup);
+          const result = await new Runner({ tracingDisabled: true, callModelInputFilter: cacheable }).run(agent, [...history, system(notes), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
           reply = spoken(String(result.finalOutput ?? "")) || "Done.";
         }
       } catch (e) {

@@ -22,6 +22,7 @@ import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { consequentialPress, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
+import type { Location } from "./location.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -108,6 +109,7 @@ export interface ForgetTarget { ids: number[]; about?: string }
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   readonly abort = new AbortController();
+  location?: Location;
   consent?: string;
   /** The node's key for the step `consent` asks about. It never reaches the model. */
   consentToken?: string;
@@ -627,7 +629,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...(turn.screens ? [turn.screens] : []), ...passthrough, ...elsewhere],
+    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone, turn.location), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...(turn.screens ? [turn.screens] : []), ...passthrough, ...elsewhere],
   });
 }
 

@@ -39,7 +39,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let buddy = RemyBuddy()
     private lazy var home = HomeLink(brain: brain)
     private let nextEvent = NextEventItem()
-    private let place = MacPlace()
+    private let place = MacPlace.shared
     private let eyes = Eyes()
     /// Whether the brain offers TV control to this home, which shows it in Labs.
     private var tvAllowed = false
@@ -63,12 +63,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nextEvent.start()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
+        place.onChange = { [weak self] place in self?.reportPlace(place) }
         brain.onConnected = { [weak self] up in
             self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
             self?.home.connected(up)
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
             if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
-            if up { self?.place.report { message in self?.brain.forward(message) {} } }
+            if up, let place = self?.place.cached { self?.reportPlace(place) }
             if up { self?.relinkIfNeeded() }
         }
         brain.onRefused = { [weak self] in self?.signInAgain() }
@@ -93,7 +94,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
-        voice.onSettledRequest = { id, text, quiet in LocalConsent.shared.settleSpeech(text, run: id, quiet: quiet) }
+        voice.onSettledRequest = { [weak self] id, text, quiet in
+            LocalConsent.shared.settleSpeech(text, run: id, quiet: quiet)
+            if let self, brain.connected, sentToBrain.contains(id), quiet, let text, MacPlace.usesLocation(text) {
+                place.requestPermission()
+            }
+        }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
@@ -315,6 +321,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.paused(paused)
         if paused {
             brain.stopRun()
+            place.stop()
             brain.stop()
             voice.disarm()
             eyes.pause()
@@ -329,6 +336,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.sleep()
         brain.stopRun()
         tools.stopScrolling()
+    }
+
+    private func reportPlace(_ place: CoarsePlace?) {
+        guard brain.connected else { return }
+        brain.forward(["type": "place.mac", "place": place?.json as Any? ?? NSNull()]) {}
     }
 
     /// Requests the Mac runs itself, by delegation id: their brain replies, if any, are dropped.
