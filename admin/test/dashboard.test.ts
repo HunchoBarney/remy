@@ -397,32 +397,44 @@ test("binding a device to the owner's home needs Touch ID for that full install 
   assert.deepEqual(calls, [`POST /admin/installs/${install}/owner?kind=windows`, `POST /admin/installs/${install}/owner`]);
 });
 
-test("re-links: the page sees prefixes and whether the new device is still signed in, matched on its full install, and a bad home is refused", async () => {
-  const [from, to, gone] = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
+test("re-links expose only prefixes and match the current binding by full digest and home", async () => {
+  const [from, to, gone, elsewhere] = ["a", "b", "c", "e"].map((char) => char.repeat(64));
   const home = `acct_${"1".repeat(20)}`;
   const calls: string[] = [];
   const brain = {
     fetch: async (url: string) => {
       const { pathname, search } = new URL(url);
       calls.push(pathname + search);
-      if (pathname === "/admin/relinks") return Response.json({ relinks: [{ from, to, home, at: 2 }, { from: to, to: gone, home, at: 1 }] });
-      if (pathname === "/admin/installs") return Response.json({ installs: [{ install: to, home, at: 2 }, { install: gone.slice(0, 12) + "d".repeat(52), home, at: 1 }] });
+      if (pathname === "/admin/relinks") return Response.json({ relinks: [
+        { from, to, home, at: 3 }, { from: to, to: gone, home, at: 2 }, { from: gone, to: elsewhere, home, at: 1 },
+      ] });
+      if (pathname === "/admin/installs") return Response.json({ installs: [
+        { install: to, home, at: 3 }, { install: gone.slice(0, 12) + "d".repeat(52), home, at: 2 }, { install: elsewhere, home: "owner", at: 1 },
+      ] });
       return new Response("Not found\n", { status: 404 });
     },
   } as unknown as Fetcher;
-  const moves = await brainSource(brain).relinks(home);
-  assert.deepEqual(moves, [
-    { from: from.slice(0, 12), to: to.slice(0, 12), bound: true, home, at: 2 },
-    { from: to.slice(0, 12), to: gone.slice(0, 12), bound: false, home, at: 1 },
-  ]);
-  assert.ok(calls.includes(`/admin/relinks?home=${home}`));
-  assert.ok(!JSON.stringify(moves).includes(to));
-  assert.equal(await brainSource({ fetch: async () => new Response("Not found\n", { status: 404 }) } as unknown as Fetcher).relinks(), null);
+  const expected = { relinks: [
+    { from: from.slice(0, 12), to: to.slice(0, 12), bound: true, home, at: 3 },
+    { from: to.slice(0, 12), to: gone.slice(0, 12), bound: false, home, at: 2 },
+    { from: gone.slice(0, 12), to: elsewhere.slice(0, 12), bound: false, home, at: 1 },
+  ] };
   const { deps } = setup();
-  const get = (path: string) => handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), deps);
-  assert.equal((await get(`/api/relinks?home=${home}`)).status, 200);
-  assert.equal((await get("/api/relinks")).status, 200);
+  const get = (path: string, source = brainSource(brain)) => handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), { ...deps, source });
+  assert.deepEqual(await (await get(`/api/relinks?home=${home}`)).json(), expected);
+  assert.deepEqual(await (await get("/api/relinks")).json(), expected);
   assert.equal((await get(`/api/relinks?home=install:${"a".repeat(64)}`)).status, 400);
+  assert.deepEqual(calls, [`/admin/relinks?home=${home}`, `/admin/installs?home=${home}`, "/admin/relinks", "/admin/installs"]);
+  assert.equal((await handle(new Request(ORIGIN + "/api/relinks"), deps)).status, 403);
+
+  const missing = () => new Response("Not found\n", { status: 404 });
+  const oldBrain = { fetch: async (url: string) => {
+    assert.equal(new URL(url).pathname, "/admin/relinks");
+    return missing();
+  } } as unknown as Fetcher;
+  assert.deepEqual(await (await get("/api/relinks", brainSource(oldBrain))).json(), { relinks: null });
+  const noInstalls = { fetch: async (url: string) => new URL(url).pathname === "/admin/relinks" ? brain.fetch(url) : missing() } as unknown as Fetcher;
+  assert.equal((await get("/api/relinks", brainSource(noInstalls))).status, 502);
 });
 
 test("approval keys: the page sees prefixes, and the brain client trusts the one full install a prefix names with exactly the signed fields", async () => {
