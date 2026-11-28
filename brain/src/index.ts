@@ -189,6 +189,8 @@ const CALLS_REFUSED = {
 };
 /** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
 const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
+/** What a bare yes hears when two questions were waiting on it, so Remy won't guess which one it approves. */
+export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
@@ -426,6 +428,8 @@ export class Home extends DurableObject<Env> {
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, and when it was asked. */
   private pendingConfirm?: { id: string; at: number };
+  /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
+  private pendingContested = false;
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
@@ -1395,8 +1399,14 @@ export class Home extends DurableObject<Env> {
     }
   }
 
+  /** Whether a question asked of this install is still waiting for its yes. */
+  private waiting(ws: WebSocket): boolean {
+    return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+  }
+
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
   private ask(ws: WebSocket, ask: Ask): void {
+    this.pendingContested = this.waiting(ws);
     this.pending = ask.prompt;
     this.pendingNode = attached(ws).node;
     this.pendingToken = undefined;
@@ -1848,6 +1858,12 @@ export class Home extends DurableObject<Env> {
       }
       return void await this.say(ws, id, text, undefined, `Okay, I cancelled it on the ${where}.`);
     }
+    if (mine && this.pendingContested && this.waiting(ws) && affirmative(text)) {
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
+      this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
+      this.pendingContested = false;
+      return void await this.say(ws, id, text, undefined, CONTESTED_YES);
+    }
     let carried: { label: string; slot: number } | undefined;
     if (concurrent) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
@@ -2077,6 +2093,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
     if (state === "confirm") {
+      this.pendingContested = this.waiting(ws);
       this.pending = turn.consent;
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;
