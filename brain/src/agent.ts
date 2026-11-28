@@ -20,6 +20,10 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { consequentialPress, screenWrite, type Write } from "./done.ts";
+import { DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, TOOL_NAME } from "./devices.ts";
+
+/** Arguments only the brain sets on a node call, never taken from the model, and never sent to a device other than the requester's. */
+const RESERVED = new Set(["approved", "approval", "agent", "private"]);
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
@@ -51,6 +55,11 @@ export type RunStatus = Status & { id: string; started_at: number; label?: strin
 /** The brain's side of one connected device. */
 export interface NodeLink {
   device: string;
+  /** What the device is (src/devices.ts); a node that didn't say is a Mac. */
+  kind?: Kind;
+  /** The short word for it in steps and notes ("PC"), and the prefix its tools carry while it isn't the requester's device. */
+  label?: string;
+  prefix?: string;
   tools: NodeTool[];
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
@@ -133,6 +142,9 @@ export class Turn {
   /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */
   receipted?: (action: AppAction) => boolean;
 
+  /** The other devices online in the home, whose tools the agent sees with their prefix. */
+  others: NodeLink[] = [];
+
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
 
@@ -145,8 +157,9 @@ export class Turn {
     throw new Error("needs consent");
   }
 
-  async call(tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
+  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
+    if (node !== this.node) return this.callOn(node, tool, args, step);
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
@@ -171,6 +184,24 @@ export class Turn {
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
     return result;
+  }
+
+  /**
+   * A step on another device in the home. That device asks for its own yes (docs/node-protocol.md), so no approval, agent
+   * or private flag from this run goes with it, and a consent it answers with is never put to the person here.
+   */
+  private async callOn(node: NodeLink, tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
+    const where = `${step} on the ${node.label ?? node.device}`;
+    node.status({ state: "acting", device: node.device, step: where });
+    const started = Date.now();
+    const result = await node.call(tool, Object.fromEntries(Object.entries(args).filter(([key]) => !RESERVED.has(key))));
+    this.toolMs += Date.now() - started;
+    const answered: NodeResult = result.consent
+      ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
+      : result;
+    const said = answered.ok ? (answered.text ?? "done").slice(0, 160) : `failed (${answered.error})`;
+    this.actions.push(`${where}: ${this.private ? masked(said) : said}`);
+    return answered;
   }
 
   text(result: NodeResult): string {
@@ -290,6 +321,16 @@ export const FINAL = { type: "boolean", description: "true when this call is the
 
 /** Runs one direct tool on the node and returns its report; with final: true the report is the answer. */
 export type Direct = (name: string, args: Record<string, unknown>, step: string) => Promise<string>;
+
+const COMPUTER_STEPS: Record<string, string> = {
+  screenshot: "Looking at the screen", click: "Clicking", double_click: "Double-clicking", type: "Typing", keypress: "Pressing keys", scroll: "Scrolling", move: "Moving the pointer", drag: "Dragging",
+};
+
+/** The step a device's own tool shows while it runs. */
+const deviceStep = (name: string, args: Record<string, unknown>) => name === "open_app" && typeof args.name === "string" ? `Opening ${args.name.slice(0, 40)}`
+  : name === "open_url" ? "Opening the page"
+  : name === "computer" ? COMPUTER_STEPS[String((args.action as { type?: unknown } | undefined)?.type)] ?? "Using the screen"
+  : name.replaceAll("_", " ");
 
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
@@ -450,13 +491,27 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       },
     }),
   ];
-  const passthrough = turn.node.tools.filter((t) => CUA_TOOLS.has(t.name)).map((t) => tool({
+  const mac = (turn.node.kind ?? "mac") === "mac";
+  const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
+    name,
+    description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${t.description.slice(0, DEVICE_TOOL_DESCRIPTION)}`,
+    parameters: t.input_schema as any,
+    strict: false,
+    execute: async (args: any) => {
+      const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
+      const said = result.ok ? untrusted(node.device, turn.text(result)) : `Failed: ${untrusted(node.device, result.error ?? "unknown error")}`;
+      return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
+    },
+  });
+  const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name)).slice(0, DEVICE_TOOLS);
+  const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name)).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
     parameters: t.input_schema as any,
     strict: false,
     execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
-  }));
+  })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
+  const elsewhere = turn.others.flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
 
   return new Agent({
     name: "Remy",
@@ -472,7 +527,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct, turn), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough],
+    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough, ...elsewhere],
   });
 }
 
