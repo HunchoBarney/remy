@@ -827,8 +827,8 @@ export function createApp(deps: Deps) {
     if (!TOKEN.test(token)) return fail(c, UNKNOWN_INSTALL);
     const tokenHash = await sha256Hex(token);
     if (typeof reserve !== "number") {
-      const found = await ledger.lookup({ tokenHash });
-      if ("status" in found) return fail(c, found);
+      const denied = await ledger.checkHostedAccess({ tokenHash, now: now() });
+      if (denied) return fail(c, denied);
     }
     const reserveCents = typeof reserve === "number" ? reserve : await reserve(c);
     const admittedAt = now();

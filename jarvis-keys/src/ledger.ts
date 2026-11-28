@@ -230,6 +230,26 @@ export const PAUSED: Denial = {
   retryAfter: 300,
 };
 
+export const SIGN_IN_REQUIRED: Denial = {
+  status: 401,
+  code: "sign_in_required",
+  message: "Sign in to Remy to use its voice and AI.",
+};
+
+/** A signed-in account with no plan or tier yet: its access is pending, not refused for a limit. */
+export const NOT_ADMITTED: Denial = {
+  status: 403,
+  code: "not_admitted",
+  message: "Your Remy access is pending.",
+};
+
+/** A brain install whose trial has ended: it gets no hosted AI until the brain puts it on a plan. */
+export const TRIAL_ENDED: Denial = {
+  status: 403,
+  code: "trial_ended",
+  message: "Your Remy trial has ended.",
+};
+
 /** The longest a trial can run from its start, however the brain moves its end. */
 export const MAX_TRIAL_MS = 31 * DAY;
 
@@ -344,8 +364,11 @@ export class Ledger {
   }
 
   /**
-   * Checks the kill switch, the install, its budget and its rate and its
-   * account's rate, then charges `reserveCents` at once, so requests in
+   * Checks the kill switch, the install, that it's signed in to an account
+   * or on the brain's `member` or `developer` tier (any other install gets
+   * 401 `sign_in_required`, KAR-213), that a signed-in account has a plan or
+   * tier of its own (else 403 `not_admitted`), its budget and its rate
+   * and its account's rate, then charges `reserveCents` at once, so requests in
    * flight together can't spend past a cap. The caller settles the
    * difference with `charge`. A `live` request (metered Live) is bounded by
    * the tier's monthly minutes, so it skips the install's daily cap and its
@@ -369,9 +392,9 @@ export class Ledger {
     slot?: { id: string; perInstall: number; global: number };
   }): { installID: string } | Denial {
     const { route, reserveCents, limits, now, live = false, inFlight, slot } = input;
-    const found = this.lookup(input);
-    if ("status" in found) return found;
-    const install = { id: found.installID };
+    const access = this.hostedSubject(input);
+    if ("status" in access) return access;
+    const { installID, googleAccount, pool, subject: { tier, plan, trial, holder, account: accountScope } } = access;
     const day = utcDay(now);
     const overCap = (scope: string, cap: number) => {
       const spent = this.spent(scope, day);
@@ -387,9 +410,8 @@ export class Ledger {
       this.hit("global_refusals", Math.floor(now / DAY), Number.MAX_SAFE_INTEGER);
       return serviceLimit;
     }
-    if (this.pool(install.id, now) === "anonymous" && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
-    const { tier, plan, trial, holder, account: accountScope } = this.subject(install.id, now);
-    const own = this.spendScope(install.id);
+    if (pool === "anonymous" && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
+    const own = this.spendScope(installID);
     const caps = tier === "member" ? limits.memberCaps[plan ?? "none"] ?? limits.memberCaps.none : undefined;
     const scopes = caps && accountScope !== undefined ? [own, accountScope] : [own];
     if (!live && tier !== "developer" && scopes.some((scope) => overCap(scope, caps?.dailyCents ?? limits.installDailyCents))) {
@@ -421,7 +443,7 @@ export class Ledger {
       this.sql.all("DELETE FROM in_flight WHERE started_at <= ?", now - IN_FLIGHT_EXPIRY);
       const running = (where = "", ...params: SqlValue[]) =>
         this.sql.all<{ count: number }>(`SELECT COUNT(*) AS count FROM in_flight ${where}`, ...params)[0]?.count ?? 0;
-      if (running("WHERE install_id = ?", install.id) >= limits.inFlight.perInstall) {
+      if (running("WHERE install_id = ?", installID) >= limits.inFlight.perInstall) {
         return { status: 429, code: "too_many_in_flight", message: "This Mac has too many requests running. Try again in a moment.", retryAfter: 5 };
       }
       if (running() >= limits.inFlight.global) {
@@ -431,7 +453,7 @@ export class Ledger {
     if (slot) {
       this.sql.all("DELETE FROM live_open WHERE opened_at <= ?", now - DAY);
       const open = this.sql.all<{ total: number; mine: number }>(
-        "SELECT COUNT(*) AS total, COALESCE(SUM(install_id = ?), 0) AS mine FROM live_open", install.id)[0];
+        "SELECT COUNT(*) AS total, COALESCE(SUM(install_id = ?), 0) AS mine FROM live_open", installID)[0];
       if (open.mine >= slot.perInstall) {
         return {
           status: 429,
@@ -450,10 +472,8 @@ export class Ledger {
       }
     }
     const minute = Math.floor(now / MINUTE);
-    const account = this.sql.all<{ account_id: string }>(
-      "SELECT account_id FROM install_accounts WHERE install_id = ?", install.id)[0]?.account_id;
-    if (!this.hit(`rate:${install.id}:${route}`, minute, limits.perMinute[route])
-      || (account !== undefined && !this.hit(`rate:account:${account}:${route}`, minute, limits.perMinute[route]))) {
+    if (!this.hit(`rate:${installID}:${route}`, minute, limits.perMinute[route])
+      || (googleAccount !== undefined && !this.hit(`rate:account:${googleAccount}:${route}`, minute, limits.perMinute[route]))) {
       return {
         status: 429,
         code: "rate_limited",
@@ -462,14 +482,14 @@ export class Ledger {
       };
     }
     if (inFlight !== undefined) {
-      this.sql.all("INSERT INTO in_flight (id, install_id, started_at) VALUES (?, ?, ?)", inFlight, install.id, now);
+      this.sql.all("INSERT INTO in_flight (id, install_id, started_at) VALUES (?, ?, ?)", inFlight, installID, now);
     }
     if (slot) {
       this.sql.all("INSERT INTO live_open (slot, install_id, cents, opened_at) VALUES (?, ?, ?, ?)",
-        slot.id, install.id, reserveCents, now);
+        slot.id, installID, reserveCents, now);
     }
-    this.charge({ installID: install.id, cents: reserveCents, now, live });
-    return { installID: install.id };
+    this.charge({ installID, cents: reserveCents, now, live });
+    return { installID };
   }
 
   /** Records the Live session a slot admitted, so its usage reports and its end find the slot. */
@@ -508,6 +528,25 @@ export class Ledger {
       return { status: 403, code: "revoked", message: "This Mac's access to Remy's service was turned off." };
     }
     return { installID: install.id };
+  }
+
+  checkHostedAccess(input: { tokenHash: string; now: number }): Denial | null {
+    const access = this.hostedSubject(input);
+    return "status" in access ? access : null;
+  }
+
+  private hostedSubject(input: { tokenHash: string; now: number }) {
+    const found = this.lookup(input);
+    if ("status" in found) return found;
+    const { installID } = found;
+    const googleAccount = this.sql.all<{ account_id: string }>(
+      "SELECT account_id FROM install_accounts WHERE install_id = ?", installID)[0]?.account_id;
+    const subject = this.subject(installID, input.now);
+    if (subject.trialEnded) return TRIAL_ENDED;
+    if (googleAccount === undefined && subject.tier !== "member" && subject.tier !== "developer") return SIGN_IN_REQUIRED;
+    const pool = this.pool(subject.tier);
+    if (googleAccount !== undefined && pool === "anonymous") return NOT_ADMITTED;
+    return { installID, googleAccount, pool, subject };
   }
 
   /**
@@ -791,10 +830,10 @@ export class Ledger {
    * count, and `account`, the spend scope its caps sum), else its Mac's
    * usage, trial and top-ups (see `spendScope`, also `holder`) with its
    * own tier, or with its Google account's tier and usage when it's signed
-   * in. A `trial` that has ended reads as tier `none`.
+   * in. A `trial` that has ended reads as tier `none`, with `trialEnded`.
    */
   private subject(installID: string, now: number): {
-    key: string; holder: string; account?: string; tier?: string; plan?: string;
+    key: string; holder: string; account?: string; tier?: string; plan?: string; trialEnded?: boolean;
     trial?: { startedAt: number; endsAt: number; baseSeconds: number; baseCents: number };
   } {
     const brain = this.sql.all<{ account_id: string; tier: string; plan: string | null }>(
@@ -813,7 +852,7 @@ export class Ledger {
     if (own?.tier === "member" && own.plan === "trial") {
       const row = this.sql.all<{ started_at: number; ends_at: number; base_seconds: number; base_cents: number }>(
         "SELECT started_at, ends_at, base_seconds, base_cents FROM install_trials WHERE install_id = ?", holder)[0];
-      if (!row || row.ends_at <= now) return { ...base, tier: "none" };
+      if (!row || row.ends_at <= now) return { ...base, tier: "none", trialEnded: true };
       return {
         ...base, tier: "member", plan: "trial",
         trial: { startedAt: row.started_at, endsAt: row.ends_at, baseSeconds: row.base_seconds, baseCents: row.base_cents },
@@ -828,8 +867,7 @@ export class Ledger {
    * other than `none`; else `anonymous`, which includes signed-in accounts
    * with no plan and installs on the default tier.
    */
-  private pool(installID: string, now: number): "member" | "anonymous" {
-    const { tier } = this.subject(installID, now);
+  private pool(tier: string | undefined): "member" | "anonymous" {
     return tier !== undefined && tier !== "none" && Object.hasOwn(this.plans.tiers, tier) ? "member" : "anonymous";
   }
 
@@ -885,9 +923,9 @@ export class Ledger {
     const status = this.liveStatus(installID, now);
     const day = utcDay(now);
     const overGlobal = input.globalDailyCents !== undefined && this.spent("global", day) >= input.globalDailyCents;
-    const overPool = input.anonymousDailyCents !== undefined && this.pool(installID, now) === "anonymous"
-      && this.spent(ANONYMOUS_POOL, day) >= input.anonymousDailyCents;
     const { tier, plan, trial, holder, account } = this.subject(installID, now);
+    const overPool = input.anonymousDailyCents !== undefined && this.pool(tier) === "anonymous"
+      && this.spent(ANONYMOUS_POOL, day) >= input.anonymousDailyCents;
     const caps = tier === "member" && input.memberCaps ? input.memberCaps[plan ?? "none"] ?? input.memberCaps.none : undefined;
     const overMember = caps !== undefined
       && this.periodSpend(account ?? this.spendScope(installID), now, trial) >= this.periodCap(holder, caps, now);
@@ -934,9 +972,9 @@ export class Ledger {
     if (input.slot !== undefined) this.sql.all("DELETE FROM live_open WHERE slot = ? AND session_id IS NULL", input.slot);
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
-    const { account } = this.subject(input.installID, input.now);
+    const { account, tier } = this.subject(input.installID, input.now);
     const mine = [this.spendScope(input.installID), ...(account === undefined ? [] : [account])];
-    const pooled = this.pool(input.installID, input.now) === "anonymous" ? [ANONYMOUS_POOL] : [];
+    const pooled = this.pool(tier) === "anonymous" ? [ANONYMOUS_POOL] : [];
     for (const scope of [...mine.map((scope) => (input.live ? `live:${scope}` : scope)), "global", ...pooled]) {
       this.sql.all(
         "INSERT INTO spend (scope, day, cents) VALUES (?, ?, ?) ON CONFLICT (scope, day) DO UPDATE SET cents = cents + excluded.cents",
@@ -1031,7 +1069,7 @@ export class Ledger {
 
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
-  [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
+  [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
     | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"
     | "openLiveSession" | "endLiveSession"]:

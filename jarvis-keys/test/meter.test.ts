@@ -24,7 +24,7 @@ const fixtures: [string, Fixture][] = readdirSync(dir).filter((file) => file.end
 
 /** A meter on a fake clock and fake sideband, reporting to a real ledger on Node's SQLite. */
 function rig(vars: Record<string, string> = {}, attaches: Attach[] = ["ok"], settings: Partial<MeterSettings> = {}) {
-  const config = loadConfig({ OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", ...vars });
+  const config = loadConfig({ OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", DEFAULT_TIER: "jarvis", ...vars });
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { all: (query, ...params) => db.prepare(query).all(...params) as any };
   const ledger = new Ledger(sql, config.metering);

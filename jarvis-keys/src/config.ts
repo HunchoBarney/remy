@@ -176,7 +176,7 @@ export function loadPlans(env: Record<string, unknown>): Plans {
     if (!amount(liveMinutes, true) || !amount(tasks, true) || !(tasks === null || Number.isInteger(tasks))
       || !amount(priceUSD, false)) throw bad;
   }
-  const defaultTier = typeof env.DEFAULT_TIER === "string" && env.DEFAULT_TIER.trim() ? env.DEFAULT_TIER.trim() : "jarvis";
+  const defaultTier = typeof env.DEFAULT_TIER === "string" && env.DEFAULT_TIER.trim() ? env.DEFAULT_TIER.trim() : "none";
   if (!Object.hasOwn(tiers, defaultTier)) throw new Error(`DEFAULT_TIER names no tier in TIERS: ${defaultTier}.`);
   const minutesBad = new Error("MEMBER_PLAN_LIVE_MINUTES must be a JSON object of standard, pro, max and trial, each a number of minutes.");
   let minutes: unknown = {};

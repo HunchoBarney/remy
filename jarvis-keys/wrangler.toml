@@ -79,15 +79,17 @@ TOPUP_LIVE_MINUTES = "30"
 TOPUP_BACKSTOP_CENTS = "700"
 TOPUP_MAX_PER_MONTH = "10"
 GLOBAL_DAILY_CENTS = "3500"
-# Anonymous installs (no plan, member or developer tier) share 300¢ of it, so
-# 3,200¢ a day stays for members and the owner whatever strangers spend.
-ANONYMOUS_DAILY_CENTS = "300"
+# Past the sign-in gate, only signed-in accounts with no plan or tier would
+# draw on this pool, and they're refused first with 403 not_admitted; it stays
+# 0 behind that gate (Remy CEO, 2026-11-28).
+ANONYMOUS_DAILY_CENTS = "0"
 LIVE_METERING = "1"
 TIERS = '{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"member":{"liveMinutes":200,"tasks":60,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}'
-# Matches the deployed Worker: every install gets the jarvis tier's Live minutes.
-# Flip to none before public launch, after the owner's account is on developer
-# (README, "Launch switches"). Then unsubscribed and anonymous installs get basic voice.
-DEFAULT_TIER = "jarvis"
+# Accounts with no trial, plan or tier of their own get 403 not_admitted on
+# Live, Responses and Jev (KAR-213, README "Launch switches" step 3).
+# Installs that aren't signed in and have no member or developer tier from the
+# brain get no hosted AI at all, whatever this says: 401 sign_in_required.
+DEFAULT_TIER = "none"
 # Set by scripts/stripe-setup.sh; billing stays off until both prices and the
 # STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET secrets are set, and the key's
 # mode (sk_test_/rk_test_ or sk_live_/rk_live_) matches STRIPE_MODE.

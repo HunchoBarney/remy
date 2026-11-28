@@ -48,6 +48,7 @@ export class LedgerObject extends DurableObject<Env> {
   setRevoked(input: Parameters<Ledger["setRevoked"]>[0]) { return this.ledger.setRevoked(input); }
   usage(now: number) { return this.ledger.usage(now); }
   lookup(input: Parameters<Ledger["lookup"]>[0]) { return this.ledger.lookup(input); }
+  checkHostedAccess(input: Parameters<Ledger["checkHostedAccess"]>[0]) { return this.ledger.checkHostedAccess(input); }
   setTier(input: Parameters<Ledger["setTier"]>[0]) { return this.ledger.setTier(input); }
   installState(input: Parameters<Ledger["installState"]>[0]) { return this.ledger.installState(input); }
   addTopup(input: Parameters<Ledger["addTopup"]>[0]) { return this.ledger.addTopup(input); }

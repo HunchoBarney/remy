@@ -2,12 +2,23 @@
 
 A Cloudflare Worker that holds the owner's OpenAI and TypeSafe keys so people
 using Remy never see or paste one. Each install registers for an anonymous
-token, kept in the Mac's Keychain. With it the app:
+token, kept in the Mac's Keychain. An install needs either a Google account
+with a plan or admin tier, or a `member` or `developer` grant from the Remy
+brain (KAR-213). With that access, the app:
 
 - opens a GPT-Live WebRTC session: the app sends its SDP offer, the Worker
   creates the session with the owner's key and returns OpenAI's SDP answer;
 - sends Terra and Sol requests to OpenAI's Responses API through the Worker;
 - sends Jev requests to TypeSafe through the Worker.
+
+An install without sign-in or a brain grant gets 401 `sign_in_required`.
+A signed-in account with no plan or tier gets 403 `not_admitted`, and a
+brain install whose trial has ended gets 403 `trial_ended` until the brain
+puts it on a plan. All three hosted routes refuse these requests before
+the ledger counts a call or charges for it, and before calling upstream.
+The separate per-network limit still applies. These installs can still
+sign in, read `/v1/usage` and `/v1/account`, use billing once signed in,
+and send crash reports.
 
 Limits per install: requests per minute per route, and an estimated dollar
 spend per Mac per UTC day. Across all installs there's a daily spend cap, a
@@ -67,10 +78,10 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | Method and path | Auth | What it does |
 | --- | --- | --- |
 | `POST /v1/installs` | none | `{ device? }` → `{ installID, token }`. `device` is the app's 32-hex-character device id; apps before it send no body |
-| `POST /v1/live/sessions` | install token | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold?, speaks_first? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through. `speaks_first: true` starts inference at once, with no wake policy, so Remy can say a line before anyone speaks. GPT-Live's standby exists only under the speech wake policy, so such a session stays active until it closes: it needs Live metering, takes no `idle_timeout_s` or `vad_threshold`, counts against `LIVE_SPEAKS_FIRST_PER_DAY` per Mac (`speaks_first_limit` past it), and its meter closes it after `LIVE_SPEAKS_FIRST_MAX_SECONDS` |
-| `POST /v1/responses` | install token | Responses API, allowed models only, `store: false`, no streaming. The Worker sets `safety_identifier` to the install's hashed id, as Live does, and drops `user`, whatever the app sends. `tools` may hold only `function` and `computer` tools (the Mac runs both) and OpenAI's `web_search`, at most 32; other hosted tools such as file search, code interpreter, MCP, shell or image generation are `field_not_allowed`. `tool_choice` is `auto`, `none`, `required` or a function, computer or web_search tool, `parallel_tool_calls` a boolean, and `include` may hold only `reasoning.encrypted_content`, and `prompt_cache_options` only `ttl` (`30m` or `12h`) and `mode` (`implicit` or `explicit`). A request with `web_search` gets `max_tool_calls: 3`. The install is looked up before its body is read, and the body (at most `MAX_RESPONSES_BYTES`) is read and parsed once |
-| `POST /v1/jev` | install token | TypeSafe System One, allowed models only |
-| `GET /v1/usage` | install token | Not charged: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is OpenAI's billed seconds, in which a Standby second counts 0.4; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
+| `POST /v1/live/sessions` | install token with hosted AI access | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold?, speaks_first? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through. `speaks_first: true` starts inference at once, with no wake policy, so Remy can say a line before anyone speaks. GPT-Live's standby exists only under the speech wake policy, so such a session stays active until it closes: it needs Live metering, takes no `idle_timeout_s` or `vad_threshold`, counts against `LIVE_SPEAKS_FIRST_PER_DAY` per Mac (`speaks_first_limit` past it), and its meter closes it after `LIVE_SPEAKS_FIRST_MAX_SECONDS` |
+| `POST /v1/responses` | install token with hosted AI access | Responses API, allowed models only, `store: false`, no streaming. The Worker sets `safety_identifier` to the install's hashed id, as Live does, and drops `user`, whatever the app sends. `tools` may hold only `function` and `computer` tools (the Mac runs both) and OpenAI's `web_search`, at most 32; other hosted tools such as file search, code interpreter, MCP, shell or image generation are `field_not_allowed`. `tool_choice` is `auto`, `none`, `required` or a function, computer or web_search tool, `parallel_tool_calls` a boolean, and `include` may hold only `reasoning.encrypted_content`, and `prompt_cache_options` only `ttl` (`30m` or `12h`) and `mode` (`implicit` or `explicit`). A request with `web_search` gets `max_tool_calls: 3`. The worker checks hosted AI access before reading the body, and the body (at most `MAX_RESPONSES_BYTES`) is read and parsed once |
+| `POST /v1/jev` | install token with hosted AI access | TypeSafe System One, allowed models only |
+| `GET /v1/usage` | install token | Not charged, and open to anonymous installs: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is OpenAI's billed seconds, in which a Standby second counts 0.4; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
 | `GET /v1/auth/google/start?code_challenge&state` | none | Redirects to Google with the app's PKCE S256 challenge, scope `openid email`; until sign-in is set up, back to `remy-auth://google?error=sign_in_unavailable` |
 | `GET /v1/auth/google/callback` | none | Hands Google's `code`, `state` or `error` to the app at `remy-auth://google` |
 | `POST /v1/auth/google` | install token | `{ code, codeVerifier }`: exchanges the code with the client secret, checks the ID token's issuer, audience, expiry and verified email, and links this install to the Google account → `{ account }` |
@@ -92,7 +103,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `rate_limited`, `daily_limit`, `monthly_limit`, `service_daily_limit`, `registration_limited`,
-`live_limit`, `speaks_first_limit`, `live_sessions_limited`, `service_busy`, `unknown_tier`, `linked_to_account`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
+`live_limit`, `speaks_first_limit`, `live_sessions_limited`, `service_busy`, `unknown_tier`, `sign_in_required`, `not_admitted`, `trial_ended`, `linked_to_account`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
 `crash_reports_unavailable`, `alert_not_delivered`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
 `billing_unavailable`, `signed_out`, `already_subscribed`, `trial_used`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
@@ -215,7 +226,7 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `TOPUP_MAX_PER_MONTH` | 10 | Top-ups an install can have in a UTC month |
 | `TRIAL_DAYS` | 7 | A trial's length when the brain doesn't pass `trialEndsAt`, at most 31 |
 | `GLOBAL_DAILY_CENTS` | 500 (3500 in wrangler.toml) | Estimated spend across all installs per day ($5 default, $35 deployed), metered Live included. At the cap new paid calls are refused and Live calls hang up like a capped month |
-| `ANONYMOUS_DAILY_CENTS` | `GLOBAL_DAILY_CENTS` | The part of the global cap that anonymous installs share per day, metered Live included: those whose tier wasn't assigned by Stripe or the admin, or is `none`, signed-in accounts with no plan among them. Past it they get 503 `service_daily_limit` while paid and developer accounts keep at least `GLOBAL_DAILY_CENTS` minus this. Must be at most `GLOBAL_DAILY_CENTS`; wrangler.toml sets 300 |
+| `ANONYMOUS_DAILY_CENTS` | `GLOBAL_DAILY_CENTS` | The part of the global cap that anonymous installs share per day, metered Live included: those whose tier wasn't assigned by Stripe or the admin, or is `none`, signed-in accounts with no plan among them. Past it they get 503 `service_daily_limit` while paid and developer accounts keep at least `GLOBAL_DAILY_CENTS` minus this. Must be at most `GLOBAL_DAILY_CENTS`; wrangler.toml sets 0, so past the sign-in gate only `member`, `developer` and paid accounts spend |
 | `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 20 / 120 | Requests per install per minute, and per signed-in account across its Macs. The `IP_LIMITER` binding also allows 300 `/v1` requests per network per minute |
 | `REGISTRATIONS_PER_IP_PER_DAY` / `REGISTRATIONS_PER_NETWORK_MAX` | 20 / 200 | New Macs per network (an IPv4 address or IPv6 /64) per UTC day, plus one per account signed in on an install from that network, up to the maximum. A Mac seen before doesn't count |
 | `REGISTRATIONS_PER_DEVICE_PER_DAY` / `NEW_DEVICES_PER_ACCOUNT_PER_DAY` / `REGISTRATIONS_PER_DAY` | 10 / 5 / 500 | Registrations per Mac, new Macs signed in at registration per account, and registrations in all |
@@ -231,7 +242,7 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `MAX_OUTPUT_TOKENS` | 4000 | Cap on Responses output |
 | `LIVE_METERING` | `0` (`1` in wrangler.toml) | `1` meters Live sessions and enforces the monthly tier cap |
 | `TIERS` | `{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"member":{"liveMinutes":200,"tasks":60,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}` | Tiers as JSON; `tasks` is a whole number; `liveMinutes` or `tasks` null is uncapped |
-| `DEFAULT_TIER` | `jarvis` | Tier for an install, or a signed-in account, with none set. Flip it to `none` before public launch, once the owner's account is on `developer`: then Live minutes come only from the trial or a paid plan |
+| `DEFAULT_TIER` | `none` | Tier for a signed-in account, or an install, with none set. With `none`, Live minutes come only from the trial, a paid plan, an admin-set tier or a `member`/`developer` tier from the brain |
 | `CRASH_BUNDLES` | `com.karanvirkang.jarvis` | App bundle ids crash reports may name, comma-separated |
 | `CRASH_REPORTS_PER_DAY` | 20 | Crash reports per install per UTC day |
 | `LIVE_WARN_FRACTION` | 0.8 | Reported as `warnAt` |
@@ -270,25 +281,29 @@ scripts/admin.sh account-tier <his Google email>        # → {"accountID":"goog
 a Stripe event for that account changes it, so the owner doesn't buy a plan
 on that account. His Mac's Settings → Usage then shows no monthly limit.
 
-**3. `DEFAULT_TIER` from `jarvis` to `none`.** Only after step 2 succeeds and
-the brain has backfilled its installs' tiers ("Brain admin interface").
-From then on, installs and accounts with no tier of their own (anonymous
-installs, signed-in accounts that never subscribed, beta testers included)
-get no Live minutes and fall back to basic voice until they start the trial
-or a plan. Change it in wrangler.toml, not with `wrangler deploy --var`: a
-`--var` lasts only until the next deploy from the file.
+**3. Sign-in required and `DEFAULT_TIER = "none"` (KAR-213).** Both take
+effect at the next deploy from main, so deploy only after step 2 succeeds
+and the brain has backfilled its installs' tiers ("Brain admin interface").
+From then on an install needs a signed-in account or a `member` or
+`developer` tier from the brain; any other install gets 401
+`sign_in_required` on Live, Responses and Jev. A signed-in account with no
+tier of its own (never subscribed, cancelled, or on `none`) gets 403
+`not_admitted` ("Your Remy access is pending.") on the same routes until it
+starts the trial or a plan, and `ANONYMOUS_DAILY_CENTS` is 0 behind that.
+Keep it in wrangler.toml, not `wrangler deploy --var`: a `--var` lasts only
+until the next deploy from the file.
 
 1. Note the current version for rollback: `corepack pnpm dlx wrangler@4.165.0 deployments list`.
-2. Set `DEFAULT_TIER = "none"` in wrangler.toml, merge that through a PR, and deploy from main with `corepack pnpm run deploy`.
+2. Deploy from main with `corepack pnpm run deploy`.
 3. Confirm the deployed value: `corepack pnpm dlx wrangler@4.165.0 versions view <new version> --json` shows `DEFAULT_TIER` = `none`.
 4. `scripts/admin.sh probe-default` → `tier: "none"`, `liveSecondsLimit: 0`, `capped: true`. It registers one throwaway install with a fixed probe device id, so only its first run a day counts against the network, and revokes it.
-5. On the owner's Mac, Settings → Usage still shows no limit and a Live conversation still connects.
+5. On the owner's Mac, Settings → Usage still shows no limit and a Live conversation still connects. An install without either grant gets `sign_in_required` on hosted calls.
 6. A fresh Google account can still start the 3-day trial: Checkout opens, and after it `/v1/account` shows `kind: "trial"` with 60 Live minutes.
 7. `scripts/admin.sh usage` looks normal, and `wrangler tail` shows no run of 5xx errors.
 
-Rollback: `corepack pnpm dlx wrangler@4.165.0 rollback <previous version>`,
-then put `DEFAULT_TIER = "jarvis"` back in wrangler.toml so the next deploy
-doesn't undo it.
+Rollback: `corepack pnpm dlx wrangler@4.165.0 rollback <previous version>`.
+Sign-in is required in code, not by a variable, so undoing it for good needs a
+code change; a rollback alone lasts until the next deploy from main.
 
 **4. Stripe live mode.** `scripts/stripe-setup.sh --live <worker-url>` makes
 the live products, prices, portal configuration and webhook endpoint, stores
