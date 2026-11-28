@@ -121,6 +121,7 @@ final class NodeTools {
     // MARK: dispatch
 
     func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
+        guard !finished else { return .failed("This request was stopped or ended.") }
         var result = await perform(tool, args)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
@@ -249,6 +250,7 @@ final class NodeTools {
     /// unnamed pixel made the old app unusable. Typing that holds a newline
     /// presses Return, so it's checked as Return too.
     private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil) async -> NodeResult? {
+        guard !finished else { return .failed("This request was stopped or ended.") }
         let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
         if let file = CodeSurfaces.runnable(tool, args, app: pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, label: label),
@@ -257,9 +259,11 @@ final class NodeTools {
             let pending = CodeSurfaces.pending(in: pid)
             let clipboard = { NSPasteboard.general.string(forType: .string) }
             let command = CodeSurfaces.command(tool, args, kind: kind, pending: pending, screen: codeText(in: pid, kind: kind), label: label, clipboard: clipboard)
-            if command != nil, consent.isStagingSpeech(run?.id) {
-                guard await consent.waitForSpeech(run?.id), !Task.isCancelled, !finished else { return .failed("This request was stopped.") }
-                return await check(tool, args, label: label, pid: pid, approval: approval, near: near)
+            if let command, consent.stagedSpeechMayName(command, run: run?.id) {
+                guard await canContinueAfterSpeechSettles() else { return .failed("This request was stopped.") }
+                if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
+                let currentLabel = Self.focusTools.contains(tool) && args["element_token"]?.string == nil ? focusedLabel(in: pid) : label
+                return await check(tool, args, label: currentLabel, pid: pid, approval: approval, near: near)
             }
             if let command, !CodeSurfaces.named(command, in: consent.said(run?.id), spoken: consent.spoke(run?.id)) {
                 let step = [tool, String(pid), args["window_id"]?.integer.map(String.init) ?? "", "code", command].joined(separator: "|")
@@ -290,6 +294,10 @@ final class NodeTools {
         guard typed.contains(where: \.isNewline) else { return nil }
         return await check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null, "element_token": args["element_token"] ?? .null],
                      label: label, pid: pid, approval: approval)
+    }
+
+    func canContinueAfterSpeechSettles() async -> Bool {
+        await consent.waitForSpeech(run?.id) && !Task.isCancelled && !finished
     }
 
     /// The step a press's yes releases: the control, and where it is (its element token, pixel, menu path or drag points),
@@ -662,6 +670,8 @@ final class NodeTools {
         await connection.close()
         self.connection = nil
     }
+
+    func invalidate() { finished = true }
 
     private var scroller: Task<Void, Never>?
     /// Notches per step of a continuous scroll; "faster" and "slower" change it.

@@ -83,7 +83,10 @@ final class LocalConsent {
         for waiter in speech.waiters { waiter.resume(returning: text != nil) }
     }
 
-    func isStagingSpeech(_ run: String?) -> Bool { run.map { staged[$0] != nil } ?? false }
+    func stagedSpeechMayName(_ command: String, run: String?) -> Bool {
+        guard let run, let speech = staged[run] else { return false }
+        return CodeSurfaces.named(command, in: speech.text, spoken: true)
+    }
 
     func waitForSpeech(_ run: String?) async -> Bool {
         guard let run, staged[run] != nil else { return true }

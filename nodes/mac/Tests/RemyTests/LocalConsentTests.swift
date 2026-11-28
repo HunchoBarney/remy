@@ -463,7 +463,9 @@ final class LocalConsentTests: XCTestCase {
         let consent = LocalConsent()
         let instruction = "run git status"
         consent.stageSpeech(instruction, run: "quiet")
-        XCTAssertTrue(consent.isStagingSpeech("quiet"))
+        XCTAssertTrue(consent.stagedSpeechMayName("git status", run: "quiet"))
+        XCTAssertFalse(consent.stagedSpeechMayName("", run: "quiet"))
+        XCTAssertFalse(consent.stagedSpeechMayName("git pull", run: "quiet"))
         XCTAssertNil(consent.said("quiet"))
         let waiting = expectation(description: "the code gate has reached the speech wait")
         var released = false
