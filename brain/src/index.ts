@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -2002,6 +2002,8 @@ export class Home extends DurableObject<Env> {
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
     turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
+    const forgetAsked = await this.ctx.storage.get<ForgetTarget & { at: number }>("forgetAsked");
+    if (forgetAsked && Date.now() - forgetAsked.at <= CONFIRM_TTL_MS) turn.forgetAsked = forgetAsked;
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: cacheable,
@@ -2092,6 +2094,8 @@ export class Home extends DurableObject<Env> {
     }
     if (turn.asksForgetAll) await this.ctx.storage.put("forgetAllAskedAt", Date.now());
     else if (turn.forgetAllAsked) await this.ctx.storage.delete("forgetAllAskedAt");
+    if (turn.asksForget) await this.ctx.storage.put("forgetAsked", { ...turn.asksForget, at: Date.now() });
+    else if (turn.forgetAsked) await this.ctx.storage.delete("forgetAsked");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
     else await this.appendHistory(items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     await this.schedule();
