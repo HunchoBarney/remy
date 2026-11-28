@@ -174,10 +174,11 @@ async function admit(deps: ApiDeps, dry: boolean) {
 export type AdminVia = "binding" | "cli";
 
 /**
- * What admin.mjs may do on the public URL: read, and run the backfill. Inviting, reissuing, revoking, wiping and
- * granting the owner's home are the dashboard's, over the binding, and so is every route added later.
+ * What admin.mjs may do on the public URL: read accounts, usage and installs, and run the backfill. Feedback, crash
+ * reports, inviting, reissuing, revoking, wiping and granting the owner's home are the dashboard's, over the binding,
+ * and so is every route added later.
  */
-const CLI_ROUTES = /^(GET \/admin\/(accounts|usage|installs|feedback|crashes|crashes\/[^/]+)|POST \/admin\/admit)$/;
+const CLI_ROUTES = /^(GET \/admin\/(accounts|usage|installs)|POST \/admin\/admit)$/;
 
 /** The owner's admin routes (`/admin/*`), for the dashboard over the binding or the narrower set admin.mjs may call. */
 export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Promise<Response> {
@@ -185,7 +186,10 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   const method = request.method;
   if (via === "cli") {
     if (!deps.cliToken) return new Response("Not found\n", { status: 404 });
-    if ((await sha256(bearer(request))) !== (await sha256(deps.cliToken))) return error(401, "unauthorized");
+    if ((await sha256(bearer(request))) !== (await sha256(deps.cliToken))) {
+      console.error(JSON.stringify({ event: "admin_unauthorized" }));
+      return error(401, "unauthorized");
+    }
     if (!CLI_ROUTES.test(`${method} ${pathname}`)) return error(403, "binding_only");
   }
   const limit = Math.min(Math.max(Number(new URL(request.url).searchParams.get("limit")) || 50, 1), 500);

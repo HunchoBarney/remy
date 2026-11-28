@@ -8,7 +8,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { default: worker, BrainAdmin } = await import("../src/index.ts");
+const { default: worker, BrainAdmin, limitKey } = await import("../src/index.ts");
 
 /** A Directory that records what reaches it, and an env around it with an optional rate limiter. */
 function env(limiter?: (key: string) => boolean) {
@@ -43,6 +43,17 @@ test("KAR-269: /admin on the public URL is admin.mjs's narrow path, rate-limited
   const missing = env();
   assert.equal((await worker.fetch(from("/admin/accounts"), missing.env)).status, 429);
   assert.deepEqual(missing.reached, []);
+});
+
+test("JARA-156 K-02: the limiter keys IPv4 callers by address and IPv6 callers by their /64, so one client can't spread over its addresses", async () => {
+  assert.equal(limitKey("203.0.113.7"), "203.0.113.7");
+  assert.equal(limitKey("2001:db8:1:2:aaaa::1"), limitKey("2001:0db8:0001:0002:ffff:ffff:ffff:ffff"));
+  assert.equal(limitKey("2001:DB8::1"), "2001:db8:0:0::/64");
+  assert.notEqual(limitKey("2001:db8:1:2::1"), limitKey("2001:db8:1:3::1"));
+  const both = env(() => true);
+  await worker.fetch(from("/admin/usage", "2001:db8:1:2::5"), both.env);
+  await worker.fetch(from("/admin/usage", "2001:db8:1:2:9::9"), both.env);
+  assert.deepEqual(both.keys, ["2001:db8:1:2::/64", "2001:db8:1:2::/64"]);
 });
 
 test("KAR-269: the dashboard's BrainAdmin binding serves /admin as the binding and nothing else, and Mac routes never reach the admin routes", async () => {

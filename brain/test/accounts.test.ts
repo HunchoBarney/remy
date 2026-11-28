@@ -391,10 +391,12 @@ test("KAR-269: on the public URL admin.mjs's token only reads and runs the backf
   const { account } = await invite();
   assert.equal((await call("GET", "/admin/feedback", "wrong")).status, 401);
   assert.equal((await call("GET", "/admin/feedback", install(1))).status, 401);
-  for (const path of ["/admin/accounts", "/admin/usage", "/admin/installs", "/admin/installs?home=owner", "/admin/feedback", "/admin/crashes"]) {
+  for (const path of ["/admin/accounts", "/admin/usage", "/admin/installs", "/admin/installs?home=owner"]) {
     assert.equal((await call("GET", path, CLI)).status, 200, path);
   }
-  assert.equal((await call("GET", "/admin/crashes/nope", CLI)).status, 404);
+  for (const path of ["/admin/feedback", "/admin/crashes", "/admin/crashes/nope"]) {
+    assert.deepEqual(await call("GET", path, CLI), { status: 403, body: { error: "binding_only" } }, path);
+  }
   assert.equal((await call("POST", "/admin/admit?dry=1", CLI)).status, 200);
   const mine = await sha256(install(1));
   for (const path of ["/admin/invites", `/admin/accounts/${account.id}/code`, `/admin/accounts/${account.id}/revoke`, `/admin/installs/${mine}/revoke`, `/admin/installs/${mine}/owner`, "/admin/owner-code"]) {
@@ -407,7 +409,7 @@ test("KAR-269: on the public URL admin.mjs's token only reads and runs the backf
   assert.equal((await call("POST", "/admin/invites", ADMIN, { name: 42 })).status, 400);
   assert.equal((await call("POST", "/admin/accounts/acct_nope/revoke", ADMIN)).status, 404);
   deps.cliToken = undefined;
-  assert.equal((await call("GET", "/admin/feedback", CLI)).status, 404);
+  assert.equal((await call("GET", "/admin/accounts", CLI)).status, 404);
   assert.equal((await call("GET", "/admin/feedback", ADMIN)).status, 200);
   assert.equal(await api(new Request("https://brain/admin/feedback", { headers: { authorization: `Bearer ${CLI}` } }), deps), null);
 });

@@ -1,18 +1,15 @@
 #!/usr/bin/env node
-// The owner's command line for Remy's brain on its public URL: read accounts, usage, installs, feedback and crash
-// reports, and run the admit backfill. It needs the brain's CLI_TOKEN secret in REMY_CLI_TOKEN, for example from the
+// The owner's command line for Remy's brain on its public URL: read accounts, usage and installs, and run the admit
+// backfill. It needs the brain's CLI_TOKEN secret in REMY_CLI_TOKEN, for example from the
 // Keychain:
 //   REMY_CLI_TOKEN=$(security find-generic-password -s remy-cli-token -w) node scripts/admin.mjs feedback
-// Inviting, reissuing, revoking, owner codes and bind-owner are on the dashboard (remy-admin), which reaches the brain
+// Feedback, crash reports, inviting, reissuing, revoking, owner codes and bind-owner are on the dashboard (remy-admin), which reaches the brain
 // only through its BrainAdmin service binding; the public URL refuses them (403 binding_only).
 //
 //   accounts                   every account, whether its code is used, whether a Mac is signed in and whether it's revoked
 //   usage                      today's spend (UTC): every tester together against the beta's cap, the owner, each home
 //   installs [home]            every signed-in install (its token's SHA-256) and its home: owner, an account, or all
 //   admit [--dry]              the backfill: give every known install its tier at jarvis-keys and read it back
-//   feedback [--limit N]       the newest feedback
-//   crashes [--limit N]        the newest crash and hang reports
-//   crash <id>                 one report with its MetricKit payload, as JSON
 const BRAIN = process.env.REMY_BRAIN_URL ?? "https://remy-brain.gokayakusa.workers.dev";
 const token = process.env.REMY_CLI_TOKEN;
 const [command, ...rest] = process.argv.slice(2);
@@ -77,20 +74,7 @@ switch (command) {
     if (report.ok !== report.total) process.exitCode = 1;
     break;
   }
-  case "feedback":
-    for (const row of (await call("GET", `/admin/feedback?limit=${limit}`)).feedback) {
-      console.log(`${safe(row.day)}  ${safe(row.app.version ?? "?")} (${safe(row.app.build ?? "?")})  ${safe(row.os)}  requests: ${safe(row.requests.join(", ")) || "-"}\n  ${safe(row.text).replace(/\n/g, "\n  ")}${row.gaze ? `\n  gaze: ${JSON.stringify(row.gaze)}` : ""}\n`);
-    }
-    break;
-  case "crashes":
-    for (const row of (await call("GET", `/admin/crashes?limit=${limit}`)).crashes) {
-      console.log([row.id, row.day, `${row.app.version ?? "?"} (${row.app.build ?? "?"})`, row.os ?? "-", row.arch ?? "-", `${Math.round(row.bytes / 1024)} KB`].map(safe).join("\t"));
-    }
-    break;
-  case "crash":
-    console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
-    break;
   default:
-    console.error("Usage: admin.mjs accounts | usage | installs [home] | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>\nInvite, reissue, revoke, owner-code and bind-owner are on the dashboard.");
+    console.error("Usage: admin.mjs accounts | usage | installs [home] | admit [--dry]\nFeedback, crashes, invite, reissue, revoke, owner-code and bind-owner are on the dashboard.");
     process.exit(2);
 }
