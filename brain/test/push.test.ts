@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { confirmPush, Push, registration, type Transport } from "../src/push.ts";
+import { confirmPush, Push, registration, replyPush, type Transport } from "../src/push.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -261,6 +261,31 @@ test("nothing is pushed to an install jarvis-keys revoked, and its token goes; n
     await settled();
     assert.equal(pushes.length, 0, String(status));
     assert.equal(stored.has("push:" + "phone-1".padEnd(64, "0")), kept, String(status));
+  }
+});
+
+test("an install gets at most 10 pushes a minute and 60 an hour, each collapsed by its id; push.register is rate-limited like the window", async () => {
+  const { tell, connect, close, instance, pushes } = await home(() => [say("Done.")]);
+  const phone = await connect("phone-1", IOS);
+  for (let i = 0; i < 70; i++) await tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
+  const registered = phone.sent.filter((message) => message.type === "push.registered").length;
+  assert.ok(registered >= 55 && registered <= 60, String(registered));
+  await close(phone);
+  const asker = phone.deserializeAttachment();
+  const real = Date.now;
+  let offset = 0;
+  Date.now = () => real() + offset;
+  try {
+    for (let i = 0; i < 12; i++) await (instance as any).notify(asker, replyPush("r" + i, "Done."));
+    assert.equal(pushes.length, 10, "10 a minute");
+    assert.deepEqual(pushes.map((push) => push.headers["apns-collapse-id"]), Array.from({ length: 10 }, (_, i) => "r" + i));
+    for (let minute = 1; minute <= 7; minute++) {
+      offset = minute * 61_000;
+      for (let i = 0; i < 12; i++) await (instance as any).notify(asker, replyPush(`m${minute}-${i}`, "Done."));
+    }
+    assert.ok(pushes.length >= 60 && pushes.length <= 68, String(pushes.length) + ": the hour's 60, and what it refilled");
+  } finally {
+    Date.now = real;
   }
 });
 

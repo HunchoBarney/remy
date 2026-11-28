@@ -149,6 +149,8 @@ const toolsKey = (node: string | undefined) => (node ? `${NODE_TOOLS}:${node}` :
 const NODES_SEEN = "nodesSeen";
 /** Each iPhone install's APNs registration, by the SHA-256 of its install token (src/push.ts). */
 const pushKey = (node: string) => `push:${node}`;
+/** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
+const PUSH_RATES = { minute: { burst: 10, ms: 60_000 }, hour: { burst: 60, ms: 60 * 60_000 } };
 /** A confirm push's text for a run that read his iPhone, whose prompt can hold codes and messages the lock screen would show. */
 const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
@@ -711,7 +713,7 @@ export class Home extends DurableObject<Env> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     if (message.type !== "result" && message.type !== "asking" && message.type !== "stop" && !(await this.admitted(ws))) return;
-    if ((message.type === "hello" || message.type === "place.mac") && !(await this.allow("window"))) {
+    if ((message.type === "hello" || message.type === "place.mac" || message.type === "push.register") && !(await this.allow("window"))) {
       if (message.type === "hello") ws.close(1013, "too many requests");
       return;
     }
@@ -1535,6 +1537,7 @@ export class Home extends DurableObject<Env> {
     if (!home || !node || !install || this.ctx.getWebSockets().some((ws) => attached(ws).node === node && !(ws.readyState >= 2))) return;
     const to = await this.ctx.storage.get<Registration>(pushKey(node));
     if (!to) return;
+    if (!(await this.pushAllowed(node))) return void console.log(JSON.stringify({ event: "push_skipped", reason: "rate", kind: note.kind }));
     const status = await installStatus(this.env)(install).catch(() => 0);
     if (status === 401 || status === 403) return void await this.ctx.storage.delete(pushKey(node));
     if (status !== 200) return;
@@ -1543,6 +1546,22 @@ export class Home extends DurableObject<Env> {
     if (bound !== home) return void await this.ctx.storage.delete(pushKey(node));
     if ((await this.push.send(to, node, note)) !== "gone") return;
     if ((await this.ctx.storage.get<Registration>(pushKey(node)))?.token === to.token) await this.ctx.storage.delete(pushKey(node));
+  }
+
+  /** Whether one more push fits the install's buckets (PUSH_RATES), kept in storage like the window's. */
+  private async pushAllowed(node: string): Promise<boolean> {
+    const now = Date.now();
+    const key = `pushRate:${node}`;
+    const before = (await this.ctx.storage.get<Partial<Record<keyof typeof PUSH_RATES, { tokens: number; at: number }>>>(key)) ?? {};
+    const buckets = Object.fromEntries((Object.keys(PUSH_RATES) as (keyof typeof PUSH_RATES)[]).map((name) => {
+      const { burst, ms } = PUSH_RATES[name];
+      const bucket = before[name] ?? { tokens: burst, at: now };
+      return [name, { tokens: Math.min(burst, bucket.tokens + ((now - bucket.at) / ms) * burst), at: now }];
+    }));
+    const allowed = Object.values(buckets).every((bucket) => bucket.tokens >= 1);
+    if (allowed) for (const bucket of Object.values(buckets)) bucket.tokens--;
+    await this.ctx.storage.put(key, buckets);
+    return allowed;
   }
 
   /** The first time an install connects to this home, the devices already here hear it joined; the home's first install is only noted. */
