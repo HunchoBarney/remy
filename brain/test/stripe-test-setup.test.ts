@@ -21,7 +21,7 @@ function sandbox() {
     if (init.method === "GET") {
       if (pathname.startsWith("/v1/products/")) {
         const product = products.get(pathname.split("/").pop());
-        return product ? object(product) : new Response(null, { status: 404 });
+        return product ? Response.json(product) : new Response(null, { status: 404 });
       }
       if (pathname === "/v1/prices") {
         const price = prices.get(searchParams.get("lookup_keys[]"));
@@ -35,15 +35,18 @@ function sandbox() {
     const body = init.body as URLSearchParams;
     writes.push({ route: pathname, body });
     if (pathname === "/v1/products") {
-      const product = { id: body.get("id"), name: body.get("name"), active: true, livemode: false };
+      const product = {
+        id: body.get("id"), name: body.get("name"), tax_code: body.get("tax_code"), active: true, livemode: false,
+      };
       products.set(product.id, product);
       return object(product);
     }
     if (pathname === "/v1/prices") {
       const price = {
         id: `price_${prices.size + 1}`, product: body.get("product"), unit_amount: Number(body.get("unit_amount")),
-        currency: body.get("currency"), recurring: { interval: body.get("recurring[interval]"), interval_count: 1 },
-        active: true, livemode: false,
+        currency: body.get("currency"), lookup_key: body.get("lookup_key"), tax_behavior: body.get("tax_behavior"),
+        recurring: { interval: body.get("recurring[interval]"), interval_count: 1, usage_type: "licensed" },
+        transform_quantity: null, active: true, livemode: false,
       };
       prices.set(body.get("lookup_key"), price);
       return object(price);
@@ -66,7 +69,7 @@ function sandbox() {
     };
     return object({ ...webhook, secret: "fixture-must-not-leave-the-response" });
   };
-  return { send, writes };
+  return { send, writes, products, prices };
 }
 
 test("provisions the four test prices, staging-only webhook, and period-end cancellation once", async () => {
@@ -94,6 +97,33 @@ test("provisions the four test prices, staging-only webhook, and period-end canc
 test("refuses non-restricted or live keys before sending any request", async () => {
   for (const candidate of [undefined, ["rk", "live", "fixture"].join("_"), ["sk", "test", "fixture"].join("_")]) {
     await assert.rejects(provision(candidate, async () => assert.fail("sent an API call")), /restricted Stripe test/);
+  }
+});
+
+test("refuses a reused Product with a different tax code", async () => {
+  const { send, writes, products } = sandbox();
+  await provision(key, send);
+  products.get("remy_gate4_staging_v1_remy").tax_code = null;
+  const originalWriteCount = writes.length;
+  await assert.rejects(provision(key, send), /Check the sandbox product for Remy/);
+  assert.equal(writes.length, originalWriteCount);
+});
+
+test("refuses reused Prices with billing settings that would charge differently", async () => {
+  const { send, writes, prices } = sandbox();
+  await provision(key, send);
+  const lookup = "remy_gate4_staging_v1_remy_month";
+  const original = prices.get(lookup);
+  const originalWriteCount = writes.length;
+  for (const drift of [
+    { lookup_key: "unexpected" },
+    { tax_behavior: "inclusive" },
+    { transform_quantity: { divide_by: 2, round: "down" } },
+    { recurring: { ...original.recurring, usage_type: "metered" } },
+  ]) {
+    prices.set(lookup, { ...original, ...drift });
+    await assert.rejects(provision(key, send), /Check the sandbox Price for Remy \(month\)/);
+    assert.equal(writes.length, originalWriteCount);
   }
 });
 

@@ -51,7 +51,8 @@ export async function provision(key, send = fetch) {
       const saved = existing.status === 404
         ? await json("products", `product-${product}`, body)
         : existing.ok ? await existing.json() : null;
-      if (!saved || saved.id !== id || saved.livemode !== false || saved.active !== true || saved.name !== label) {
+      if (!saved || saved.id !== id || saved.livemode !== false || saved.active !== true ||
+          saved.name !== label || saved.tax_code !== body.tax_code) {
         throw new Error(`Check the sandbox product for ${label}.`);
       }
     }
@@ -62,8 +63,9 @@ export async function provision(key, send = fetch) {
       product: id, unit_amount: String(amount), currency: "usd", "recurring[interval]": interval,
       tax_behavior: "exclusive", lookup_key: lookup,
     }), /^price_[A-Za-z0-9]+$/);
-    if (price.product !== id || price.unit_amount !== amount || price.currency !== "usd" ||
-        price.recurring?.interval !== interval || price.recurring?.interval_count !== 1 || !price.active) {
+    if (price.product !== id || price.lookup_key !== lookup || price.unit_amount !== amount || price.currency !== "usd" ||
+        price.tax_behavior !== "exclusive" || price.transform_quantity !== null || price.active !== true ||
+        price.recurring?.interval !== interval || price.recurring.interval_count !== 1 || price.recurring.usage_type !== "licensed") {
       throw new Error(`Check the sandbox Price for ${label} (${interval}).`);
     }
     prices[name] = price.id;
