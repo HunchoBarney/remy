@@ -7,7 +7,7 @@ import RemyBuddy
 
 @main
 @MainActor
-final class RemyApp: NSObject, NSApplicationDelegate {
+final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
 
     static func main() {
@@ -163,6 +163,7 @@ final class RemyApp: NSObject, NSApplicationDelegate {
         menu.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Remy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         item.menu = menu
         statusItem = item
     }
@@ -186,6 +187,9 @@ final class RemyApp: NSObject, NSApplicationDelegate {
     @objc private func exportLogs() { diagnostics.exportLogs() }
 
     @objc private func recalibrateEyes() { eyes.calibrate() }
+
+    /// The lid may have closed since the menu last showed, with no notification.
+    func menuWillOpen(_ menu: NSMenu) { showEyesMenu() }
 
     /// Recalibrate shows only while eyes are on and the camera is allowed and there.
     private func showEyesMenu() { recalibrateItem.isHidden = !(eyes.enabled && GazeCamera.status == "allowed") }
