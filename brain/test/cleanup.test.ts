@@ -317,7 +317,7 @@ function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { rea
   const sent: any[] = [];
   const ws = { serializeAttachment: (value: typeof attachment) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment), send: (message: string) => { sent.push(JSON.parse(message)); } };
   sockets.push(ws);
-  const make = () => new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DEVICE_KEYS: options.requireKey ? "approvals" : undefined, REMOTE_YES: options.remote ? "on" : undefined, DIRECTORY: { idFromName: (name: string) => name, get: () => ({
+  const make = () => new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DEVICE_KEYS: options.requireKey ? "approvals" : undefined, REMOTE_YES_HOMES: options.remote ? "owner" : undefined, DIRECTORY: { idFromName: (name: string) => name, get: () => ({
     spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }),
     prepareRemote: async ({ target, expires }: { target: string; expires: number }) => ({ action: "fixture-action", approval: { nonce: "fixture-nonce", target, expires, action: "fixture-action" } }),
     verifyRemote: async (_step: unknown, signature: unknown) => signature === "fixture-signature" ? "ok" : "refused",

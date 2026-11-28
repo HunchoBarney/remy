@@ -1,4 +1,17 @@
 import { actionHash, type ApprovalKeys } from "./approval-keys.ts";
+import { ACCOUNT, OWNER } from "./homes.ts";
+
+export function remoteYesHome(list: string | undefined, home: string | undefined, now = Date.now()): boolean {
+  if (!list || !home || (home !== OWNER && !ACCOUNT.test(home))) return false;
+  const entries = list.split(",").map((entry) => entry.trim().split("@")).filter(([id]) => id.trim() === home);
+  if (entries.length !== 1) return false;
+  const entry = entries[0];
+  if (entry.length === 1) return true;
+  const date = entry[1].trim();
+  if (entry.length !== 2 || !/^d{4}-d{2}-d{2}$/.test(date)) return false;
+  const expiry = Date.parse(date + "T00:00:00Z");
+  return Number.isFinite(expiry) && new Date(expiry).toISOString().slice(0, 10) === date && now < expiry;
+}
 
 /**
  * The brain's part of a yes for a step another device asked for (remote-yes v3, docs/node-protocol.md). An ordinary

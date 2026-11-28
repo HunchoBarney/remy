@@ -496,15 +496,20 @@ test("a question the Mac was asked can't be answered or approved from the PC", a
   assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared"), "the Mac's question is still open");
 });
 
-test("remote yes stays on the keyed requester and matches the held call; stop releases nothing", async () => {
-  const { instance, tell, connect, directory } = home(() => [], { REMOTE_YES: "on" });
+test("remote yes stays on the keyed requester and matches the held call; stop releases nothing", async (t) => {
+  const logs: Record<string, unknown>[] = [];
+  t.mock.method(console, "log", (line: string) => {
+    try { logs.push(JSON.parse(line) as Record<string, unknown>); } catch {}
+  });
+  const { instance, tell, connect, directory } = home(() => [], { REMOTE_YES_HOMES: "owner" });
   const keys = new ApprovalKeys(memorySql());
   directory.prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
   directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(keys, step, signature, false);
-  const mac = await connect("mac-1", { device: MAC }, 1);
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true }, 1);
   const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
   const phone = await connect("iphone-1", { device: { kind: "ios", name: "iPhone", remote: true } }, 3);
   mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+  pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed: true });
   const run = { turn: { abort: new AbortController() }, on: new Set(), from: "mac-1" };
   (instance as any).runs.set("remote-run", run);
   const link = await (instance as any).link(pc, "remote-run", Date.now(), undefined, mac);
@@ -528,18 +533,23 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
   try {
     const ordinary = await ask("send", "Send the message");
     const confirm = await confirmation();
-    assert.equal(confirm.prompt, "On your PC: Send the message");
+    assert.equal(confirm.prompt, "PC: Send the message");
     assert.equal(confirm.tier, "ordinary");
     assert.equal(confirm.target, pc.deserializeAttachment().node);
     assert.equal(confirm.action, await actionHash({ target: confirm.target, tool: "computer", args: ordinary.sent.args, prompt: confirm.prompt }));
     assert.equal(last(phone, "confirm"), undefined);
+    phone.serializeAttachment({ ...phone.deserializeAttachment(), home: "acct_" + "b".repeat(20), keyed: true });
     await tell(phone, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action });
-    await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "spoken", quiet: true, final: true });
-    assert.equal(last(mac, "error").error, "tap_required", "a voice yes without speaker verification leaves the card open");
+    await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "spoken", quiet: true, final: true, speaker_verified: true });
+    assert.equal(last(mac, "error").error, "tap_required", "even verified speech needs the explicit switch");
     assert.equal(last(pc, "approval"), undefined, "neither answer releases the held action");
     await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action });
     assert.deepEqual(await waitFor(pc, "approval", ordinary.sent.id), { type: "approval", id: ordinary.sent.id, yes: true });
     assert.equal(last(mac, "confirm.cleared").outcome, "yes");
+    assert.deepEqual(logs.filter((row) => row.event === "remote_yes"), [{
+      event: "remote_yes", requester: mac.deserializeAttachment().node.slice(0, 12),
+      target: pc.deserializeAttachment().node.slice(0, 12), action: confirm.action, home: "owner",
+    }]);
     for (const ws of [mac, pc, phone]) assert.equal(last(ws, "activity").item.stop, "remote-run");
     await tell(pc, { type: "result", id: ordinary.sent.id, ok: true });
     assert.equal((await ordinary.result as { ok: boolean }).ok, true);
@@ -568,6 +578,31 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
   } finally {
     run.turn.abort.abort();
     link.close();
+  }
+});
+
+test("remote dispatch needs an allowlisted, unexpired home and two keyed same-home sockets", async () => {
+  const held = { action: { type: "click", x: 1, y: 2 } };
+  const other = "acct_" + "b".repeat(20);
+  for (const [list, sourceKey, targetKey, targetHome] of [
+    [undefined, true, true, "owner"],
+    [other, true, true, "owner"],
+    ["owner@2020-01-01", true, true, "owner"],
+    ["owner", false, true, "owner"],
+    ["owner", true, false, "owner"],
+    ["owner", true, true, other],
+  ] as const) {
+    const { instance, connect } = home(() => [], { REMOTE_YES_HOMES: list, REMOTE_YES: "on" });
+    const mac = await connect("mac-1", { device: "mac", remote_requester: true }, 1);
+    const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
+    mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: sourceKey });
+    pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed: targetKey, home: targetHome });
+    const link = await (instance as any).link(pc, "blocked", Date.now(), undefined, mac);
+    try {
+      assert.notEqual(link.remoteYes, true);
+      assert.deepEqual(await link.call("computer", held), { ok: false, error: "remote step was not approved" });
+      assert.equal(calls(pc).length, 0);
+    } finally { link.close(); }
   }
 });
 
@@ -664,7 +699,7 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
         action: "run", tool: pay ? "GMAIL_RENEW_SUBSCRIPTION" : "GMAIL_SEND_EMAIL",
         arguments: { recipient_email: "sam@example.com", subject: "Lunch", body: "See you at noon" },
       })];
-    }, { REMOTE_YES: "on", COMPOSIO_API_KEY: "test-composio" });
+    }, { REMOTE_YES_HOMES: "owner", COMPOSIO_API_KEY: "test-composio" });
     const keys = new ApprovalKeys(memorySql());
     directory.callsTake = async () => ({ granted: 30 });
     directory.prepareRemote = async (step: RemoteStep) => pays(step) ? null : remoteConfirm(keys, step);
