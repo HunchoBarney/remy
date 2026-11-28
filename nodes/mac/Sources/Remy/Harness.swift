@@ -18,7 +18,7 @@ import UserNotifications
 /// so a later step can use an id an earlier one returned; "{find:<regex>}"
 /// does the same inside a longer string, once per placeholder. A found
 /// whole number goes in as a number. "approve": true
-/// repeats a step that asked for consent with its own question approved:
+/// repeats a step that asked for consent as the yes run a tap on Approve starts:
 /// only for things the run itself made, and with "approve_if" only when the
 /// question contains that text (the run's own recipient). Messages never asks
 /// for Automation here, so a run raises no prompt. With --keep, every "; "-separated
@@ -137,7 +137,10 @@ enum Harness {
                 default: result = await tools.run(step.tool, args)
                 }
                 if step.approve == true, let question = result.consent, step.approveIf.map(question.contains) ?? true {
-                    result = await tools.run(step.tool, args.merging(["approved": .string(question)]) { $1 })
+                    let yes = "harness-" + UUID().uuidString
+                    LocalConsent.shared.tapped(run: yes)
+                    result = await NodeTools(run: AgentRun(id: yes, label: "Harness", slot: 0))
+                        .run(step.tool, args.merging(["approval": .string(result.consentToken ?? "")]) { $1 })
                 }
                 let ms = (ContinuousClock.now - started).components
                 var line: [String: Any] = ["tool": step.tool, "ms": Int(ms.seconds * 1000 + ms.attoseconds / 1_000_000_000_000_000)]

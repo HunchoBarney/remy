@@ -1,0 +1,7 @@
+# Secrets never go in this repository (SH-05). Workers keep theirs as
+# Worker secrets, the Mac app in the Keychain.
+.dev.vars
+.env*
+*.p8
+*.pem
+*.key
