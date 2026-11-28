@@ -25,13 +25,19 @@ flowchart LR
    pinned in `scripts/release/dmg`), signs, mounts and verifies it, then runs
    `scripts/release/notarize.sh`. The dSYM stays at
    `build/Remy-<version>-<build>.dSYM` to symbolicate crash reports; keep it.
-3. `make publish-update`, on the Mac whose login Keychain holds the EdDSA
-   key, signs the DMG and the appcast with it, uploads the DMG to R2, checks
-   the public URL serves every byte, uploads the signed appcast, and deletes
-   archives the appcast no longer lists (it keeps 5). Only `generate_keys`
-   reads the key (it created the item), so nothing asks to use the Keychain.
-   The upload uses the R2 API token when it's in the Keychain, otherwise
-   wrangler's own login (up to 300 MiB).
+3. `make publish-update` signs the DMG and the appcast with the EdDSA key,
+   uploads the DMG to R2, checks the public URL serves every byte, uploads
+   the signed appcast, and deletes archives the appcast no longer lists (it
+   keeps 5). The key comes from `REMY_SPARKLE_KEY_FILE` when set (the
+   offline copy, mounted only for the publish), otherwise from the login
+   Keychain through `generate_keys`; either way it must match
+   `SUPublicEDKey`. It builds only on a live appcast whose signature
+   verifies with that key, and `generate_keys` and `sign_update` are
+   checked against pinned SHA-256s right before use. The upload uses the R2
+   API token when it's in the Keychain, otherwise the wrangler pinned in
+   `scripts/release/wrangler/pnpm-lock.yaml` with this Mac's Cloudflare
+   login (up to 300 MiB). `scripts/release/test-release-scripts.sh` checks
+   these guards with throwaway keys.
 
 Before installing a hardened build, run its self-check. It never asks for a
 permission and prints counts only:
@@ -72,8 +78,11 @@ r2.dev URL is no longer used.
   move it into a password manager or onto an offline drive, then delete the
   folder. Every update and appcast must be signed with this key
   (`SURequireSignedFeed`), so losing it strands installed copies until
-  people download Remy again. To publish from another Mac:
-  `generate_keys --account remy -f <backup file>`.
+  people download Remy again. Whether the key leaves this Mac's login
+  Keychain (where agents run, and where `generate_keys` exports it without
+  a prompt) is the owner's call (KAR-253). If it does: delete the item with
+  `security delete-generic-password -s https://sparkle-project.org -a remy`
+  and publish with `REMY_SPARKLE_KEY_FILE=<offline copy> make publish-update`.
 - **The signing certificate.** Until the Developer ID build, every beta
   build must be signed by the same self-signed "Jev Voice Local Dev"
   certificate (valid to 2036), or testers lose their permissions on the next

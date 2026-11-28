@@ -1,11 +1,14 @@
 #!/bin/bash
-# Publishes one DMG as a Sparkle update, on the Mac that holds Remy's EdDSA
-# key in its login Keychain (sparkle-keys.sh). Never from CI.
+# Publishes one DMG as a Sparkle update. Never from CI.
 #
-# Only generate_keys, which created the Keychain item and so is on its access
-# list, reads the private key: it exports it to a file in a private temporary
-# folder for sign_update and the folder is deleted on exit, so nothing asks
-# to use the Keychain. r2.sh uploads with the R2 token or wrangler's login.
+# The EdDSA private key comes from REMY_SPARKLE_KEY_FILE when it's set (the
+# offline copy, on a volume mounted only for the publish), otherwise from the
+# login Keychain through generate_keys (sparkle-keys.sh), exported to a
+# private temporary folder that's deleted on exit. Either way the key must
+# match Info.plist's SUPublicEDKey, and generate_keys and sign_update are
+# checked against their pinned hashes right before use
+# (fetch-sparkle-tools.sh). r2.sh uploads with the R2 token or the pinned
+# wrangler.
 #
 #   make dmg && make publish-update
 #
@@ -50,17 +53,21 @@ minimum="$(inside LSMinimumSystemVersion)"
 detach_volume "$mount"
 
 "$here/fetch-sparkle-tools.sh" "$root/build/vendor/Sparkle"
-generate_keys="$root/build/vendor/Sparkle/bin/generate_keys"
-[ "$("$generate_keys" --account "$REMY_SPARKLE_ACCOUNT" -p | tr -d '[:space:]')" = "$public_key" ] || {
-    echo "publish-update: the Keychain key doesn't match Info.plist's SUPublicEDKey" >&2; exit 1; }
-key="$work/key/ed25519"
-(umask 077 && mkdir "$work/key")
-"$generate_keys" --account "$REMY_SPARKLE_ACCOUNT" -x "$key" >/dev/null
+if [ -n "${REMY_SPARKLE_KEY_FILE:-}" ]; then
+    key="$REMY_SPARKLE_KEY_FILE"
+    [ -r "$key" ] || { echo "publish-update: can't read REMY_SPARKLE_KEY_FILE ($key)" >&2; exit 1; }
+else
+    key="$work/key/ed25519"
+    (umask 077 && mkdir "$work/key")
+    "$root/build/vendor/Sparkle/bin/generate_keys" --account "$REMY_SPARKLE_ACCOUNT" -x "$key" >/dev/null
+fi
+[ "$(xcrun swift "$here/ed25519-public.swift" < "$key")" = "$public_key" ] || {
+    echo "publish-update: the signing key doesn't match Info.plist's SUPublicEDKey" >&2; exit 1; }
 sign_update() { "$root/build/vendor/Sparkle/bin/sign_update" --ed-key-file "$key" "$@"; }
 signature="$(sign_update -p "$DMG")"
 
 archive="Remy-$version-$build.dmg"
-if curl -fsSL "$REMY_UPDATES_FEED_URL" -o "$work/live.xml"; then :; else rm -f "$work/live.xml"; fi
+"$here/live-appcast.sh" "$REMY_UPDATES_FEED_URL" "$key" "$work/live.xml"
 python3 -I "$here/appcast.py" add --appcast "$work/live.xml" --out "$work/appcast.xml" \
     --build "$build" --version "$version" --minimum-system "$minimum" \
     --url "$REMY_UPDATES_BASE/$archive" --length "$(stat -f %z "$DMG")" \
@@ -68,7 +75,7 @@ python3 -I "$here/appcast.py" add --appcast "$work/live.xml" --out "$work/appcas
 sign_update "$work/appcast.xml"
 sign_update --verify "$work/appcast.xml"
 sign_update --verify "$DMG" "$signature"
-rm -P "$key"
+[ -n "${REMY_SPARKLE_KEY_FILE:-}" ] || rm -P "$key"
 
 "$here/r2.sh" put "$DMG" "$archive" application/x-apple-diskimage
 served="$(curl -fsSI "$REMY_UPDATES_BASE/$archive" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')"
