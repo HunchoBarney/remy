@@ -1,0 +1,2 @@
+# Pinned by SHA-256 (remy_windows/assets/SHA256SUMS), so git must never rewrite their line endings.
+remy_windows/assets/** -text

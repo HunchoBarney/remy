@@ -27,6 +27,8 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    from . import theme
+    theme.install(app)
     if desktop.is_elevated():
         QMessageBox.warning(None, "Remy", "Remy won't run as administrator. Open it normally from the Start menu.")
         return 1

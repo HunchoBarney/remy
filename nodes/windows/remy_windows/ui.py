@@ -14,12 +14,13 @@ from typing import Callable
 from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation,
                             Signal, Slot)
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath,
-                           QPen, QPixmap)
+from PySide6.QtCore import QSize
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
+                           QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import config, cursor as look
+from . import config, cursor as look, theme
 from .surface import Rect, Surface
 
 LISTEN_LABEL = "Listen for Hey Remy"
@@ -60,8 +61,9 @@ class CursorWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.color = QColor(*look.slot_color(slot))
+        self.tag_fill, self.tag_text = theme.tag_colors(look.slot_color(slot))
         self.label = look.short_label(label)
-        self.font_ = QFont("Segoe UI Semibold", 12)
+        self.font_ = theme.ui_font(10, QFont.Weight.DemiBold)
         width = QFontMetrics(self.font_).horizontalAdvance(self.label)
         self.resize(int(self.TIP.x() + 60 + width + 40), 130)
         self.path = _cursor_path(self.SCALE, self.TIP)
@@ -120,16 +122,16 @@ class CursorWindow(QWidget):
         painter.drawPath(self.path)
         painter.setFont(self.font_)
         metrics = QFontMetrics(self.font_)
-        pill = QRectF(self.TIP.x() + 46, self.TIP.y() + 34, metrics.horizontalAdvance(self.label) + 24,
-                      metrics.height() + 10)
+        pill = QRectF(self.TIP.x() + 30, self.TIP.y() + 36, metrics.horizontalAdvance(self.label) + 22,
+                      metrics.height() + 8)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 70))
-        painter.drawRoundedRect(pill.translated(0, 2), pill.height() / 2, pill.height() / 2)
-        painter.setBrush(self.color)
-        painter.setPen(QPen(QColor("white"), 2))
+        for spread, alpha in ((6, 10), (4, 16), (2, 22)):
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            grown = pill.adjusted(-spread / 2, -spread / 2 + 2, spread / 2, spread / 2 + 2)
+            painter.drawRoundedRect(grown, grown.height() / 2, grown.height() / 2)
+        painter.setBrush(self.tag_fill)
         painter.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
-        light = self.color.redF() * 0.299 + self.color.greenF() * 0.587 + self.color.blueF() * 0.114 > 0.62
-        painter.setPen(QColor("#111111") if light else QColor("white"))
+        painter.setPen(self.tag_text)
         painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, self.label)
 
 
@@ -164,6 +166,21 @@ class PersonOnly(QWidget):
         if any(low <= msg.message <= high for low, high in _INPUT_MESSAGES) and not input_is_from_person():
             return True, 0
         return False, 0
+
+
+def _plain(text: str, name: str, font: QFont) -> QLabel:
+    label = QLabel(text, objectName=name)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+    label.setFont(font)
+    return label
+
+
+def _mark_label(size: int) -> QLabel:
+    mark = QLabel()
+    mark.setPixmap(theme.mark_pixmap(size))
+    mark.setFixedSize(size, size)
+    return mark
 
 
 class Choice(QLabel):
@@ -207,50 +224,71 @@ class PromptWindow(PersonOnly):
         self._answered = False
         self._tap_only = tap_only
         self.shown_at: float | None = None
-        color = QColor(*look.slot_color(slot))
+        self.palette_ = palette = theme.current()
+        tag_fill, tag_text = theme.tag_colors(look.slot_color(slot))
         self.setStyleSheet(
-            "#card { background: #1c1c1f; border: 2px solid %s; border-radius: 16px; }"
-            "QLabel { color: #f2f2f2; }"
-            "#yes, #no { font: 600 13pt 'Segoe UI'; padding: 10px 24px; border-radius: 10px; }"
-            "#yes { background: %s; color: %s; }"
-            "#no { background: #3a3a40; color: #f2f2f2; }" % (
-                color.name(), color.name(),
-                "#111" if color.lightnessF() > 0.62 else "white"))
-        card = QWidget(self, objectName="card")
+            f"#card {{ background: {palette.raised}; border: 1px solid {palette.line}; border-radius: 18px; }}"
+            f"QLabel {{ color: {palette.fg}; background: transparent; border: none; }}"
+            f"#eyebrow {{ color: {palette.fg2}; }} #hint {{ color: {palette.fg3}; }}"
+            f"#tag {{ background: {tag_fill.name()}; color: {tag_text.name()}; border-radius: 9px; padding: 0 8px; }}"
+            f"#ntag {{ color: {palette.fg2}; border: 1px solid {palette.line2}; border-radius: 9px; padding: 0 7px; }}"
+            f"#fingerprint {{ background: {palette.sunken}; border-radius: 12px; padding: 10px; }}"
+            f"#yes, #no {{ padding: 8px 22px; border-radius: 16px; }}"
+            f"#yes {{ background: {palette.btn}; color: {palette.btn_fg}; }}"
+            f"#no {{ color: {palette.fg}; border: 1px solid {palette.line2}; }}")
+        self.card = card = QWidget(self, objectName="card")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(16, 12, 16, 20)
         outer.addWidget(card)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(14)
-        header = QLabel(f"Remy on this PC · {look.short_label(label)}")
-        header.setFont(QFont("Segoe UI", 10))
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(12)
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        header.addWidget(_mark_label(18))
+        eyebrow = _plain("New device" if fingerprint else "Needs your yes", "eyebrow",
+                         theme.ui_font(9.5, QFont.Weight.DemiBold))
+        tag = _plain(look.short_label(label), "ntag" if tap_only else "tag", theme.ui_font(9, QFont.Weight.DemiBold))
+        tag.setFixedHeight(20)
+        header.addWidget(eyebrow)
+        header.addWidget(tag)
+        header.addStretch(1)
         text = QLabel(prompt, wordWrap=True)
-        text.setFont(QFont("Segoe UI Semibold", 15))
+        text.setFont(theme.ui_font(13.5, QFont.Weight.DemiBold))
         text.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         text.setTextFormat(Qt.TextFormat.PlainText)
-        hint = QLabel(f"Click {yes_text} only if the new device shows this same code." if fingerprint
-                      else f"Click {yes_text} or {no_text}.")
-        hint.setFont(QFont("Segoe UI", 9))
+        hint = _plain(f"Click {yes_text} only if the new device shows this same code." if fingerprint
+                      else f"Click {yes_text} or {no_text}.", "hint", theme.ui_font(9))
+        hint.setWordWrap(True)
         row = QHBoxLayout()
-        row.addStretch(1)
+        row.setSpacing(8)
+        row.addWidget(hint, 1)
         self.no = Choice(no_text, "no", lambda: self.settle(False))
         self.yes = Choice(yes_text, "yes", lambda: self.settle(True))
+        for choice in (self.no, self.yes):
+            choice.setFont(theme.ui_font(10.5, QFont.Weight.DemiBold))
         row.addWidget(self.no)
         row.addWidget(self.yes)
-        widgets = [header, text]
+        layout.addLayout(header)
+        widgets = [text]
         if fingerprint:
             self.fingerprint = QLabel(fingerprint, objectName="fingerprint")
-            self.fingerprint.setFont(QFont("Consolas", 22, QFont.Weight.DemiBold))
+            self.fingerprint.setFont(theme.mono_font(20))
             self.fingerprint.setTextFormat(Qt.TextFormat.PlainText)
             self.fingerprint.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
             self.fingerprint.setAlignment(Qt.AlignmentFlag.AlignCenter)
             widgets.append(self.fingerprint)
-        for widget in (*widgets, hint):
+        for widget in widgets:
             layout.addWidget(widget)
+        layout.addSpacing(4)
         layout.addLayout(row)
-        self.setFixedWidth(520)
+        self.setFixedWidth(552)
         self.adjustSize()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme.paint_shadow(painter, QRectF(self.card.geometry()), 18, self.palette_)
 
     def armed(self) -> bool:
         return self.shown_at is not None and time.monotonic() - self.shown_at >= self.ARM_S
@@ -298,32 +336,42 @@ class RemoteBadge(PersonOnly):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setStyleSheet("#pill { background: #1c1c1f; border: 1px solid #3ccf6e; border-radius: 18px; }"
-                           "QLabel { color: #f2f2f2; font: 600 11pt 'Segoe UI'; }"
-                           "#stop { background: #e85262; color: white; padding: 4px 14px; border-radius: 12px; }")
-        pill = QWidget(self, objectName="pill")
+        self.palette_ = palette = theme.current()
+        self.setStyleSheet(
+            f"#pill {{ background: {palette.raised}; border: 1px solid {palette.line2}; border-radius: 17px; }}"
+            f"QLabel {{ color: {palette.fg}; background: transparent; border: none; }}"
+            f"#stop {{ background: {palette.btn}; color: {palette.btn_fg}; padding: 5px 16px; border-radius: 12px; }}")
+        self.pill = pill = QWidget(self, objectName="pill")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(14, 8, 14, 16)
         outer.addWidget(pill)
         row = QHBoxLayout(pill)
-        row.setContentsMargins(18, 8, 8, 8)
-        row.setSpacing(14)
-        self.text = QLabel(f"Remy is working from {device}")
-        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        row.setContentsMargins(12, 7, 7, 7)
+        row.setSpacing(10)
+        row.addWidget(_mark_label(20))
+        self.text = _plain(f"Remy is working from {device}", "text", theme.ui_font(10.5, QFont.Weight.DemiBold))
         row.addWidget(self.text)
-        row.addWidget(Choice("Stop", "stop", on_stop))
+        row.addSpacing(4)
+        stop = Choice("Stop", "stop", on_stop)
+        stop.setFont(theme.ui_font(10, QFont.Weight.DemiBold))
+        row.addWidget(stop)
         self.adjustSize()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme.paint_shadow(painter, QRectF(self.pill.geometry()), 17, self.palette_, spread=8)
 
     def show_top(self) -> None:
         screen = QApplication.primaryScreen().availableGeometry()
-        self.move(screen.center().x() - self.width() // 2, screen.top() + 12)
+        self.move(screen.center().x() - self.width() // 2, screen.top() + 4)
         self.show()
         self.raise_()
 
 
-STATE_COLORS = {"connected": "#3ccf6e", "connecting": "#9a9aa2", "offline": "#9a9aa2",
-                "invite_required": "#f4b242", "revoked": "#e85262", "error": "#e85262", "wrong_device": "#e85262",
-                "replaced": "#f4b242", "relink_required": "#e85262"}
+STATE_TONES = {"connected": "ready", "connecting": "idle", "offline": "idle", "invite_required": "attention",
+               "replaced": "attention", "revoked": "danger", "error": "danger", "wrong_device": "danger",
+               "relink_required": "danger"}
 STATE_TEXT = {"connected": "Connected to Remy", "connecting": "Connecting…", "offline": "Offline, retrying",
               "invite_required": "Waiting to be added to your home", "revoked": "This PC was removed from Remy",
               "error": "Can't reach Remy",
@@ -360,47 +408,51 @@ class HomeWindow(QWidget):
     def __init__(self, version: str, autostart: bool | None, brains: dict[str, str] | None):
         super().__init__(None, Qt.WindowType.Window)
         self.setWindowTitle("Remy")
-        self.setWindowIcon(_tray_icon(STATE_COLORS["connected"]))
+        self.setWindowIcon(theme.app_icon())
         self.setFixedWidth(460)
-        self.setStyleSheet(
-            "QWidget { background: #1c1c1f; color: #f2f2f2; font: 10pt 'Segoe UI'; }"
-            "QLineEdit { background: #2a2a2f; border: 1px solid #44444c; border-radius: 8px; padding: 8px;"
-            " font: 13pt 'Segoe UI'; letter-spacing: 2px; }"
-            "QPushButton { background: #507eec; border: none; border-radius: 8px; padding: 8px 16px;"
-            " font: 600 10pt 'Segoe UI'; color: white; }"
-            "QPushButton:disabled { background: #3a3a40; color: #9a9aa2; }"
-            "#quiet { background: #3a3a40; } #muted { color: #9a9aa2; } #warn { color: #f4b242; }"
-            "#securityCode { color: #f2f2f2; font: 600 16pt 'Consolas'; }"
-            "#card { background: #26262b; border-radius: 12px; }"
-            "QComboBox { background: #2a2a2f; border: 1px solid #44444c; border-radius: 6px; padding: 4px 8px; }")
+        self.tone = "idle"
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 20)
-        layout.setSpacing(12)
-        title = QLabel("Remy")
-        title.setFont(QFont("Segoe UI Semibold", 20))
-        subtitle = QLabel(f"for Windows · {version}", objectName="muted")
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
+        layout.setContentsMargins(28, 26, 28, 22)
+        layout.setSpacing(14)
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        self.mark = QLabel()
+        self.mark.setFixedSize(40, 40)
+        header.addWidget(self.mark)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        title = QLabel("Remy", objectName="title")
+        title.setFont(theme.heading_font(19))
+        titles.addWidget(title)
+        titles.addWidget(QLabel(f"for Windows · {version}", objectName="faint"))
+        header.addLayout(titles, 1)
+        layout.addLayout(header)
+        layout.addSpacing(4)
 
         card = QFrame(objectName="card")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(6)
         row = QHBoxLayout()
-        self.dot = QLabel("●")
-        self.status = QLabel(STATE_TEXT["connecting"])
-        self.status.setFont(QFont("Segoe UI Semibold", 12))
+        row.setSpacing(10)
+        self.dot = StatusDot()
+        self.status = QLabel(STATE_TEXT["connecting"], wordWrap=True)
+        self.status.setFont(theme.ui_font(11.5, QFont.Weight.DemiBold))
         row.addWidget(self.dot)
         row.addWidget(self.status, 1)
         card_layout.addLayout(row)
         self.help = QLabel("", wordWrap=True, objectName="muted")
+        self.help.setContentsMargins(20, 0, 0, 0)
         card_layout.addWidget(self.help)
         layout.addWidget(card)
 
         self.signin = QWidget()
         signin_layout = QVBoxLayout(self.signin)
-        signin_layout.setContentsMargins(0, 0, 0, 0)
-        signin_layout.addWidget(QLabel("Sign-in code"))
+        signin_layout.setContentsMargins(0, 4, 0, 0)
+        signin_layout.setSpacing(8)
+        signin_layout.addWidget(QLabel("Sign-in code", objectName="label"))
         code_row = QHBoxLayout()
+        code_row.setSpacing(8)
         self.code = QLineEdit(placeholderText="XXXX-XXXX-XXXX", maxLength=40)
         self.code.returnPressed.connect(self._redeem)
         self.signin_button = QPushButton("Sign in")
@@ -408,11 +460,13 @@ class HomeWindow(QWidget):
         code_row.addWidget(self.code, 1)
         code_row.addWidget(self.signin_button)
         signin_layout.addLayout(code_row)
-        self.signin_message = QLabel("", wordWrap=True, objectName="warn")
+        self.signin_message = QLabel("", wordWrap=True, objectName="muted")
         self.signin_message.setTextFormat(Qt.TextFormat.PlainText)
         self.signin_message.hide()
         signin_layout.addWidget(self.signin_message)
         self.waiting_code = QLabel("", objectName="securityCode")
+        self.waiting_code.setFont(theme.mono_font(16))
+        self.waiting_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.waiting_code.setTextFormat(Qt.TextFormat.PlainText)
         self.waiting_code.hide()
         signin_layout.addWidget(self.waiting_code)
@@ -422,14 +476,17 @@ class HomeWindow(QWidget):
         self.link = QWidget()
         link_layout = QVBoxLayout(self.link)
         link_layout.setContentsMargins(0, 0, 0, 0)
+        link_layout.setSpacing(8)
         self.link_button = QPushButton("Link another device", objectName="quiet")
         self.link_button.clicked.connect(self._link)
         self.link_code = QLabel("", objectName="code")
-        self.link_code.setFont(QFont("Consolas", 22, QFont.Weight.DemiBold))
+        self.link_code.setFont(theme.mono_font(22))
+        self.link_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.link_code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.link_text = QLabel("", wordWrap=True, objectName="muted")
-        for widget in (self.link_button, self.link_code, self.link_text):
-            link_layout.addWidget(widget)
+        link_layout.addWidget(self.link_button, 0, Qt.AlignmentFlag.AlignLeft)
+        link_layout.addWidget(self.link_code)
+        link_layout.addWidget(self.link_text)
         self.link_code.hide()
         self.link_text.hide()
         self.link.hide()
@@ -439,20 +496,10 @@ class HomeWindow(QWidget):
         self._ticker = QTimer(self, interval=1000)
         self._ticker.timeout.connect(self._tick)
 
-        id_row = QHBoxLayout()
-        id_row.addWidget(QLabel("This PC's ID", objectName="muted"))
-        self.fingerprint = QLabel("…")
-        self.fingerprint.setFont(QFont("Consolas", 12))
-        self.fingerprint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        id_row.addWidget(self.fingerprint, 1)
-        copy = QPushButton("Copy", objectName="quiet")
-        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fingerprint.text()))
-        id_row.addWidget(copy)
-        layout.addLayout(id_row)
-
-        self.update_banner = QWidget()
+        self.update_banner = QFrame(objectName="card")
         update_row = QHBoxLayout(self.update_banner)
-        update_row.setContentsMargins(0, 0, 0, 0)
+        update_row.setContentsMargins(16, 12, 12, 12)
+        update_row.setSpacing(12)
         self.update_text = QLabel("", wordWrap=True)
         self.update_text.setTextFormat(Qt.TextFormat.PlainText)
         download = QPushButton("Download")
@@ -462,16 +509,30 @@ class HomeWindow(QWidget):
         self.update_banner.hide()
         layout.addWidget(self.update_banner)
 
-        self.listen_for_wake = QCheckBox(LISTEN_LABEL, enabled=False)
+        id_row = QHBoxLayout()
+        id_row.setSpacing(10)
+        id_row.addWidget(QLabel("This PC's ID", objectName="muted"))
+        self.fingerprint = QLabel("…")
+        self.fingerprint.setFont(theme.mono_font(10.5))
+        self.fingerprint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        id_row.addWidget(self.fingerprint, 1)
+        copy = QPushButton("Copy", objectName="small")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.fingerprint.text()))
+        id_row.addWidget(copy)
+        layout.addLayout(id_row)
+
+        layout.addWidget(QFrame(objectName="rule", frameShape=QFrame.Shape.HLine))
+        self.listen_for_wake = Switch(LISTEN_LABEL)
+        self.listen_for_wake.setEnabled(False)
         layout.addWidget(self.listen_for_wake)
 
         if autostart is not None:
-            self.autostart = QCheckBox("Open Remy when I sign in to Windows", checked=autostart)
+            self.autostart = Switch("Open Remy when I sign in to Windows", checked=autostart)
             self.autostart.toggled.connect(self.autostart_toggled.emit)
             layout.addWidget(self.autostart)
             microphone = QPushButton("Windows microphone settings", objectName="quiet")
             microphone.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("ms-settings:privacy-microphone")))
-            layout.addWidget(microphone)
+            layout.addWidget(microphone, 0, Qt.AlignmentFlag.AlignLeft)
 
         if brains:
             layout.addWidget(QLabel("Developer build: brain", objectName="warn"))
@@ -481,13 +542,45 @@ class HomeWindow(QWidget):
             self.brains.currentIndexChanged.connect(lambda i: self.brain_chosen.emit(self.brains.itemData(i)))
             layout.addWidget(self.brains)
 
+        layout.addWidget(QFrame(objectName="rule", frameShape=QFrame.Shape.HLine))
         footer = QHBoxLayout()
-        footer.addWidget(QLabel("Remy stays in the tray when closed.", objectName="muted", wordWrap=True), 1)
-        self.sign_out = QPushButton("Sign out / start over", objectName="quiet")
+        footer.addWidget(QLabel("Remy stays in the tray when closed.", objectName="faint", wordWrap=True), 1)
+        self.sign_out = QPushButton("Sign out / start over", objectName="small")
         self.sign_out.clicked.connect(self.sign_out_requested.emit)
         footer.addWidget(self.sign_out)
         layout.addLayout(footer)
+        self._restyle()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._restyle)
         self.set_state("connecting", "")
+
+    def _restyle(self, *_scheme) -> None:
+        p = self.palette_ = theme.current()
+        self.mark.setPixmap(theme.mark_pixmap(40, p.dark))
+        self.setStyleSheet(
+            f"QLabel {{ color: {p.fg}; background: transparent; }}"
+            f"QLabel#muted, QLabel#label {{ color: {p.fg2}; }} QLabel#faint {{ color: {p.fg3}; }}"
+            f"QLabel#warn {{ color: {p.danger}; }}"
+            f"QFrame#card {{ background: {p.raised}; border: 1px solid {p.line}; border-radius: 14px; }}"
+            f"QFrame#rule {{ background: {p.line}; border: none; max-height: 1px; }}"
+            f"QLabel#securityCode, QLabel#code {{ background: {p.sunken}; border-radius: 12px; padding: 10px; }}"
+            f"QLineEdit {{ background: {p.raised}; color: {p.fg}; border: 1px solid {p.line2}; border-radius: 10px;"
+            f" padding: 8px 12px; font-size: 13pt; letter-spacing: 2px; selection-background-color: {theme.BLUE}; }}"
+            f"QLineEdit:focus {{ border-color: {theme.BLUE}; }} QLineEdit:disabled {{ color: {p.fg3}; }}"
+            f"QPushButton {{ background: {p.btn}; color: {p.btn_fg}; border: none; border-radius: 14px;"
+            f" padding: 7px 18px; font-weight: 600; }}"
+            f"QPushButton:disabled {{ background: {p.sunken}; color: {p.fg3}; }}"
+            f"QPushButton#quiet, QPushButton#small {{ background: transparent; color: {p.fg};"
+            f" border: 1px solid {p.line2}; }}"
+            f"QPushButton#quiet:hover, QPushButton#small:hover {{ background: {p.sunken}; }}"
+            f"QPushButton#small {{ padding: 4px 12px; border-radius: 11px; font-weight: 500; }}"
+            f"QComboBox {{ background: {p.raised}; color: {p.fg}; border: 1px solid {p.line2}; border-radius: 8px;"
+            f" padding: 4px 8px; }}")
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(self.palette_.bg))
+        theme.paint_wash(painter, QRectF(self.rect()), self.palette_.dark)
 
     def _redeem(self) -> None:
         if not self.signin_button.isEnabled():
@@ -580,7 +673,7 @@ class HomeWindow(QWidget):
             self.code.clear()
 
     def set_state(self, state: str, detail: str) -> None:
-        self.dot.setStyleSheet(f"color: {STATE_COLORS.get(state, '#9a9aa2')}; font-size: 16pt;")
+        self.dot.set_tone(STATE_TONES.get(state, "idle"))
         self.status.setText(STATE_TEXT.get(state, state))
         self.help.setText(detail or STATE_HELP.get(state, ""))
         self.help.setVisible(bool(self.help.text()))
@@ -591,7 +684,7 @@ class HomeWindow(QWidget):
         self.fingerprint.setText(format_fingerprint(fingerprint))
 
     def set_update(self, version: str, notes: str) -> None:
-        self.update_text.setText(f"Remy {version} is available." + (f" {notes}" if notes else ""))
+        self.update_text.setText(f"Remy {version} is ready to download." + (f" {notes}" if notes else ""))
         self.update_banner.show()
         self.adjustSize()
 
@@ -600,19 +693,118 @@ class HomeWindow(QWidget):
         self.hide()
 
 
-def _tray_icon(color: str) -> QIcon:
-    pixmap = QPixmap(64, 64)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor(color))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawEllipse(4, 4, 56, 56)
-    painter.setPen(QColor("white"))
-    painter.setFont(QFont("Segoe UI Black", 30))
-    painter.drawText(QRectF(0, 0, 64, 64), Qt.AlignmentFlag.AlignCenter, "R")
-    painter.end()
-    return QIcon(pixmap)
+class StatusDot(QWidget):
+    """The connection at a glance in the brand book's status glyphs: filled ink when Remy can use this PC, a ring
+    while it can't, amber while it waits on you and red when it can't go on."""
+
+    def __init__(self):
+        super().__init__()
+        self.tone = "idle"
+        self.setFixedSize(10, 10)
+
+    def set_tone(self, tone: str) -> None:
+        self.tone = tone
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = theme.current()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(1, 1, 8, 8)
+        if self.tone == "idle":
+            painter.setPen(QPen(QColor(p.fg3), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor({"ready": p.fg, "attention": p.attention}.get(self.tone, p.danger)))
+        painter.drawEllipse(rect)
+
+
+class Switch(QCheckBox):
+    """A settings row: its words on the left and an ink switch on the right. Still a QCheckBox underneath."""
+
+    def __init__(self, text: str, checked: bool = False):
+        super().__init__(text, checked=checked)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def sizeHint(self) -> QSize:
+        metrics = self.fontMetrics()
+        return QSize(metrics.horizontalAdvance(self.text()) + 64, max(28, metrics.height() + 8))
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _event) -> None:
+        p = theme.current()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor(p.fg if self.isEnabled() else p.fg3))
+        painter.drawText(QRectF(0, 0, self.width() - 52, self.height()),
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
+        track = QRectF(self.width() - 40, (self.height() - 22) / 2, 38, 22)
+        if self.hasFocus():
+            painter.setPen(QPen(QColor(theme.BLUE), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(track.adjusted(-3, -3, 3, 3), 14, 14)
+        off = QColor(p.fg3)
+        off.setAlphaF(0.45)
+        if not self.isEnabled():
+            painter.setOpacity(0.45)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.btn) if self.isChecked() else off)
+        painter.drawRoundedRect(track, 11, 11)
+        painter.setBrush(QColor(p.btn_fg if self.isChecked() else "#FFFFFF"))
+        knob = 16
+        x = track.right() - knob - 3 if self.isChecked() else track.left() + 3
+        painter.drawEllipse(QRectF(x, track.top() + 3, knob, knob))
+
+
+TRAY_SIZES = (16, 20, 24, 32, 40, 48, 64)
+
+
+def tray_icon(state: str, voice: str = "") -> QIcon:
+    """The mark in the tray, in colour while Remy can use this PC, faded while it connects and in grey while it
+    can't. The face follows the taskbar (SystemUsesLightTheme), not the app theme. A corner dot says
+    what needs a look: amber while it waits on you, red when it can't go on, the microphone's red while voice is
+    streaming (voice "mic"), and an ink or paper ring when "Hey Remy" is off (voice "off")."""
+    tone = STATE_TONES.get(state, "idle")
+    face = theme.taskbar_dark()
+    connecting = state == "connecting"
+    palette = theme.DARK if face else theme.LIGHT
+    badge = {"attention": palette.attention, "danger": palette.danger}.get(tone) or (
+        theme.MIC_LIVE if voice == "mic" else None)
+    icon = QIcon()
+    for size in TRAY_SIZES:
+        image = theme.mark_image(size, face, grey=tone != "ready" and not connecting)
+        if connecting:
+            faded = QImage(image.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            faded.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(faded)
+            painter.setOpacity(0.5)
+            painter.drawImage(0, 0, image)
+            painter.end()
+            image = faded
+        if badge or voice == "off":
+            painter = QPainter(image)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            radius = size * 0.2
+            gap = max(1.0, size / 16)
+            centre = QPointF(size - radius - 0.5, size - radius - 0.5)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("black"))
+            painter.drawEllipse(centre, radius + gap, radius + gap)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            if badge:
+                painter.setBrush(QColor(badge))
+                painter.drawEllipse(centre, radius, radius)
+            else:
+                painter.setPen(QPen(QColor(palette.fg), max(1.0, size / 14)))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(centre, radius * 0.75, radius * 0.75)
+            painter.end()
+        icon.addPixmap(QPixmap.fromImage(image))
+    return icon
 
 
 class QtSurface(QObject, Surface):
@@ -668,7 +860,8 @@ class QtSurface(QObject, Surface):
         self._notice.connect(lambda text: self.tray.showMessage("Remy", text))
         self._remote.connect(self._on_remote)
         self._remote_hide.connect(self._on_remote_hide)
-        self.tray = QSystemTrayIcon(_tray_icon(STATE_COLORS["connecting"]))
+        self.voice_badge = ""
+        self.tray = QSystemTrayIcon(tray_icon("connecting"))
         menu = QMenu()
         self.status_action = QAction(STATE_TEXT["connecting"], menu, enabled=False)
         self.reconnect_action = QAction("Reconnect", menu, visible=False)
@@ -842,9 +1035,11 @@ class QtSurface(QObject, Surface):
         with self._rects_lock:
             self._rects = rects
 
-    def set_voice(self, text: str) -> None:
-        """Qt thread: the voice state beside the connection state in the tray."""
+    def set_voice(self, text: str, badge: str = "") -> None:
+        """Qt thread: the voice state beside the connection state in the tray. badge: "mic" while the microphone
+        streams into Live, "off" while "Hey Remy" is off."""
         self.voice_text = text
+        self.voice_badge = badge
         self._on_state(self.last_state, self.last_detail)
 
     @Slot(str, str)
@@ -854,7 +1049,7 @@ class QtSurface(QObject, Surface):
         text = STATE_TEXT.get(state, state) + (f" · {detail}" if detail else "")
         if self.voice_text:
             text += f" · {self.voice_text}"
-        self.tray.setIcon(_tray_icon(STATE_COLORS.get(state, "#9a9aa2")))
+        self.tray.setIcon(tray_icon(state, self.voice_badge))
         self.tray.setToolTip("Remy: " + text)
         self.status_action.setText(text)
         self.reconnect_action.setVisible(state == "replaced")

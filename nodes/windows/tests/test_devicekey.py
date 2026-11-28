@@ -340,4 +340,4 @@ def test_another_key_gets_one_retry_then_relink_required():
 def test_the_relink_state_has_tray_text():
     from remy_windows import ui
 
-    assert "Sign in to Remy again" in ui.STATE_TEXT[devicekey.RELINK] and devicekey.RELINK in ui.STATE_COLORS
+    assert "Sign in to Remy again" in ui.STATE_TEXT[devicekey.RELINK] and devicekey.RELINK in ui.STATE_TONES
