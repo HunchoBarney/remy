@@ -319,6 +319,25 @@ def qt():
     return QApplication.instance() or QApplication([])
 
 
+def test_the_joining_pc_displays_the_full_code_while_waiting(qt):
+    from remy_windows.ui import HomeWindow
+
+    home = HomeWindow("0.1.0", True, None, "")
+    home.set_state("invite_required", "")
+    home.show()
+    try:
+        home.set_waiting(VECTOR_FINGERPRINT, 60)
+        qt.processEvents()
+        assert home.waiting_code.isVisible() and home.waiting_code.text() == VECTOR_FINGERPRINT
+        assert "Approve on your other device" in home.signin_message.text()
+        assert home.waiting_code.contentsRect().width() >= home.waiting_code.fontMetrics().horizontalAdvance(
+            VECTOR_FINGERPRINT)
+        home.set_redeem_result(False, "The other device declined.")
+        assert home.waiting_code.isHidden()
+    finally:
+        home.hide()
+
+
 def test_the_allow_prompt_is_the_consent_prompt_with_the_fingerprint(qt):
     from remy_windows.ui import PersonOnly, PromptWindow, QtSurface
 

@@ -1,4 +1,4 @@
-"""Open Remy at sign-in: one value under HKCU\...\Run, written by the
+r"""Open Remy at sign-in: one value under HKCU\...\Run, written by the
 installer (on by default) and switched from Remy's window. Per-user only."""
 
 from __future__ import annotations

@@ -370,6 +370,7 @@ class HomeWindow(QWidget):
             " font: 600 10pt 'Segoe UI'; color: white; }"
             "QPushButton:disabled { background: #3a3a40; color: #9a9aa2; }"
             "#quiet { background: #3a3a40; } #muted { color: #9a9aa2; } #warn { color: #f4b242; }"
+            "#securityCode { color: #f2f2f2; font: 600 16pt 'Consolas'; }"
             "#card { background: #26262b; border-radius: 12px; }"
             "QComboBox { background: #2a2a2f; border: 1px solid #44444c; border-radius: 6px; padding: 4px 8px; }")
         layout = QVBoxLayout(self)
@@ -408,8 +409,13 @@ class HomeWindow(QWidget):
         code_row.addWidget(self.signin_button)
         signin_layout.addLayout(code_row)
         self.signin_message = QLabel("", wordWrap=True, objectName="warn")
+        self.signin_message.setTextFormat(Qt.TextFormat.PlainText)
         self.signin_message.hide()
         signin_layout.addWidget(self.signin_message)
+        self.waiting_code = QLabel("", objectName="securityCode")
+        self.waiting_code.setTextFormat(Qt.TextFormat.PlainText)
+        self.waiting_code.hide()
+        signin_layout.addWidget(self.waiting_code)
         self.signin.hide()
         layout.addWidget(self.signin)
 
@@ -430,7 +436,6 @@ class HomeWindow(QWidget):
         layout.addWidget(self.link)
         self._link_until = 0.0
         self._wait_until = 0.0
-        self._wait_fingerprint = ""
         self._ticker = QTimer(self, interval=1000)
         self._ticker.timeout.connect(self._tick)
 
@@ -526,7 +531,7 @@ class HomeWindow(QWidget):
 
     def set_waiting(self, fingerprint: str, seconds: float) -> None:
         """The joining side: approve on the other device, with this PC's key fingerprint to compare."""
-        self._wait_fingerprint = fingerprint
+        self.waiting_code.setText(fingerprint)
         self._wait_until = time.monotonic() + seconds
         self._tick()
         self._ticker.start()
@@ -548,16 +553,20 @@ class HomeWindow(QWidget):
             left = int(self._wait_until - now)
             if left <= 0:
                 self._wait_until = 0.0
+                self.signin_message.setText("The link code expired.")
+                self.waiting_code.hide()
             else:
-                self.signin_message.setText(f"Approve on your other device ({left // 60}:{left % 60:02d} left).\n"
-                                            f"Its prompt should show this PC's code: {self._wait_fingerprint}")
+                self.signin_message.setText(f"Approve on your other device ({left // 60}:{left % 60:02d} left). "
+                                            "Check that both screens show this code:")
                 self.signin_message.show()
+                self.waiting_code.show()
         if not self._link_until and not self._wait_until:
             self._ticker.stop()
         self.adjustSize()
 
     def set_redeem_result(self, ok: bool, message: str) -> None:
         self._wait_until = 0.0
+        self.waiting_code.hide()
         self.signin_button.setEnabled(True)
         self.code.setEnabled(True)
         self.sign_out.setEnabled(True)
