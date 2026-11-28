@@ -23,9 +23,6 @@ import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { consequentialPress, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 
-/** Arguments only the brain sets on a node call, never taken from the model, and never sent to a device other than the requester's. */
-const RESERVED = new Set(["approved", "approval", "agent", "private"]);
-
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
@@ -186,7 +183,7 @@ export class Turn {
     if (phone) this.private = true;
     args = Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key)));
     const result = await this.node.call(tool, {
-      ...Object.fromEntries(Object.entries(args).filter(([key]) => !RESERVED.has(key))),
+      ...args,
       ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
       ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
     });
@@ -222,7 +219,7 @@ export class Turn {
     const where = `${step} on the ${node.label ?? node.device}`;
     node.status({ state: "acting", device: node.device, step: where });
     const started = Date.now();
-    const result = await node.call(tool, Object.fromEntries(Object.entries(args).filter(([key]) => !RESERVED.has(key))));
+    const result = await node.call(tool, Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key))));
     this.toolMs += Date.now() - started;
     const answered: NodeResult = result.consent
       ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
