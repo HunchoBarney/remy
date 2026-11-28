@@ -97,6 +97,22 @@ test("KAR-286 migration: today's installs keep connecting without a key, registe
   assert.deepEqual(await connect(install(1)), { refused: 401, reason: "device_proof_required" });
 });
 
+test("KAR-286 migration: two first proofs racing across the signature check register one key, and the other is refused", async () => {
+  const sql = memorySql();
+  const devices = new DeviceKeys(sql);
+  const mac = await deviceKey();
+  const thief = await deviceKey();
+  const hash = await sha256(install(1));
+  const { nonce } = devices.challenge(hash);
+  const macProof = { key: mac.key, proof: await mac.sign("node", nonce, install(1)) };
+  const thiefProof = { key: thief.key, proof: await thief.sign("node", "second", install(1)) };
+  const first = devices.check(hash, "node", macProof, false);
+  sql.exec("INSERT OR REPLACE INTO device_challenges (install, nonce, expires) VALUES (?, ?, ?)", hash, "second", Date.now() + CHALLENGE_MS);
+  const second = devices.check(hash, "node", thiefProof, false);
+  assert.deepEqual(await Promise.all([first, second]), [null, "device_proof_invalid"]);
+  assert.equal(devices.key(hash), mac.key);
+});
+
 test("KAR-286: with DEVICE_KEYS=required an install with no key is refused, and one that proves a key is admitted and registered", async () => {
   const { connect, proven, signIn } = brain({ required: true });
   const mac = await deviceKey();

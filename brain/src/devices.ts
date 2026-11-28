@@ -76,6 +76,7 @@ export class DeviceKeys {
     if (!key || !(await verify(key, signature ?? "", proofMessage(purpose, nonce, install)))) return "device_proof_invalid";
     if (!stored) {
       this.sql.exec("INSERT OR IGNORE INTO device_keys (install, key, at) VALUES (?, ?, ?)", install, key, now);
+      if (this.key(install) !== key) return "device_proof_invalid";
       console.log(JSON.stringify({ event: "device_key_registered", install: install.slice(0, 12), purpose }));
     }
     return null;
