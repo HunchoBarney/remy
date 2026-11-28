@@ -51,6 +51,8 @@ final class TVPairing {
     @ObservationIgnored private let every: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var waitingCode: CheckedContinuation<String?, Never>?
+    /// Bumped whenever a scan or pairing starts or stops, so a callback from one he left changes nothing.
+    @ObservationIgnored private var attempt = 0
 
     init(find: @escaping Find = { await TVDiscovery.all(found: $0) },
          probe: @escaping Probe = { await TVPairing.adbPort($0) },
@@ -63,10 +65,11 @@ final class TVPairing {
     func start() {
         cancel()
         state = .searching([])
+        let mine = attempt
         task = Task { [weak self, find] in
             let all = await find { tv in
                 Task { @MainActor [weak self] in
-                    guard let self, case .searching(let list) = self.state, !list.contains(tv) else { return }
+                    guard let self, self.attempt == mine, case .searching(let list) = self.state, !list.contains(tv) else { return }
                     self.state = .searching(list + [tv])
                 }
             }
@@ -85,7 +88,7 @@ final class TVPairing {
     /// A TV he typed the address of, for one that didn't show up.
     func pick(address: String) {
         guard let host = TV.cleanHost(address) else {
-            task?.cancel()
+            stop()
             state = .failed(nil, "That isn't an address on this Wi-Fi.")
             return
         }
@@ -100,12 +103,18 @@ final class TVPairing {
     }
 
     func cancel() {
-        task?.cancel()
-        task = nil
-        waitingCode?.resume(returning: nil)
-        waitingCode = nil
+        stop()
         if case .connected = state { return }
         state = .idle
+    }
+
+    /// Ends the scan or pairing under way, and any wait for a code.
+    private func stop() {
+        task?.cancel()
+        task = nil
+        attempt += 1
+        waitingCode?.resume(returning: nil)
+        waitingCode = nil
     }
 
     /// The TV being paired, or nil.
@@ -118,7 +127,8 @@ final class TVPairing {
     }
 
     private func run(_ tv: TVFound) {
-        task?.cancel()
+        stop()
+        let mine = attempt
         task = Task { [weak self, probe, pair, every] in
             let giveUp = ContinuousClock.now + .seconds(900)
             while !Task.isCancelled {
@@ -126,7 +136,7 @@ final class TVPairing {
                 case nil: break
                 case .refused?:
                     guard ContinuousClock.now < giveUp else {
-                        self?.state = .failed(tv, TVError.adbOff(tv.host).errorDescription!)
+                        if !Task.isCancelled { self?.state = .failed(tv, TVError.adbOff(tv.host).errorDescription!) }
                         return
                     }
                     if !Task.isCancelled { self?.state = .needsDebugging(tv) }
@@ -139,10 +149,13 @@ final class TVPairing {
                 do {
                     try await pair(tv, {
                         Task { @MainActor [weak self] in
-                            guard let self, !(self.task?.isCancelled ?? true) else { return }
-                            self.state = .waitingForAllow(tv)
+                            guard let self, self.attempt == mine else { return }
+                            switch self.state {
+                            case .connected, .failed: return
+                            default: self.state = .waitingForAllow(tv)
+                            }
                         }
-                    }, { [weak self] length in await self?.askCode(tv, length: length) })
+                    }, { [weak self] length in await self?.askCode(tv, length: length, attempt: mine) })
                     if !Task.isCancelled { self?.state = .connected(tv) }
                 } catch TVError.adbOff {
                     if !Task.isCancelled { self?.state = .needsDebugging(tv) }
@@ -158,8 +171,8 @@ final class TVPairing {
         }
     }
 
-    private func askCode(_ tv: TVFound, length: Int) async -> String? {
-        guard !(task?.isCancelled ?? true) else { return nil }
+    private func askCode(_ tv: TVFound, length: Int, attempt mine: Int) async -> String? {
+        guard attempt == mine else { return nil }
         waitingCode?.resume(returning: nil)
         state = .needsCode(tv, length: length)
         return await withCheckedContinuation { waitingCode = $0 }
@@ -191,21 +204,27 @@ extension TVPairing {
 
     /// Runs one of Home's tv.* requests. True when the saved settings changed.
     func handle(_ type: String, _ message: [String: Any], defaults: UserDefaults = .standard,
-                forget: () async -> Void = { await TVLink.shared.forget() }) async -> Bool {
+                forget: () async -> Void = { await TVLink.shared.forget() },
+                disconnect: () async -> Void = { await TVLink.shared.disconnect() }) async -> Bool {
         switch type {
         case "tv.settings":
             let on = message["on"] as? Bool ?? false
             defaults.set(on, forKey: "tv.enabled")
-            if !on { cancel() }
+            if !on {
+                cancel()
+                await disconnect()
+            }
             return true
-        case "tv.scan":
-            start()
-        case "tv.pair":
-            let host = (message["host"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-            if let tv = current, tv.host == host { if case .failed = state {} else { return false } }
-            if let tv = listed.first(where: { $0.host == host }) { pick(tv) } else { pick(address: host) }
-        case "tv.code":
-            enter(code: message["code"] as? String ?? "")
+        case "tv.scan", "tv.pair", "tv.code":
+            guard defaults.bool(forKey: "tv.enabled") else { return false }
+            switch type {
+            case "tv.scan": start()
+            case "tv.pair":
+                let host = (message["host"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                if let tv = current, tv.host == host { if case .failed = state {} else { return false } }
+                if let tv = listed.first(where: { $0.host == host }) { pick(tv) } else { pick(address: host) }
+            default: enter(code: message["code"] as? String ?? "")
+            }
         case "tv.cancel":
             cancel()
         case "tv.forget":

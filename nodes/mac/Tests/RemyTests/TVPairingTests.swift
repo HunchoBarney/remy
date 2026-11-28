@@ -93,6 +93,58 @@ struct TVPairingTests {
         #expect(pairing.state == .idle)
     }
 
+    @Test func aPairingHeLeftCantChangeTheOneHePickedNext() async {
+        let (a, b) = (living, bedroom)
+        let late = OSAllocatedUnfairLock(initialState: false)
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { tv, prompted, _ in
+            prompted()
+            try? await Task.sleep(for: .seconds(5))
+            guard tv == a else { return }
+            await withCheckedContinuation { done in DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { done.resume() } }
+            prompted()
+            late.withLock { $0 = true }
+        }, every: .milliseconds(10))
+        pairing.pick(a)
+        #expect(await until(pairing) { $0 == .waitingForAllow(a) })
+        pairing.pick(b)
+        #expect(await until(pairing) { $0 == .waitingForAllow(b) })
+        #expect(await until(pairing) { _ in late.withLock { $0 } })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(pairing.state == .waitingForAllow(b))
+        pairing.cancel()
+    }
+
+    @Test func pickingAnotherTVWhileOneWaitsForACodeLetsThatOneGo() async {
+        let google = TVFound(name: "Bedroom Google TV", host: "192.168.1.80", brand: .googleTV)
+        let released = OSAllocatedUnfairLock(initialState: false)
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { tv, _, code in
+            guard tv == google else { return }
+            _ = await code(6)
+            released.withLock { $0 = true }
+        })
+        pairing.pick(google)
+        #expect(await until(pairing) { $0 == .needsCode(google, length: 6) })
+        pairing.pick(living)
+        #expect(await until(pairing) { $0 == .connected(living) })
+        #expect(await until(pairing) { _ in released.withLock { $0 } })
+    }
+
+    @Test func turningTVOffStopsSetupAndClosesTheConnection() async {
+        let defaults = UserDefaults(suiteName: "tv-off-\(UUID().uuidString)")!
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in }, every: .milliseconds(10))
+        let tv = TVFound(name: "192.168.1.246", host: "192.168.1.246")
+        #expect(await pairing.handle("tv.settings", ["on": true], defaults: defaults, disconnect: {}))
+        _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)
+        #expect(await until(pairing) { $0 == .needsDebugging(tv) })
+        let closed = OSAllocatedUnfairLock(initialState: false)
+        #expect(await pairing.handle("tv.settings", ["on": false], defaults: defaults, disconnect: { closed.withLock { $0 = true } }))
+        #expect(pairing.state == .idle && closed.withLock { $0 })
+        _ = await pairing.handle("tv.scan", [:], defaults: defaults)
+        _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(pairing.state == .idle)
+    }
+
     @Test func homeTurnsTVOnAndHearsEachStep() async {
         let defaults = UserDefaults(suiteName: "tv-pairing-\(UUID().uuidString)")!
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })

@@ -31,8 +31,6 @@ actor TVLink: TVShell {
     private var session: ADBSession?
     private var connecting: Task<ADBSession, Error>?
     private var key: ADBKey?
-    /// Told when the TV shows its Allow prompt, while a pairing waits on it.
-    private var prompted: (@Sendable () -> Void)?
 
     init(defaults: UserDefaults = .standard, keys: TVKeyStore = KeychainTVKeys(),
          dial: @escaping @Sendable (String) async throws -> ADBTransport = { try await TCPTransport.open(host: $0) },
@@ -53,13 +51,18 @@ actor TVLink: TVShell {
     /// Connects to the TV at `host` (or the saved one) and remembers it. A new address is saved, with the MAC it's
     /// pinned to, only once a Fire TV there has checked Remy's key, so a wrong or failed address changes nothing.
     func setup(host: String?, promptWait: Duration, replacing: Bool = false) async throws -> String {
+        try await setup(host: host, promptWait: promptWait, replacing: replacing, prompted: nil)
+    }
+
+    /// Setup, telling `prompted` when the TV at the new address shows its Allow prompt.
+    private func setup(host: String?, promptWait: Duration, replacing: Bool, prompted: (@Sendable () -> Void)?) async throws -> String {
         await drop()
         let session: ADBSession
         if let host, replacing || host != defaults.string(forKey: "tv.host") {
             guard TV.cleanHost(host) == host else { throw TVError.notTheTV(host) }
             let transport: ADBTransport
             do { transport = try await dial(host) } catch { throw TVError(error, host: host) }
-            let (made, mac) = try await handshake(transport, host: host, pinned: nil, promptWait: promptWait)
+            let (made, mac) = try await handshake(transport, host: host, pinned: nil, promptWait: promptWait, offered: prompted)
             guard Self.model(await made.banner)?.hasPrefix("AFT") == true else {
                 await made.close()
                 throw TVError.notTheTV(host)
@@ -83,9 +86,7 @@ actor TVLink: TVShell {
     /// Pairs with the TV he picked in setup, which is his yes to replacing a TV pinned at that address: connects as
     /// setup does, telling `prompted` when the TV shows its Allow prompt, then remembers its Bonjour name and name.
     func pair(_ tv: TVFound, promptWait: Duration, prompted: @escaping @Sendable () -> Void) async throws {
-        self.prompted = prompted
-        defer { self.prompted = nil }
-        _ = try await setup(host: tv.host, promptWait: promptWait, replacing: true)
+        _ = try await setup(host: tv.host, promptWait: promptWait, replacing: true, prompted: prompted)
         defaults.set(tv.name, forKey: "tv.name")
         if let service = tv.service { defaults.set(service, forKey: "tv.service") }
     }
@@ -94,6 +95,11 @@ actor TVLink: TVShell {
     func forget() async {
         await drop()
         for key in ["tv.host", "tv.service", "tv.mac", "tv.name"] { defaults.removeObject(forKey: key) }
+    }
+
+    /// Closes the kept connection, as when he turns TV control off.
+    func disconnect() async {
+        await drop()
     }
 
     func wake() async throws {
@@ -187,7 +193,8 @@ actor TVLink: TVShell {
     /// adb's handshake with whatever answered at `host`, and that device's MAC. With a pinned MAC, a device whose MAC
     /// differs (or can't be read) is refused before Remy signs anything, so a stand-in on the Wi-Fi can't use his TV's
     /// trust in Remy's key.
-    private func handshake(_ transport: ADBTransport, host: String, pinned: String?, promptWait: Duration) async throws -> (ADBSession, String?) {
+    private func handshake(_ transport: ADBTransport, host: String, pinned: String?, promptWait: Duration,
+                           offered: (@Sendable () -> Void)? = nil) async throws -> (ADBSession, String?) {
         let mac = macAddress(host)
         if let pinned, mac?.lowercased() != pinned.lowercased() {
             transport.close()
@@ -195,7 +202,7 @@ actor TVLink: TVShell {
             throw TVError.notTheTV(host)
         }
         do {
-            return (try await ADBSession.connect(transport, key: try adbKey(), name: "remy@" + (Host.current().localizedName ?? "mac"), promptWait: promptWait, offered: prompted), mac)
+            return (try await ADBSession.connect(transport, key: try adbKey(), name: "remy@" + (Host.current().localizedName ?? "mac"), promptWait: promptWait, offered: offered), mac)
         } catch {
             throw TVError(error, host: host)
         }
