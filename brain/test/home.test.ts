@@ -87,7 +87,9 @@ test("JARA-139-11: a connection whose install jarvis-keys has since revoked is c
     send: (message: string) => { sent.push(JSON.parse(message)); },
     close: (code: number) => { closed.push(code); },
   };
-  const home = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys" } as never);
+  let bound: string | null = `acct_${"1".repeat(20)}`;
+  const DIRECTORY = { idFromName: (name: string) => name, get: () => ({ home: async () => bound }) };
+  const home = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", DIRECTORY } as never);
   await home.webSocketMessage(ws as never, JSON.stringify({ type: "quick.pin", id: "q1", text: "weather", pinned: true }));
   assert.deepEqual(asked, [], "checked a minute ago, so not asked again");
   attachment.checked = Date.now() - 6 * minute;
@@ -99,5 +101,12 @@ test("JARA-139-11: a connection whose install jarvis-keys has since revoked is c
   sent.length = 0;
   await home.webSocketMessage(ws as never, JSON.stringify({ type: "feed.detail", id: "f1", item: "gmail:1" }));
   assert.deepEqual(closed, [4003]);
+  assert.deepEqual(sent, []);
+
+  status = 200;
+  bound = null;
+  attachment.checked = Date.now() - 6 * minute;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "feed.detail", id: "f2", item: "gmail:1" }));
+  assert.deepEqual(closed, [4003, 4003], "an install the Directory no longer binds to this home is closed too");
   assert.deepEqual(sent, []);
 });

@@ -358,13 +358,17 @@ export class ComposioApps implements Apps {
 
   /** Deletes every Composio account this home has, for a home being removed. */
   async disconnectAll(): Promise<void> {
-    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
-    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
-    const { items = [] } = (await listed.json()) as { items?: { id: string }[] };
-    for (const item of items) {
-      const gone = await this.request("DELETE", `/connected_accounts/${encodeURIComponent(item.id)}`);
-      if (!gone.ok && gone.status !== 404) throw new ComposioError(gone.status, "/connected_accounts", await failure(gone));
-    }
+    let cursor: string | undefined;
+    do {
+      const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
+      const page = (await listed.json()) as { items?: { id: string; user_id?: string }[]; next_cursor?: string | null };
+      for (const item of (page.items ?? []).filter((account) => account.user_id === this.user)) {
+        const gone = await this.request("DELETE", `/connected_accounts/${encodeURIComponent(item.id)}`);
+        if (!gone.ok && gone.status !== 404) throw new ComposioError(gone.status, "/connected_accounts", await failure(gone));
+      }
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
   }
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */

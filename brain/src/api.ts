@@ -99,7 +99,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
       const [admitted, ...demoted] = await Promise.all([
         setTier(deps.admission, token, tierFor(redeemed.account.id)),
-        ...redeemed.signedOut.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")),
+        ...deps.accounts.strays(redeemed.account.id).map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")),
       ]);
       if (demoted.includes(false)) console.error(JSON.stringify({ event: "demote_failed", installs: demoted.filter((ok) => !ok).length }));
       if (!admitted) {
@@ -135,7 +135,7 @@ async function admit(deps: ApiDeps, dry: boolean) {
   const wanted = new Map<string, InstallTier | "revoked">();
   for (const row of deps.accounts.installs()) wanted.set(row.install, tierFor(row.home));
   for (const account of deps.accounts.list()) {
-    for (const install of deps.accounts.signIns(account.id)) if (!wanted.has(install)) wanted.set(install, account.revoked ? "revoked" : "none");
+    for (const install of deps.accounts.strays(account.id)) wanted.set(install, account.revoked ? "revoked" : "none");
   }
   const rows = await Promise.all([...wanted].map(async ([install, want]) => {
     const tokenHash = install;
@@ -170,7 +170,7 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && revoke) {
     const id = revoke[1];
     if (!deps.accounts.revoke(id)) return error(404, "not_found");
-    const installs = deps.accounts.signIns(id);
+    const installs = deps.accounts.strays(id);
     const failed = await revokeAll(deps.admission, installs);
     try {
       await (deps.wipe ?? deps.signOut)?.(id);

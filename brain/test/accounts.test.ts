@@ -378,3 +378,30 @@ test("KAR-236: the backfill puts every known install at its tier, reads each bac
   assert.deepEqual([(await call("POST", "/admin/admit", ADMIN)).body?.ok], [5]);
   assert.equal(JSON.stringify(done).includes(await sha256(install(1))), false);
 });
+
+test("revoking an account leaves alone a Mac that once signed in to it and now belongs to another home", async () => {
+  const { call, invite, tier, deps } = brain();
+  const a = await invite({ uses: 3 });
+  await call("POST", "/v1/account/redeem", install(1), { code: a.code });
+  await call("POST", "/v1/account/redeem", install(2), { code: a.code });
+  const b = await invite();
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: b.code })).status, 200);
+  const owner = await deps.accounts.ownerCode();
+  await call("POST", "/v1/account/redeem", install(3), { code: a.code });
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: owner.code })).status, 200);
+  assert.deepEqual((await call("POST", `/admin/accounts/${a.account.id}/revoke`, ADMIN)).body, { id: a.account.id, revoked: true, installs: 1, failed: 0 });
+  assert.deepEqual([await tier(install(1)), await tier(install(2)), await tier(install(3))], [
+    { tier: "member", revoked: false }, { tier: "developer", revoked: false }, { tier: "member", revoked: true },
+  ]);
+});
+
+test("a sign-in takes the account's grant from every Mac it once had and no home holds now, so a failed demotion is retried by the next one", async () => {
+  const { call, invite, tier, keys } = brain();
+  const { code } = await invite({ uses: 3 });
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  keys.admin.setTier = (() => { const real = keys.admin.setTier; let n = 0; return async (install: InstallRef, wanted: InstallTier) => (wanted === "none" && n++ === 0 ? { ok: false, error: "unknown_install" } as InstallState : real(install, wanted)); })();
+  await call("POST", "/v1/account/redeem", install(2), { code });
+  assert.deepEqual(await tier(install(1)), { tier: "member", revoked: false });
+  await call("POST", "/v1/account/redeem", install(3), { code });
+  assert.deepEqual([await tier(install(1)), await tier(install(2)), await tier(install(3))].map((state) => state.tier), ["none", "none", "member"]);
+});

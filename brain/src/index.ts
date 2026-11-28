@@ -7,7 +7,7 @@ import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
-import { ACCOUNT, type InstallAdmin, OWNER, route } from "./homes.ts";
+import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
@@ -380,8 +380,8 @@ export class Home extends DurableObject<Env> {
   }
 
   /**
-   * Whether jarvis-keys still admits this connection's install, asked again once it was last asked RECHECK_MS ago,
-   * so an install revoked there loses its cloud apps too. A refused one is closed and goes back to the sign-in step;
+   * Whether jarvis-keys still admits this connection's install and the Directory still binds it to this home, asked
+   * again once it was last asked RECHECK_MS ago, so an install revoked there or unbound here loses its cloud apps too. A refused one is closed and goes back to the sign-in step;
    * an unreachable jarvis-keys keeps it. Every connection the Worker routes carries its install.
    */
   private async admitted(ws: WebSocket): Promise<boolean> {
@@ -393,7 +393,8 @@ export class Home extends DurableObject<Env> {
     }
     if (Date.now() - attachment.checked < RECHECK_MS) return true;
     const status = await installStatus(this.env)(attachment.install);
-    if (status === 401 || status === 403) {
+    const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+    if (status === 401 || status === 403 || (status === 200 && (await directory.home(await sha256(attachment.install))) !== attachment.home)) {
       ws.close(4003, "signed out");
       return false;
     }
@@ -406,6 +407,7 @@ export class Home extends DurableObject<Env> {
     if (Date.now() - at >= HISTORY_TTL_MS) await this.ctx.storage.delete(["history", "historyAt"]);
     const check = await this.ctx.storage.get<number>("checkAt");
     if (check !== undefined && check <= Date.now()) {
+      for (const ws of this.ctx.getWebSockets()) await this.admitted(ws);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("check timed out"), { name: "TimeoutError" })), CHECK_TIMEOUT_MS); });
       await Promise.race([this.suggest(), late])
