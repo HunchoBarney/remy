@@ -237,14 +237,24 @@ relaunches with every permission still allowed and no Keychain prompt.
 
 The Windows installer ships from the same bucket and site as the Mac DMG.
 REMA-2 builds `RemySetup-<X.Y.Z>.exe` and hands over its path on the PC
-and its SHA-256. Then, on this Mac:
+and its SHA-256. On the Mac, the owner runs the signing command in person.
+For each Keychain prompt, choose Allow once, never Always Allow. The output
+file holds only the two public signatures, not the key.
 
 ```sh
-scripts/release/publish-windows.sh RemySetup-0.1.0.exe <sha256> <minimum Windows version> "One line of notes"
+scripts/release/publish-windows.sh --sign RemySetup-0.1.0.exe <sha256> > signatures.txt
+```
+
+Then the publisher uses Node.js to verify both signatures with the public key
+embedded in the Windows app before writing anything to R2. It does not access
+the Windows signing key.
+
+```sh
+scripts/release/publish-windows.sh RemySetup-0.1.0.exe <sha256> "<minimum Windows version>" "One line of notes" signatures.txt
 ```
 
 It uploads `windows/RemySetup-<version>.exe`, checks the public URL serves
-exactly those bytes, signs them, and publishes `windows/latest.json`:
+exactly those bytes, and publishes `windows/latest.json`:
 
 ```json
 {"version": "0.1.0", "url": "https://updates.heyremy.net/windows/RemySetup-0.1.0.exe",
@@ -264,12 +274,9 @@ download link never changes. Testers download only over HTTPS from
 
 - **The Windows key** is its own Ed25519 key, never the Mac's Sparkle key:
   this Mac's login Keychain, service `https://sparkle-project.org`,
-  account `remy-windows`. It was made on 2026-11-28 with no file copy. Its
-  public key, embedded in Remy for Windows, is
-  `Q4nVcnwbWovw9SzDaHpy9WaQV2U1AdzIT0YMdStcayc=`. The owner exports one
-  offline copy straight into his password manager when he moves the Mac
-  key (`generate_keys --account remy-windows -x <file>`, then delete the
-  file). It moves with the Mac key under the KAR-270 plan.
+  account `remy-windows` until it moves under the KAR-270 isolation plan.
+  Do not export it to a file. The public key embedded in Remy for Windows is
+  `Q4nVcnwbWovw9SzDaHpy9WaQV2U1AdzIT0YMdStcayc=`.
 - **Until the installer is code-signed**, Remy for Windows only says a new
   version is available and opens the download page. It never downloads
   or runs an installer itself.
