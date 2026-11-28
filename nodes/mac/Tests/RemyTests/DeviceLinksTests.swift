@@ -266,6 +266,28 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertEqual(failures.count, 2, "replay asks again without automatically resending either decision")
     }
 
+    func testStoppingTheBrainReleasesAnUnacknowledgedJoinBeforeRestart() {
+        let joins = DeviceJoins()
+        joins.presents = false
+        var sends = 0
+        joins.send = { _, _ in sends += 1 }
+        let brain = BrainLink(tools: NodeTools(consent: LocalConsent()))
+        brain.onConnected = { up in
+            if !up { joins.disconnected() }
+        }
+        brain.handle(.object(["type": .string("ready")]))
+        let join: [String: Any] = ["type": "devices.join", "join": "j1", "device": ["fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": 4_102_444_800_000.0]
+        joins.fromBrain(join)
+        joins.answer(join: "j1", allow: false)
+        XCTAssertNil(joins.current)
+
+        brain.stop()
+        XCTAssertFalse(brain.connected)
+        joins.fromBrain(join)
+        XCTAssertEqual(joins.current?.id, "j1")
+        XCTAssertEqual(sends, 1)
+    }
+
     func testClosingThePromptDeniesOnlyTheDisplayedJoin() throws {
         let joins = DeviceJoins()
         joins.presents = false
