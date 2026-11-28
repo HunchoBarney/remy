@@ -42,6 +42,8 @@ export interface ApiDeps {
 }
 
 const HASH = /^[0-9a-f]{64}$/;
+/** InstallAdmin calls the backfill keeps in flight at once: jarvis-keys' RPC drops some when every install is sent together. */
+const ADMIT_AT_ONCE = 4;
 
 /** Sets an install's tier at jarvis-keys; false when it refused or couldn't be reached. */
 async function setTier(admission: InstallAdmin | undefined, install: InstallRef, tier: InstallTier): Promise<boolean> {
@@ -230,7 +232,10 @@ async function admit(deps: ApiDeps, dry: boolean) {
   for (const account of deps.accounts.list()) {
     for (const install of deps.accounts.strays(account.id)) wanted.set(install, account.revoked ? "revoked" : "none");
   }
-  const rows = await Promise.all([...wanted].map(async ([install, want]) => {
+  const entries = [...wanted];
+  const rows: { install: string; want: InstallTier | "revoked"; ok: boolean }[] = [];
+  let next = 0;
+  const one = async ([install, want]: [string, InstallTier | "revoked"]) => {
     const tokenHash = install;
     try {
       if (!dry) await (want === "revoked" ? admission.revoke({ tokenHash }) : admission.setTier({ tokenHash }, want));
@@ -239,6 +244,12 @@ async function admit(deps: ApiDeps, dry: boolean) {
       return { install: install.slice(0, 12), want, ...(state.ok ? { tier: state.tier, revoked: state.revoked } : { error: state.error }), ok };
     } catch {
       return { install: install.slice(0, 12), want, error: "unreachable", ok: false };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(ADMIT_AT_ONCE, entries.length) }, async () => {
+    while (next < entries.length) {
+      const at = next++;
+      rows[at] = await one(entries[at]);
     }
   }));
   return { dry, total: rows.length, ok: rows.filter((row) => row.ok).length, installs: rows };

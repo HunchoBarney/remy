@@ -153,7 +153,8 @@ test("a wipe waits for the Supermemory writes still running before it erases the
       getWebSockets: () => [], waitUntil: () => {},
     };
     const name = `acct_${"1".repeat(20)}`;
-    const home = new Home(ctx as never, { SUPERMEMORY_API_KEY: "test" } as never);
+    const DIRECTORY = { idFromName: (id: string) => id, get: () => ({ callsTake: async (_home: string, _service: string, wanted: number) => ({ granted: wanted }), spendCharge: async () => {} }) };
+    const home = new Home(ctx as never, { SUPERMEMORY_API_KEY: "test", DIRECTORY } as never);
     (home as any).memoryFor(name).learn("He takes his coffee black.", "America/Los_Angeles");
     const wiping = home.wipe(name);
     await new Promise((resolve) => setTimeout(resolve, 20));
