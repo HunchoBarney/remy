@@ -72,9 +72,10 @@ struct TVScreensTests {
     @Test func stoppingWhileADBConnectsDoesNotDispatchTheHint() async throws {
         let name = "tv-screens-tests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        defaults.set(true, forKey: "tv.enabled")
-        defaults.set(settings.host, forKey: "tv.host")
+        defer { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let expected = settings
+        defaults.set(expected.enabled, forKey: "tv.enabled")
+        defaults.set(expected.host, forKey: "tv.host")
         var running = true
         let stop: @MainActor @Sendable () -> Void = { running = false }
         let device = FakeADBDevice()
@@ -83,7 +84,7 @@ struct TVScreensTests {
             return device
         }, macAddress: { _ in nil })
         let stopped = await TVScreens.run(["action": "small", "session": .string(session)],
-                                           settings: { TVSettings(defaults) }, active: { running },
+                                           settings: { expected }, active: { running },
                                            shell: { try await tv.screenShell($0, authorize: $1) })
         #expect(stopped.error == "The run stopped.")
         #expect(device.opened.isEmpty)
