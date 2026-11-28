@@ -12,7 +12,8 @@ struct TVScreensTests {
         let launched = await TVScreens.run([
             "action": .string("launch"), "session": .string(session),
             "url": .string("unused"), "path": .string("unused"),
-        ], settings: { settings }, active: { true }, shell: { command in
+        ], settings: { settings }, active: { true }, shell: { command, authorize in
+            try authorize()
             commands.append(command)
             return command.hasPrefix("pm path ") ? "package:/data/app/base.apk" : "Status: ok\n"
         })
@@ -25,7 +26,7 @@ struct TVScreensTests {
 
     @Test func invalidSessionOtherBrandAndMissingAppNeverLaunch() async {
         let invalid = await TVScreens.run(["action": "launch", "session": "a; exit"],
-                                          settings: { settings }, active: { true }, shell: { _ in
+                                          settings: { settings }, active: { true }, shell: { _, _ in
             Issue.record("Invalid input reached the TV")
             return ""
         })
@@ -33,14 +34,15 @@ struct TVScreensTests {
         var lg = settings
         lg.brand = "lg"
         let other = await TVScreens.run(["action": "launch", "session": .string(session)],
-                                        settings: { lg }, active: { true }, shell: { _ in
+                                        settings: { lg }, active: { true }, shell: { _, _ in
             Issue.record("Wrong brand reached the TV")
             return ""
         })
         #expect(!other.ok)
         var commands: [String] = []
         let missing = await TVScreens.run(["action": "launch", "session": .string(session)],
-                                          settings: { settings }, active: { true }, shell: { command in
+                                          settings: { settings }, active: { true }, shell: { command, authorize in
+            try authorize()
             commands.append(command)
             return ""
         })
@@ -52,24 +54,62 @@ struct TVScreensTests {
         var on = settings
         var commandCount = 0
         let changed = await TVScreens.run(["action": "launch", "session": .string(session)],
-                                          settings: { on }, active: { true }, shell: { _ in
+                                          settings: { on }, active: { true }, shell: { _, authorize in
+            try authorize()
             commandCount += 1
             on.enabled = false
             return "package:/data/app/base.apk"
         })
         #expect(!changed.ok && commandCount == 1)
         let stopped = await TVScreens.run(["action": "close", "session": .string(session)],
-                                          settings: { settings }, active: { false }, shell: { _ in
+                                          settings: { settings }, active: { false }, shell: { _, _ in
             Issue.record("A stopped run reached the receiver")
             return ""
         })
         #expect(!stopped.ok)
     }
 
+    @Test func stoppingWhileADBConnectsDoesNotDispatchTheHint() async throws {
+        let name = "tv-screens-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: "tv.enabled")
+        defaults.set(settings.host, forKey: "tv.host")
+        var running = true
+        let stop: @MainActor @Sendable () -> Void = { running = false }
+        let device = FakeADBDevice()
+        let tv = TVLink(defaults: defaults, keys: MemoryTVKeys(), dial: { _ in
+            await stop()
+            return device
+        }, macAddress: { _ in nil })
+        let stopped = await TVScreens.run(["action": "small", "session": .string(session)],
+                                           settings: { TVSettings(defaults) }, active: { running },
+                                           shell: { try await tv.screenShell($0, authorize: $1) })
+        #expect(stopped.error == "The run stopped.")
+        #expect(device.opened.isEmpty)
+    }
+
+    @Test func aKnownFireTVThatChangesAddressDuringPreflightCanStillLaunch() async {
+        var current = settings
+        current.service = "Fire TV"
+        current.mac = "00:11:22:33:44:55"
+        let launched = await TVScreens.run(["action": "launch", "session": .string(session)],
+                                            settings: { current }, active: { true }, shell: { command, authorize in
+            try authorize()
+            if command.hasPrefix("pm path ") {
+                current.host = "192.168.1.25"
+                return "package:/data/app/base.apk"
+            }
+            return "Status: ok"
+        })
+        #expect(launched.ok)
+    }
+
     @Test func resizingSendsOnlyAPackageScopedHint() async {
         let args: [String: JSONValue] = ["action": "small", "session": .string(session)]
         var commands: [String] = []
-        let resized = await TVScreens.run(args, settings: { settings }, active: { true }, shell: { command in
+        let resized = await TVScreens.run(args, settings: { settings }, active: { true }, shell: { command, authorize in
+            try authorize()
             commands.append(command)
             return "Broadcast completed: result=0"
         })

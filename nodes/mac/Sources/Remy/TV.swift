@@ -25,6 +25,7 @@ enum TVError: LocalizedError, Equatable {
     case lost
     case tls
     case notTheTV(String)
+    case pairingChanged
     case rokuLimited
 
     init(_ error: Error, host: String) {
@@ -50,6 +51,7 @@ enum TVError: LocalizedError, Equatable {
         case .lost: "The connection to the TV dropped. Ask again."
         case .tls: "This TV only takes wireless debugging with a pairing code, which Remy doesn't support."
         case .notTheTV(let host): "What answers at \(host) isn't the Fire TV Remy was set up with, so Remy won't use it. If the TV changed, set it up again with its address."
+        case .pairingChanged: "The paired TV changed. Ask again on the current TV."
         case .rokuLimited: "The Roku blocks control from this Mac. On the Roku: Settings, System, Advanced system settings, Control by mobile apps, Network access, Enabled."
         }
     }

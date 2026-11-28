@@ -186,7 +186,7 @@ final class NodeTools {
             case "tv_screen":
                 try claimTV()
                 return await TVScreens.run(args, settings: { TVSettings(.standard) }, active: { !self.finished },
-                                           shell: { try await TVLink.shared.shell($0) })
+                                           shell: { try await TVLink.shared.screenShell($0, authorize: $1) })
             case _ where TV.names.contains(tool):
                 if !TV.reads.contains(tool) { try claimTV() }
                 let settings = TVSettings(.standard)
