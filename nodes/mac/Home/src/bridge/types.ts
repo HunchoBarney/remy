@@ -93,6 +93,7 @@ export interface BillingStatus {
   trial_end: string | null
   paid_through: string | null
   cancel_at_period_end: boolean
+  grant_source?: "billing" | "beta" | "none"
 }
 /** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
 export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number; payment_due?: true }

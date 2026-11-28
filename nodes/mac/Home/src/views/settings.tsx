@@ -50,7 +50,8 @@ function PlanGroup() {
   const open = () => openDetail({ kind: "plan", id: "change" })
   if (!usage) return testBilling ? (
     <Group title="Plan">
-      <Row label={billing?.state === "free" ? "Free" : "Test billing"} hint={billing?.state === "free" ? "No active subscription" : "Checking plan status…"}>
+      <Row label={billing?.grant_source === "beta" ? "Beta access" : billing?.state === "free" ? "Free" : "Test billing"}
+        hint={billing?.grant_source === "beta" ? "Your beta limits still apply" : billing?.state === "free" ? "No active subscription" : "Checking plan status…"}>
         <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={open}>See plans</Button>
       </Row>
     </Group>

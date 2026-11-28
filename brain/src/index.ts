@@ -448,9 +448,11 @@ export class Directory extends DurableObject<Env> {
     if (!binding || !this.billingAllowed.includes(account) || this.accounts.revoked(account)) return;
     const reading = this.billingReads.get(account);
     if (reading) return reading;
-    if (!fresh && this.spend.billingChecked(account, Date.now() - 5_000)) return;
+    const beta = this.spend.billingView(account)?.grant_source === "beta";
+    if (!fresh && !beta && this.spend.billingChecked(account, Date.now() - 5_000)) return;
     const refresh = fetchBilling(binding, account).then((snapshot) => {
       if (snapshot && !this.accounts.revoked(account)) this.spend.syncBilling(snapshot);
+      else if (beta) this.spend.invalidateBilling(account);
     }).finally(() => this.billingReads.delete(account));
     this.billingReads.set(account, refresh);
     return refresh;

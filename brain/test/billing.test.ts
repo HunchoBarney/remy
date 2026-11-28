@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { BILLING_FRESH_MS, billingAccounts, billingAction, billingEnabled, billingSession, type BillingSnapshot, fetchBilling } from "../src/billing.ts";
+import { keysClient, limitReply } from "../src/keys.ts";
 import { PLANS } from "../src/plans.ts";
 import { DEFAULT_CAPS, Spend } from "../src/spend.ts";
 import { memorySql } from "./sqlite.ts";
@@ -93,15 +94,56 @@ test("failed payment forces soft landing below 100%; recovery preserves usage an
   assert.equal(spend.planUsage(ACCT, START + 3 * DAY), undefined);
 });
 
-test("a missed refresh cannot restore big jobs or the standard model during payment grace", () => {
+test("a stale payment snapshot cannot authorize hosted work", () => {
   const spend = new Spend(memorySql(), [ACCT]);
   spend.syncBilling(billed({ state: "past_due" }), START);
   const stale = START + BILLING_FRESH_MS;
   assert.equal(spend.planUsage(ACCT, stale), undefined);
-  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { handoff: true }, stale), { refused: "plan_big_job" });
-  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { fast: true }, stale), { held: 0, light: true });
+  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { handoff: true }, stale), { refused: "billing_status_unavailable" });
+  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { fast: true }, stale), { refused: "billing_status_unavailable" });
   spend.syncBilling(free(2), stale);
-  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { fast: true }, stale), { held: 0 });
+  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { fast: true }, stale), { refused: "billing_plan_ended" });
+});
+
+test("a request after paid expiry reaches the hosted gateway only with an explicit prior beta grant", async () => {
+  const spend = new Spend(memorySql(), [ACCT, OTHER]);
+  const ends = START + 1_000;
+  let now = START;
+  let calls = 0;
+  const env = { KEYS_URL: "https://keys.example.com", KEYS: { fetch: async () => {
+    calls++;
+    return Response.json({ id: "response-fixture", output: [] });
+  } } };
+  const request = (account: string) => keysClient(env, "fixture", undefined, undefined, {
+    check: async (hold) => spend.admit(account, DEFAULT_CAPS, hold, {}, now),
+    charge: () => {},
+  }).responses.create({ model: "gpt-6.2-sol", input: "Say hi" });
+  const canceled = billed({ paid_through: iso(ends), cancel_at_period_end: true });
+  spend.syncBilling(canceled, START);
+  spend.syncBilling({ ...canceled, account: OTHER }, START);
+  await request(ACCT);
+  await request(OTHER);
+  assert.equal(calls, 2);
+
+  now = ends;
+  const snapshots = [
+    free(2),
+    { ...free(2), account: OTHER, grant: "member", grant_source: "beta" },
+  ];
+  for (const snapshot of snapshots) {
+    const reply = await fetchBilling({ fetch: async () => Response.json(snapshot) }, snapshot.account);
+    assert.ok(reply);
+    spend.syncBilling(reply, now);
+  }
+  const ended = (error: unknown) => limitReply(error) === "Your plan ended. Choose a plan to keep using Remy's voice and AI.";
+  await assert.rejects(request(ACCT), ended);
+  assert.equal(calls, 2, "request without a prior tier never reaches hosted models");
+  await request(OTHER);
+  assert.equal(calls, 3, "the existing beta account can still make a request");
+  assert.equal(spend.planUsage(OTHER, now), undefined, "beta access does not restore the paid cap");
+  spend.syncBilling({ ...free(3), account: OTHER, grant_source: "none" }, now);
+  await assert.rejects(request(OTHER), ended);
+  assert.equal(calls, 3, "the gateway's newer beta-expiry snapshot disables hosted work");
 });
 
 test("binding validates the account, retries only transient failures with one key, and refuses foreign redirects", async () => {

@@ -13,10 +13,11 @@ export interface BillingSnapshot {
   trial_end: string | null;
   paid_through: string | null;
   cancel_at_period_end: boolean;
-  grant: "member" | "none";
+  grant: "member" | "developer" | "none";
+  grant_source?: "billing" | "beta" | "none";
   as_of: string | null;
 }
-export type BillingView = Pick<BillingSnapshot, "revision" | "plan" | "interval" | "state" | "trial_end" | "paid_through" | "cancel_at_period_end">;
+export type BillingView = Pick<BillingSnapshot, "revision" | "plan" | "interval" | "state" | "trial_end" | "paid_through" | "cancel_at_period_end" | "grant_source">;
 export type BillingResult = { url: string } | { error: string };
 
 type BillingEnv = { ENVIRONMENT?: string; BILLING_TEST?: string; BILLING_TEST_ACCOUNTS?: string; BILLING_SITE_URL?: string };
@@ -59,14 +60,17 @@ function billingSnapshot(data: unknown, account: string): BillingSnapshot | null
   const offer = billingAction({ action: "checkout", plan: b.plan, interval: b.interval });
   if (!offer && !(b.plan === null && b.interval === null)) return null;
   if (b.state === "free") {
-    if (b.grant !== "none") return null;
+    if (b.grant_source === "beta" ? b.grant !== "member" && b.grant !== "developer" :
+      b.grant !== "none" || (b.grant_source !== undefined && b.grant_source !== "none")) return null;
   } else {
     if (b.grant !== "member" || !offer ||
+        (b.grant_source !== undefined && b.grant_source !== "billing") ||
         (b.state === "trial" ? !b.trial_end : b.state === "paid" ? !b.paid_through : b.state !== "past_due")) return null;
   }
   if (b.cancel_at_period_end && !b.paid_through && !b.trial_end) return null;
   return { version: 1, account, revision: b.revision, plan: b.plan, interval: b.interval, state: b.state,
-    trial_end: b.trial_end, paid_through: b.paid_through, cancel_at_period_end: b.cancel_at_period_end, grant: b.grant, as_of: b.as_of };
+    trial_end: b.trial_end, paid_through: b.paid_through, cancel_at_period_end: b.cancel_at_period_end, grant: b.grant,
+    grant_source: b.grant_source ?? (b.state === "free" ? "none" : "billing"), as_of: b.as_of };
 }
 
 type Binding = { fetch(request: Request): Promise<Response> };

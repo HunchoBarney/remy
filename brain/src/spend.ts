@@ -12,7 +12,8 @@ export const DEFAULT_CAPS: Caps = { home: 200, all: 2500 };
  * Why a model call was refused: the home's beta allowance, the whole beta's, its plan past CEILING_PERCENT of its
  * budget, a big job while its budget is used (the soft landing), or its trial over.
  */
-export type Refusal = "beta_daily_limit" | "beta_service_limit" | "plan_monthly_limit" | "plan_big_job" | "trial_ended";
+export type Refusal = "beta_daily_limit" | "beta_service_limit" | "plan_monthly_limit" | "plan_big_job" | "trial_ended" |
+  "billing_plan_required" | "billing_plan_ended" | "billing_status_unavailable";
 
 /**
  * How a model call may run: refused, or let through with the hold it took (scaled to its tier), `light` on the soft
@@ -126,7 +127,7 @@ export class Spend {
     const saved = JSON.stringify(snapshot);
     const end = snapshot.state === "trial" ? snapshot.trial_end :
       snapshot.state === "paid" || snapshot.cancel_at_period_end ? snapshot.paid_through : null;
-    const until = snapshot.grant === "member" ? Math.min(now + BILLING_FRESH_MS, end ? Date.parse(end) : Infinity) : 0;
+    const until = snapshot.state !== "free" ? Math.min(now + BILLING_FRESH_MS, end ? Date.parse(end) : Infinity) : 0;
     this.sql.exec(
       "INSERT INTO billing_accounts (account, revision, checked, access_until, snapshot) VALUES (?, ?, ?, ?, ?) ON CONFLICT (account) DO UPDATE SET revision = excluded.revision, checked = excluded.checked, access_until = excluded.access_until, snapshot = excluded.snapshot WHERE excluded.revision > billing_accounts.revision OR (excluded.revision = billing_accounts.revision AND excluded.snapshot = billing_accounts.snapshot)",
       snapshot.account, snapshot.revision, now, until, saved,
@@ -137,15 +138,22 @@ export class Spend {
     if (!this.billingAccounts?.includes(home)) return null;
     const row = this.sql.exec("SELECT snapshot, access_until FROM billing_accounts WHERE account = ? AND checked > ?", home, now - BILLING_FRESH_MS).toArray()[0];
     if (!row) return null;
-    const { revision, plan, interval, state, trial_end, paid_through, cancel_at_period_end } = JSON.parse(String(row.snapshot)) as BillingSnapshot;
+    const { revision, plan, interval, state, trial_end, paid_through, cancel_at_period_end, grant_source } = JSON.parse(String(row.snapshot)) as BillingSnapshot;
     if (state !== "free" && Number(row.access_until) <= now) {
-      return { revision, plan: null, interval: null, state: "free", trial_end: null, paid_through: null, cancel_at_period_end: false };
+      return { revision, plan: null, interval: null, state: "free", trial_end: null, paid_through: null, cancel_at_period_end: false, grant_source: "none" };
     }
-    return { revision, plan, interval, state, trial_end, paid_through, cancel_at_period_end };
+    return { revision, plan, interval, state, trial_end, paid_through, cancel_at_period_end, grant_source };
   }
 
   billingChecked(home: string, after: number): boolean {
-    return this.sql.exec("SELECT 1 FROM billing_accounts WHERE account = ? AND checked > ?", home, after).toArray().length > 0;
+    return this.sql.exec(
+      "SELECT 1 FROM billing_accounts WHERE account = ? AND checked > ? AND (access_until = 0 OR access_until > ?)",
+      home, after, Date.now(),
+    ).toArray().length > 0;
+  }
+
+  invalidateBilling(home: string): void {
+    this.sql.exec("UPDATE billing_accounts SET checked = 0 WHERE account = ?", home);
   }
 
   /**
@@ -183,9 +191,7 @@ export class Spend {
     const used = this.planUsage(home, now);
     const refused = this.refusal(home, caps, now, used);
     if (refused) return { refused };
-    const light = used ? landed(used) : this.billingAccounts?.includes(home) && this.sql.exec(
-      "SELECT 1 FROM billing_accounts WHERE account = ? AND json_extract(snapshot, '$.state') = 'past_due'", home,
-    ).toArray().length > 0;
+    const light = used !== undefined && landed(used);
     if (light && handoff) return { refused: "plan_big_job" };
     const tier = fast ? this.speedTier(home, now, used) : undefined;
     const held = hold * tierMultiplier(tier, now);
@@ -210,6 +216,11 @@ export class Spend {
     if (used) {
       if (used.ends_at !== undefined && now >= used.ends_at) return "trial_ended";
       return used.budget.cents >= (used.budget.limit * CEILING_PERCENT) / 100 ? "plan_monthly_limit" : undefined;
+    }
+    if (this.billingAccounts?.includes(home)) {
+      const snapshot = this.billingView(home, now);
+      if (!snapshot) return "billing_status_unavailable";
+      if (snapshot.grant_source !== "beta") return snapshot.revision === 0 ? "billing_plan_required" : "billing_plan_ended";
     }
     const paid = this.billingAccounts ? "SELECT account FROM billing_accounts WHERE access_until > ? AND account IN (?, ?)" : "SELECT account FROM plans";
     const binding = this.billingAccounts ? [now, this.billingAccounts[0] ?? null, this.billingAccounts[1] ?? null] : [];
