@@ -73,10 +73,16 @@ final class StreamingMacTranscript {
         }
     }
 
-    /// Whether the Mac can hear requests itself: asks for Speech Recognition
-    /// once, never under unit tests, then loads the model so the first wake
-    /// doesn't wait for it.
-    nonisolated static func prepare() async -> Bool {
+    /// Turns single commands on the Mac on (KAR-267). Off by default: every
+    /// wake goes to Live and Speech Recognition is never asked for.
+    /// `defaults write com.karanvirkang.remy voice.onMac -bool true`, then restart Remy.
+    nonisolated static let flag = "voice.onMac"
+
+    /// Whether the Mac can hear requests itself: with the flag on, asks for
+    /// Speech Recognition once, never under unit tests, then loads the model
+    /// so the first wake doesn't wait for it.
+    nonisolated static func prepare(_ defaults: UserDefaults = .standard) async -> Bool {
+        guard defaults.bool(forKey: flag) else { return false }
         if SFSpeechRecognizer.authorizationStatus() == .notDetermined, !MicrophoneTestGuard.blocksRealMicrophone {
             _ = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
