@@ -4,8 +4,7 @@ import { type Direct, FINAL, macAction, object, type Turn } from "../agent.ts";
 /** The person's Mail: read, search, drafts, and sending only after their yes. */
 export function mailTool(direct: Direct, turn: Turn): Tool {
   /** After a draft he wants sent, the Mac's own question to send it is his one yes, and that yes sends this draft. */
-  const offer = async (report: string): Promise<string> => {
-    const draft = /\bdraft (\d+)\b/.exec(report)?.[1];
+  const offer = async (report: string, draft: string | undefined): Promise<string> => {
     if (!draft || report.startsWith("Failed: ")) return report;
     const send = { draft_id: Number(draft) };
     try {
@@ -42,12 +41,12 @@ export function mailTool(direct: Direct, turn: Turn): Tool {
         case "read": return direct("mail_read", args, "Reading the email");
         case "draft": {
           const report = await direct("mail_draft", send ? { ...args, final: undefined } : args, "Drafting an email");
-          return send ? offer(report) : report;
+          return send ? offer(report, [...report.matchAll(/\bas draft (\d+); it's open in Mail\./g)].at(-1)?.[1]) : report;
         }
         case "reply": {
           const sending = send ?? !/\bdraft\b/i.test(turn.request);
           const report = await direct("mail_reply", sending ? { ...args, final: undefined } : args, "Drafting a reply");
-          return sending ? offer(report) : report;
+          return sending ? offer(report, /\bDrafted a reply as draft (\d+): /.exec(report)?.[1]) : report;
         }
         case "send": return direct("mail_send", args, "Sending the email");
         default: return direct("mail_inbox", args, "Checking your inbox");

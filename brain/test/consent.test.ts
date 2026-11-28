@@ -88,6 +88,16 @@ test("a reply is drafted, the Mac's question to send it is his one yes, and that
   assert.deepEqual(calls.at(-1), ["mail_send", { draft_id: 7, approved: question }]);
 });
 
+test("a draft to send asks to send the draft the Mac just made, not one its subject names", async () => {
+  const { calls, node } = mac((tool) => tool === "mail_draft"
+    ? { ok: true, text: "Drafted “Notes on draft 2” to sam@example.com as draft 9; it's open in Mail. Ask before sending it." }
+    : { ok: false, consent: "Send the email to sam@example.com, “Notes on draft 2”, saying “Looks good”?" });
+  const turn = new Turn(node, "email sam that the notes on draft 2 look good");
+  await invoke(turn, "mail", { action: "draft", to: "sam@example.com", subject: "Notes on draft 2", body: "Looks good", send: true });
+  assert.deepEqual(calls.map(([tool, args]) => [tool, args.draft_id]), [["mail_draft", undefined], ["mail_send", 9]]);
+  assert.deepEqual(turn.consentAction?.arguments, { tool: "mail_send", args: { draft_id: 9 }, step: "Sending the email" });
+});
+
 test("a draft he only asked for stays a draft", async () => {
   const { calls, node } = mac(() => ({ ok: true, text: "Drafted a reply as draft 3: to Jordan Lee. It's open in Mail. Ask before sending it." }));
   const turn = new Turn(node, "draft a reply to jordan saying I'm in");
