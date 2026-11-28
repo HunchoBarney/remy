@@ -46,6 +46,7 @@ final class HomeLink {
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
     private var voiceState = "standby"
+    private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
     /// What the Mac has made from the brain's replies, replayed when Home
@@ -78,6 +79,7 @@ final class HomeLink {
     // MARK: from the Mac
 
     func connected(_ up: Bool) {
+        if !up { features = nil }
         window.send(["type": "connection", "state": up ? "online" : "connecting"])
     }
 
@@ -183,6 +185,7 @@ final class HomeLink {
         brainSpeaks = true
         made = []
         switch object["type"] as? String {
+        case "features": features = object["types"] as? [String]
         case "place": place = object
         case "calendar", "tasks": object["part"] = "brain"
         case "confirm.cleared":
@@ -292,6 +295,7 @@ final class HomeLink {
     /// Everything the Mac knows, sent whenever the page starts.
     private func hello() {
         window.send(["type": "connection", "state": brain.connected ? "online" : "connecting"])
+        if let features { window.send(["type": "features", "types": features]) }
         window.send(["type": "voice", "state": voiceState])
         window.send(["type": "paused", "paused": paused])
         window.send(["type": "settings", "settings": settings()])

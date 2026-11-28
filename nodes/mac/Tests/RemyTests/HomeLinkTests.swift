@@ -9,6 +9,15 @@ struct HomeLinkTests {
         home.made.filter { ($0["turn"] as? [String: Any]).map { $0["who"] as? String == who && $0["text"] as? String == text } == true }.count
     }
 
+    @Test func remembersTheCurrentSocketFeaturesWhileHomeIsClosed() {
+        let home = home()
+        home.fromBrain(.object(["type": .string("features"), "types": .array([.string("usage.get"), .string("billing.test")])]))
+        home.fromBrain(.object(["type": .string("ready")]))
+        #expect(home.features == ["usage.get", "billing.test"])
+        home.connected(false)
+        #expect(home.features == nil)
+    }
+
     @Test func aCommandThatWorkedOnTheMacShowsOnce() {
         let home = home()
         home.ranOnMac(id: "mac-1", text: "Open Messages", reply: "Messages is in front.", ok: true)
