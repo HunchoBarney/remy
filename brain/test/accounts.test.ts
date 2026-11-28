@@ -391,6 +391,22 @@ test("the owner puts a new Mac of his in his home by its install's hash, with no
   assert.equal(deps.accounts.home(await sha256(install(5))), null);
 });
 
+test("bind-owner leaves the install where it was when jarvis-keys won't set it to developer", async () => {
+  const { deps, call, keys } = brain();
+  const anonymous = await sha256(install(1));
+  deps.accounts.bind(anonymous, `install:${anonymous}`);
+  const real = keys.admin.setTier;
+  keys.admin.setTier = async () => ({ ok: false, error: "unknown_tier" });
+  assert.deepEqual(await call("POST", `/admin/installs/${anonymous}/owner`, ADMIN), { status: 502, body: { error: "keys_unavailable" } });
+  assert.equal(deps.accounts.home(anonymous), `install:${anonymous}`);
+  keys.admin.setTier = async () => { throw new Error("down"); };
+  assert.deepEqual(await call("POST", `/admin/installs/${anonymous}/owner`, ADMIN), { status: 502, body: { error: "keys_unavailable" } });
+  assert.equal(deps.accounts.home(anonymous), `install:${anonymous}`);
+  keys.admin.setTier = real;
+  assert.equal((await call("POST", `/admin/installs/${anonymous}/owner`, ADMIN)).status, 200);
+  assert.equal(deps.accounts.home(anonymous), OWNER);
+});
+
 test("KAR-236: the backfill puts every known install at its tier, reads each back, changes nothing on a dry run, and can run again", async () => {
   const { deps, call, invite, tier, keys } = brain();
   deps.accounts.bind(await sha256(install(1)), OWNER);
