@@ -23,6 +23,9 @@ export interface RemoteStep {
   expires: number;
   said?: string;
   overLimit?: boolean;
+  /** The target's front app (name or bundle id) and the page's host, as its `asking` reported them. */
+  app?: string;
+  host?: string;
 }
 /** What `remoteConfirm` added to the confirm, which the relay keeps on the step and passes back to `remoteYes`. */
 export interface RemoteFields { action: string; approval?: { nonce: string; expires: number; target: string; action: string } }
@@ -39,11 +42,16 @@ const MONEY_TOOLKIT = /^(STRIPE|PAYPAL|SQUARE|SQUAREUP|VENMO|CASHAPP|CASH_APP|ZE
 const PAY_TOOL = /(^|_)(PAY|PAYS|PAYMENT|PAYMENTS|PAYOUT|PAYOUTS|PURCHASE|CHECKOUT|BUY|ORDER|ORDERS|SUBSCRIBE|SUBSCRIPTION|SUBSCRIPTIONS|BILLING|INVOICE|INVOICES|CHARGE|CHARGES|REFUND|REFUNDS|TRANSFER|TRANSFERS|WITHDRAW|WITHDRAWAL|DEPOSIT|SEND_MONEY|SEND_CRYPTO|CRYPTO|TIP|TIPS|DONATE|DONATION|BOOK|BOOKING|RESERVE|RESERVATION|RENEW|RENEWAL|UPGRADE|BID|RENT|TOPUP|TOP_UP|RIDE|DELIVERY|CART)(_|$)/i;
 /** The same, and the money apps, in the question shown or the action's arguments. */
 const PAY_WORDS = /\b(pay|pays|paid|payment|payout|buy|purchase|checkout|check out|order|subscribe|subscription|billing|invoice|charge|refund|transfer|withdraw|deposit|tip|donate|donation|book|booking|reserve|reservation|renew|renewal|upgrade|bid|rent|top up|send money|crypto|bitcoin|wallet|venmo|zelle|paypal|cash app|apple pay|google pay)\b/i;
+/** Buy and pay words in other languages: Latin-script ones as whole words, the rest as they're written. */
+const PAY_WORDS_LATIN = /(?<!\p{L})(kaufen|kauf|jetzt kaufen|bezahlen|zahlen|bestellen|buchen|abonnieren|comprar|compra|pagar|pago|pedido|reservar|suscribir|suscribirse|acheter|achat|payer|paiement|commander|commande|réserver|abonner|acquista|acquistare|pagare|pagamento|ordina|prenota|abbonati|kopen|betalen|bestellen|reserveren|assinar|zakup|kupić|zapłać|zamów|satın al|öde|sipariş|mua|thanh toán|đặt hàng|beli|bayar|pesan)(?!\p{L})/iu;
+const PAY_WORDS_OTHER = /(購入|買う|支払|注文|予約|購読|购买|購買|买|支付|付款|下单|下單|预订|預訂|订阅|구매|결제|주문|예약|구독|купить|покупк|оплат|заказ|подписк|खरीद|भुगतान|ऑर्डर|اشتر|شراء|ادفع|دفع|اطلب|ซื้อ|ชำระ|สั่งซื้อ|קנה|לשלם|הזמן)/iu;
+/** Stores and money apps: in the question or the args, or as the target's front app or page host, a press there can buy. */
+const STORES = /(?<![\p{L}\p{N}])(amazon|ebay|etsy|walmart|target\.com|best ?buy|costco|aliexpress|alibaba|temu|shein|wayfair|ikea|apple store|app ?store|apps\.apple\.com|itunes|google play|play store|play\.google\.com|steam|steampowered|epic games|epicgames|playstation store|xbox store|microsoft store|nintendo eshop|gog|humble bundle|shopify|myshopify|instacart|doordash|uber ?eats|grubhub|deliveroo|postmates|airbnb|expedia|booking\.com|hotels\.com|kayak|priceline|skyscanner|ticketmaster|stubhub|seatgeek|eventbrite|fandango|stripe|paypal|venmo|cash ?app|coinbase|binance|kraken|robinhood|zelle)(?![\p{L}\p{N}])/iu;
 /** A currency symbol anywhere, or an amount in a currency's name or code. */
 const CURRENCY = /[$€£¥₹₩₽₺₪฿₿¢]|\b\d[\d,]*(?:\.\d+)?\s?(?:usd|eur|gbp|cad|aud|jpy|inr|mxn|chf|dollars?|bucks|euros?|pounds?|yen|rupees?|btc|eth|usdc|usdt|sats?)\b|\b(?:usd|eur|gbp|cad|aud|btc|eth|usdc)\s?\d/i;
 
 /** Whether a remote step is in the pay tier, so its yes needs the approval key. The target can raise the tier but never lower it. */
-export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" | "overLimit">): boolean {
+export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" | "overLimit" | "app" | "host">): boolean {
   if (step.overLimit === true || step.said === undefined || !NOT_PAY.has(step.said)) return true;
   const tool = step.tool.replace(/^[a-z0-9]+__/i, "");
   let args: string;
@@ -52,8 +60,26 @@ export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" 
   } catch {
     return true;
   }
-  const text = `${step.prompt}\n${args}`;
-  return MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool) || PAY_WORDS.test(text) || CURRENCY.test(text);
+  const text = `${step.prompt}\n${args}\n${step.app ?? ""}\n${step.host ?? ""}`;
+  return MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool) || [PAY_WORDS, PAY_WORDS_LATIN, PAY_WORDS_OTHER, STORES, CURRENCY].some((words) => words.test(text));
+}
+
+/** Composio tools that send, post or invite, and those that delete, archive or remove. Everything else unmapped is pay. */
+const SEND_TOOL = /(^|_)(SEND|REPLY|POST|INVITE|FORWARD|SHARE|PUBLISH|TWEET|RETWEET|COMMENT|MESSAGE|RSVP)(_|$)/i;
+const DELETE_TOOL = /(^|_)(DELETE|ARCHIVE|REMOVE|TRASH)(_|$)/i;
+const OTHER_TOOL = /(^|_)(CREATE|UPDATE|ADD|EDIT|MOVE|RENAME|LABEL|MARK|STAR|PIN|SCHEDULE|ACCEPT|DECLINE|APPEND|INSERT)(_|$)/i;
+
+/**
+ * The consequence label the brain gives its own cloud step (a Composio tool run for another device's request), which no
+ * target labels (JARA-116 R-3): money, commerce, booking, ride and subscription toolkits and pay words are pay, then
+ * send, reply, post and invite are send, delete, archive and remove are delete, ordinary writes are other, and any
+ * tool the map doesn't name is pay. Pass it as the step's `said`.
+ */
+export function cloudLabel(tool: string): "pay" | "send" | "delete" | "other" {
+  if (MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool)) return "pay";
+  if (SEND_TOOL.test(tool)) return "send";
+  if (DELETE_TOOL.test(tool)) return "delete";
+  return OTHER_TOOL.test(tool) ? "other" : "pay";
 }
 
 /** The fields a remote confirm carries: the action's hash, and for the pay tier a single-use approve nonce good until the confirm expires. */

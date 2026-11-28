@@ -198,13 +198,22 @@ export class OwnerPasskeys {
     return this.sql.exec("SELECT 1 FROM owner_passkeys WHERE credential = ?", credential).toArray().length > 0;
   }
 
-  /** Removes a passkey on a user-verified assertion by one of the owner's passkeys (itself included) over removeMessage and a live remove nonce. */
-  async remove(credential: string, nonce: unknown, assertion: unknown, now = Date.now()): Promise<boolean> {
-    if (!this.spend(nonce, "remove", now) || typeof assertion !== "object" || assertion === null || !this.has(credential)) return false;
-    if (!(await this.verify(assertion as Assertion, await rootChallenge(removeMessage(credential, nonce as string))))) return false;
+  /** How many passkeys the brain holds. */
+  count(): number {
+    return Number(this.sql.exec("SELECT COUNT(*) AS n FROM owner_passkeys").toArray()[0]?.n ?? 0);
+  }
+
+  /**
+   * Removes a passkey on a user-verified assertion by one of the owner's passkeys (itself included) over removeMessage and
+   * a live remove nonce. The last one is never removed, so a bare first add can't open again (JARA-116 R-2).
+   */
+  async remove(credential: string, nonce: unknown, assertion: unknown, now = Date.now()): Promise<"removed" | "last" | "invalid"> {
+    if (!this.spend(nonce, "remove", now) || typeof assertion !== "object" || assertion === null || !this.has(credential)) return "invalid";
+    if (!(await this.verify(assertion as Assertion, await rootChallenge(removeMessage(credential, nonce as string))))) return "invalid";
+    if (this.count() <= 1) return "last";
     this.sql.exec("DELETE FROM owner_passkeys WHERE credential = ?", credential);
     console.log(JSON.stringify({ event: "owner_passkey_removed" }));
-    return true;
+    return "removed";
   }
 
   /**

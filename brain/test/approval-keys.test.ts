@@ -349,6 +349,7 @@ test("P-2: only the first passkey comes in on a registration alone; a later add 
   assert.equal(notices.length, 3);
   assert.ok(notices.every((notice) => notice.startsWith(`${OWNER}: `)));
   assert.equal((await dashboard(`/admin/passkeys/${secondId}/challenge`)).status, 404);
+  assert.deepEqual((await dashboard(`/admin/passkeys/${first.credential}/challenge`)).body, { error: "last_passkey" }, "R-2: the last passkey stays, so a bare first add never opens again");
 });
 
 test("D-03: a fresh redeem claims its device key before it spends the code, and a failed redeem drops it", async () => {
