@@ -15,9 +15,11 @@ import { Route as SiteAcceptableUseRouteImport } from './routes/_site/acceptable
 import { Route as SiteDownloadRouteImport } from './routes/_site/download'
 import { Route as SiteFaqRouteImport } from './routes/_site/faq'
 import { Route as SiteFeaturesRouteImport } from './routes/_site/features'
+import { Route as SitePricingRouteImport } from './routes/_site/pricing'
 import { Route as SitePrivacyRouteImport } from './routes/_site/privacy'
 import { Route as SiteSupportRouteImport } from './routes/_site/support'
 import { Route as SiteTermsRouteImport } from './routes/_site/terms'
+import { Route as SiteWhatsIncludedRouteImport } from './routes/_site/whats-included'
 import { Route as ApiWaitlistRouteImport } from './routes/api/waitlist'
 
 const IndexRoute = IndexRouteImport.update({
@@ -49,6 +51,11 @@ const SiteFeaturesRoute = SiteFeaturesRouteImport.update({
   path: '/features',
   getParentRoute: () => SiteRoute,
 } as any)
+const SitePricingRoute = SitePricingRouteImport.update({
+  id: '/pricing',
+  path: '/pricing',
+  getParentRoute: () => SiteRoute,
+} as any)
 const SitePrivacyRoute = SitePrivacyRouteImport.update({
   id: '/privacy',
   path: '/privacy',
@@ -64,6 +71,11 @@ const SiteTermsRoute = SiteTermsRouteImport.update({
   path: '/terms',
   getParentRoute: () => SiteRoute,
 } as any)
+const SiteWhatsIncludedRoute = SiteWhatsIncludedRouteImport.update({
+  id: '/whats-included',
+  path: '/whats-included',
+  getParentRoute: () => SiteRoute,
+} as any)
 const ApiWaitlistRoute = ApiWaitlistRouteImport.update({
   id: '/api/waitlist',
   path: '/api/waitlist',
@@ -76,9 +88,11 @@ export interface FileRoutesByFullPath {
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
   '/features': typeof SiteFeaturesRoute
+  '/pricing': typeof SitePricingRoute
   '/privacy': typeof SitePrivacyRoute
   '/support': typeof SiteSupportRoute
   '/terms': typeof SiteTermsRoute
+  '/whats-included': typeof SiteWhatsIncludedRoute
   '/api/waitlist': typeof ApiWaitlistRoute
 }
 export interface FileRoutesByTo {
@@ -87,9 +101,11 @@ export interface FileRoutesByTo {
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
   '/features': typeof SiteFeaturesRoute
+  '/pricing': typeof SitePricingRoute
   '/privacy': typeof SitePrivacyRoute
   '/support': typeof SiteSupportRoute
   '/terms': typeof SiteTermsRoute
+  '/whats-included': typeof SiteWhatsIncludedRoute
   '/api/waitlist': typeof ApiWaitlistRoute
 }
 export interface FileRoutesById {
@@ -100,9 +116,11 @@ export interface FileRoutesById {
   '/_site/download': typeof SiteDownloadRoute
   '/_site/faq': typeof SiteFaqRoute
   '/_site/features': typeof SiteFeaturesRoute
+  '/_site/pricing': typeof SitePricingRoute
   '/_site/privacy': typeof SitePrivacyRoute
   '/_site/support': typeof SiteSupportRoute
   '/_site/terms': typeof SiteTermsRoute
+  '/_site/whats-included': typeof SiteWhatsIncludedRoute
   '/api/waitlist': typeof ApiWaitlistRoute
 }
 export interface FileRouteTypes {
@@ -113,9 +131,11 @@ export interface FileRouteTypes {
     | '/download'
     | '/faq'
     | '/features'
+    | '/pricing'
     | '/privacy'
     | '/support'
     | '/terms'
+    | '/whats-included'
     | '/api/waitlist'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -124,9 +144,11 @@ export interface FileRouteTypes {
     | '/download'
     | '/faq'
     | '/features'
+    | '/pricing'
     | '/privacy'
     | '/support'
     | '/terms'
+    | '/whats-included'
     | '/api/waitlist'
   id:
     | '__root__'
@@ -136,9 +158,11 @@ export interface FileRouteTypes {
     | '/_site/download'
     | '/_site/faq'
     | '/_site/features'
+    | '/_site/pricing'
     | '/_site/privacy'
     | '/_site/support'
     | '/_site/terms'
+    | '/_site/whats-included'
     | '/api/waitlist'
   fileRoutesById: FileRoutesById
 }
@@ -192,6 +216,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SiteFeaturesRouteImport
       parentRoute: typeof SiteRoute
     }
+    '/_site/pricing': {
+      id: '/_site/pricing'
+      path: '/pricing'
+      fullPath: '/pricing'
+      preLoaderRoute: typeof SitePricingRouteImport
+      parentRoute: typeof SiteRoute
+    }
     '/_site/privacy': {
       id: '/_site/privacy'
       path: '/privacy'
@@ -213,6 +244,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SiteTermsRouteImport
       parentRoute: typeof SiteRoute
     }
+    '/_site/whats-included': {
+      id: '/_site/whats-included'
+      path: '/whats-included'
+      fullPath: '/whats-included'
+      preLoaderRoute: typeof SiteWhatsIncludedRouteImport
+      parentRoute: typeof SiteRoute
+    }
     '/api/waitlist': {
       id: '/api/waitlist'
       path: '/api/waitlist'
@@ -228,9 +266,11 @@ interface SiteRouteChildren {
   SiteDownloadRoute: typeof SiteDownloadRoute
   SiteFaqRoute: typeof SiteFaqRoute
   SiteFeaturesRoute: typeof SiteFeaturesRoute
+  SitePricingRoute: typeof SitePricingRoute
   SitePrivacyRoute: typeof SitePrivacyRoute
   SiteSupportRoute: typeof SiteSupportRoute
   SiteTermsRoute: typeof SiteTermsRoute
+  SiteWhatsIncludedRoute: typeof SiteWhatsIncludedRoute
 }
 
 const SiteRouteChildren: SiteRouteChildren = {
@@ -238,9 +278,11 @@ const SiteRouteChildren: SiteRouteChildren = {
   SiteDownloadRoute: SiteDownloadRoute,
   SiteFaqRoute: SiteFaqRoute,
   SiteFeaturesRoute: SiteFeaturesRoute,
+  SitePricingRoute: SitePricingRoute,
   SitePrivacyRoute: SitePrivacyRoute,
   SiteSupportRoute: SiteSupportRoute,
   SiteTermsRoute: SiteTermsRoute,
+  SiteWhatsIncludedRoute: SiteWhatsIncludedRoute,
 }
 
 const SiteRouteWithChildren = SiteRoute._addFileChildren(SiteRouteChildren)

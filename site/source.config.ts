@@ -12,4 +12,10 @@ export const legal = defineCollections({
   schema: frontmatterSchema,
 });
 
+export const help = defineCollections({
+  type: "doc",
+  dir: "content/help",
+  schema: frontmatterSchema,
+});
+
 export default defineConfig({});

@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { FocusBeam } from "@/components/focus-beam";
 import { WaitlistForm } from "@/components/waitlist-form";
 import { buildPageSeo } from "@/lib/seo";
@@ -78,6 +78,11 @@ function Download() {
           protected your PC&rdquo;: choose More info, then Run anyway. If you
           see any other warning, or the SHA-256 doesn&rsquo;t match the one we
           sent you, stop and don&rsquo;t run it.
+        </p>
+        <p className="mt-4 text-sm">
+          <Link to="/pricing" className="underline underline-offset-4">
+            See plans and pricing
+          </Link>
         </p>
       </header>
 

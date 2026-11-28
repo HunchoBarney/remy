@@ -44,6 +44,7 @@ export const siteConfig = {
   },
   nav: [
     { label: "Features", href: "/features" },
+    { label: "Pricing", href: "/pricing" },
     { label: "FAQ", href: "/faq" },
     { label: "Support", href: "/support" },
   ],
@@ -52,6 +53,7 @@ export const siteConfig = {
       title: "Remy",
       links: [
         { label: "Features", href: "/features" },
+        { label: "Pricing", href: "/pricing" },
         { label: "Download", href: "/download" },
       ],
     },
@@ -59,6 +61,7 @@ export const siteConfig = {
       title: "Help",
       links: [
         { label: "FAQ", href: "/faq" },
+        { label: "What's included", href: "/whats-included" },
         { label: "Support", href: "/support" },
       ],
     },
