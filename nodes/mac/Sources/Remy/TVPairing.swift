@@ -317,7 +317,7 @@ extension TVPairing {
         "roku": [
             "needs_debugging": [
                 "On the Roku, open **Settings › System › Advanced system settings › Control by mobile apps**.",
-                "Set **Network access** to **Default**.",
+                "Set **Network access** to **Enabled**.",
             ],
         ],
     ]
