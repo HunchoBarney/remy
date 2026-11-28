@@ -7,7 +7,7 @@ import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/devic
 import { api, type ApiDeps } from "../src/api.ts";
 import { type InstallAdmin, OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
-import { type JoinAsk, LINKS_PER_HOUR, linkCode, Links } from "../src/links.ts";
+import { type JoinAsk, LINK_ALPHABET, LINKS_PER_HOUR, linkCode, Links } from "../src/links.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -148,6 +148,48 @@ test("device link: past the global wrong-code limit, a link code isn't even trie
   assert.deepEqual(links.asks(mac), [], "the code wasn't claimed");
 });
 
+test("device link: a wrong code counts toward the invite path's limit on wrong codes", async () => {
+  const { accounts, links, redeem } = brain();
+  const mac = await sha256(install(1));
+  accounts.bind(mac, OWNER);
+  const minted = await links.mint(mac);
+  assert.ok(!("error" in minted));
+  const wrong = [...minted.code].map((char) => LINK_ALPHABET[(LINK_ALPHABET.indexOf(char) + 1) % LINK_ALPHABET.length]).join("");
+  for (let n = 0; n < 10; n++) assert.equal((await redeem(install(2), { code: wrong })).status, 400, "a wrong code is an invalid code");
+  assert.equal((await redeem(install(2), { code: minted.code })).status, 429, "and past the limit even the right one waits an hour");
+  assert.equal(accounts.home(await sha256(install(2))), null);
+});
+
+test("device link: an install in another home can't claim a code or be allowed in after claiming one, and a code from a device that left the home does nothing", async () => {
+  const { accounts, links, asked, redeem } = brain();
+  const mac = await sha256(install(1));
+  accounts.bind(mac, OWNER);
+  const other = "acct_0123456789abcdef0123";
+  accounts.bind(await sha256(install(3)), other);
+  const first = await links.mint(mac);
+  assert.ok(!("error" in first));
+  assert.equal((await redeem(install(3), { code: first.code })).status, 409, "bound to another home");
+
+  const late = await sha256(install(4));
+  assert.equal((await redeem(install(4), { code: first.code })).status, 202);
+  accounts.bind(late, other);
+  assert.equal(links.decide(asked[0].link, mac, true), null, "it signed in to another home before the Allow");
+  assert.equal(accounts.home(late), other, "and stays there");
+  assert.deepEqual(links.asks(mac), [], "nothing is left to ask");
+
+  const second = await links.mint(mac);
+  assert.ok(!("error" in second));
+  assert.equal((await redeem(install(5), { code: second.code })).status, 202);
+  accounts.unbind(mac);
+  assert.equal(links.decide(asked[1].link, mac, true), null, "a device that left can't allow a join");
+  assert.equal(accounts.home(await sha256(install(5))), null);
+  accounts.bind(mac, OWNER);
+  const third = await links.mint(mac);
+  assert.ok(!("error" in third));
+  accounts.unbind(mac);
+  assert.equal((await redeem(install(6), { code: third.code })).status, 410, "nor its code be claimed");
+});
+
 test("a link's page shows its code and opens Remy, and anything that isn't a code is not found", async () => {
   const page = await worker.fetch(new Request("https://brain.test/link/k7q2xp"), {} as never);
   assert.equal(page.status, 200);
@@ -222,6 +264,21 @@ test("D-1: a minting device with no trusted approval key is offered nothing to e
   assert.equal(decided?.endorsed, false);
   assert.equal(d.approvals.trusted(d.pc, OWNER), null, "its approval key stays pending");
   assert.equal((d.dir as unknown as { devices: DeviceKeys }).devices.key(d.pc), "pc-device-key");
+});
+
+test("device.remove at the Directory takes out only a device in the sender's own home", async () => {
+  const revoked: string[] = [];
+  const { dir, accounts } = directory({ KEYS_ADMIN: { revoke: async ({ tokenHash }: { tokenHash: string }) => { revoked.push(tokenHash); return { ok: true }; } } });
+  const mine = await sha256(install(1));
+  const theirs = await sha256(install(2));
+  accounts.bind(mine, OWNER);
+  accounts.bind(theirs, "acct_0123456789abcdef0123");
+  assert.equal(await dir.deviceRemove(OWNER, theirs), "not_found");
+  assert.equal(accounts.home(theirs), "acct_0123456789abcdef0123", "another home's device stays");
+  assert.deepEqual(revoked, [], "and isn't revoked");
+  assert.equal(await dir.deviceRemove(OWNER, mine), "removed");
+  assert.equal(accounts.home(mine), null);
+  assert.deepEqual(revoked, [mine]);
 });
 
 type Socket = { sent: any[]; closed: number[]; serializeAttachment(value: unknown): void; deserializeAttachment(): any; send(message: string): void; close(code: number): void };
@@ -352,8 +409,9 @@ test("devices.link mints a code with its page and app link; the minting device a
   assert.deepEqual(last(pc, "devices.join.cleared"), { type: "devices.join.cleared", id: "a2", join: "j1", outcome: "expired" }, "nothing to decide for another device");
 });
 
-test("device.remove takes another device out and closes it; a device can't remove itself", async () => {
-  const { tell, connect, calls } = home();
+test("device.remove takes another device out and closes it, and its push registration goes; a device can't remove itself", async () => {
+  const { tell, connect, calls, stored } = home();
+  stored.set(`push:${PC}`, { token: "t", env: "sandbox" });
   const mac = await connect(MAC, { kind: "mac", name: "Mac" });
   const pc = await connect(PC, { kind: "windows", name: "PC" });
   await tell(mac, { type: "device.remove", id: "r0", device: MAC });
@@ -361,6 +419,7 @@ test("device.remove takes another device out and closes it; a device can't remov
   await tell(mac, { type: "device.remove", id: "r1", device: PC });
   assert.deepEqual(calls.at(-1), ["remove", PC]);
   assert.deepEqual(pc.closed, [4003]);
+  assert.equal(stored.has(`push:${PC}`), false, "a removed iPhone gets no more pushes");
   assert.deepEqual(last(mac, "devices"), { type: "devices", id: "r1", devices: [{ id: MAC, kind: "mac", name: "Mac", linked_at: 1, online: true, this: true }] });
   await tell(mac, { type: "device.remove", id: "r2", device: PC });
   assert.deepEqual(last(mac, "error"), { type: "error", id: "r2", error: "not_found" });
