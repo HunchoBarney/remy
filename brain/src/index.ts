@@ -1528,12 +1528,16 @@ export class Home extends DurableObject<Env> {
 
   /**
    * Pushes to an iPhone install through APNs, only while none of its sockets is open: an open one shows it in the app.
-   * The install must still be bound to this home; a token APNs calls dead, or one whose install isn't, is dropped.
+   * The install must still be admitted by jarvis-keys and bound to this home; a token APNs calls dead, or one whose
+   * install is revoked or unbound, is dropped. Nothing is pushed while either can't be asked.
    */
-  private async notify(home: string | undefined, node: string | undefined, note: Notification): Promise<void> {
-    if (!home || !node || this.ctx.getWebSockets().some((ws) => attached(ws).node === node && !(ws.readyState >= 2))) return;
+  private async notify({ home, node, install }: Partial<Attachment>, note: Notification): Promise<void> {
+    if (!home || !node || !install || this.ctx.getWebSockets().some((ws) => attached(ws).node === node && !(ws.readyState >= 2))) return;
     const to = await this.ctx.storage.get<Registration>(pushKey(node));
     if (!to) return;
+    const status = await installStatus(this.env)(install).catch(() => 0);
+    if (status === 401 || status === 403) return void await this.ctx.storage.delete(pushKey(node));
+    if (status !== 200) return;
     const bound = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).home(node).catch(() => undefined);
     if (bound === undefined) return;
     if (bound !== home) return void await this.ctx.storage.delete(pushKey(node));
@@ -2025,7 +2029,7 @@ export class Home extends DurableObject<Env> {
       this.pendingRun = tag;
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
       const tool = this.pendingAction?.tool ?? "";
-      if (attachment.registered === "ios") this.ctx.waitUntil(this.notify(attachment.home, this.pendingNode, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
+      if (attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
       this.pendingConfirm.sent = {
         type: "confirm", id: this.pendingConfirm.id, prompt: reply, ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(tool) ? "send" : /_(DELETE|TRASH|REMOVE)(_|$)/.test(tool) ? "delete" : /_PAY(_|$)/.test(tool) ? "pay" : "other",
@@ -2045,7 +2049,7 @@ export class Home extends DurableObject<Env> {
     }));
     this.recordTurn(attachment.home, state === "error" ? turnRow(id, started, turn.steps, "failed", failure, cents)
       : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
-    if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment.home, attached(ws).node, replyPush(id, reply)));
+    if (attachment.registered === "ios" && state !== "confirm" && !run.quiet && !turn.private && !turn.abort.signal.aborted) this.ctx.waitUntil(this.notify(attachment, replyPush(id, reply)));
     if (changes.length) link.finish(changes);
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);

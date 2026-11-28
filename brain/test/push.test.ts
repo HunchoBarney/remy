@@ -63,7 +63,8 @@ async function home(script: (body: any) => unknown[] | Promise<unknown[]>, answe
     acceptWebSocket: (ws: Socket) => { sockets.push(ws); },
     waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
   };
-  const KEYS = { fetch: async (request: Request) => request.method === "GET" ? new Response("{}") : Response.json({ id: "r", object: "response", status: "completed", output: await script(await request.json()), usage }) };
+  const keys = { status: 200 };
+  const KEYS = { fetch: async (request: Request) => request.method === "GET" ? new Response("{}", { status: keys.status }) : Response.json({ id: "r", object: "response", status: "completed", output: await script(await request.json()), usage }) };
   const directory = { bound: "owner" as string | null, spendCheck: async () => undefined, spendCharge: async () => {}, home: async () => directory.bound, kindOf: async (_node: string, kind: string) => (directory.bound ? kind : null) };
   const instance = new Home(ctx as never, {
     KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test", DIRECTORY: { idFromName: () => "directory", get: () => directory },
@@ -93,7 +94,7 @@ async function home(script: (body: any) => unknown[] | Promise<unknown[]>, answe
     ws.closed.push(1001);
     await instance.webSocketClose(ws as never);
   };
-  return { instance, tell, settled, connect, close, stored, pushes, directory, publicKey: key.publicKey };
+  return { instance, tell, settled, connect, close, stored, pushes, directory, keys, publicKey: key.publicKey };
 }
 
 /** What a push sealed for its install, opened with the key the brain gave the install at register. */
@@ -245,6 +246,21 @@ test("one provider token serves every Home for 50 minutes, and a 403 mints a new
     assert.equal(new Set(used).size, 3, "after 20 minutes a refused token is replaced");
   } finally {
     Date.now = real;
+  }
+});
+
+test("nothing is pushed to an install jarvis-keys revoked, and its token goes; nor while jarvis-keys can't say", async () => {
+  for (const [status, kept] of [[403, false], [401, false], [503, true]] as const) {
+    const { tell, connect, close, settled, stored, pushes, keys } = await home(() => [say("Done.")]);
+    const phone = await connect("phone-1", IOS);
+    await tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
+    const request = tell(phone, { type: "request", id: "r1", text: "turn on dark mode" });
+    await close(phone);
+    keys.status = status;
+    await request;
+    await settled();
+    assert.equal(pushes.length, 0, String(status));
+    assert.equal(stored.has("push:" + "phone-1".padEnd(64, "0")), kept, String(status));
   }
 });
 
