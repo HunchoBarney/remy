@@ -106,7 +106,7 @@ Not built yet. JARA-142 builds the brain side on top of #129, behind a flag. Unt
 - **No approval key, no remote yes.** Until a requester has an approval key, a remote consequential step fails closed with `approval_key_required`. Remote steps that aren't consequential run as before.
 
 **Node requirements** (from the JARA-116 and JARA-171 security reviews; owned by each node):
-- Read `from`, `approved`, `approval`, `agent` and `private` only at the top level of a `call`, never from its `args`: the brain sets the top level, and the model writes `args`. For a call that carries `from`, never ask locally: run a step that needs a yes only after `approval {id, yes: true}` from the brain, and answer `approval {yes: false}` or `cancel` with `ok: false, error: "declined"` without acting.
+- Read `from` only at the top level of a `call`, never from its `args`. `approved`, `approval`, `agent` and `private` arrive inside `args`, as the Mac reads them today, but only the brain puts them there: it strips them from what the model writes, and a call that carries `from` never has them. For a call that carries `from`, never ask locally: run a step that needs a yes only after `approval {id, yes: true}` from the brain, and answer `approval {yes: false}` or `cancel` with `ok: false, error: "declined"` without acting.
 - Refuse all input to Remy's own windows, the composer and every consent prompt included, so an agent run can never answer its own question (JARA-164 F1).
 - Keep the install token in the OS credential store.
 - Each node gets its own security review before it ships.
