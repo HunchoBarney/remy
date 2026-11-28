@@ -151,7 +151,7 @@ def test_a_file_in_an_explorer_window_reads_as_a_shell_item(tmp_path):
     ctypes.WinDLL("user32").MoveWindow(hwnd, 80, 80, 900, 600, True)
     time.sleep(1)
     try:
-        found = {}
+        found, hit = {}, {}
 
         def read() -> None:
             from pywinauto.uia_element_info import UIAElementInfo
@@ -162,8 +162,9 @@ def test_a_file_in_an_explorer_window_reads_as_a_shell_item(tmp_path):
                     if item.name in ("run", "run.bat", "sub"):
                         rect = item.rectangle
                         scale = desktop.primary_scale()
-                        found[item.name] = desktop.shell_item_at((rect.left + rect.right) / 2 / scale,
-                                                                 (rect.top + rect.bottom) / 2 / scale)
+                        x, y = (rect.left + rect.right) / 2 / scale, (rect.top + rect.bottom) / 2 / scale
+                        found[item.name] = desktop.shell_item_at(x, y)
+                        hit[item.name] = desktop.element_at(x, y)
                 time.sleep(0.3)
 
         worker = threading.Thread(target=read)
@@ -171,14 +172,17 @@ def test_a_file_in_an_explorer_window_reads_as_a_shell_item(tmp_path):
         worker.join()
         file_paths = found.get("run", found.get("run.bat"))
         assert file_paths and file_paths.lower().endswith("run.bat") and found.get("sub", "").endswith("sub\\"), found
-        assert isinstance(policy.mouse_decision("double_click", "run", "", None, file_paths), policy.Ask)
-        assert policy.mouse_decision("double_click", "sub", "", None, found["sub"]) == policy.Allow()
+        assert hit["sub"].name == "sub" and hit["sub"].control_type == "ListItem", hit
+        run_item = hit.get("run", hit.get("run.bat"))
+        decision = policy.mouse_decision("double_click", run_item, "", None, file_paths, desktop.open_handler)
+        assert isinstance(decision, policy.Ask) and decision.runs == "program"
+        assert policy.mouse_decision("double_click", hit["sub"], "", None, found["sub"], desktop.open_handler) == policy.Allow()
     finally:
         _close(hwnd)
 
 
 @desktop_only
-def test_the_whole_command_line_is_read_from_a_console():
+def test_a_consoles_whole_text_is_read():
     import subprocess
 
     console = subprocess.Popen(["cmd.exe", "/k", "title RemyLineTest"], creationflags=subprocess.CREATE_NEW_CONSOLE)
@@ -190,11 +194,11 @@ def test_the_whole_command_line_is_read_from_a_console():
         def read() -> None:
             desktop.focus(hwnd)
             time.sleep(0.5)
-            line.append(desktop.command_line() if desktop.foreground_hwnd() == hwnd else "skipped: not in front")
+            line.append(desktop.terminal_text() if desktop.foreground_hwnd() == hwnd else "skipped: not in front")
 
         worker = threading.Thread(target=read)
         worker.start()
         worker.join()
-        assert line[0] == "skipped: not in front" or (line[0] and line[0].endswith(">") and line[0][1:3] == ":\\")
+        assert line[0] == "skipped: not in front" or (line[0] and ":\\" in line[0] and ">" in line[0])
     finally:
         subprocess.run(["taskkill", "/PID", str(console.pid), "/T", "/F"], capture_output=True)

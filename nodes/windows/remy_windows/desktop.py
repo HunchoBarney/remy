@@ -14,7 +14,7 @@ import os
 import time
 from ctypes import wintypes
 
-from .policy import Focus, WindowInfo, input_line
+from .policy import Element, Focus, WindowInfo
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -251,25 +251,73 @@ def focus(hwnd: int) -> bool:
 _LABELLED_PARENTS = {"Button", "Hyperlink", "MenuItem", "SplitButton", "ListItem", "TabItem", "CheckBox"}
 
 
-def element_label_at(x: float, y: float) -> str:
-    """The name of the control under the point: what a click there presses."""
+def _element(element) -> Element:
+    parent = element.parent
+    return Element(name=(element.name or "").strip(), control_type=element.control_type or "",
+                   class_name=element.class_name or "", container=(parent.control_type or "") if parent else "",
+                   container_name=(parent.name or "").strip() if parent else "")
+
+
+def element_at(x: float, y: float) -> Element:
+    """The control under the point, what a click there presses: the hit element, or for any part inside
+    a named button, link, list item or menu item (text, an image, a details-view cell), that control. In a browser the hit element
+    is the page's own element, with its accessible name. Element() (no type) when it can't be read."""
     from pywinauto.uia_element_info import UIAElementInfo
 
     px, py = to_physical(x, y)
     try:
         element = UIAElementInfo.from_point(px, py)
-        name, kind = (element.name or "").strip(), element.control_type
-        if kind in ("Text", "Image", "Group", "Custom") or not name:
+        if element.control_type not in _LABELLED_PARENTS or not (element.name or "").strip():
             parent = element.parent
             for _ in range(2):
                 if parent is None:
                     break
-                if parent.control_type in _LABELLED_PARENTS and parent.name:
-                    return parent.name.strip()
+                if parent.control_type in _LABELLED_PARENTS and (parent.name or "").strip():
+                    return _element(parent)
                 parent = parent.parent
-        return name
+        return _element(element)
+    except Exception:
+        return Element()
+
+
+def _menu_class(element) -> str:
+    """The class of the top-level window a menu item's menu is in, "" when it can't be told."""
+    try:
+        for _ in range(8):
+            if element is None:
+                return ""
+            if element.handle:
+                return _class(user32.GetAncestor(element.handle, 2) or element.handle)
+            element = element.parent
     except Exception:
         return ""
+    return ""
+
+
+ASSOCF_NOTRUNCATE, ASSOCF_INIT_IGNOREUNKNOWN = 0x20, 0x400
+ASSOCSTR_EXECUTABLE, ASSOCSTR_APPID = 2, 21
+
+
+def open_handler(extension: str) -> str:
+    """Who opens a file of this type by its default verb, from AssocQueryString: the app id and the
+    program's file name, lowercased and joined by "|" (Photos' app id for .png, "pyw.exe" for .pyw, "%1"
+    for a type that runs itself). "" when Windows can't say."""
+    query = ctypes.windll.shlwapi.AssocQueryStringW
+    query.argtypes = [ctypes.c_uint, ctypes.c_uint, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPWSTR,
+                      ctypes.POINTER(wintypes.DWORD)]
+    found = []
+    for what in (ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE):
+        size = wintypes.DWORD(2048)
+        buffer = ctypes.create_unicode_buffer(2048)
+        if query(ASSOCF_NOTRUNCATE | ASSOCF_INIT_IGNOREUNKNOWN, what, extension, None, buffer, ctypes.byref(size)) == 0:
+            value = buffer.value.strip().strip('"').lower()
+            found.append(value.rsplit("\\", 1)[-1] if what == ASSOCSTR_EXECUTABLE else value)
+    return "|".join(v for v in found if v)
+
+
+def selected_paths() -> str:
+    """The foreground window's selected shell items (see shell_paths): what a menu's Open would open."""
+    return shell_paths(foreground_hwnd())
 
 
 SHELL_VIEW_CLASSES = {"UIItemsView", "SHELLDLL_DefView", "DirectUIHWND", "Progman", "WorkerW"}
@@ -361,18 +409,23 @@ def focused_element() -> Focus:
             except Exception:
                 value = None
         shell_item = _is_shell_item(element)
+        menu_item = element.control_type == "MenuItem"
+        parent = element.parent
         return Focus(name=(element.name or "").strip(), control_type=element.control_type or "",
                      class_name=element.class_name or "", automation_id=element.automation_id or "",
                      secure=secure, value=value, shell_item=shell_item,
-                     item_path=shell_paths(foreground_hwnd()) if shell_item else "")
+                     item_path=shell_paths(foreground_hwnd()) if shell_item else "",
+                     container=(parent.control_type or "") if parent else "",
+                     container_name=(parent.name or "").strip() if parent else "",
+                     menu_class=_menu_class(element) if menu_item else "")
     except Exception:
         return Focus()
 
 
-def command_line() -> str | None:
-    """The whole command line in the focused control (a console, a terminal or an IDE's terminal),
-    which is what Enter runs: from the last shell prompt to the end, wrapped rows joined, read through
-    UI Automation's Text pattern (or the Value pattern for an edit box). None when it can't be read."""
+def terminal_text() -> str | None:
+    """The focused terminal's whole text (a console, a terminal or an IDE's terminal), through UI
+    Automation's Text pattern (or the Value pattern for an edit box), to bind a yes to: Enter is refused
+    if it changed. Never parsed for a command. None when it can't be read."""
     from pywinauto.uia_defines import IUIA, get_elem_interface
 
     try:
@@ -385,7 +438,7 @@ def command_line() -> str | None:
             text = str(get_elem_interface(raw, "Value").CurrentValue)
     except Exception:
         return None
-    return input_line(text[-20000:])
+    return text[-20000:]
 
 
 def dialog_text(hwnd: int) -> str:

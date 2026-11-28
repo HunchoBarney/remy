@@ -132,7 +132,7 @@ def test_screen_text_never_counts_as_the_persons_words():
     assert asked
 
 
-def test_consequential_presses_ask_and_unnamed_ones_go_ahead():
+def test_consequential_presses_ask():
     for label in ["Send", "Reply all", "Buy now", "Delete", "Sign out", "Restart now", "Allow"]:
         assert isinstance(policy.press_decision(label), Ask), label
     assert policy.press_decision("") == Allow()

@@ -9,9 +9,13 @@ sends `asking {id, prompt}`, the brain asks on the requesting device, and
 only a top-level `approval {id, yes}` for a call held in that question
 answers it. While such a run acts, the PC shows "Remy is working from <from>".
 
-A confirm the brain relays here for a step on another device (`remote: true`)
-is declined at once: approving one from the PC needs Windows Hello (KAR-292),
-and a click or a spoken yes never counts.
+A confirm the brain relays here for a step this PC asked another device to
+take (`remote: true`, the PC as requester) is shown on the same prompt, which
+only the person's own hardware input can answer. Only a tap on Yes sends
+`confirm.answer {id, yes: true, action}`, echoing `action` exactly. A
+payment needs Windows Hello (KAR-292), so it's declined. A malformed confirm
+is declined, an expired one closes, and an answer for an id that isn't open
+does nothing. A spoken yes never counts.
 
 Each connect carries a fresh proof from this PC's TPM device key when it has
 one (devicekey.py). The brain refusing it (401 device_proof_*) gets one retry
@@ -24,7 +28,10 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
+import unicodedata
+from datetime import datetime
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -43,6 +50,36 @@ REPLACED_RETRY_S = 300  # after 4000, one more try this much later; then only th
 REMOTE_IDLE_S = 30  # the "working from" indicator goes once a remote run has had no call for this long
 CLOSE_REPLACED, CLOSE_REVOKED, CLOSE_WRONG_DEVICE = 4000, 4003, 4400
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+CONFIRM_MAX_S = 300  # a relayed confirm stays up at most this long, whatever its expires_at says
+CONFIRM_PROMPT_MAX = 300
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+HELLO_NEEDED = "Needs Windows Hello: approving a payment from this PC isn't available yet."
+
+
+def confirm_seconds_left(expires_at: Any, now: float) -> float | None:
+    """How long a relayed confirm may stay up: until expires_at (epoch seconds or milliseconds, or an
+    ISO 8601 time), at most CONFIRM_MAX_S. None when it's missing, unreadable or already past."""
+    if isinstance(expires_at, bool):
+        return None
+    if isinstance(expires_at, (int, float)):
+        at = expires_at / 1000 if expires_at > 1e11 else float(expires_at)
+    elif isinstance(expires_at, str):
+        try:
+            at = datetime.fromisoformat(expires_at.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    else:
+        return None
+    left = at - now
+    return min(left, CONFIRM_MAX_S) if left > 0 else None
+
+
+def plain_prompt(text: str) -> str:
+    """A relayed prompt as one line of plain text: no control or format characters (so no bidi
+    overrides), at most CONFIRM_PROMPT_MAX characters."""
+    kept = "".join(" " if c in "\r\n\t" else c for c in text if unicodedata.category(c) not in ("Cc", "Cf")
+                   or c in "\r\n\t")
+    return " ".join(kept.split())[:CONFIRM_PROMPT_MAX]
 
 
 def check_brain_url(url: str) -> str:
@@ -90,6 +127,7 @@ class Node:
         self._stopping = False
         self._wake: asyncio.Event | None = None
         self._replaced = 0
+        self.confirms: dict[str, tuple[Any, asyncio.TimerHandle | None]] = {}  # open relayed confirms: action, expiry
 
     def hello(self) -> dict[str, Any]:
         return {"type": "hello", "device": {"kind": "windows", "name": self.name, "remote": True}, "tools": TOOLS,
@@ -152,6 +190,7 @@ class Node:
                         ready = True
                         delay = 1.0
                         self._proof_retried = False
+                        self._replaced = 0
                         self._set_state("connected")
                     self._handle(message)
         except InvalidStatus as error:
@@ -211,6 +250,8 @@ class Node:
     def _drop_all(self) -> None:
         for call_id in list(self.calls):
             self._cancel(call_id)
+        for confirm_id in list(self.confirms):
+            self._close_confirm(confirm_id)
         self.surface.hide_all()
         for run in list(self.remote_runs):
             self._hide_remote(run)
@@ -222,6 +263,8 @@ class Node:
         if kind == "call":
             args = message.get("args")
             origin = message.get("from")
+            if origin is not None and not isinstance(origin, str):
+                origin = "other device"
             call = Call(id=str(message.get("id")), tool=str(message.get("tool")),
                         args=strip_reserved(args) if isinstance(args, dict) else {},
                         run=message.get("run"), label=message.get("label"), slot=message.get("slot"),
@@ -239,13 +282,63 @@ class Node:
             if waiting is not None and not waiting.done():
                 waiting.set_result(message.get("yes") is True)
         elif kind == "confirm" and message.get("remote") is True:
-            asyncio.create_task(self._send({"type": "confirm.answer", "id": message.get("id"), "yes": False}))
-            log.info("declined a relayed confirm: the PC can't approve another device's step yet")
+            self._confirm(message)
         elif kind == "cancel":
             self._cancel(str(message.get("id")))
         elif kind == "ended":
             self._end_run(str(message.get("id")))
         # ready, status, activity, features, quick, place, weather and anything newer need nothing here.
+
+    # ------------------------------------------------------------ relayed confirms (the PC as requester)
+
+    def _answer_confirm(self, confirm_id: str, yes: bool, action: Any) -> None:
+        answer: dict[str, Any] = {"type": "confirm.answer", "id": confirm_id, "yes": yes}
+        if isinstance(action, str):
+            answer["action"] = action
+        asyncio.ensure_future(self._send(answer))
+
+    def _confirm(self, message: dict[str, Any]) -> None:
+        confirm_id, action, prompt = message.get("id"), message.get("action"), message.get("prompt")
+        if not isinstance(confirm_id, str) or not confirm_id or confirm_id in self.confirms:
+            return
+        device = message.get("device") if isinstance(message.get("device"), str) else ""
+        left = confirm_seconds_left(message.get("expires_at"), time.time())
+        shown = plain_prompt(prompt) if isinstance(prompt, str) else ""
+        if message.get("tier") == "payment":
+            self.surface.notice(HELLO_NEEDED)
+            self._answer_confirm(confirm_id, False, action)
+            log.info("declined a relayed payment confirm: it needs Windows Hello")
+            return
+        if (message.get("tier") != "ordinary" or not shown or left is None or not isinstance(action, str)
+                or not SHA256_HEX.fullmatch(action) or not SHA256_HEX.fullmatch(str(message.get("target", "")))):
+            self._answer_confirm(confirm_id, False, action)
+            log.info("declined a relayed confirm the PC couldn't read whole")
+            return
+        loop = asyncio.get_running_loop()
+        expiry = loop.call_later(left, self._close_confirm, confirm_id)
+        self.confirms[confirm_id] = (action, expiry)
+
+        def answered(yes: bool) -> None:
+            loop.call_soon_threadsafe(self._confirm_answered, confirm_id, yes is True)
+
+        self.surface.ask(f"confirm:{confirm_id}", shown, device.strip()[:30] or "another device", 0, answered)
+
+    def _confirm_answered(self, confirm_id: str, yes: bool) -> None:
+        entry = self.confirms.pop(confirm_id, None)
+        if entry is None:
+            return
+        action, expiry = entry
+        if expiry is not None:
+            expiry.cancel()
+        self._answer_confirm(confirm_id, yes, action)
+
+    def _close_confirm(self, confirm_id: str) -> None:
+        entry = self.confirms.pop(confirm_id, None)
+        if entry is None:
+            return
+        if entry[1] is not None:
+            entry[1].cancel()
+        self.surface.close_prompt(f"confirm:{confirm_id}")
 
     def _cancel(self, call_id: str) -> None:
         entry = self.calls.pop(call_id, None)

@@ -12,7 +12,10 @@ point or in focus), so a yes only ever presses what it was asked about.
 The reserved keys (from, approved, approval, agent, private) are stripped from a
 call's arguments at every depth before anything reads them, and no other
 undefined argument is read: nothing in a call can carry a yes. A call from
-another device's request (it carries `from`) asks through the brain, on the
+another device's request (it carries `from`) is refused when only a yes on this
+PC may approve the step (policy.ONLY_HERE: running a program or code, Enter on
+a command line, a press on something it can't name) or when the question is
+too long to relay whole; any other question is asked through the brain, on the
 device that asked, and the node waits for the brain's `approval`.
 """
 
@@ -30,6 +33,7 @@ from . import policy
 from .policy import Ask, Deny
 from .surface import Surface
 
+REMOTE_PROMPT_MAX = 300  # the brain relays a question to the asking device up to this long
 COMPUTER_ACTIONS = ["screenshot", "click", "double_click", "type", "keypress", "scroll", "move", "drag", "wait"]
 
 TOOLS: list[dict[str, Any]] = [
@@ -140,7 +144,7 @@ Asker = Callable[[str], Awaitable[bool]]
 
 
 def _hash(line: str | None) -> str:
-    """What a yes for Enter is bound to: the whole command line, hashed."""
+    """What a yes for Enter is bound to: the terminal's whole text, hashed."""
     return hashlib.sha256((line or "").encode("utf-8", "surrogatepass")).hexdigest()
 
 
@@ -173,6 +177,9 @@ class ToolBox:
         self._apps: tuple[float, list[tuple[str, str]]] | None = None
         self._asking = 0
         self._holder: str | None = None  # the call whose approved step is still on its way (glide, press)
+        # Where Enter last ran a command (its window and focused control) and what Remy typed there since its
+        # last Enter. Any other target, and any click, starts it over: a terminal's tabs share one window.
+        self._typed: tuple[tuple, str] | None = None
 
     async def run(self, call: Call, ask: Asker) -> Result:
         handler = {
@@ -231,28 +238,34 @@ class ToolBox:
         return self.desktop.dialog_text(window.hwnd)
 
     def _mouse_target(self, x: float, y: float, read_label: bool
-                      ) -> tuple[policy.WindowInfo | None, str, str, str | None]:
-        """The window under the point and, for a press, the control's label, a generic button's dialog
-        text and the shell item's type (None when it isn't an item in Explorer or a file dialog)."""
+                      ) -> tuple[policy.WindowInfo | None, policy.Element, str, str | None, str | None]:
+        """The window under the point and, for a press, the control there, a generic button's dialog
+        text, the shell item's paths (None when it isn't an item in Explorer or a file dialog) and, on a
+        menu, the selected shell items its Open would open."""
         self._held()
         window = self._point_guard(x, y)
         if not read_label:
-            return window, "", "", None
-        label = self.desktop.element_label_at(x, y)
-        return window, label, self._context(window, label), self.desktop.shell_item_at(x, y)
+            return window, policy.Element(), "", None, None
+        element = self.desktop.element_at(x, y)
+        menu = element.control_type in ("MenuItem", "Button", "SplitButton") or (
+            window is not None and window.class_name in policy.MENU_CLASSES)
+        return (window, element, self._context(window, element.name), self.desktop.shell_item_at(x, y),
+                self.desktop.selected_paths() if menu else None)
 
-    def _key_target(self) -> tuple[policy.WindowInfo | None, policy.Focus, str, str | None]:
-        """The foreground window, its focused control, a generic button's dialog text, and the
-        command line where Enter runs something (None when it can't be read)."""
+    def _key_target(self) -> tuple[policy.WindowInfo | None, policy.Focus, str, str | None, str | None]:
+        """The foreground window, its focused control, a generic button's dialog text, the terminal's
+        text where Enter runs something (None when it can't be read) and, on a menu item, the selected
+        shell items."""
         self._held()
         window = self._focus_guard()
         focus = self.desktop.focused_element()
         context = self._context(window, focus.name) if focus.control_type in policy.PRESSABLE else ""
-        line = self.desktop.command_line() if policy.runs_commands(window, focus) else None
-        return window, focus, context, line
+        line = self.desktop.terminal_text() if policy.runs_commands(window, focus) else None
+        selection = self.desktop.selected_paths() if focus.control_type in ("MenuItem", "Button", "SplitButton") else None
+        return window, focus, context, line, selection
 
     def _final(self, call: Call, act: Callable[[], None], points: list[tuple[float, float]] = (),
-               window: policy.WindowInfo | None = None, label: str | None = None,
+               window: policy.WindowInfo | None = None, element: policy.Element | None = None,
                focus: policy.Focus | None = None, refocus: bool = False,
                line_hash: str | None = None) -> Callable[[], None]:
         """The input job: dropped once the call is stopped, held while a question is open, guarded
@@ -268,7 +281,7 @@ class ToolBox:
                 now = self.desktop.window_at(*points[0])
                 if (now.hwnd if now else 0) != expected:
                     raise Refused(CHANGED)
-                if label is not None and self.desktop.element_label_at(*points[0]) != label:
+                if element is not None and self.desktop.element_at(*points[0]) != element:
                     raise Refused(CHANGED)
             if focus is not None:
                 if self.desktop.foreground_hwnd() != expected and not (
@@ -277,19 +290,19 @@ class ToolBox:
                 self._focus_guard()
                 if self.desktop.focused_element().signature != focus.signature:
                     raise Refused(CHANGED)
-                if line_hash is not None and _hash(self.desktop.command_line()) != line_hash:
+                if line_hash is not None and _hash(self.desktop.terminal_text()) != line_hash:
                     raise Refused(CHANGED)
             act()
         return run
 
-    async def _decide(self, decision: policy.Decision, ask: Asker, call: Call,
-                      line: str | None = None) -> tuple[Result | None, bool]:
-        """(a result that ends the call, whether the person was asked). For another device's request,
-        running a program or code (opening a file that runs, an IDE's run) is refused here, and so is
-        Enter on a command line that can't be read whole; only a yes on this PC approves those."""
+    async def _decide(self, decision: policy.Decision, ask: Asker, call: Call) -> tuple[Result | None, bool]:
+        """(a result that ends the call, whether the person was asked). For another device's request, a
+        step only a yes on this PC approves (policy.ONLY_HERE) is refused here, and so is a question
+        longer than the brain relays whole (REMOTE_PROMPT_MAX)."""
         if isinstance(decision, Ask) and call.origin and (
-                decision.runs == "program" or decision.runs == "command" and line is None):
-            what = "run a program or code" if decision.runs == "program" else "press Enter on a command it can't read"
+                decision.runs in policy.ONLY_HERE or len(decision.question) > REMOTE_PROMPT_MAX):
+            what = {"program": "open or run a program or code", "command": "press Enter on a command line",
+                    "unnamed": "press something it can't name"}.get(decision.runs, "ask a question that long")
             return failed(f"Remy won't {what} on this PC for your {call.origin[:30]}. Do this step on the PC "
                           "yourself."), False
         if isinstance(decision, Deny):
@@ -335,14 +348,19 @@ class ToolBox:
         if kind in ("click", "double_click", "move", "scroll"):
             x, y = self._point(action)
             presses = kind in ("click", "double_click")
-            window, label, context, item = await self.on_desktop(self._mouse_target, x, y, presses)
+            window, element, context, item, selection = await self.on_desktop(self._mouse_target, x, y, presses)
+            button = action.get("button") if action.get("button") in ("left", "right", "middle") else "left"
             if presses:
-                stop, _ = await self._decide(policy.mouse_decision(kind, label, context, window, item), ask, call)
+                self._typed = None
+                owner = await self.on_desktop(d.foreground) if selection is not None else None
+                decision = policy.mouse_decision(kind, element, context, window, item, d.open_handler, selection,
+                                                 owner, button)
+                stop, _ = await self._decide(decision, ask, call)
                 if stop:
                     return stop
             self._cursor(call, x, y, kind)
             await asyncio.sleep(self.GLIDE_S)
-            check = {"points": [(x, y)], "window": window, "label": label if presses else None}
+            check = {"points": [(x, y)], "window": window, "element": element if presses else None}
             if kind == "move":
                 await self.on_desktop(self._final(call, lambda: d.move(x, y), **check))
                 return Result(ok=True, text=f"Moved to ({x:.0f}, {y:.0f}).")
@@ -350,7 +368,6 @@ class ToolBox:
                 dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
                 await self.on_desktop(self._final(call, lambda: d.scroll(x, y, dx, dy), **check))
                 return Result(ok=True, text=f"Scrolled at ({x:.0f}, {y:.0f}).")
-            button = action.get("button") if action.get("button") in ("left", "right", "middle") else "left"
             count = 2 if kind == "double_click" else 1
             await self.on_desktop(self._final(call, lambda: d.click(x, y, button, count), **check))
             return Result(ok=True, text=f"{'Double-clicked' if count == 2 else 'Clicked'} at ({x:.0f}, {y:.0f}).")
@@ -363,16 +380,22 @@ class ToolBox:
                     points.append(self._point({"x": point[0], "y": point[1]}))
             if len(points) < 2:
                 return failed("A drag needs at least two points.")
+            self._typed = None
             await self.on_desktop(self._point_guard, *points[-1])
-            window, label, context, _ = await self.on_desktop(self._mouse_target, *points[0], True)
-            stop, _ = await self._decide(policy.press_decision(label, context), ask, call)
+            window, element, context, start, selection = await self.on_desktop(self._mouse_target, *points[0], True)
+            end_window, end, _, end_item, _ = await self.on_desktop(self._mouse_target, *points[-1], True)
+            owner = await self.on_desktop(d.foreground) if selection is not None else None
+            decision = policy.stricter(
+                policy.mouse_decision("drag", element, context, window, None, d.open_handler, selection, owner),
+                policy.drop_decision(start, end_item, end, end_window))
+            stop, _ = await self._decide(decision, ask, call)
             if stop:
                 return stop
             self._cursor(call, *points[0], "move")
             await asyncio.sleep(self.GLIDE_S)
             self._cursor(call, *points[-1], "drag")
             await self.on_desktop(self._final(call, lambda: d.drag(points), points=[points[0], points[-1]], window=window,
-                                              label=label))
+                                              element=element))
             return Result(ok=True, text="Dragged.")
         if kind in ("type", "keypress"):
             if kind == "type":
@@ -391,15 +414,24 @@ class ToolBox:
                         d.vk_for(name)
                 except ValueError as error:
                     return failed(str(error))
-            window, focus, context, line = await self.on_desktop(self._key_target)
-            decision = (policy.type_decision(text, focus, window, line) if kind == "type"
-                        else policy.keypress_decision(names, focus, window, context, policy.command_text(line)))
-            stop, asked = await self._decide(decision, ask, call, line)
+            window, focus, context, line, selection = await self.on_desktop(self._key_target)
+            terminal = window is not None and policy.runs_commands(window, focus)
+            target = (window.hwnd, focus.signature) if terminal else None
+            typed = self._typed[1] if terminal and self._typed and self._typed[0] == target else None
+            decision = (policy.type_decision(text, focus, window, typed, d.open_handler) if kind == "type"
+                        else policy.keypress_decision(names, focus, window, context, typed, d.open_handler, selection))
+            stop, asked = await self._decide(decision, ask, call)
             if stop:
                 return stop
             act = (lambda: d.type_text(text, lambda: call.stopped)) if kind == "type" else (lambda: d.press(names))
             await self.on_desktop(self._final(call, act, window=window, focus=focus, refocus=asked,
                                               line_hash=_hash(line) if asked and line is not None else None))
+            if not terminal:
+                self._typed = None
+            else:
+                entered = "\n" in text or "\r" in text if kind == "type" else "enter" in names
+                after = text.replace("\r", "\n").rsplit("\n", 1)[-1] if kind == "type" else ""
+                self._typed = (target, after if entered else (typed or "") + (text if kind == "type" else ""))
             if kind == "type":
                 return Result(ok=True, text=f"Typed {len(text)} characters.")
             return Result(ok=True, text=f"Pressed {'+'.join(names)}.")
