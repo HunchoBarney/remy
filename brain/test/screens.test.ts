@@ -681,3 +681,29 @@ test("stopping the run while the sending device is asked withdraws the prompt, a
   assert.equal(of(mac, "screen.start").length + of(phone, "screen.view").length, 0);
   assert.ok(bodies.length >= 1);
 });
+
+test("two devices stopping the same persisted share at once revoke each credential once", async () => {
+  const user = "ab".repeat(24);
+  const { asked, fetcher } = turnFetch(user, () => 204);
+  const real = globalThis.fetch;
+  globalThis.fetch = fetcher;
+  try {
+    const { tell, settled, connect, instance, stored } = home(showOnPhone, TURN_ENV);
+    const mac = await connect("a1", MAC, 1);
+    const phone = await connect("b2", PHONE, 2);
+    asks(mac, tell);
+    await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+    await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+    await settled();
+    const [start] = of(mac, "screen.start");
+    for (const session of (instance as any).screenSessions.values()) for (const timer of session.timers) clearTimeout(timer);
+    (instance as any).screenSessions.clear();
+    await Promise.all([tell(phone, { type: "screen.stop", session: start.session }), tell(mac, { type: "screen.stop", session: start.session })]);
+    await settled();
+    assert.equal(asked.filter((url) => url.endsWith("/revoke")).length, 2, "one revoke per credential");
+    for (const ws of [mac, phone]) assert.equal(of(ws, "screen.ended").length, 1);
+    assert.deepEqual(stored.get("screenTurn"), {});
+  } finally {
+    globalThis.fetch = real;
+  }
+});

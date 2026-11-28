@@ -639,6 +639,7 @@ export class Home extends DurableObject<Env> {
   /** Screen messages are handled one at a time, so an offer is relayed before the candidates sent after it. */
   private screenQueue: Promise<void> = Promise.resolve();
   private screenLosing: Promise<void> = Promise.resolve();
+  private screenSweeping: Promise<boolean> = Promise.resolve(true);
   /** Ended sessions whose credentials are being revoked, which a sweep waits for. */
   private readonly screenReleases = new Map<string, Promise<boolean>>();
   /** Set once its storage is being deleted, so a request still ending can't write a row back. */
@@ -2281,7 +2282,14 @@ export class Home extends DurableObject<Env> {
    * Ends what a restart lost (screenLost), then revokes every ended session's credentials left in storage, retrying earlier
    * failures. Waits for releases already running. True when nothing is left to revoke.
    */
-  private async screenSweep(): Promise<boolean> {
+  private screenSweep(): Promise<boolean> {
+    const next = this.screenSweeping.then(() => this.screenSweepNow());
+    this.screenSweeping = next.catch(() => true);
+    return next;
+  }
+
+  /** One pass of screenSweep, which runs them one at a time so two never revoke the same credential. */
+  private async screenSweepNow(): Promise<boolean> {
     await Promise.allSettled([...this.screenReleases.values()]);
     await this.screenLost();
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
