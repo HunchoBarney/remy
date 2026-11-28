@@ -145,6 +145,9 @@ struct PhoneTests {
         for app in ["Lyft", "DoorDash", "Settings", "Authenticator", "Uber Eats"] { #expect(settings.blockedApp(app) == nil, "\(app)") }
         #expect(PhoneSettings(enabled: true, allowed: ["Chase"]).blockedApp("Chase") == nil)
         #expect(PhoneSettings(enabled: true, allowed: ["Chase"]).blockedApp("Venmo") != nil)
+        let title = FakePhone.texts(["Bank of America Checking@300,160"])
+        #expect(PhoneSettings(enabled: true, allowed: ["Bank of America"]).blockedScreen(title, size: FakePhone.size) == nil)
+        #expect(PhoneSettings(enabled: true).blockedScreen(title, size: FakePhone.size) != nil)
         #expect(PhoneSettings(enabled: true, blocked: ["Tinder"]).blockedApp("Tinder") != nil)
 
         let fake = phone(["Venmo", "Lyft"], taps: ["Venmo": "next"])

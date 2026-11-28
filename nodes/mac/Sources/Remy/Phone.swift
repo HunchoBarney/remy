@@ -98,8 +98,9 @@ struct PhoneSettings {
     /// starts with one ("Venmo", "Chase Checking ...1234").
     func blockedScreen(_ texts: [PhoneText], size: CGSize) -> String? {
         for line in texts where line.box.minY > size.height * 0.05 && line.box.minY < size.height * 0.2 {
-            if let app = blockedName(line.text) { return app }
             let plain = PhoneScreen.plain(line.text)
+            if allowed.contains(where: { plain == PhoneScreen.plain($0) || plain.hasPrefix(PhoneScreen.plain($0) + " ") }) { continue }
+            if let app = blockedName(line.text) { return app }
             if let app = (blocked + Self.moneyApps).first(where: { plain.hasPrefix(PhoneScreen.plain($0) + " ") }), let named = blockedApp(app) { return named }
         }
         return nil
