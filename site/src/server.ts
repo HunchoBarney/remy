@@ -19,12 +19,16 @@ export default createServerEntry({
     if (import.meta.env.DEV) return response;
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(securityHeaders)) {
-      headers.set(name, value);
+      if (name !== "Referrer-Policy" || !headers.has(name)) {
+        headers.set(name, value);
+      }
     }
     if (headers.get("content-type")?.startsWith("text/html")) {
       headers.set(
         "Content-Security-Policy",
-        contentSecurityPolicy(`'nonce-${nonce}'`),
+        contentSecurityPolicy(`'nonce-${nonce}'`, {
+          allowTurnstile: new URL(request.url).pathname !== "/billing",
+        }),
       );
     }
     return new Response(response.body, {

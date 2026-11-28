@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as SiteRouteImport } from './routes/_site'
+import { Route as BillingRouteImport } from './routes/billing'
 import { Route as SiteAcceptableUseRouteImport } from './routes/_site/acceptable-use'
 import { Route as SiteDownloadRouteImport } from './routes/_site/download'
 import { Route as SiteFaqRouteImport } from './routes/_site/faq'
@@ -20,6 +21,7 @@ import { Route as SitePrivacyRouteImport } from './routes/_site/privacy'
 import { Route as SiteSupportRouteImport } from './routes/_site/support'
 import { Route as SiteTermsRouteImport } from './routes/_site/terms'
 import { Route as SiteWhatsIncludedRouteImport } from './routes/_site/whats-included'
+import { Route as ApiStagingBillingRouteImport } from './routes/api/staging-billing'
 import { Route as ApiWaitlistRouteImport } from './routes/api/waitlist'
 
 const IndexRoute = IndexRouteImport.update({
@@ -29,6 +31,11 @@ const IndexRoute = IndexRouteImport.update({
 } as any)
 const SiteRoute = SiteRouteImport.update({
   id: '/_site',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BillingRoute = BillingRouteImport.update({
+  id: '/billing',
+  path: '/billing',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SiteAcceptableUseRoute = SiteAcceptableUseRouteImport.update({
@@ -76,6 +83,11 @@ const SiteWhatsIncludedRoute = SiteWhatsIncludedRouteImport.update({
   path: '/whats-included',
   getParentRoute: () => SiteRoute,
 } as any)
+const ApiStagingBillingRoute = ApiStagingBillingRouteImport.update({
+  id: '/api/staging-billing',
+  path: '/api/staging-billing',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiWaitlistRoute = ApiWaitlistRouteImport.update({
   id: '/api/waitlist',
   path: '/api/waitlist',
@@ -84,6 +96,7 @@ const ApiWaitlistRoute = ApiWaitlistRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/billing': typeof BillingRoute
   '/acceptable-use': typeof SiteAcceptableUseRoute
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
@@ -93,10 +106,12 @@ export interface FileRoutesByFullPath {
   '/support': typeof SiteSupportRoute
   '/terms': typeof SiteTermsRoute
   '/whats-included': typeof SiteWhatsIncludedRoute
+  '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/billing': typeof BillingRoute
   '/acceptable-use': typeof SiteAcceptableUseRoute
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
@@ -106,12 +121,14 @@ export interface FileRoutesByTo {
   '/support': typeof SiteSupportRoute
   '/terms': typeof SiteTermsRoute
   '/whats-included': typeof SiteWhatsIncludedRoute
+  '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_site': typeof SiteRouteWithChildren
+  '/billing': typeof BillingRoute
   '/_site/acceptable-use': typeof SiteAcceptableUseRoute
   '/_site/download': typeof SiteDownloadRoute
   '/_site/faq': typeof SiteFaqRoute
@@ -121,12 +138,14 @@ export interface FileRoutesById {
   '/_site/support': typeof SiteSupportRoute
   '/_site/terms': typeof SiteTermsRoute
   '/_site/whats-included': typeof SiteWhatsIncludedRoute
+  '/api/staging-billing': typeof ApiStagingBillingRoute
   '/api/waitlist': typeof ApiWaitlistRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/billing'
     | '/acceptable-use'
     | '/download'
     | '/faq'
@@ -136,10 +155,12 @@ export interface FileRouteTypes {
     | '/support'
     | '/terms'
     | '/whats-included'
+    | '/api/staging-billing'
     | '/api/waitlist'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/billing'
     | '/acceptable-use'
     | '/download'
     | '/faq'
@@ -149,11 +170,13 @@ export interface FileRouteTypes {
     | '/support'
     | '/terms'
     | '/whats-included'
+    | '/api/staging-billing'
     | '/api/waitlist'
   id:
     | '__root__'
     | '/'
     | '/_site'
+    | '/billing'
     | '/_site/acceptable-use'
     | '/_site/download'
     | '/_site/faq'
@@ -163,12 +186,15 @@ export interface FileRouteTypes {
     | '/_site/support'
     | '/_site/terms'
     | '/_site/whats-included'
+    | '/api/staging-billing'
     | '/api/waitlist'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   SiteRoute: typeof SiteRouteWithChildren
+  BillingRoute: typeof BillingRoute
+  ApiStagingBillingRoute: typeof ApiStagingBillingRoute
   ApiWaitlistRoute: typeof ApiWaitlistRoute
 }
 
@@ -186,6 +212,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof SiteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/billing': {
+      id: '/billing'
+      path: '/billing'
+      fullPath: '/billing'
+      preLoaderRoute: typeof BillingRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_site/acceptable-use': {
@@ -251,6 +284,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SiteWhatsIncludedRouteImport
       parentRoute: typeof SiteRoute
     }
+    '/api/staging-billing': {
+      id: '/api/staging-billing'
+      path: '/api/staging-billing'
+      fullPath: '/api/staging-billing'
+      preLoaderRoute: typeof ApiStagingBillingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/waitlist': {
       id: '/api/waitlist'
       path: '/api/waitlist'
@@ -290,6 +330,8 @@ const SiteRouteWithChildren = SiteRoute._addFileChildren(SiteRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SiteRoute: SiteRouteWithChildren,
+  BillingRoute: BillingRoute,
+  ApiStagingBillingRoute: ApiStagingBillingRoute,
   ApiWaitlistRoute: ApiWaitlistRoute,
 }
 export const routeTree = rootRouteImport
