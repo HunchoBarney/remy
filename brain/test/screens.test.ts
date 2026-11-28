@@ -87,6 +87,22 @@ test("TURN credentials are minted with the brain's key for the session's TTL, re
   assert.deepEqual(await iceServers(env, 600, failing), { servers: [{ urls: ["stun:stun.cloudflare.com:3478"] }] });
 });
 
+test("a timed-out TURN mint falls back to STUN", async (t) => {
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  let signal: AbortSignal | null | undefined;
+  const fetcher: typeof fetch = async (_url, init) => {
+    signal = init?.signal;
+    deadline.abort();
+    signal?.throwIfAborted();
+    return Response.json({ iceServers: [{ urls: ["turns:turn.cloudflare.com:443"], username: "ab".repeat(24), credential: "c" }] });
+  };
+  assert.deepEqual(await iceServers({ TURN_KEY_ID: "key-1", TURN_KEY_API_TOKEN: "tok" }, 600, fetcher),
+    { servers: [{ urls: ["stun:stun.cloudflare.com:3478"] }] });
+  assert.equal(signal, deadline.signal);
+  assert.deepEqual(timeout.mock.calls.map(({ arguments: args }) => args), [[10_000]]);
+});
+
 type Socket = { sent: any[]; closed: number[]; serializeAttachment(value: unknown): void; deserializeAttachment(): any; send(message: string): void; close(code: number): void };
 
 function socket(attachment: Record<string, unknown>): Socket {
