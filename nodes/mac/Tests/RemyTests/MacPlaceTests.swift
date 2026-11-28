@@ -5,13 +5,13 @@ import Testing
 @MainActor
 struct MacPlaceTests {
     @Test(arguments: ["What's the weather tomorrow?", "What’s the forecast tomorrow?", "Weather tomorrow", "Will it rain in the morning?",
-                      "Find coffee near me", "What's my time zone?"])
+                      "Will it rain at 5 pm?", "Weather at noon", "Find coffee near me", "What's my time zone?"])
     func usesDevicePlace(_ text: String) {
         #expect(MacPlace.usesLocation(text))
     }
 
     @Test(arguments: ["What's the weather in Tokyo?", "Weather Paris", "What time is it in London?",
-                      "What's the temperature of my Mac?", "Play rain sounds", "Open the weather app"])
+                      "Will it rain in Tokyo at 5 pm?", "Will it rain at 94110?", "What's the temperature of my Mac?", "Play rain sounds", "Open the weather app"])
     func doesNotStartLocationForOtherRequests(_ text: String) {
         #expect(!MacPlace.usesLocation(text))
     }
@@ -23,6 +23,14 @@ struct MacPlaceTests {
         #expect(place.json["lat"] as? Double == 37.80)
         #expect(place.json["lon"] as? Double == -122.28)
         #expect(place.json["region"] as? String == "California")
+    }
+
+    @Test func onlyAnUnmonitoredFixExpiresWithAge() {
+        let now = ContinuousClock.now
+        #expect(!MacPlace.fixExpired(nil, monitoring: false, now: now))
+        #expect(!MacPlace.fixExpired(now - .seconds(1799), monitoring: false, now: now))
+        #expect(MacPlace.fixExpired(now - .seconds(1800), monitoring: false, now: now))
+        #expect(!MacPlace.fixExpired(now - .seconds(1800), monitoring: true, now: now))
     }
 
     @Test func liveSendsAnExplicitWeatherDelegationRuleInItsSession() {

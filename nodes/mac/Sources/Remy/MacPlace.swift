@@ -28,6 +28,8 @@ final class MacPlace: NSObject, CLLocationManagerDelegate {
     private static let weather = #/(?i)^(?:(?:what|how)(?:['’]?s)?|will|is|are|does|do|should|can|could|any|weather|forecast|temperature|chance)\b.*\b(weather|forecast|temperature|degrees|rain\w*|umbrella|snow\w*|sunny|sunrise|sunset|cloudy|windy?|hot|cold|warm|chilly|freezing|humid\w*|storm\w*|jacket|coat)\b|^(weather|forecast|temperature)[?!.]?$/#
     private static let elsewhere = #/(?i)\b(?:in|for|around|near|at|of|where|when) [\p{L}\d]/#
     private static let localWeatherPhrase = #/(?i)\b(?:for|in|around|at) (?:today|tonight|tomorrow|this (?:morning|afternoon|evening|week|weekend)|the next (?:few )?(?:hours|days)|the morning|the afternoon|the evening|here|my (?:area|city))\b/#
+    private static let atTime = #/(?i)\bat (?:[01]?\d|2[0-3])(?::[0-5]\d)?(?:\s*[ap]m)?\b(?![\d:])|\bat (?:noon|midnight)\b/#
+    private static let unmonitoredFixAge: Duration = .seconds(30 * 60)
 
     private lazy var manager: CLLocationManager = {
         let manager = CLLocationManager()
@@ -39,6 +41,7 @@ final class MacPlace: NSObject, CLLocationManagerDelegate {
     private var monitoring = false
     private var asked = false
     private var lastFix: ContinuousClock.Instant?
+    private var resolvedAt: ContinuousClock.Instant?
     private var target: CLLocation?
     private var geocoder: MKReverseGeocodingRequest?
     private var systemZone: String?
@@ -53,15 +56,25 @@ final class MacPlace: NSObject, CLLocationManagerDelegate {
         if text.contains(local) { return true }
         if text.lowercased().hasPrefix("weather ") || text.lowercased().hasPrefix("forecast ") {
             let rest = text.split(separator: " ").dropFirst().joined(separator: " ")
-            return rest.contains(#/(?i)^(today|tomorrow|tonight|now|here|this|next|please|on|for|in)\b/#)
-                && !text.replacing(localWeatherPhrase, with: "").contains(elsewhere)
+            guard rest.contains(#/(?i)^(today|tomorrow|tonight|now|here|this|next|please|on|for|in|at)\b/#) else { return false }
+        } else {
+            guard text.contains(weather) else { return false }
         }
-        return text.contains(weather) && !text.replacing(localWeatherPhrase, with: "").contains(elsewhere)
+        return !text.replacing(localWeatherPhrase, with: "").replacing(atTime, with: "").contains(elsewhere)
     }
 
     var cached: CoarsePlace? {
-        guard active, Self.allowed(authorizationStatus), systemZone == TimeZone.autoupdatingCurrent.identifier else { return nil }
+        guard active, Self.allowed(authorizationStatus), !expired,
+              systemZone == TimeZone.autoupdatingCurrent.identifier else { return nil }
         return place
+    }
+
+    private var expired: Bool {
+        Self.fixExpired(resolvedAt, monitoring: monitoring, now: .now)
+    }
+
+    static func fixExpired(_ resolvedAt: ContinuousClock.Instant?, monitoring: Bool, now: ContinuousClock.Instant) -> Bool {
+        !monitoring && (resolvedAt.map { $0.duration(to: now) >= unmonitoredFixAge } ?? false)
     }
 
     func requestPermission() {
@@ -91,6 +104,7 @@ final class MacPlace: NSObject, CLLocationManagerDelegate {
         geocoder?.cancel()
         geocoder = nil
         lastFix = nil
+        resolvedAt = nil
         target = nil
         place = nil
     }
@@ -98,7 +112,7 @@ final class MacPlace: NSObject, CLLocationManagerDelegate {
     private func refresh() {
         guard active, Self.allowed(authorizationStatus) else { return }
         let zone = TimeZone.autoupdatingCurrent.identifier
-        if systemZone != zone { clear() }
+        if systemZone != zone || expired { clear() }
         systemZone = zone
         if !monitoring, CLLocationManager.significantLocationChangeMonitoringAvailable() {
             monitoring = true
@@ -146,6 +160,7 @@ final class MacPlace: NSObject, CLLocationManagerDelegate {
         let region = address.cityWithContext(.short)?
             .split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { $0 != city && $0 != address.regionName }
+        resolvedAt = .now
         place = CoarsePlace(city: city, region: region, country: country,
                             tz: item.timeZone?.identifier ?? TimeZone.autoupdatingCurrent.identifier,
                             lat: coarse.coordinate.latitude, lon: coarse.coordinate.longitude)

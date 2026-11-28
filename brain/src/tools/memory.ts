@@ -42,6 +42,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       execute: async (args: any) => {
         if (SECRETS.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
         if (turn.private) return "Not saved: nothing is remembered from a request that read his iPhone.";
+        if (turn.location && turn.location.source !== "set") return "Not saved: inferred device locality is only used for the current request.";
         if (turn.learning === false && !ASKED.test(turn.request)) return "Not saved: the person turned memory learning off, so save only what they ask you to remember.";
         const kind: FactKind = FACT_KINDS.includes(args.kind) ? args.kind : "note";
         const fact = await memory.remember(String(args.fact), kind, Array.isArray(args.replaces) ? args.replaces.map(Number) : []);

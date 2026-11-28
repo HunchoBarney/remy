@@ -289,20 +289,23 @@ function home(env: Record<string, unknown> = {}) {
     getWebSockets: () => sockets,
     waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
   };
-  let attachment: unknown = { home: "owner" };
-  const sent: any[] = [];
-  const ws = {
-    serializeAttachment: (value: unknown) => { attachment = structuredClone(value); },
-    deserializeAttachment: () => structuredClone(attachment),
-    send: (message: string) => { sent.push(JSON.parse(message)); },
-  };
-  sockets.push(ws);
   const instance = new Home(ctx as never, env as never);
-  const say = async (message: Record<string, unknown>) => {
-    await instance.webSocketMessage(ws as never, JSON.stringify(message));
-    while (work.length) await work.shift();
+  const connect = () => {
+    let attachment: unknown = { home: "owner" };
+    const sent: any[] = [];
+    const ws = {
+      serializeAttachment: (value: unknown) => { attachment = structuredClone(value); },
+      deserializeAttachment: () => structuredClone(attachment),
+      send: (message: string) => { sent.push(JSON.parse(message)); },
+    };
+    sockets.push(ws);
+    const say = async (message: Record<string, unknown>) => {
+      await instance.webSocketMessage(ws as never, JSON.stringify(message));
+      while (work.length) await work.shift();
+    };
+    return { ws, sent, say };
   };
-  return { instance, sql, stored, sent, say, ws, work };
+  return { instance, sql, stored, ...connect(), work, connect };
 }
 
 /** The current minute in Los Angeles as HH:MM, a brief time that is due now. */
@@ -475,22 +478,23 @@ test("the Mac's own location beats the IP guess, a set place beats both, and onl
   assert.equal(sent.find((message) => message.type === "place")?.city, "Berkeley");
 });
 
-test("the tomorrow-weather turn uses this Mac, falls back when Location is withdrawn, and never logs the fix", async (t) => {
+test("weather uses its Mac or fallback, without putting an inferred answer in shared history or changing the operational clock", async (t) => {
   const met = fakeMet();
   t.after(met.restore);
   const bodies: any[] = [];
   const KEYS = { fetch: async (request: Request) => {
     const body = await request.json() as { input: string };
     bodies.push(body);
-    const city = body.input.match(/Weather where the person is \(([^,)]+)/)?.[1];
+    const input = typeof body.input === "string" ? body.input : JSON.stringify(body.input);
+    const city = input.match(/Weather where the person is \(([^,)]+)/)?.[1];
     const text = city ? `Clear and 54 tomorrow in ${city}.` : "What city should I check?";
     return Response.json({ id: "r", object: "response", status: "completed", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }],
       usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
   } };
-  const { ws, stored, sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "big", SIMPLE_MODEL: "small" });
+  const { ws, stored, sent, say, connect } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "big", SIMPLE_MODEL: "small" });
   const ip = { city: "San Francisco", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" };
-  ws.serializeAttachment({ home: "owner", ipPlace: ip });
-  await say({ type: "hello", device: "mac", tools: [], time_zone: ip.tz });
+  ws.serializeAttachment({ home: "owner", conn: "mac-one", ipPlace: ip });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Chicago" });
   const mac = { city: "Oakland", region: "California", country: "US", lat: 37.80443, lon: -122.27679, tz: ip.tz };
   await say({ type: "place.mac", place: mac });
   await say({ type: "request", id: "weather1", text: "What's the weather tomorrow?", place: mac });
@@ -503,6 +507,21 @@ test("the tomorrow-weather turn uses this Mac, falls back when Location is withd
   assert.equal(stored.has("placeMac"), false);
   assert.equal(stored.has("weather"), false);
   assert.doesNotMatch(JSON.stringify([...stored.values()]), /37\.80443|122\.27679|122\.28|California/);
+  assert.ok(sent.some(({ type, turn }) => type === "turn" && turn.text === "Clear and 54 tomorrow in Oakland."));
+
+  await say({ type: "request", id: "work", text: "Add lunch tomorrow at noon" });
+  assert.match(JSON.stringify(bodies.at(-1).input), /\(America\/Chicago\)/);
+  assert.doesNotMatch(JSON.stringify(bodies.at(-1)), /Oakland|San Francisco|America\/Los_Angeles/);
+
+  const other = connect();
+  other.ws.serializeAttachment({ home: "owner", conn: "mac-two" });
+  await other.say({ type: "hello", device: "mac", tools: [], time_zone: "Europe/London" });
+  await other.say({ type: "history.get", id: "history" });
+  const turns = other.sent.find((message) => message.type === "history").turns;
+  assert.equal(turns.filter((turn: { text: string }) => turn.text === "Local answer not saved.").length, 2);
+  assert.doesNotMatch(JSON.stringify(turns), /Oakland|San Francisco/);
+  await other.say({ type: "request", id: "other", text: "Tell me a joke" });
+  assert.doesNotMatch(JSON.stringify(bodies.at(-1)), /Oakland|San Francisco/);
 });
 
 test("a place the person set wins over every IP guess and is never replaced by one, and its forecast follows", async (t) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkedPlace, edgePlace, locationNote, requestLocation } from "../src/location.ts";
+import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation } from "../src/location.ts";
 import { webSearch } from "../src/tools/web-search.ts";
 
 test("the brain validates and rounds device and keyless edge location before using it", () => {
@@ -24,4 +24,12 @@ test("a time-zone city is an estimate and is usable for search without coordinat
   const tool = JSON.stringify(webSearch("UTC", location));
   assert.match(tool, /Buenos Aires/);
   assert.doesNotMatch(tool, /lat|lon/);
+});
+
+test("an hour doesn't make a weather question non-local, but an explicit city or ZIP still does", () => {
+  assert.equal(asksLocal("Will it rain at 5 pm?"), true);
+  assert.equal(asksLocal("What's the forecast at noon?"), true);
+  assert.equal(asksLocal("Will it rain in Tokyo at 5 pm?"), false);
+  assert.equal(asksLocal("Will it rain at 94110?"), false);
+  assert.equal(asksLocal("I have a cold."), false);
 });

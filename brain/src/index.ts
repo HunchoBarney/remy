@@ -3130,7 +3130,7 @@ export class Home extends DurableObject<Env> {
     };
     const deviceZone = timeZoneOf(devicePlace?.timeZone) ?? attachment.locationTimeZone;
     const macPlace = devicePlace ? checkedPlace(devicePlace.place, "mac") : attachment.macPlace;
-    const timeZone = macPlace?.tz ?? deviceZone ?? attachment.ipPlace?.tz ?? "America/Los_Angeles";
+    const timeZone = deviceZone ?? attachment.ipPlace?.tz ?? "America/Los_Angeles";
     if (devicePlace || asksLocal(text)) {
       const pinned = macPlace || attachment.ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet");
       turn.location = requestLocation(macPlace, attachment.ipPlace, pinned, deviceZone);
@@ -3292,8 +3292,10 @@ export class Home extends DurableObject<Env> {
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
     if (this.transcript.get(said.id)) {
-      const answered = this.transcript.add({ who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn });
-      ws.send(JSON.stringify({ type: "turn", turn: answered }));
+      const answered = this.transcript.add(turn.location
+        ? { who: "remy", text: "Local answer not saved." }
+        : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn });
+      ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept } : answered }));
       if (state === "done" && learning && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
         if (exchange) this.transcript.learned([said.id, answered.id], exchange);
@@ -3332,7 +3334,9 @@ export class Home extends DurableObject<Env> {
     if (turn.asksForget) await this.ctx.storage.put("forgetAsked", { ...turn.asksForget, at: Date.now() });
     else if (turn.forgetAsked) await this.ctx.storage.delete("forgetAsked");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
-    else await this.appendHistory(items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    else if (!turn.location || turn.forgotten.length) {
+      await this.appendHistory(turn.location ? [] : items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
+    }
     await this.schedule();
     const ms = Date.now() - started;
     console.log(JSON.stringify({
