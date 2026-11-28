@@ -23,7 +23,7 @@ enum ShortcutsTool {
         let matches = shortcuts.filter { $0.name.compare(asked, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
         guard let shortcut = matches.first else { return .failed("There's no shortcut called “\(asked)”.") }
         guard matches.count == 1 else { return .failed("\(matches.count) shortcuts are called “\(shortcut.name)”; rename one in Shortcuts so I run the right one.") }
-        if let stop = confirm(question(shortcut.name)) { return stop }
+        if let stop = confirm(question(shortcut.name, input: args["input"]?.string ?? "")) { return stop }
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("remy-shortcut-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
@@ -40,8 +40,9 @@ enum ShortcutsTool {
         return NodeResult(text: said.isEmpty ? "Ran “\(shortcut.name)”." : "Ran “\(shortcut.name)”. It output: \(said.prefix(2000))")
     }
 
-    static func question(_ name: String) -> String {
-        "Run your shortcut \u{201C}\(name)\u{201D}? It does whatever its actions do, which can send, post, pay or delete. Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+    static func question(_ name: String, input: String = "") -> String {
+        let given = input.isEmpty ? "" : " with \u{201C}\(input.prefix(300))\u{201D}"
+        return "Run your shortcut \u{201C}\(name)\u{201D}\(given)? It does whatever its actions do, which can send, post, pay or delete. Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
     }
 
     /// Lines like `Name (UUID)` as name and identifier.

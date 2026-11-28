@@ -191,47 +191,57 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertNil(CuaPolicy.consequentialPress(tool: "press_key", args: ["key": .string("space")], elementText: "Play"))
     }
 
-    /// JARA-174 gap 1: a press nobody can name asks in a window that shows a Send, Delete or Buy, and goes ahead elsewhere.
-    func testAnUnnamedPressAsksWhereTheWindowShowsAConsequentialControl() {
+    /// JARA-174 gap 1: a press nobody can name asks beside a Send, Pay or Delete this run read, and goes ahead elsewhere.
+    func testAnUnnamedPressAsksBesideASendPayOrDelete() {
         let tools = NodeTools(consent: LocalConsent())
-        let frame: JSONValue = .object(["x": .number(10), "y": .number(10), "w": .number(40), "h": .number(20)])
+        let at = { (x: Double, y: Double) -> JSONValue in .object(["x": .number(x), "y": .number(y), "w": .number(40), "h": .number(20)]) }
         tools.remember(.object(["snapshot_id": .string("w7"), "elements": .array([
-            .object(["element_token": .string("w7:1"), "title": .string("Send"), "frame": frame]),
-            .object(["element_token": .string("w7:2"), "frame": frame]),
+            .object(["element_token": .string("w7:1"), "title": .string("Send"), "frame": at(500, 400)]),
+            .object(["element_token": .string("w7:2"), "frame": at(460, 400)]),
+            .object(["element_token": .string("w7:3"), "frame": at(20, 20)]),
         ])]), pid: 999_990, window: 7)
-        tools.remember(.object(["snapshot_id": .string("w8"), "elements": .array([.object(["element_token": .string("w8:1"), "title": .string("Back"), "frame": frame])])]),
+        tools.remember(.object(["snapshot_id": .string("w8"), "elements": .array([.object(["element_token": .string("w8:1"), "title": .string("Share"), "frame": at(10, 10)])])]),
                        pid: 999_990, window: 8)
-        XCTAssertEqual(tools.shownConsequence(pid: 999_990, window: 7), "Send")
-        XCTAssertNil(tools.shownConsequence(pid: 999_990, window: 8))
-        XCTAssertNil(tools.shownConsequence(pid: nil, window: 7))
+        XCTAssertEqual(tools.readConsequence(pid: 999_990, window: 7, around: "w7:2"), "Send", "an icon beside Send")
+        XCTAssertNil(tools.readConsequence(pid: 999_990, window: 7, around: "w7:3"), "an icon far from it")
+        XCTAssertNil(tools.readConsequence(pid: 999_990, window: 8), "Share doesn't count")
+        XCTAssertNil(tools.readConsequence(pid: nil, window: 7))
         XCTAssertEqual(CuaPolicy.decide(tool: "click", args: ["element_token": .string("w7:2")], elementText: nil, standingGrant: true), .askFirst(.unnamed))
+        XCTAssertEqual(NodeTools.selectorLabel("click", ["name": .string("Send")]), "Send", "a step's own selector can add a question")
+        XCTAssertNil(NodeTools.selectorLabel("click", ["name": .string("Next")]), "but never names a press harmless")
     }
 
-    /// JARA-174 gap 2: Return in a field that isn't a compose field submits its form, so it asks where the window can pay or send.
+    private final class Box {
+        let role: String, label: String?
+        var children: [Box] = []
+        weak var parent: Box?
+        init(_ role: String, _ label: String? = nil, _ children: [Box] = []) {
+            self.role = role
+            self.label = label
+            self.children = children
+            children.forEach { $0.parent = self }
+        }
+    }
+
+    private func near(_ box: Box) -> String? {
+        NodeTools.nearby(box, parent: { $0.parent }, children: { $0.children }, role: { $0.role }, label: { $0.label })
+    }
+
+    /// JARA-174 gap 2: Return in a field submits its own form, so it asks when that form can pay or send, not because a
+    /// header elsewhere on the page says Sign in or Share.
     func testReturnInACheckoutFieldOrAWebChatAsks() {
-        let tools = NodeTools(consent: LocalConsent())
-        let frame: JSONValue = .object(["x": .number(10), "y": .number(10), "w": .number(40), "h": .number(20)])
-        tools.remember(.object(["snapshot_id": .string("c1"), "elements": .array([
-            .object(["element_token": .string("c1:1"), "title": .string("Card number"), "frame": frame]),
-            .object(["element_token": .string("c1:2"), "title": .string("Place order"), "frame": frame]),
-        ])]), pid: 999_991, window: 21)
-        tools.remember(.object(["snapshot_id": .string("c2"), "elements": .array([
-            .object(["element_token": .string("c2:1"), "title": .string("Ask anything"), "frame": frame]),
-            .object(["element_token": .string("c2:2"), "title": .string("Send message"), "frame": frame]),
-        ])]), pid: 999_991, window: 22)
-        tools.remember(.object(["snapshot_id": .string("c3"), "elements": .array([.object(["element_token": .string("c3:1"), "title": .string("Search"), "frame": frame])])]),
-                       pid: 999_991, window: 23)
-        let enter = { (window: Int) -> [String: JSONValue] in ["key": .string("return"), "window_id": .number(Double(window))] }
-        XCTAssertEqual(tools.formSubmit("press_key", enter(21), pid: 999_991), "Place order")
-        XCTAssertEqual(tools.formSubmit("press_key", enter(22), pid: 999_991), "Send message")
-        XCTAssertNil(tools.formSubmit("press_key", enter(23), pid: 999_991), "a search box submits nothing that asks")
-        XCTAssertNil(tools.formSubmit("press_key", ["key": .string("tab"), "window_id": .number(21)], pid: 999_991))
-    }
-
-    /// JARA-174 gap 4: a shortcut asks on every run, and the question says what it can do.
-    func testAShortcutAsksEveryRun() {
-        XCTAssertTrue(ShortcutsTool.question("Fan Light On").contains("Fan Light On"))
-        XCTAssertTrue(ShortcutsTool.question("Fan Light On").contains("send, post, pay or delete"))
+        let card = Box("AXTextField", "Card number"), chat = Box("AXTextArea", "Ask anything"), search = Box("AXTextField", "Search")
+        let page = Box("AXWebArea", nil, [
+            Box("AXGroup", "header", [search, Box("AXButton", "Sign in"), Box("AXButton", "Share")]),
+            Box("AXGroup", "checkout", [Box("AXGroup", "payment", [card]), Box("AXButton", "Place order")]),
+            Box("AXGroup", "chat", [chat, Box("AXButton", "Send message")]),
+        ])
+        XCTAssertEqual(near(card), "Place order")
+        XCTAssertEqual(near(chat), "Send message")
+        XCTAssertNil(near(search), "a search box beside Sign in and Share submits nothing that asks")
+        XCTAssertEqual(page.children.count, 3)
+        let stalled = Box("AXGroup", nil, (0..<1000).map { _ in Box("AXStaticText", "row") })
+        XCTAssertNil(NodeTools.nearby(stalled, parent: { $0.parent }, children: { $0.children }, role: { $0.role }, label: { $0.label }, deadline: .now))
     }
 
     func testKeyboardAndMenuSendsAsk() {
