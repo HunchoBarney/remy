@@ -177,3 +177,31 @@ test("self re-link is off by default, stops at the deadline or required mode, an
   assert.equal((await redeem(token(2), issued.code, mac)).status, 200, "the success response can be retried");
   assert.equal(notices.length, 1);
 });
+
+test("a re-link needs revocation and socket closure support, and can retry a failed socket closure", async () => {
+  const { deps, redeem, calls, notices, age } = brain();
+  const sam = await deps.accounts.invite({});
+  assert.equal((await redeem(token(1), sam.code)).status, 200);
+  const old = await sha256(token(1));
+  age(old);
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(old, mac.header);
+  assert.ok("code" in issued);
+
+  const { admission, reverify } = deps;
+  deps.admission = undefined;
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 503);
+  deps.admission = admission;
+  deps.reverify = undefined;
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 503);
+  assert.equal(deps.accounts.home(old), sam.account.id);
+
+  calls.length = 0;
+  deps.reverify = async () => { throw new Error("home unavailable"); };
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 503);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(notices, []);
+  deps.reverify = reverify;
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 200);
+  assert.equal(notices.length, 1);
+});

@@ -106,6 +106,7 @@ async function rootApproval(deps: ApiDeps, install: string, home: string, nonce:
  */
 async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<ReturnType<Accounts["relinking"]>>>, key: string | undefined): Promise<Response> {
   if (key !== code.key) return error(401, "device_proof_invalid");
+  if (!deps.admission || !deps.reverify) return error(503, "unavailable");
   if (code.movedTo !== install) {
     if (!relinkOpen(deps.deviceRelinkUntil, deps.deviceKeysRequired)) return error(403, "relink_closed");
     if (code.movedTo !== null || code.expires < Date.now()) return error(410, "used_up");
@@ -120,7 +121,12 @@ async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<
   if (!code.finished) {
     deps.devices.forget([code.install]);
     await dropApprovals(deps, [code.install]);
-    await Promise.resolve(deps.reverify?.(code.home, code.install)).catch(() => console.error(JSON.stringify({ event: "reverify_failed" })));
+    try {
+      await deps.reverify(code.home, code.install);
+    } catch {
+      console.error(JSON.stringify({ event: "reverify_failed" }));
+      return error(503, "unavailable");
+    }
     if (await revokeAll(deps.admission, [code.install])) return error(503, "unavailable");
     if (deps.accounts.home(install) !== code.home) return error(410, "used_up");
     if (!(await setTier(deps.admission, { tokenHash: install }, grantFor(deps, code.home)))) return error(503, "unavailable");
