@@ -120,6 +120,20 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertNotEqual(Account.RedeemError.usedUp.message(link: true), Account.RedeemError.usedUp.message())
     }
 
+    func testTheDevicesStepShowsOnlyWhenTheBrainCanLinkDevices() {
+        let onboarding = Onboarding(check: { _ in true }, prompts: { _ in false }, defaults: UserDefaults(suiteName: "remy.devices.gate.\(UUID().uuidString)")!)
+        onboarding.steps = [.apps, .devices, .hello]
+        XCTAssertEqual(onboarding.shown, [.apps, .hello])
+        onboarding.advance()
+        XCTAssertEqual(onboarding.step, .hello, "skipped without devices.link")
+        onboarding.index = 0
+        onboarding.devicesEnabled = true
+        XCTAssertEqual(onboarding.shown, [.apps, .devices, .hello])
+        onboarding.advance()
+        XCTAssertEqual(onboarding.step, .devices)
+        onboarding.advance()
+    }
+
     func testFirstRunOffersDevicesAfterAppsAndNamesEachStep() {
         let steps = Onboarding.plan(account: .signedOut, missing: [.microphone, .accessibility], resuming: false)
         XCTAssertEqual(steps, [.signIn, .permission(.microphone), .permission(.accessibility), .apps, .devices, .hello])

@@ -203,7 +203,7 @@ export function SettingsView() {
       </Group>
       <AppBrowser open={adding} onOpenChange={setAdding} />
 
-      {devices && <Devices devices={devices} />}
+      {devices && features.includes("devices.link") && <Devices devices={devices} />}
 
       {proactive && (
         <Group title="Proactive">

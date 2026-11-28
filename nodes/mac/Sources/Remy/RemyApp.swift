@@ -120,6 +120,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.eyes.allowed = Eyes.shipped && types.contains("eyes")
             self?.eyes.buttons = Eyes.shipped && types.contains("eyes.buttons")
             self?.onboarding.tvEnabled = types.contains("tv") || TVSettings(.standard).enabled
+            self?.onboarding.devicesEnabled = types.contains("devices.link")
         }
         Feedback.gaze = { [weak self] in self?.eyes.diagnostics ?? [:] }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }

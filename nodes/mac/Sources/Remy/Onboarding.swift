@@ -249,6 +249,8 @@ final class Onboarding {
     let tv = TVPairing()
     /// Whether the devices step offers the TV, from the brain's features or the TV setting.
     var tvEnabled: Bool
+    /// Whether the brain can link devices (its features include devices.link). Without it the devices step is skipped and unnamed.
+    var devicesEnabled = false
 
     @ObservationIgnored private let check: (Permission) -> Bool
     @ObservationIgnored let prompts: (Permission) -> Bool
@@ -270,6 +272,9 @@ final class Onboarding {
     }
 
     var step: Step { steps.indices.contains(index) ? steps[index] : .hello }
+
+    /// The steps this run shows by name.
+    var shown: [Step] { devicesEnabled ? steps : steps.filter { $0 != .devices } }
 
     /// What this Mac still needs, in order. Hello follows any other step, and
     /// a first run that relaunched for Screen Recording always ends with it.
@@ -358,6 +363,7 @@ final class Onboarding {
         guard index + 1 < steps.count else { return finish() }
         left()
         index += 1
+        while step == .devices, !devicesEnabled, index + 1 < steps.count { index += 1 }
         entered()
     }
 
@@ -448,7 +454,7 @@ struct OnboardingView: View {
             HStack(spacing: 0) {
                 RemyBrand()
                 Spacer(minLength: 16)
-                if model.steps.count > 1 { names }
+                if model.shown.count > 1 { names }
             }
             .frame(height: Self.titleBar)
             .padding(.leading, 34)
@@ -634,7 +640,7 @@ struct OnboardingView: View {
 
     /// Every step by name, the current one highlighted, so the whole path shows from the first screen.
     private var names: some View {
-        let sections = model.steps.reduce(into: [Onboarding.Step]()) { list, step in
+        let sections = model.shown.reduce(into: [Onboarding.Step]()) { list, step in
             if list.last?.name != step.name { list.append(step) }
         }
         let current = sections.firstIndex { $0.name == model.step.name } ?? 0

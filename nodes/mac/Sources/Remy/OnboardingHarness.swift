@@ -36,6 +36,7 @@ enum OnboardingHarness {
                                    _ change: (Onboarding) -> Void = { _ in }) -> Onboarding {
         let model = Onboarding(check: { granted.contains($0) }, prompts: { prompts.contains($0) }, defaults: defaults)
         model.steps = all
+        model.devicesEnabled = true
         model.index = step
         model.granted = granted
         change(model)
