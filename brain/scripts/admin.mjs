@@ -8,6 +8,7 @@
 //   accounts                   every account, its installs, whether a Mac is signed in and whether it's revoked
 //   usage                      today's spend (UTC): every tester together against the beta's cap, the owner, each home
 //   revoke <account id>        turn a code off and sign out its Macs
+//   plan <account id> <plan>   put an account on a paid plan (standard, pro) or back on the beta's caps (none)
 //   feedback [--limit N]       the newest feedback
 //   crashes [--limit N]        the newest crash and hang reports
 //   crash <id>                 one report with its MetricKit payload, as JSON
@@ -55,11 +56,17 @@ switch (command) {
     const usage = await call("GET", "/admin/usage");
     const dollars = (cents) => `$${(cents / 100).toFixed(2)}`;
     console.log(`${usage.day}  testers ${dollars(usage.testers)} of ${dollars(usage.caps.all)} (each ${dollars(usage.caps.home)})  owner ${dollars(usage.owner)}`);
-    for (const row of usage.homes) console.log(`  ${row.home}\t${dollars(row.cents)}`);
+    for (const row of usage.homes) {
+      const plan = row.plan ? `\t${row.plan.plan} ${row.plan.percent}% (tasks ${row.plan.tasks.used}/${row.plan.tasks.limit}, month ${dollars(row.plan.budget.cents)} of ${dollars(row.plan.budget.limit)})` : "";
+      console.log(`  ${row.home}\t${dollars(row.cents)}${plan}`);
+    }
     break;
   }
   case "revoke":
     console.log(await call("POST", `/admin/accounts/${encodeURIComponent(rest[0] ?? "")}/revoke`));
+    break;
+  case "plan":
+    console.log(await call("POST", `/admin/accounts/${encodeURIComponent(rest[0] ?? "")}/plan`, { plan: rest[1] === "none" ? null : rest[1] }));
     break;
   case "feedback":
     for (const row of (await call("GET", `/admin/feedback?limit=${limit}`)).feedback) {
@@ -75,6 +82,6 @@ switch (command) {
     console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
     break;
   default:
-    console.error("Usage: admin.mjs invite [name] [--uses N] | accounts | usage | revoke <id> | feedback [--limit N] | crashes [--limit N] | crash <id>");
+    console.error("Usage: admin.mjs invite [name] [--uses N] | accounts | usage | revoke <id> | plan <id> <standard|pro|none> | feedback [--limit N] | crashes [--limit N] | crash <id>");
     process.exit(2);
 }

@@ -1,12 +1,24 @@
 import { OWNER } from "./homes.ts";
 import type { Sql } from "./memory.ts";
+import { type Plan, PLANS, isPlan, WARN_PERCENT } from "./plans.ts";
 
 /** The beta's daily allowances, in cents: each tester's home, and every tester's home together. */
 export interface Caps { home: number; all: number }
 export const DEFAULT_CAPS: Caps = { home: 200, all: 2500 };
 
-/** Why a model call was refused: the home's allowance, or the whole beta's. */
-export type Refusal = "beta_daily_limit" | "beta_service_limit";
+/** Why a model call was refused: the home's beta allowance, the whole beta's, or its plan's day, month or tasks. */
+export type Refusal = "beta_daily_limit" | "beta_service_limit" | "plan_daily_limit" | "plan_monthly_limit" | "plan_task_limit";
+
+/** A paid home's month so far (src/plans.ts): the one read the owner's dashboard and the home itself use. */
+export interface PlanUsage {
+  plan: Plan;
+  month: string;
+  tasks: { used: number; limit: number };
+  budget: { cents: number; limit: number };
+  today: { cents: number; guard: number };
+  /** What the person sees: the larger of tasks and budget used, 0 to 100. */
+  percent: number;
+}
 
 /** What a model call holds against its home's day until its reply says what it cost: about jarvis-keys' own 5¢ hold. */
 export const HOLD_CENTS = 5;
@@ -25,9 +37,12 @@ export const CALLS_PER_DAY: Record<Service, { home: number; owner: number }> = {
 };
 export type CallRefusal = Refusal | "calls_daily_limit";
 
-const KEEP_DAYS = 30;
+/** Long enough to sum the month so far. */
+const KEEP_DAYS = 62;
 const DAY = 24 * 60 * 60 * 1000;
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
+const utcMonth = (now: number) => utcDay(now).slice(0, 7);
+const round = (cents: number) => Math.round(cents * 100) / 100;
 
 /** The caps from the Worker's vars, falling back to the defaults when one is missing or not a number. */
 export function caps(env: { BETA_HOME_DAILY_CENTS?: string; BETA_DAILY_CENTS?: string }): Caps {
@@ -39,31 +54,54 @@ export function caps(env: { BETA_HOME_DAILY_CENTS?: string; BETA_DAILY_CENTS?: s
 }
 
 /**
- * What each home's model calls cost the brain today (UTC), so testers stay
- * inside the beta's allowances. The owner's home is counted but never
- * refused: jarvis-keys' own caps are his. A call already in flight when a
- * home crosses its cap still finishes, so a day can end a few cents over.
+ * What each home's model calls cost the brain each day (UTC), so testers stay
+ * inside the beta's allowances and paid homes inside their plan's day, month
+ * and tasks. The owner's home is counted but never refused: jarvis-keys' own
+ * caps are his. A call already in flight when a home crosses its cap still
+ * finishes, so a day can end a few cents over.
  */
 export class Spend {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS spend (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
     sql.exec("CREATE TABLE IF NOT EXISTS calls (home TEXT NOT NULL, day TEXT NOT NULL, service TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (home, day, service))");
+    sql.exec("CREATE TABLE IF NOT EXISTS plans (account TEXT PRIMARY KEY, plan TEXT NOT NULL, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS tasks (home TEXT NOT NULL, month TEXT NOT NULL, count INTEGER NOT NULL, warned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (home, month))");
+  }
+
+  /** The plan an account's home is on; null for the beta's caps or the owner. */
+  plan(home: string): Plan | null {
+    const plan = this.sql.exec("SELECT plan FROM plans WHERE account = ?", home).toArray()[0]?.plan;
+    return isPlan(plan) ? plan : null;
+  }
+
+  /** Puts an account on a plan, or back on the beta's caps with null. */
+  setPlan(account: string, plan: Plan | null, now = Date.now()): void {
+    if (plan) this.sql.exec("INSERT INTO plans (account, plan, at) VALUES (?, ?, ?) ON CONFLICT (account) DO UPDATE SET plan = excluded.plan, at = excluded.at", account, plan, now);
+    else this.sql.exec("DELETE FROM plans WHERE account = ?", account);
   }
 
   /**
    * Whether the home may make another model call now; the refusal when it may not. A `hold` is charged at once when
-   * it may, so calls checked at the same time can't all pass under the cap; the call's charge settles it.
+   * it may, so calls checked at the same time can't all pass under the cap; the call's charge settles it. A `task`
+   * call is one that makes its request a task, which a paid home may make only while its month has tasks left.
    */
-  check(home: string, caps: Caps, hold = 0, now = Date.now()): Refusal | undefined {
-    const refused = this.refusal(home, caps, now);
+  check(home: string, caps: Caps, hold = 0, now = Date.now(), task = false): Refusal | undefined {
+    const refused = this.refusal(home, caps, now, task);
     if (!refused) this.charge(home, hold, now);
     return refused;
   }
 
-  private refusal(home: string, caps: Caps, now: number): Refusal | undefined {
+  private refusal(home: string, caps: Caps, now: number, task = false): Refusal | undefined {
     if (home === OWNER) return undefined;
     const day = utcDay(now);
-    const all = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE day = ? AND home != ?", day, OWNER).toArray()[0]?.cents ?? 0);
+    const plan = this.plan(home);
+    if (plan) {
+      const used = this.planUsage(home, now)!;
+      if (used.today.cents >= used.today.guard) return "plan_daily_limit";
+      if (used.budget.cents >= used.budget.limit) return "plan_monthly_limit";
+      return task && used.tasks.used >= used.tasks.limit ? "plan_task_limit" : undefined;
+    }
+    const all = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE day = ? AND home != ? AND home NOT IN (SELECT account FROM plans)", day, OWNER).toArray()[0]?.cents ?? 0);
     if (all >= caps.all) return "beta_service_limit";
     const own = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
     return own >= caps.home ? "beta_daily_limit" : undefined;
@@ -88,6 +126,40 @@ export class Spend {
     return { granted };
   }
 
+  /**
+   * A paid home's request ended: counts it when it was a task, and says whether this is the first time this month its
+   * usage reached WARN_PERCENT, so Remy tells the person once. Undefined for a home on no plan.
+   */
+  finished(home: string, task: boolean, now = Date.now()): { percent: number; warn: boolean } | undefined {
+    if (!this.plan(home)) return undefined;
+    const month = utcMonth(now);
+    if (task) {
+      this.sql.exec("DELETE FROM tasks WHERE month < ?", utcMonth(now - KEEP_DAYS * DAY));
+      this.sql.exec("INSERT INTO tasks (home, month, count) VALUES (?, ?, 1) ON CONFLICT (home, month) DO UPDATE SET count = count + 1", home, month);
+    }
+    const { percent } = this.planUsage(home, now)!;
+    const warned = Number(this.sql.exec("SELECT warned FROM tasks WHERE home = ? AND month = ?", home, month).toArray()[0]?.warned ?? 0);
+    if (percent < WARN_PERCENT || warned) return { percent, warn: false };
+    this.sql.exec("INSERT INTO tasks (home, month, count, warned) VALUES (?, ?, 0, 1) ON CONFLICT (home, month) DO UPDATE SET warned = 1", home, month);
+    return { percent, warn: true };
+  }
+
+  /** A paid home's month so far against its plan; undefined for a home on no plan. */
+  planUsage(home: string, now = Date.now()): PlanUsage | undefined {
+    const plan = this.plan(home);
+    if (!plan) return undefined;
+    const limits = PLANS[plan];
+    const month = utcMonth(now);
+    const tasks = Number(this.sql.exec("SELECT count FROM tasks WHERE home = ? AND month = ?", home, month).toArray()[0]?.count ?? 0);
+    const cents = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day LIKE ?", home, `${month}-%`).toArray()[0]?.cents ?? 0);
+    const today = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, utcDay(now)).toArray()[0]?.cents ?? 0);
+    const share = Math.max(limits.tasks > 0 ? tasks / limits.tasks : 1, limits.monthCents > 0 ? cents / limits.monthCents : 1);
+    return {
+      plan, month, tasks: { used: tasks, limit: limits.tasks }, budget: { cents: round(cents), limit: limits.monthCents },
+      today: { cents: round(today), guard: limits.dayCents }, percent: Math.min(100, Math.max(0, Math.round(share * 100))),
+    };
+  }
+
   /** Adds what one call cost to the home's day; a negative amount gives back what a hold took beyond it. */
   charge(home: string, cents: number, now = Date.now()): void {
     if (!Number.isFinite(cents) || cents === 0) return;
@@ -95,16 +167,25 @@ export class Spend {
     this.sql.exec("INSERT INTO spend (home, day, cents) VALUES (?, ?, ?) ON CONFLICT (home, day) DO UPDATE SET cents = cents + excluded.cents", home, utcDay(now), cents);
   }
 
-  /** Today's counter for the owner: every tester together, his own home apart, and each home that spent, most first. */
-  usage(caps: Caps, now = Date.now()): { day: string; caps: Caps; testers: number; owner: number; homes: { home: string; cents: number; calls?: Partial<Record<Service, number>> }[] } {
+  /**
+   * Today's counter for the owner: every tester together, his own home apart, and each home that spent, most first,
+   * then each paid home that didn't. A paid home's row carries its month (`plan`).
+   */
+  usage(caps: Caps, now = Date.now()): { day: string; caps: Caps; testers: number; owner: number; homes: { home: string; cents: number; calls?: Partial<Record<Service, number>>; plan?: PlanUsage }[] } {
     const day = utcDay(now);
     const calls = new Map<string, Partial<Record<Service, number>>>();
     for (const row of this.sql.exec("SELECT home, service, count FROM calls WHERE day = ?", day).toArray()) {
       calls.set(row.home as string, { ...calls.get(row.home as string), [row.service as Service]: Number(row.count) });
     }
     const homes = this.sql.exec("SELECT home, cents FROM spend WHERE day = ? ORDER BY cents DESC", day).toArray()
-      .map((row) => ({ home: row.home as string, cents: Math.round(Number(row.cents) * 100) / 100, ...(calls.has(row.home as string) ? { calls: calls.get(row.home as string) } : {}) }));
-    const testers = homes.filter((row) => row.home !== OWNER).reduce((sum, row) => sum + row.cents, 0);
+      .map((row) => ({ home: row.home as string, cents: round(Number(row.cents)), ...(calls.has(row.home as string) ? { calls: calls.get(row.home as string) } : {}) }));
+    const paid = this.sql.exec("SELECT account FROM plans ORDER BY account").toArray().map((row) => row.account as string);
+    for (const home of paid) if (!homes.some((row) => row.home === home)) homes.push({ home, cents: 0 });
+    for (const row of homes) {
+      const plan = this.planUsage(row.home, now);
+      if (plan) Object.assign(row, { plan });
+    }
+    const testers = homes.filter((row) => row.home !== OWNER && !("plan" in row)).reduce((sum, row) => sum + row.cents, 0);
     return { day, caps, testers: Math.round(testers * 100) / 100, owner: homes.find((row) => row.home === OWNER)?.cents ?? 0, homes };
   }
 }

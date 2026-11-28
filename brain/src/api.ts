@@ -1,5 +1,6 @@
 import { type Accounts, USES_PER_CODE } from "./accounts.ts";
 import { bearer, INSTALL_TOKEN, sha256 } from "./homes.ts";
+import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
 
 /** Largest bodies each route reads. */
@@ -17,6 +18,8 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** Puts an account on a paid plan (src/plans.ts), or back on the beta's caps with null; false when there's no such account. */
+  setPlan?(id: string, plan: Plan | null): boolean;
 }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -110,6 +113,14 @@ async function admin(request: Request, pathname: string, method: string, deps: A
     if (!deps.accounts.revoke(revoke[1])) return error(404, "not_found");
     await deps.signOut?.(revoke[1]);
     return json({ id: revoke[1], revoked: true });
+  }
+  const plan = /^\/admin\/accounts\/([^/]+)\/plan$/.exec(pathname);
+  if (method === "POST" && plan && deps.setPlan) {
+    const body = await readJSON(request, JSON_BYTES);
+    if (body instanceof Response) return body;
+    if (body.plan !== null && !isPlan(body.plan)) return error(400, "invalid");
+    if (!deps.setPlan(plan[1], body.plan)) return error(404, "not_found");
+    return json({ id: plan[1], plan: body.plan });
   }
   if (method === "GET" && pathname === "/admin/feedback") return json({ feedback: deps.inbox.feedbackList(limit) });
   if (method === "GET" && pathname === "/admin/crashes") return json({ crashes: deps.inbox.crashList(limit) });

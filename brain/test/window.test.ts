@@ -4,6 +4,7 @@ import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { keysClient, replyCents } from "../src/keys.ts";
 import { type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
+import { PLANS } from "../src/plans.ts";
 import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
@@ -244,13 +245,19 @@ test("the Home window's app list says which apps work, need a sign-in, or failed
   assert.deepEqual(await apps.execute("GMAIL_FETCH_EMAILS", {}), { messages: [] });
 });
 
+const TESTER = "acct_" + "1".repeat(20);
+const PAID_STANDARD = "acct_" + "5".repeat(20);
+const PAID_PRO = "acct_" + "6".repeat(20);
+
 /** The Directory as a home sees it: the day's spend, kept in its own SQLite. */
 function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
   return {
     spend,
     idFromName: (name: string) => name,
     get: () => ({
-      spendCheck: async (home: string, hold?: number) => spend.check(home, caps, hold),
+      spendCheck: async (home: string, hold?: number, task?: boolean) => spend.check(home, caps, hold, Date.now(), task),
+      plan: async (home: string) => spend.plan(home),
+      planFinished: async (home: string, task: boolean) => spend.finished(home, task),
       spendCharge: async (home: string, cents: number) => spend.charge(home, cents),
       callsTake: async (home: string, service: Service, count: number) => spend.take(home, service, count, caps),
     }),
@@ -866,10 +873,13 @@ test("a learned memory whose text Supermemory couldn't confirm still drops the m
   assert.deepEqual(stored.get("history"), []);
 });
 
-test("only the owner's home puts a task's tool-output calls on SERVICE_TIER; other homes and every first call stay on Standard", async () => {
+test("SERVICE_TIER runs only the first call of a spoken request, in the owner's home and on plans that allow it; every other call is Standard", async () => {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
-  const tiers = async (name: string) => {
+  const tiers = async (name: string, via?: string) => {
     const bodies: Record<string, unknown>[] = [];
+    const shared = directory();
+    shared.spend.setPlan(PAID_STANDARD, "standard");
+    shared.spend.setPlan(PAID_PRO, "pro");
     const KEYS = { fetch: async (request: Request) => {
       bodies.push(await request.json());
       const output = bodies.length === 1
@@ -877,14 +887,19 @@ test("only the owner's home puts a task's tool-output calls on SERVICE_TIER; oth
         : [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Nothing yet.", annotations: [] }] }];
       return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", output, usage });
     } };
-    const { say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", SERVICE_TIER: "ultrafast" });
+    const { say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", SERVICE_TIER: "ultrafast", DIRECTORY: shared });
     await say({ type: "hello", device: "mac", tools: [] });
     ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: name });
-    await say({ type: "request", id: "r", text: "what do you remember about me" });
+    await say({ type: "request", id: "r", text: "what do you remember about me", ...(via ? { via } : {}) });
     return bodies.map((body) => body.service_tier ?? "standard");
   };
-  assert.deepEqual(await tiers("owner"), ["standard", "ultrafast"]);
-  assert.deepEqual(await tiers(`install:${"a".repeat(64)}`), ["standard", "standard"]);
+  assert.deepEqual(await tiers("owner", "voice"), ["ultrafast", "standard"]);
+  assert.deepEqual(await tiers("owner"), ["ultrafast", "standard"]);
+  assert.deepEqual(await tiers("owner", "typed"), ["standard", "standard"]);
+  assert.deepEqual(await tiers(PAID_PRO, "voice"), ["ultrafast", "standard"]);
+  assert.deepEqual(await tiers(PAID_STANDARD, "voice"), ["standard", "standard"]);
+  assert.deepEqual(await tiers("acct_" + "3".repeat(20), "voice"), ["standard", "standard"]);
+  assert.deepEqual(await tiers(`install:${"a".repeat(64)}`, "voice"), ["standard", "standard"]);
 });
 
 test("a client keeps a requested service_tier only when it is the client's own tier", async () => {
@@ -1622,6 +1637,126 @@ test("once every tester together reaches the beta's daily limit, each tester's h
   assert.equal(await quiet.get().spendCheck("acct_" + "1".repeat(20)), undefined);
   quiet.spend.charge("acct_" + "1".repeat(20), 1);
   assert.equal(await quiet.get().spendCheck("acct_" + "1".repeat(20)), "beta_daily_limit");
+});
+
+test("cache writes cost 1.25x input for 30 minutes and 2.5x for 12 hours, and never more than the uncached input there is", () => {
+  const usage = (input: number, cached: number, written: number, twelveHours = 0) => ({
+    input_tokens: input, output_tokens: 0, input_tokens_details: { cached_tokens: cached, cache_write_tokens: written, cache_write_tokens_details: { ttl_30m_tokens: written - twelveHours, ttl_12h_tokens: twelveHours } },
+  });
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 1_000_000) }), 250);
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 1_000_000, 1_000_000) }), 500);
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(2_000_000, 1_000_000, 500_000) }), 100 + 10 + 125);
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 1_000_000, 1_000_000) }), 10);
+  assert.equal(replyCents("gpt-6.2-sol", { usage: usage(1_000_000, 0, 1_000_000), service_tier: "ultrafast" }, Date.parse("2026-12-01")), 750);
+});
+
+test("a paid home's day, month and tasks are its own limits, and its spend stays out of the beta's all-homes total", () => {
+  const spend = new Spend(memorySql());
+  const caps = { home: 200, all: 500 };
+  const dec1 = Date.parse("2026-12-01T12:00:00Z");
+  spend.setPlan(PAID_STANDARD, "standard");
+  assert.equal(spend.plan(PAID_STANDARD), "standard");
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1), undefined);
+  spend.charge(PAID_STANDARD, PLANS.standard.dayCents - 1, dec1);
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1), undefined);
+  spend.charge(PAID_STANDARD, 1, dec1);
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1), "plan_daily_limit");
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1 + DAY), undefined);
+  const days = Math.ceil(PLANS.standard.monthCents / (PLANS.standard.dayCents - 1));
+  for (let day = 1; day < days; day++) spend.charge(PAID_STANDARD, PLANS.standard.dayCents - 1, dec1 + day * DAY);
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, dec1 + days * DAY), "plan_monthly_limit");
+  assert.equal(spend.check(PAID_STANDARD, caps, 0, Date.parse("2027-01-01T00:00:00Z")), undefined);
+
+  const tasks = new Spend(memorySql());
+  tasks.setPlan(PAID_STANDARD, "standard");
+  for (let n = 0; n < PLANS.standard.tasks - 1; n++) tasks.finished(PAID_STANDARD, true, dec1);
+  assert.equal(tasks.check(PAID_STANDARD, caps, 0, dec1, true), undefined);
+  tasks.finished(PAID_STANDARD, true, dec1);
+  assert.equal(tasks.check(PAID_STANDARD, caps, 0, dec1, true), "plan_task_limit");
+  assert.equal(tasks.check(PAID_STANDARD, caps, 0, dec1), undefined);
+  assert.equal(tasks.check(PAID_STANDARD, caps, 0, Date.parse("2027-01-01T00:00:00Z"), true), undefined);
+  assert.equal(tasks.finished(TESTER, true, dec1), undefined);
+  tasks.setPlan(PAID_STANDARD, null);
+  assert.equal(tasks.plan(PAID_STANDARD), null);
+
+  const beta = new Spend(memorySql());
+  beta.setPlan(PAID_PRO, "pro");
+  beta.charge(PAID_PRO, caps.all * 2, dec1);
+  assert.equal(beta.check(TESTER, caps, 0, dec1), undefined);
+  beta.charge("acct_" + "2".repeat(20), caps.all, dec1);
+  assert.equal(beta.check(TESTER, caps, 0, dec1), "beta_service_limit");
+  assert.equal(beta.usage(caps, dec1).testers, caps.all);
+});
+
+test("a paid home's percent is the larger of tasks and budget used, and Remy warns once a month at 80%", () => {
+  const spend = new Spend(memorySql());
+  const dec1 = Date.parse("2026-12-01T12:00:00Z");
+  spend.setPlan(PAID_PRO, "pro");
+  spend.charge(PAID_PRO, PLANS.pro.monthCents * 0.5, dec1);
+  for (let n = 0; n < PLANS.pro.tasks * 0.79; n++) spend.finished(PAID_PRO, true, dec1);
+  assert.deepEqual(spend.planUsage(PAID_PRO, dec1), {
+    plan: "pro", month: "2026-12", tasks: { used: Math.ceil(PLANS.pro.tasks * 0.79), limit: PLANS.pro.tasks },
+    budget: { cents: PLANS.pro.monthCents * 0.5, limit: PLANS.pro.monthCents }, today: { cents: PLANS.pro.monthCents * 0.5, guard: PLANS.pro.dayCents },
+    percent: Math.round(100 * Math.ceil(PLANS.pro.tasks * 0.79) / PLANS.pro.tasks),
+  });
+  assert.equal(spend.finished(PAID_PRO, false, dec1)!.warn, false);
+  spend.charge(PAID_PRO, PLANS.pro.monthCents * 0.3, dec1 + DAY);
+  assert.deepEqual(spend.finished(PAID_PRO, false, dec1 + DAY), { percent: 80, warn: true });
+  assert.deepEqual(spend.finished(PAID_PRO, true, dec1 + DAY), { percent: 80, warn: false });
+  assert.equal(spend.finished(PAID_PRO, false, Date.parse("2027-01-02T00:00:00Z"))!.percent, 0);
+  assert.equal(spend.planUsage(TESTER, dec1), undefined);
+  const row = spend.usage(DEFAULT_CAPS, dec1 + DAY).homes.find((home) => home.home === PAID_PRO);
+  assert.equal(row?.plan?.percent, 80);
+  assert.equal(new Spend(memorySql()).usage(DEFAULT_CAPS).homes.some((home) => "plan" in home), false);
+});
+
+test("a paid home counts a request of two or more steps as one task, and stops the step that would start one when its tasks are used up", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const task = (n: number) => ({ type: "function_call", id: `fc${n}`, call_id: `c${n}`, name: "add_task", arguments: JSON.stringify({ title: `Task ${n}` }), status: "completed" });
+  const said = (text: string) => ({ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] });
+  let script: unknown[][] = [];
+  let calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    return Response.json({ id: `r${calls}`, object: "response", status: "completed", output: script.shift() ?? [said("Done.")], usage });
+  } };
+  const shared = directory();
+  shared.spend.setPlan(PAID_STANDARD, "standard");
+  const { sent, say, ws, sql } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_STANDARD });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const used = () => shared.spend.planUsage(PAID_STANDARD)!.tasks.used;
+  const reply = (id: string) => sent.find((message) => message.type === "reply" && message.id === id);
+  const rows = () => Number(sql.exec("SELECT COUNT(*) AS n FROM remy_tasks").toArray()[0].n);
+
+  script = [[task(1)], [task(2)], [said("Added both.")]];
+  await say({ type: "request", id: "two", text: "add two tasks", via: "voice" });
+  assert.equal(reply("two")?.text, "Added both.");
+  assert.equal(used(), 1);
+  script = [[task(3)], [said("Added it.")]];
+  await say({ type: "request", id: "one", text: "add a task", via: "voice" });
+  assert.equal(reply("one")?.text, "Added it.");
+  assert.equal(used(), 1);
+
+  for (let n = used(); n < PLANS.standard.tasks; n++) shared.spend.finished(PAID_STANDARD, true);
+  const before = rows();
+  script = [[task(4)], [said("Added it.")]];
+  await say({ type: "request", id: "single", text: "add a task", via: "voice" });
+  assert.equal(reply("single")?.text, "Added it.");
+  assert.equal(rows(), before + 1);
+  script = [[task(5)], [task(6)], [said("Added both.")]];
+  await say({ type: "request", id: "over", text: "add two tasks", via: "voice" });
+  assert.deepEqual([reply("over")?.text, reply("over")?.state], ["You've used this month's tasks. I can still answer and do single things, or you can upgrade for more.", "error"]);
+  assert.equal(rows(), before + 2);
+  script = [[task(7), task(8)], [said("Added both.")]];
+  await say({ type: "request", id: "parallel", text: "add two tasks", via: "voice" });
+  assert.equal(reply("parallel")?.state, "error");
+  assert.equal(rows(), before + 2);
+  const sent0 = calls;
+  await say({ type: "request", id: "agent", text: "have an agent add a task in the background", via: "voice" });
+  assert.equal(reply("agent")?.state, "error");
+  assert.equal(calls, sent0);
+  assert.equal(used(), PLANS.standard.tasks);
 });
 
 test("a reply costs what jarvis-keys bills for it: cached input, the tier it ran on and its web searches", () => {

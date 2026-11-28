@@ -38,6 +38,25 @@ function brain(statuses: Record<string, number> = {}) {
   return { sql, deps, call, invite, connect, signedOut };
 }
 
+test("the admin command puts an account on a paid plan and back on the beta's caps, and refuses unknown plans and accounts", async () => {
+  const { call, invite, deps } = brain();
+  const plans = new Map<string, string | null>();
+  deps.setPlan = (id, plan) => {
+    if (!deps.accounts.list().some((account) => account.id === id)) return false;
+    plans.set(id, plan);
+    return true;
+  };
+  const { account } = await invite({ name: "Sam" });
+  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, { plan: "pro" }), { status: 200, body: { id: account.id, plan: "pro" } });
+  assert.equal(plans.get(account.id), "pro");
+  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, { plan: null }), { status: 200, body: { id: account.id, plan: null } });
+  assert.equal(plans.get(account.id), null);
+  assert.equal((await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, { plan: "gold" })).status, 400);
+  assert.equal((await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, {})).status, 400);
+  assert.equal((await call("POST", "/admin/accounts/acct_00000000000000000000/plan", ADMIN, { plan: "pro" })).status, 404);
+  assert.equal((await call("POST", `/admin/accounts/${account.id}/plan`, "wrong", { plan: "pro" })).status, 401);
+});
+
 test("a tester redeems their invite code once and reaches their own home from then on", async () => {
   const { call, invite, connect } = brain();
   const { code, account } = await invite({ name: "Sam" });

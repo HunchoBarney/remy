@@ -31,10 +31,9 @@ export interface KeysEnv {
   /** The brain's own install token, billed for nodes that connect without one (the owner's Mac before its update). */
   KEYS_TOKEN: string;
   /**
-   * The processing tier, such as "ultrafast", for the calls in the middle of
-   * a task: those that carry a tool's output (a screenshot, a window's
-   * outline, an action's result), in the owner's home. A request's first call,
-   * and every call in other homes, runs on Standard.
+   * The processing tier, such as "ultrafast", for the first call of a spoken
+   * request, where the person is waiting, in the homes whose plan allows it
+   * (src/plans.ts). Every other call runs on Standard.
    */
   SERVICE_TIER?: string;
 }
@@ -51,6 +50,9 @@ export function limitReply(error: unknown): string | undefined {
     case "rate_limited": return "Too many requests at once. Try again in a moment.";
     case "beta_daily_limit": return "You've reached Remy's daily limit. It resets at midnight UTC.";
     case "beta_service_limit": return "Remy's daily limit for the beta has been reached. It resets at midnight UTC.";
+    case "plan_daily_limit": return "You've used today's share of your plan. It resets at midnight UTC.";
+    case "plan_monthly_limit": return "You've used all of this month's plan. You can upgrade for more, or it resets on the 1st.";
+    case "plan_task_limit": return "You've used this month's tasks. I can still answer and do single things, or you can upgrade for more.";
     default: return undefined;
   }
 }
@@ -66,45 +68,68 @@ const ULTRAFAST_RISE = { at: Date.parse("2027-03-01T08:00:00Z"), multiplier: 6 }
 /** OpenAI's fee per web search a call runs. */
 const WEB_SEARCH_CENTS = 1;
 
-/** What one Responses reply cost, in cents, the way jarvis-keys bills it. */
+/** What writing input to the prompt cache costs, as a multiple of uncached input: 30-minute writes, and 12-hour ones. */
+const CACHE_WRITE = { ttl30m: 1.25, ttl12h: 2.5 };
+
+/** What one Responses reply cost, in cents: cached reads, cache writes, the tier it ran on and its web searches. */
 export function replyCents(model: string, reply: unknown, now = Date.now()): number {
   const { usage, service_tier: tier, output } = (reply ?? {}) as {
-    usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } }; service_tier?: string; output?: { type?: string }[];
+    usage?: {
+      input_tokens?: number; output_tokens?: number;
+      input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number; cache_write_tokens_details?: { ttl_12h_tokens?: number } };
+    }; service_tier?: string; output?: { type?: string }[];
   };
   const count = (value: unknown) => (typeof value === "number" && value > 0 ? value : 0);
   const input = count(usage?.input_tokens);
   const cached = Math.min(count(usage?.input_tokens_details?.cached_tokens), input);
+  const written = Math.min(count(usage?.input_tokens_details?.cache_write_tokens), input - cached);
+  const written12h = Math.min(count(usage?.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens), written);
+  const writes = (written - written12h) * CACHE_WRITE.ttl30m + written12h * CACHE_WRITE.ttl12h;
   const price = PRICES[model] ?? PRICES["gpt-6.2-sol"];
   const multiplier = tier === "ultrafast" && now >= ULTRAFAST_RISE.at ? ULTRAFAST_RISE.multiplier : TIER_MULTIPLIERS[tier ?? "default"] ?? 1;
   const searches = Array.isArray(output) ? output.filter((item) => item?.type === "web_search_call").length : 0;
-  return multiplier * ((input - cached) * price.input + cached * price.cachedInput + count(usage?.output_tokens) * price.output) / 1e6 + searches * WEB_SEARCH_CENTS;
+  return multiplier * ((input - cached - written + writes) * price.input + cached * price.cachedInput + count(usage?.output_tokens) * price.output) / 1e6 + searches * WEB_SEARCH_CENTS;
 }
 
 /**
  * A home's daily allowance: asked before each model call (a refusal code when it's used up, otherwise a hold is taken)
- * and charged, once per call that was let through, with what it cost: 0 when it failed.
+ * and charged, once per call that was let through, with what it cost: 0 when it failed. `step`, when there is one, is
+ * asked when a reply wants to run `steps` more tool steps: a refusal ends the request there instead.
  */
 export interface Budget {
   check(): Promise<string | undefined>;
   charge(cents: number): void;
+  step?(steps: number): Promise<string | undefined>;
 }
 
-const untilMidnightUTC = (now: number) => Math.ceil((86_400_000 - (now % 86_400_000)) / 1000);
+/** Seconds until a refusal's limit resets: the start of the next UTC month for a plan's month or tasks, else midnight UTC. */
+function retryAfter(code: string, now: number): number {
+  const date = new Date(now);
+  const reset = code === "plan_monthly_limit" || code === "plan_task_limit"
+    ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
+    : now - (now % 86_400_000) + 86_400_000;
+  return Math.ceil((reset - now) / 1000);
+}
+
+const refusal = (code: string) => Response.json({ error: { code, message: limitReply({ code }) } },
+  { status: 429, headers: { "retry-after": String(retryAfter(code, Date.now())) } });
+
+/** Reply items that ask the brain to run another step, one each. */
+const STEPS = new Set(["function_call", "computer_call"]);
 
 /** A request's model calls: how many, their total time, and how many ran on the faster tier. */
 export interface ModelStats { calls: number; ms: number; tiered: number }
 
-const TOOL_OUTPUTS = new Set(["computer_call_output", "function_call_output"]);
-
-/** An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the brain's own. */
+/**
+ * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
+ * brain's own. `tier` runs the client's first call only, unless that call asks for another tier.
+ */
 export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget): OpenAI {
   const send = keysFetch(env);
+  let first = true;
   const shaped: typeof fetch = async (input, init) => {
     const refused = await budget?.check();
-    if (refused) {
-      return Response.json({ error: { code: refused, message: limitReply({ code: refused }) } },
-        { status: 429, headers: { "retry-after": String(untilMidnightUTC(Date.now())) } });
-    }
+    if (refused) return refusal(refused);
     let body = init?.body;
     let model = "";
     if (typeof body === "string") {
@@ -115,8 +140,8 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
       const asked = parsed.service_tier;
       delete parsed.service_tier;
-      const last = Array.isArray(parsed.input) ? (parsed.input.at(-1) as { type?: string } | undefined) : undefined;
-      if (tier && (asked === tier || TOOL_OUTPUTS.has(last?.type ?? ""))) parsed.service_tier = tier;
+      if (tier && first && (asked === undefined || asked === tier)) parsed.service_tier = tier;
+      first = false;
       if (stats && parsed.service_tier) stats.tiered++;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       body = JSON.stringify(parsed);
@@ -130,8 +155,14 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         const wait = Number(reply.headers.get("retry-after")) || 2;
         if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
           if (stats) stats.ms += Date.now() - started;
-          if (budget && reply.ok) cost = replyCents(model, await reply.clone().json().catch(() => null));
-          return reply;
+          if (!budget || !reply.ok) return reply;
+          const json = await reply.clone().json().catch(() => null) as { output?: { type?: string }[] } | null;
+          cost = replyCents(model, json);
+          const steps = Array.isArray(json?.output) ? json.output.filter((item) => STEPS.has(item?.type ?? "")).length : 0;
+          const stopped = budget.step && steps ? await budget.step(steps) : undefined;
+          if (!stopped) return reply;
+          await reply.body?.cancel();
+          return refusal(stopped);
         }
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       }

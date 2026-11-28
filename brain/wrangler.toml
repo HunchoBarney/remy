@@ -50,13 +50,13 @@ service = "jarvis-keys"
 MODEL = "gpt-6.2-sol"
 # Eye tracking for testers (the owner always has it): unset for none, "windows" for window- and half-level gaze, "buttons" to add snapping to buttons. Set from the owner's gaze-check results.
 # GAZE = "windows"
-# Ultrafast, in the owner's home, for every call that carries a tool output: the steps of a task on the Mac (3x Standard; 6x from 2027-03-01). A request's first call stays on Standard, except the simple lane's one call, which this tier speeds up too.
+# Ultrafast (3x Standard; 6x from 2027-03-01) for the first call of a spoken request, where the person is waiting, in the owner's home and on the plans that allow it (src/plans.ts). Every other call, every step of a task included, runs on Standard.
 SERVICE_TIER = "ultrafast"
 # The simple-ask lane (src/simple.ts): one short call for a question the home's own data answers, such as the weather here.
 SIMPLE_MODEL = "gpt-6.2-sol"
 SIMPLE_EFFORT = "low"
 KEYS_URL = "https://jarvis-keys.gokayakusa.workers.dev"
-# The beta's daily allowances in cents (src/spend.ts): each tester's home ($2), and every tester's home together ($25). The owner's home isn't capped here; jarvis-keys' caps are his.
+# The beta's daily allowances in cents (src/spend.ts): each tester's home ($2), and every tester's home together ($25). The owner's home isn't capped here; jarvis-keys' caps are his. A home on a paid plan has its plan's limits instead (src/plans.ts).
 BETA_HOME_DAILY_CENTS = "200"
 BETA_DAILY_CENTS = "2500"
 # Where the browser lands after connecting an app (/v1/apps/connected), so the Home window updates.
