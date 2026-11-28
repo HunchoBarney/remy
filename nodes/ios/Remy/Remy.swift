@@ -46,6 +46,8 @@ final class Remy {
         var startedAt = Date.now
         /// A run another device started here, from `activity {item: {stop}}`.
         var remote = false
+        /// Stop was sent; the run stays until the brain ends it or it ages out.
+        var stopRequested = false
     }
 
     private(set) var working: [String: Work] = [:]
@@ -312,12 +314,18 @@ final class Remy {
     }
 
     /// Stop one run, from any device.
+    /// The run stays, marked Stop requested and still stoppable, until the
+    /// brain ends it: the brain doesn't answer a stop.
     func stop(run id: String) {
-        guard link.send(["type": "stop", "run": id]) else {
+        let sent = link.send(["type": "stop", "run": id]) { [weak self] reason in
+            self?.working[id]?.stopRequested = false
+            self?.notice = "Remy couldn't send that Stop (\(reason)). Try again."
+        }
+        guard sent else {
             notice = "Remy isn't connected, so nothing was stopped. Try again in a moment."
             return
         }
-        if working[id]?.remote == true { working[id] = nil }
+        working[id]?.stopRequested = true
     }
 
     /// The device stays listed until the brain's new `devices` list drops it.

@@ -72,14 +72,19 @@ public final class NodeLink {
         return await withCheckedContinuation { waiters[id] = $0 }
     }
 
-    /// False when the link is down, so the caller can say so at once.
+    /// False when the link is down, so the caller can say so at once. True
+    /// means queued, not delivered: `failed` hears, on the main actor, when
+    /// the socket then fails to send it.
     @discardableResult
-    public func send(_ object: [String: Any]) -> Bool {
+    public func send(_ object: [String: Any], failed: (@MainActor @Sendable (String) -> Void)? = nil) -> Bool {
         guard state == .online, let socket, let data = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: data, encoding: .utf8) else { return false }
         socket.send(.string(text)) { error in
             guard let error else { return }
             Self.log.error("send_failed \(error.localizedDescription, privacy: .public)")
+            guard let failed else { return }
+            let reason = error.localizedDescription
+            Task { @MainActor in failed(reason) }
         }
         return true
     }

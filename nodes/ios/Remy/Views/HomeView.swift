@@ -383,7 +383,9 @@ struct WorkLine: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    if work.stuck == nil {
+                    if work.stopRequested {
+                        Text("Stop requested").font(.runde(15, relativeTo: .subheadline)).foregroundStyle(.muted)
+                    } else if work.stuck == nil {
                         Text(work.since).font(.runde(15, relativeTo: .subheadline)).monospacedDigit().foregroundStyle(.muted)
                     }
                 }
