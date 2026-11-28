@@ -87,6 +87,15 @@ test("the Directory counts failures by app and reason with last week's total, an
   assert.deepEqual(stats.homesSince(NOW - 30 * DAY), [B]);
 });
 
+test("the funnel's first request is the earliest one to start, even when a later one finishes first", () => {
+  const stats = new RequestStats(memorySql());
+  const row = (id: string, at: number) => ({ id, at, app: "Safari", outcome: "ok" as const, ms: 1000, cents: 0, steps: 0 });
+  stats.recorded(A, row("later", NOW - 2 * DAY + 60_000), NOW);
+  stats.recorded(A, row("earlier", NOW - 2 * DAY), NOW);
+  stats.recorded(A, row("back", NOW - DAY + 30_000), NOW);
+  assert.deepEqual(stats.funnel()[0], { home: A, firstRequest: NOW - 2 * DAY, day2: NOW - DAY + 30_000 });
+});
+
 test("a run going now shows its home and app, never a label made from what was said, and leaves when it ends", () => {
   const stats = new RequestStats(memorySql());
   stats.started(A, "r1", NOW - 1000);

@@ -152,7 +152,7 @@ export class RequestStats {
       home, day, row.app, row.outcome, row.reason ?? "", row.cents, row.at);
     this.sql.exec("INSERT INTO latency_days (home, day, bucket, n) VALUES (?, ?, ?, 1) ON CONFLICT (home, day, bucket) DO UPDATE SET n = n + 1",
       home, day, BUCKETS.findIndex((top) => row.ms <= top));
-    this.milestone(home, "first_request", row.at);
+    this.sql.exec("INSERT INTO milestones (home, kind, at) VALUES (?, 'first_request', ?) ON CONFLICT (home, kind) DO UPDATE SET at = MIN(at, excluded.at)", home, row.at);
     const first = Number(this.sql.exec("SELECT at FROM milestones WHERE home = ? AND kind = 'first_request'", home).toArray()[0]?.at);
     const after = Math.floor((row.at - first) / DAY);
     if (after === 1) this.milestone(home, "day2", row.at);
