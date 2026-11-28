@@ -49,6 +49,20 @@ struct TVPairingTests {
         #expect(pairing.steps(roku, "needsDebugging").first?.contains("Control by mobile apps") == true)
     }
 
+    @Test func googleTVAtATypedAddressWaitsForSixCharactersInsteadOfADB() async {
+        let host = "192.168.1.61"
+        let tv = TVFound(name: host, host: host, brand: .googleTV)
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in Issue.record("Google TV does not probe ADB"); return nil },
+                                pairGoogle: { _, code in
+                                    let entered = await code()
+                                    #expect(entered == "A1B2C3")
+                                }, isRoku: { _ in false }, isGoogleTV: { $0 == host })
+        pairing.pick(address: host)
+        #expect(await until(pairing) { $0 == .needsCode(tv, length: 6) })
+        pairing.enter(code: "A1B2C3")
+        #expect(await until(pairing) { $0 == .connected(tv) })
+    }
+
     @Test func severalTVsWaitForAPickAndNoneSaysSo() async {
         let (a, b) = (living, bedroom)
         let paired = OSAllocatedUnfairLock(initialState: [String]())
@@ -67,7 +81,8 @@ struct TVPairingTests {
     }
 
     @Test func aTypedAddressOffHisNetworkAndATVThatNeverAllowsFail() async {
-        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in throw TVError.allowPrompt }, isRoku: { _ in false })
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in throw TVError.allowPrompt },
+                                isRoku: { _ in false }, isGoogleTV: { _ in false })
         pairing.pick(address: "8.8.8.8")
         #expect(pairing.state == .failed(nil, "That isn't an address on this Wi-Fi."))
         pairing.pick(address: " 192.168.1.20 ")
@@ -82,7 +97,7 @@ struct TVPairingTests {
         let roku = TVFound(name: "192.168.1.60", host: "192.168.1.60", brand: .roku)
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in Issue.record("a Roku has no adb port"); return nil },
                                 pair: { _, _, _ in Issue.record("a Roku doesn't pair over adb") },
-                                pairRoku: { _ in }, isRoku: { $0 == "192.168.1.60" })
+                                pairRoku: { _ in }, isRoku: { $0 == "192.168.1.60" }, isGoogleTV: { _ in false })
         pairing.pick(address: "192.168.1.60")
         #expect(await until(pairing) { $0 == .connected(roku) })
     }
@@ -90,7 +105,10 @@ struct TVPairingTests {
     @Test func aCodeTheTVShowsIsAskedForAndTypedIn() async {
         let tv = TVFound(name: "Bedroom Google TV", host: "192.168.1.80", brand: .googleTV)
         let typed = OSAllocatedUnfairLock(initialState: "")
-        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, code in typed.withLock { $0 = "" }; let got = await code(6) ?? ""; typed.withLock { $0 = got } })
+        let pairing = TVPairing(find: { _ in [] }, pairGoogle: { _, code in
+            let got = await code() ?? ""
+            typed.withLock { $0 = got }
+        })
         pairing.pick(tv)
         #expect(await until(pairing) { $0 == .needsCode(tv, length: 6) })
         #expect(TVPairing.homeMessage(pairing.state)?["length"] as? Int == 6 && TVPairing.homeMessage(pairing.state)?["brand"] as? String == "google_tv")
@@ -142,9 +160,9 @@ struct TVPairingTests {
     @Test func pickingAnotherTVWhileOneWaitsForACodeLetsThatOneGo() async {
         let google = TVFound(name: "Bedroom Google TV", host: "192.168.1.80", brand: .googleTV)
         let released = OSAllocatedUnfairLock(initialState: false)
-        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { tv, _, code in
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in }, pairGoogle: { tv, code in
             guard tv == google else { return }
-            _ = await code(6)
+            _ = await code()
             released.withLock { $0 = true }
         })
         pairing.pick(google)
@@ -186,7 +204,8 @@ struct TVPairingTests {
 
     @Test func turningTVOffStopsSetupAndClosesTheConnection() async {
         let defaults = UserDefaults(suiteName: "tv-off-\(UUID().uuidString)")!
-        let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in }, isRoku: { _ in false }, every: .milliseconds(10))
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in },
+                                isRoku: { _ in false }, isGoogleTV: { _ in false }, every: .milliseconds(10))
         let tv = TVFound(name: "192.168.1.246", host: "192.168.1.246")
         #expect(await pairing.handle("tv.settings", ["on": true], defaults: defaults, disconnect: {}))
         _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)

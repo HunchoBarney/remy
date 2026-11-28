@@ -230,6 +230,7 @@ actor TVLink: TVShell {
 /// Finds Fire TVs on the Wi-Fi by their Whisperplay Bonjour service.
 enum TVDiscovery {
     static let type = "_amzn-wplay._tcp"
+    static let googleType = "_androidtvremote2._tcp"
 
     /// The TV named \`service\`, or the only Fire TV on the network when \`service\` is nil, with its IPv4 address.
     static func find(_ service: String?, timeout: Duration = .seconds(3)) async -> (host: String, service: String)? {
@@ -242,12 +243,22 @@ enum TVDiscovery {
     /// Every Fire TV and Roku on the Wi-Fi with its address and the name it shows, each told to `found` as soon as it resolves.
     static func all(timeout: Duration = .seconds(4), found: @escaping @Sendable (TVFound) -> Void) async -> [TVFound] {
         async let rokus = RokuDiscovery.all(found: found)
-        let named = await browse(timeout: timeout)
-        let fire = await withTaskGroup(of: TVFound?.self) { group in
+        async let google = devices(type: googleType, brand: .googleTV, timeout: timeout, found: found)
+        async let fire = devices(type: type, brand: .fireTV, timeout: timeout, found: found)
+        let candidates = await fire + rokus + google
+        var byHost: [String: TVFound] = [:]
+        for device in candidates { byHost[device.host] = device }
+        return byHost.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private static func devices(type: String, brand: TVFound.Brand, timeout: Duration,
+                                found: @escaping @Sendable (TVFound) -> Void) async -> [TVFound] {
+        let named = await browse(type: type, timeout: timeout)
+        return await withTaskGroup(of: TVFound?.self) { group in
             for (service, (endpoint, shown)) in named {
                 group.addTask {
                     guard let host = await address(of: endpoint).flatMap(TV.cleanHost) else { return nil }
-                    let tv = TVFound(name: shown ?? service, host: host, service: service)
+                    let tv = TVFound(name: shown ?? service, host: host, brand: brand, service: service)
                     found(tv)
                     return tv
                 }
@@ -256,11 +267,10 @@ enum TVDiscovery {
             for await tv in group { if let tv { tvs.append(tv) } }
             return tvs
         }
-        return (fire + (await rokus)).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// The Whisperplay services by instance name, with the friendly name their TXT record gives (n=), if any.
-    private static func browse(timeout: Duration) async -> [String: (NWEndpoint, String?)] {
+    private static func browse(type: String = TVDiscovery.type, timeout: Duration) async -> [String: (NWEndpoint, String?)] {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: type, domain: "local."), using: .tcp)
         let found = OSAllocatedUnfairLock(initialState: [String: (NWEndpoint, String?)]())
         browser.browseResultsChangedHandler = { results, _ in
