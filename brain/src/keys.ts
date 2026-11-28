@@ -25,6 +25,12 @@ function oneComputerAction(item: unknown): unknown {
   return Array.isArray(actions) && actions.length > 0 ? { ...rest, actions } : { ...rest, action };
 }
 
+/** The Agents SDK writes only `system` messages; GPT-6.2 reads app guidance as `developer`, which is what its prompt cache keys on. */
+function developer(item: unknown): unknown {
+  const message = item as { role?: string } | null;
+  return message?.role === "system" ? { ...message, role: "developer" } : item;
+}
+
 export interface KeysEnv {
   KEYS?: Fetcher;
   KEYS_URL: string;
@@ -122,7 +128,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       model = String(parsed.model ?? "");
       for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
       parsed.store = false;
-      if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction);
+      if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction).map(developer);
       const asked = parsed.service_tier;
       delete parsed.service_tier;
       const last = Array.isArray(parsed.input) ? (parsed.input.at(-1) as { type?: string } | undefined) : undefined;

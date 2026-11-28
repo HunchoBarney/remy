@@ -44,7 +44,7 @@ test("Mission Control opens and closes through the node's own tool, never a key 
 });
 
 test("the agent is told to act where he is, use an app's own keys and say only what it checked", () => {
-  const text = instructions(new Date(0), "UTC", true);
+  const text = instructions(true);
   assert.match(text, /never guess a URL/);
   assert.match(text, /c captions on or off/);
   assert.match(text, /Verify before you say done/);
@@ -52,7 +52,7 @@ test("the agent is told to act where he is, use an app's own keys and say only w
 });
 
 test("reads never wait on a yes or a question; changes that are ambiguous still ask once", () => {
-  assert.match(instructions(new Date(0), "UTC", true), /a read never waits on a question/);
+  assert.match(instructions(true), /a read never waits on a question/);
   assert.match(DATA_GUIDE, /Reading needs no yes/);
   assert.match(DATA_GUIDE, /not Gmail's Spam folder/);
   assert.match(DATA_GUIDE, /say exactly what you covered/);

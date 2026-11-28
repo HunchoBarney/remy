@@ -1,5 +1,5 @@
 import {
-  Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, tool, type Tool,
+  Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, system, tool, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
 import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
@@ -201,9 +201,13 @@ export function affirmative(text: string): boolean {
     .some((yes) => words.startsWith(` ${yes} `));
 }
 
-export function instructions(now: Date, timeZone: string, screen: boolean): string {
-  const local = now.toLocaleString("en-US", { timeZone, dateStyle: "full", timeStyle: "short" });
-  return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence (two when you put a plan to them) with no markdown, lists or URLs. It is ${local} (${timeZone}).
+/** The time, for the per-request notes after the history: the guide before it stays the same between calls, so it caches. */
+export function clock(now: Date, timeZone: string): string {
+  return `It is ${now.toLocaleString("en-US", { timeZone, dateStyle: "full", timeStyle: "short" })} (${timeZone}).`;
+}
+
+export function instructions(screen: boolean): string {
+  return `You are Remy, a hands-free personal agent. The person talks to you by voice; a voice model speaks your replies aloud, so reply in one short, natural sentence (two when you put a plan to them) with no markdown, lists or URLs.
 
 You act on the person's Mac through tools. Choose the fastest path:
 - Direct tools first: open (an app, or a url; searches: https://www.google.com/search?q=...; a site's own search URL when they name a site), spotify_play (exact song), media, new_note, scroll_page, window, system, clipboard, calendar, reminders (and timers), mail, messages, shortcut (one he already made, by name). Never use the screen for what those cover. When one direct tool is the whole request, set final: true on it: its report is spoken as your answer, which is faster.
@@ -429,7 +433,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   return new Agent({
     name: "Remy",
-    instructions: [instructions(new Date(), timeZone, turn.node.screen), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(turn.node.screen), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -445,20 +449,34 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   });
 }
 
-/** A 1×1 PNG that stands in for screenshots older than the last few, to keep each call small. */
+/**
+ * The input for each agent call. GPT-6.2 appends top-level `instructions` after the input and bills them uncached on
+ * every call, so the guide goes first in the input instead, as a developer message the prompt cache can reuse; the
+ * time is in the request's notes after the history. Old screenshots are blanked in batches (`trimScreenshots`).
+ */
+export function cacheable({ modelData }: { modelData: { input: AgentInputItem[]; instructions?: string } }) {
+  // An empty string, not undefined: undefined makes the SDK fall back to the agent's instructions.
+  const { instructions, input } = modelData;
+  return { ...modelData, instructions: "", input: [...(instructions ? [system(instructions)] : []), ...trimScreenshots(input)] };
+}
+
+/**
+ * A 1×1 PNG that stands in for old screenshots, to keep each call under jarvis-keys' 20 MB body cap. Blanking an
+ * item changes the prompt's prefix, so everything after it is written to the cache again: old screenshots are
+ * blanked `every` at a time, leaving the newest `keep` to `keep + every - 1`, so the prefix changes once per batch.
+ */
 const BLANK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
-export function trimScreenshots(input: AgentInputItem[], keep = 2): AgentInputItem[] {
-  let seen = 0;
+export function trimScreenshots(input: AgentInputItem[], keep = 2, every = 6): AgentInputItem[] {
   const image = (part: any) => part?.type === "image" || part?.type === "input_image";
-  return input.slice().reverse().map((item: any) => {
-    if (item?.type === "function_call_result" && Array.isArray(item.output) && item.output.some(image)) {
-      seen += 1;
-      if (seen <= keep) return item;
-      return { ...item, output: item.output.map((part: any) => (image(part) ? { type: part.type === "image" ? "text" : "input_text", text: "(an older screenshot, dropped)" } : part)) };
-    }
-    if (item?.type !== "computer_call_result" || item.output?.type !== "computer_screenshot") return item;
-    seen += 1;
-    return seen <= keep ? item : { ...item, output: { ...item.output, data: BLANK } };
-  }).reverse();
+  const shot = (item: any) => (item?.type === "function_call_result" && Array.isArray(item.output) && item.output.some(image))
+    || (item?.type === "computer_call_result" && item.output?.type === "computer_screenshot");
+  const total = input.filter(shot).length;
+  const blanked = Math.max(0, Math.floor((total - keep) / every) * every);
+  let seen = 0;
+  return input.map((item: any) => {
+    if (!shot(item) || ++seen > blanked) return item;
+    if (item.type === "computer_call_result") return { ...item, output: { ...item.output, data: BLANK } };
+    return { ...item, output: item.output.map((part: any) => (image(part) ? { type: part.type === "image" ? "text" : "input_text", text: "(an older screenshot, dropped)" } : part)) };
+  });
 }
