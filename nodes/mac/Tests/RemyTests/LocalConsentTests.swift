@@ -182,6 +182,58 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertNotNil(link.start("yes-run", slot: 0, label: "Mail").foreignToken(send), "the same run started again gets nothing more")
     }
 
+    /// JARA-174 gap 2: Return or Space on a focused Send, Buy or Place order control is that press.
+    func testAKeyOnAFocusedConsequentialControlAsks() {
+        XCTAssertEqual(CuaPolicy.consequentialPress(tool: "press_key", args: ["key": .string("return")], elementText: "Place order")?.consequence, .pay)
+        XCTAssertEqual(CuaPolicy.consequentialPress(tool: "press_key", args: ["key": .string("space")], elementText: "Send")?.consequence, .send)
+        XCTAssertEqual(CuaPolicy.consequentialPress(tool: "press_key", args: ["key": .string("enter")], elementText: "Delete")?.consequence, .delete)
+        XCTAssertNil(CuaPolicy.consequentialPress(tool: "press_key", args: ["key": .string("return")], elementText: "Search"))
+        XCTAssertNil(CuaPolicy.consequentialPress(tool: "press_key", args: ["key": .string("space")], elementText: "Play"))
+    }
+
+    /// JARA-174 gap 1: a press nobody can name asks in a window that shows a Send, Delete or Buy, and goes ahead elsewhere.
+    func testAnUnnamedPressAsksWhereTheWindowShowsAConsequentialControl() {
+        let tools = NodeTools(consent: LocalConsent())
+        let frame: JSONValue = .object(["x": .number(10), "y": .number(10), "w": .number(40), "h": .number(20)])
+        tools.remember(.object(["snapshot_id": .string("w7"), "elements": .array([
+            .object(["element_token": .string("w7:1"), "title": .string("Send"), "frame": frame]),
+            .object(["element_token": .string("w7:2"), "frame": frame]),
+        ])]), pid: 999_990, window: 7)
+        tools.remember(.object(["snapshot_id": .string("w8"), "elements": .array([.object(["element_token": .string("w8:1"), "title": .string("Back"), "frame": frame])])]),
+                       pid: 999_990, window: 8)
+        XCTAssertEqual(tools.shownConsequence(pid: 999_990, window: 7), "Send")
+        XCTAssertNil(tools.shownConsequence(pid: 999_990, window: 8))
+        XCTAssertNil(tools.shownConsequence(pid: nil, window: 7))
+        XCTAssertEqual(CuaPolicy.decide(tool: "click", args: ["element_token": .string("w7:2")], elementText: nil, standingGrant: true), .askFirst(.unnamed))
+    }
+
+    /// JARA-174 gap 2: Return in a field that isn't a compose field submits its form, so it asks where the window can pay or send.
+    func testReturnInACheckoutFieldOrAWebChatAsks() {
+        let tools = NodeTools(consent: LocalConsent())
+        let frame: JSONValue = .object(["x": .number(10), "y": .number(10), "w": .number(40), "h": .number(20)])
+        tools.remember(.object(["snapshot_id": .string("c1"), "elements": .array([
+            .object(["element_token": .string("c1:1"), "title": .string("Card number"), "frame": frame]),
+            .object(["element_token": .string("c1:2"), "title": .string("Place order"), "frame": frame]),
+        ])]), pid: 999_991, window: 21)
+        tools.remember(.object(["snapshot_id": .string("c2"), "elements": .array([
+            .object(["element_token": .string("c2:1"), "title": .string("Ask anything"), "frame": frame]),
+            .object(["element_token": .string("c2:2"), "title": .string("Send message"), "frame": frame]),
+        ])]), pid: 999_991, window: 22)
+        tools.remember(.object(["snapshot_id": .string("c3"), "elements": .array([.object(["element_token": .string("c3:1"), "title": .string("Search"), "frame": frame])])]),
+                       pid: 999_991, window: 23)
+        let enter = { (window: Int) -> [String: JSONValue] in ["key": .string("return"), "window_id": .number(Double(window))] }
+        XCTAssertEqual(tools.formSubmit("press_key", enter(21), pid: 999_991), "Place order")
+        XCTAssertEqual(tools.formSubmit("press_key", enter(22), pid: 999_991), "Send message")
+        XCTAssertNil(tools.formSubmit("press_key", enter(23), pid: 999_991), "a search box submits nothing that asks")
+        XCTAssertNil(tools.formSubmit("press_key", ["key": .string("tab"), "window_id": .number(21)], pid: 999_991))
+    }
+
+    /// JARA-174 gap 4: a shortcut asks on every run, and the question says what it can do.
+    func testAShortcutAsksEveryRun() {
+        XCTAssertTrue(ShortcutsTool.question("Fan Light On").contains("Fan Light On"))
+        XCTAssertTrue(ShortcutsTool.question("Fan Light On").contains("send, post, pay or delete"))
+    }
+
     func testKeyboardAndMenuSendsAsk() {
         let keys = { (names: [String]) in JSONValue.array(names.map { .string($0) }) }
         XCTAssertEqual(CuaPolicy.consequentialPress(tool: "hotkey", args: ["keys": keys(["cmd", "shift", "d"])], elementText: nil)?.consequence, .send)
