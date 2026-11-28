@@ -95,7 +95,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         batch: { type: "integer", description: "For bulk: how many ids one call takes when id_arg is a list (GMAIL_BATCH_MODIFY_MESSAGES takes 1,000). Leave it off for one id per call." },
         noun: { type: "string", description: "For bulk: what the items are, plural, such as \"overdue tasks\" or \"DoorDash emails\"." },
         verb: { type: "string", description: "For bulk: what the change does, past tense, such as closed, accepted, archived." },
-        plan: { type: "string", description: "For bulk: the one question he hears, with the count, how much you read and what stays, ending in a yes-or-no question, such as \"41 tasks are overdue, the oldest from October. Mark all 41 done?\"" },
+        plan: { type: "string", description: "For bulk: the one question he hears, under 160 characters, with the count, how much you read and what stays, ending in a yes-or-no question, such as \"41 tasks are overdue, the oldest from October. Mark all 41 done?\"" },
         groups: {
           type: "array",
           items: { type: "object", properties: { label: { type: "string", description: "What the group is, as he'd say it, such as ENG." }, where: { type: "array", items: { type: "object" } }, ids: { type: "array", items: { type: ["string", "number"] } }, arguments: { type: "object" } } },
