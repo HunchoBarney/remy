@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, trimScreenshots, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -1645,7 +1645,7 @@ export class Home extends DurableObject<Env> {
     turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
     const runner = new Runner({
       tracingDisabled: true,
-      callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),
+      callModelInputFilter: cacheable,
     });
     link.status({ state: "thinking" });
     let reply: string;
@@ -1654,12 +1654,13 @@ export class Home extends DurableObject<Env> {
       const notes = [
         facts ? untrusted("memory", facts) : "", weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt),
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
+        clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
       if (simple) reply = spoken(simple);
       else {
         turn.abort.signal.throwIfAborted();
         const answer = await checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }),
-          [...history, ...(notes ? [system(notes)] : []), user(text)], windowCheck(client, this.env.MODEL, turn, goal(history, text), tier));
+          [...history, system(notes), user(text)], windowCheck(client, this.env.MODEL, turn, goal(history, text), tier));
         reply = spoken(answer) || "Done.";
       }
     } catch (error) {

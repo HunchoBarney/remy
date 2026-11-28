@@ -595,6 +595,45 @@ test("JARA-147-25: when bind-owner loses that race, jarvis-keys keeps the Mac at
   assert.equal((await tier(install(1))).tier, "member");
 });
 
+test("the backfill keeps a few jarvis-keys calls in flight at once, so a binding that drops calls under load still admits every install in one run", async () => {
+  const { deps, call, keys } = brain();
+  for (let n = 1; n <= 9; n++) deps.accounts.bind(await sha256(install(n)), OWNER);
+  let flying = 0;
+  let most = 0;
+  const limited = <T extends unknown[], R>(real: (...args: T) => Promise<R>) => async (...args: T): Promise<R> => {
+    most = Math.max(most, ++flying);
+    try {
+      if (flying > 6) throw new Error("too many RPCs in flight");
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      return await real(...args);
+    } finally {
+      flying--;
+    }
+  };
+  keys.admin.setTier = limited(keys.admin.setTier);
+  keys.admin.getInstall = limited(keys.admin.getInstall);
+  const done = (await call("POST", "/admin/admit", ADMIN)).body;
+  assert.deepEqual([done?.total, done?.ok], [9, 9]);
+  assert.ok(most <= 6, `${most} calls in flight`);
+});
+
+test("the backfill reports installs in their order whichever call finishes first, and one that throws is unreachable while the rest are still admitted", async () => {
+  const { deps, call, keys } = brain();
+  const hashes = await Promise.all([1, 2, 3, 4, 5, 6, 7].map((n) => sha256(install(n))));
+  for (const hash of hashes) deps.accounts.bind(hash, OWNER);
+  const order = deps.accounts.installs().map((row) => row.install);
+  const real = keys.admin.setTier;
+  keys.admin.setTier = async (ref: InstallRef, wanted: InstallTier) => {
+    if (ref.tokenHash === order[1]) throw new Error("rpc dropped");
+    await new Promise((resolve) => setTimeout(resolve, 2 * (order.length - order.indexOf(ref.tokenHash))));
+    return real(ref, wanted);
+  };
+  const done = (await call("POST", "/admin/admit", ADMIN)).body;
+  assert.deepEqual([done?.total, done?.ok], [7, 6]);
+  assert.deepEqual(done?.installs.map((row: { install: string }) => row.install), order.map((hash) => hash.slice(0, 12)));
+  assert.deepEqual(done?.installs.map((row: { error?: string }) => row.error ?? null), [null, "unreachable", null, null, null, null, null]);
+});
+
 test("KAR-236: the backfill puts every known install at its tier, reads each back, changes nothing on a dry run, and can run again", async () => {
   const { deps, call, invite, tier, keys, reissue } = brain();
   deps.accounts.bind(await sha256(install(1)), OWNER);

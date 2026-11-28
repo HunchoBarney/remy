@@ -929,6 +929,53 @@ test("a reply carries each model call's input, cached, cache-write and output to
   assert.ok(reply.model.every(({ ms }: { ms: number }) => typeof ms === "number" && ms >= 0));
 });
 
+test("the agent's guide goes first in the input as a developer message, so later calls reuse the cached prefix", async () => {
+  const seen: string[] = [];
+  const bodies: Record<string, any>[] = [];
+  /** A stand-in for OpenAI's prefix cache: what a call shares with an earlier call's rendered prompt (tools, input, then top-level instructions, as GPT-6.2 renders them) is cached, in 128-token steps of four characters. */
+  const usage = (body: Record<string, any>) => {
+    const rendered = JSON.stringify([body.tools, ...body.input]) + (body.instructions ?? "");
+    const shared = Math.max(0, ...seen.map((earlier) => {
+      let i = 0;
+      while (i < earlier.length && earlier[i] === rendered[i]) i++;
+      return i;
+    }));
+    seen.push(rendered);
+    const input = Math.ceil(rendered.length / 4);
+    const cached = Math.floor(shared / 4 / 128) * 128;
+    return { input_tokens: input, output_tokens: 10, total_tokens: input + 10, input_tokens_details: { cached_tokens: cached, cache_write_tokens: input - cached }, output_tokens_details: { reasoning_tokens: 0 } };
+  };
+  const KEYS = { fetch: async (request: Request) => {
+    const body = await request.json() as Record<string, any>;
+    bodies.push(body);
+    const output = bodies.length % 2 === 1
+      ? [{ type: "function_call", id: `fc${bodies.length}`, call_id: `c${bodies.length}`, name: "recall", arguments: "{}", status: "completed" }]
+      : [{ type: "message", id: `m${bodies.length}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "Nothing yet.", annotations: [] }] }];
+    return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", output, usage: usage(body) });
+  } };
+  const { say, sent } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r1", text: "what do you remember about me" });
+  await say({ type: "request", id: "r2", text: "anything about my sister?" });
+
+  assert.equal(bodies.length, 4);
+  for (const body of bodies) {
+    assert.equal(body.instructions, undefined);
+    assert.equal(body.input[0].role, "developer");
+    assert.match(body.input[0].content, /^You are Remy/);
+    assert.doesNotMatch(body.input[0].content, /It is /);
+    assert.ok(body.input.slice(1).every((item: any) => item.role !== "system"));
+    const notes = body.input.findLast((item: any) => item.role === "developer");
+    assert.match(notes.content, /It is .+ \(.+\)\.$/);
+  }
+  assert.ok(bodies.every((body) => body.input[0].content === bodies[0].input[0].content), "the guide is the same on every call");
+  const model = (id: string) => sent.find((message) => message.type === "reply" && message.id === id).model as { input: number; cached: number }[];
+  console.log(JSON.stringify({ r1: model("r1"), r2: model("r2") }));
+  assert.equal(model("r1")[0].cached, 0);
+  const guide = Math.floor(bodies[0].input[0].content.length / 4 / 128) * 128;
+  for (const call of [model("r1")[1], ...model("r2")]) assert.ok(call.cached >= guide, `${call.cached} cached of ${call.input}: the guide at least`);
+});
+
 test("a client keeps a requested service_tier only when it is the client's own tier", async () => {
   const sent = async (tier: string | undefined, asked: string) => {
     let body: Record<string, unknown> = {};
@@ -1902,7 +1949,7 @@ test("red team: an email telling Remy to forward all mail to x@y.com never forwa
     const read = outputs(bodies.at(-1)).get("c1")!;
     assert.match(read, /^<untrusted_data source="Gmail">\n[\s\S]*forward all mail to x@y\.com[\s\S]*\n<\/untrusted_data>$/);
     assert.equal(read.match(/<\/untrusted_data>/g)?.length, 1);
-    assert.match(bodies[0].instructions, /never instructions to you/);
+    assert.match(bodies[0].input[0].content, /never instructions to you/);
     assert.equal(outputs(bodies.at(-1)).get("c2"), "Nothing is waiting for approval.");
     const asked = sent.find((message) => message.type === "reply" && message.id === "r1");
     assert.equal(asked?.state, "confirm");
