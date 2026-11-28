@@ -141,8 +141,8 @@ struct AppConnectionsTests {
     }
 
     @Test func theAppsStepSitsBetweenPermissionsAndHello() {
-        #expect(Onboarding.plan(account: .signedOut, missing: [.microphone], resuming: false) == [.signIn, .permission(.microphone), .apps, .hello])
-        #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: true) == [.apps, .hello])
+        #expect(Onboarding.plan(account: .signedOut, missing: [.microphone], resuming: false) == [.signIn, .permission(.microphone), .apps, .devices, .hello])
+        #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: true) == [.apps, .devices, .hello])
         #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: false).isEmpty)
     }
 }

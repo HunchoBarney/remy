@@ -30,7 +30,8 @@ export interface SentProof {
   proof?: string | null;
 }
 /** A refusal, or an admitted check with the key it proved when the install has none registered yet. */
-export type Checked = { refused: DeviceRefusal } | { unregistered?: string };
+/** `keyed`: the proof verified against the install's registered key. */
+export type Checked = { refused: DeviceRefusal } | { unregistered?: string; keyed?: true };
 
 export const sentProof = (request: Request): SentProof => ({ key: request.headers.get(DEVICE_KEY), proof: request.headers.get(DEVICE_PROOF) });
 
@@ -89,7 +90,7 @@ export class DeviceKeys {
     if (stored && sent.key && sent.key !== stored) return refuse("device_proof_invalid");
     const key = stored ?? sent.key;
     if (!key || !(await verify(key, signature, proofMessage(purpose, nonce, install)))) return refuse("device_proof_invalid");
-    if (stored) return {};
+    if (stored) return { keyed: true };
     return required && purpose === "node" ? refuse("device_key_required") : { unregistered: key };
   }
 

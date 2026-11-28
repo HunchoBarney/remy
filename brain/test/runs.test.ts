@@ -9,7 +9,7 @@ const runs = [
 ];
 
 test("each tier's limit comes from RUN_LIMITS over the defaults, between 1 and the palette", () => {
-  assert.deepEqual(DEFAULT_LIMITS, { standard: 4, pro: 6, max: 8, owner: 8 });
+  assert.deepEqual(DEFAULT_LIMITS, { trial: 4, standard: 4, pro: 6, max: 8, owner: 8 });
   assert.equal(runLimit("standard"), 4);
   assert.equal(runLimit("pro", '{"pro":5}'), 5);
   assert.equal(runLimit("max", '{"pro":5}'), 8);

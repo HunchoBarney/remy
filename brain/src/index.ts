@@ -11,18 +11,21 @@ import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
+import { ApprovalKeys } from "./approval-keys.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
+import { OwnerPasskeys } from "./passkeys.ts";
 import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
-import { caps, type CallRefusal, INGEST_CENTS_PER_CHAR, type PlanUsage, type Refusal as SpendRefusal, type Service, Spend } from "./spend.ts";
-import { isPlan, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
+import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type PlanUsage, type Service, Spend } from "./spend.ts";
+import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { masked } from "./tools/phone.ts";
+import { tvAllowed } from "./tools/tv.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
@@ -54,6 +57,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   /** The model and reasoning effort for the simple-ask lane (src/simple.ts). */
   SIMPLE_MODEL?: string;
   SIMPLE_EFFORT?: string;
+  /** The soft landing's model once a paid home's budget is used, over src/plans.ts LIGHT_MODEL. */
+  LIGHT_MODEL?: string;
   /** admin.mjs's bearer token on the public URL, good only for its reads and the backfill; without it the public URL has no admin routes. */
   CLI_TOKEN?: string;
   /** Workers' rate limiter for admin calls on the public URL, keyed by the caller's IP; without it they're all refused. */
@@ -62,6 +67,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   ADMIN_OWNER_GRANT?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
   GAZE?: string;
+  /** TV control for testers: unset (owner only) or "testers". */
+  TV?: string;
   /** The beta's daily allowances in cents (src/spend.ts): each tester's home, and every tester's home together. */
   BETA_HOME_DAILY_CENTS?: string;
   BETA_DAILY_CENTS?: string;
@@ -126,7 +133,7 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; registered?: Kind }
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean; registered?: Kind }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -154,17 +161,29 @@ const toolsKey = (node: string | undefined) => (node ? `${NODE_TOOLS}:${node}` :
 const NODES_SEEN = "nodesSeen";
 /** Each iPhone install's APNs registration, by the SHA-256 of its install token (src/push.ts). */
 const pushKey = (node: string) => `push:${node}`;
-/** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
 /** How long an iPhone's run may go on with none of its install's sockets open before it's stopped. */
 const PHONE_ALONE_MS = 10 * 60 * 1000;
+/** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
 const PUSH_RATES = { minute: { burst: 10, ms: 60_000 }, hour: { burst: 60, ms: 60 * 60_000 } };
 /** A confirm push's text for a run that read his iPhone, whose prompt can hold codes and messages the lock screen would show. */
 const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
+/**
+ * The window's messages that only read, open a sign-in page, change a local view or preference, or hand off to a
+ * request whose yes is checked there (V-04). Every other window message (a send, delete, disconnect, edit, schedule,
+ * and anything added later) needs a socket that proved its device key once DEVICE_KEYS asks for it.
+ */
+const OPEN_WINDOW = new Set<string>([
+  "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
+  "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
+  "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings",
+]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 /** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
+/** Set by the Worker, never by the node: "1" when the connection proved the install's registered device key. */
+const KEYED = "x-remy-device-keyed";
 const HOME = "x-remy-home";
 /** Set only by the Worker: the connection's city-level place, from Cloudflare's IP location. */
 const PLACE = "x-remy-place";
@@ -255,6 +274,8 @@ export default {
     const headers = new Headers(request.headers);
     headers.set(BILLING, found.install);
     headers.set(HOME, found.home);
+    headers.delete(KEYED);
+    if (found.keyed) headers.set(KEYED, "1");
     headers.delete(PLACE);
     const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
     if (cf?.latitude && cf.longitude) {
@@ -285,6 +306,8 @@ export class Directory extends DurableObject<Env> {
   private readonly apps = new Catalog(this.sql, this.env.COMPOSIO_API_KEY);
   private readonly accounts = new Accounts(this.sql);
   private readonly devices = new DeviceKeys(this.sql);
+  private readonly approvals = new ApprovalKeys(this.sql);
+  private readonly passkeys = new OwnerPasskeys(this.sql);
   private readonly inbox = new Inbox(this.sql);
   private readonly spend = new Spend(this.sql);
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
@@ -303,14 +326,12 @@ export class Directory extends DurableObject<Env> {
     return this.devices.check(install, purpose, sent, this.env.DEVICE_KEYS === "required");
   }
 
-  /** Whether a home may make another model call, holding `hold` cents of its day when it may; the refusal when it may not. */
-  spendCheck(home: string, hold = 0): SpendRefusal | undefined {
-    return this.spend.check(home, caps(this.env), hold);
-  }
-
-  /** The faster tier a paid home's next waited-on call may run on, from its day's speed allowance (src/spend.ts). */
-  speedTier(home: string): string | undefined {
-    return this.spend.speedTier(home);
+  /**
+   * Whether and how a home may make another model call (src/spend.ts admit), holding `hold` cents of its day when it
+   * may: `fast` when the person is waiting on it, `handoff` when it's an agent's.
+   */
+  spendCheck(home: string, hold = 0, fast = false, handoff = false): Admit {
+    return this.spend.admit(home, caps(this.env), hold, { fast, handoff });
   }
 
   /** The plan an account's home is on (src/plans.ts); null on the beta's caps. */
@@ -321,11 +342,11 @@ export class Directory extends DurableObject<Env> {
   /**
    * A paid home's request ended: counts it when it was a big job (analytics only), and returns its month so far, with
    * whether the month's one usage notice is due now: once the larger of its budget's percent and `livePercent`, the share
-   * of its Live minutes used, reaches NOTICE_PERCENT.
+   * of its Live minutes used, reaches NOTICE_PERCENT; and whether it's on the soft landing, its budget used.
    */
-  planFinished(home: string, task: boolean, livePercent = 0): { usage: PlanUsage; notice: boolean } | undefined {
+  planFinished(home: string, task: boolean, livePercent = 0): { usage: PlanUsage; notice: boolean; landing: boolean } | undefined {
     const usage = this.spend.finished(home, task);
-    return usage && { usage, notice: Math.max(usage.percent, livePercent) >= NOTICE_PERCENT && this.spend.notice(home) };
+    return usage && { usage, notice: Math.max(usage.percent, livePercent) >= NOTICE_PERCENT && this.spend.notice(home), landing: landed(usage) };
   }
 
   /** A paid home's month so far against its plan, for the owner's dashboard; undefined on the beta's caps. */
@@ -385,18 +406,33 @@ export class Directory extends DurableObject<Env> {
       accounts: this.accounts,
       devices: this.devices,
       deviceKeysRequired: this.env.DEVICE_KEYS === "required",
+      approvals: this.approvals,
+      passkeys: this.passkeys,
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
+      added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
+      reverify: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install),
       setPlan: (id, plan) => {
         if (!this.accounts.list().some((account) => account.id === id)) return false;
         this.spend.setPlan(id, plan);
         return true;
       },
       planOf: (id) => this.spend.plan(id),
+      trialEndsOf: (id) => this.spend.trialEnds(id),
+      topup: (account, id) => {
+        if (!this.accounts.list().some((row) => row.id === account)) return "not_found";
+        if (!this.spend.plan(account)) return "no_plan";
+        const { month } = this.spend.topup(account, id);
+        return { month, usage: this.spend.planUsage(account)! };
+      },
+      usageChanged: (account) => {
+        const usage = this.spend.planUsage(account);
+        if (usage) this.ctx.waitUntil(this.env.HOME.get(this.env.HOME.idFromName(account)).usageChanged(usage).catch(() => {}));
+      },
       requests: {
         stats: this.requests,
         list: (home, filter) => this.env.HOME.get(this.env.HOME.idFromName(home)).turnList(filter) as Promise<TurnSummary[]>,
@@ -538,7 +574,7 @@ export class Home extends DurableObject<Env> {
     }
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now() } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1" } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
@@ -556,26 +592,41 @@ export class Home extends DurableObject<Env> {
   }
 
   /**
-   * The home's allowance for its model calls, kept by the Directory (src/spend.ts). The owner's is never checked, only
-   * counted. A call made while `waited` says the person is waiting on its run runs on a faster tier while SERVICE_TIER is
-   * set: the owner's on SERVICE_TIER, uncapped, and a paid home's from its day's speed allowance. Every other call runs
-   * at Standard.
+   * The home's allowance for its model calls, kept by the Directory (src/spend.ts) and asked once per call. The owner's
+   * is never checked, only counted. A call of a `run` the person is waiting on runs on a faster tier while SERVICE_TIER
+   * is set: the owner's on SERVICE_TIER, uncapped, and a paid home's from its day's speed allowance. Every other call
+   * runs at Standard. Once a paid home's budget is used, its calls run on the light model (LIGHT_MODEL) and big jobs
+   * pause: a handoff's first call is refused, and so is the reply whose steps take the request to TASK_STEPS.
    */
-  private budget(home: string | undefined, waited?: () => boolean): Budget | undefined {
+  private budget(home: string | undefined, run?: { waited: () => boolean; handoff: boolean }): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+    let steps = 0;
     return {
-      check: async (hold) => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
+      check: async (hold) => {
+        const fast = Boolean(this.env.SERVICE_TIER) && (run?.waited() ?? false);
+        if (home === OWNER) return { held: 0, ...(fast ? { tier: this.env.SERVICE_TIER } : {}) };
+        const admitted = (await directory.spendCheck(home, hold, fast && ACCOUNT.test(home), run?.handoff ?? false)) as Admit;
+        if ("refused" in admitted) return admitted;
+        return { held: admitted.held, ...(admitted.light ? { model: this.env.LIGHT_MODEL || LIGHT_MODEL } : {}), ...(admitted.tier ? { tier: admitted.tier } : {}) };
+      },
       charge: (cents, hold, checkedAt, premium) => {
         const held = home === OWNER ? 0 : hold;
         if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt, premium));
       },
-      tier: async () => {
-        if (!waited?.() || !this.env.SERVICE_TIER) return undefined;
-        if (home === OWNER) return this.env.SERVICE_TIER;
-        return ACCOUNT.test(home) ? directory.speedTier(home) : undefined;
+      steps: (asked, light) => {
+        steps += asked;
+        return light && steps >= TASK_STEPS ? "plan_big_job" : undefined;
       },
     };
+  }
+
+  /** The Directory changed a paid home's usage (a top-up): every socket hears `usage` with no id, and its install's Live minutes. */
+  async usageChanged(usage: PlanUsage): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      const live = await this.live(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).install);
+      ws.send(JSON.stringify({ type: "usage", usage, ...(live ? { live } : {}) }));
+    }
   }
 
   /** The plan an invited person's home is on; null for the owner, a home on the beta's caps, or one with no account. */
@@ -607,9 +658,10 @@ export class Home extends DurableObject<Env> {
 
   /**
    * A paid home's request ended (src/spend.ts): tells its windows `usage.notice` the first time in a month its budget or
-   * the requesting install's Live minutes reach NOTICE_PERCENT, and `usage.paused` after each request once the month's
-   * budget is used up, when tasks pause until the plan renews or is upgraded (Live has its own refusal). Both carry the
-   * month so far, `live` when jarvis-keys meters and caps the install, and `resets_at`, the next UTC month's start.
+   * the requesting install's Live minutes reach NOTICE_PERCENT, and `usage.paused` with `landing: "light"` after each
+   * request once the budget is used: big jobs pause and answers run on the light model until the plan renews or more is
+   * added (Live has its own refusal). Both carry the month so far, `live` when jarvis-keys meters and caps the install,
+   * and `resets_at`: the next UTC month's start, or a trial's end.
    */
   private async planned(home: string, task: boolean, install: string | undefined): Promise<void> {
     const live = await this.live(install);
@@ -619,10 +671,10 @@ export class Home extends DurableObject<Env> {
     });
     if (!ended) return;
     const { usage } = ended;
-    const type = usage.budget.cents >= usage.budget.limit ? "usage.paused" : ended.notice ? "usage.notice" : undefined;
+    const type = ended.landing ? "usage.paused" : ended.notice ? "usage.notice" : undefined;
     if (!type) return;
     const [year, month] = usage.month.split("-").map(Number);
-    const event = JSON.stringify({ type, usage, ...(live ? { live } : {}), resets_at: Date.UTC(year, month, 1) });
+    const event = JSON.stringify({ type, usage, ...(live ? { live } : {}), ...(ended.landing ? { landing: "light" } : {}), resets_at: usage.ends_at ?? Date.UTC(year, month, 1) });
     for (const ws of this.ctx.getWebSockets()) ws.send(event);
   }
 
@@ -679,7 +731,7 @@ export class Home extends DurableObject<Env> {
         const refused = await refill;
         if (refused && !this.allowances.get(service)?.left) {
           console.error(JSON.stringify({ event: "calls_refused", service, reason: refused }));
-          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : refused === "plan_monthly_limit" ? limitReply({ code: refused })! : CALLS_REFUSED.home);
+          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : refused === "plan_monthly_limit" || refused === "trial_ended" ? limitReply({ code: refused })! : CALLS_REFUSED.home);
         }
       }
     };
@@ -714,6 +766,15 @@ export class Home extends DurableObject<Env> {
     for (const run of this.runs.values()) if (run.from === conn || (node !== undefined && run.node === node)) run.turn.abort.abort();
     if (node) await this.ctx.storage.delete(pushKey(node));
     ws.close(4003, "signed out");
+  }
+
+  /** An install's device key was reset: its sockets close at once, so none stays marked as keyed without a key. */
+  async reverify(node: string): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (attached(ws).node !== node) continue;
+      this.dropped(ws);
+      ws.close(4401, "re-verify");
+    }
   }
 
   /**
@@ -887,7 +948,7 @@ export class Home extends DurableObject<Env> {
         }
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...gazeFeatures(owner, this.env.GAZE)] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : [])] }));
         const place = await homePlace(this.ctx.storage);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -925,6 +986,11 @@ export class Home extends DurableObject<Env> {
         const push = registration(message);
         if (registered !== "ios" || !node) {
           ws.send(JSON.stringify({ type: "error", error: "push_refused" }));
+          break;
+        }
+        if (!this.mayApprove(ws)) {
+          console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
+          ws.send(JSON.stringify({ type: "error", error: "device_key_required" }));
           break;
         }
         if (!push) {
@@ -1018,6 +1084,13 @@ export class Home extends DurableObject<Env> {
   private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    const open = OPEN_WINDOW.has(message.type)
+      || (message.type === "feed.act" && message.action !== "done")
+      || (message.type === "run.review" && message.keep !== false);
+    if (!open && !this.mayApprove(ws)) {
+      console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
+      return send({ type: "error", id: (message as { id?: unknown }).id, error: "device_key_required" });
+    }
     switch (message.type) {
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });
@@ -1216,6 +1289,11 @@ export class Home extends DurableObject<Env> {
           return send({ type: "confirm.cleared", id: message.id, outcome: "no" });
         }
         const action = this.pendingAction;
+        if (action && action.tool !== REMY_MAC && !this.mayApprove(ws)) {
+          console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
+          this.pending = this.pendingToken = this.pendingAction = this.pendingConfirm = undefined;
+          return send({ type: "confirm.cleared", id: message.id, outcome: "refused" });
+        }
         if (!action || action.tool === REMY_MAC) {
           const request = typeof message.request === "string" && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
           this.pendingContested = false;
@@ -1720,9 +1798,33 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The first time an install connects to this home, the devices already here hear it joined; the home's first install is only noted. */
-  private async joined(ws: WebSocket, node: string, name: string, kind: Kind): Promise<void> {
-    const seen = await this.ctx.storage.get<Record<string, { name: string; kind: Kind; at: number }>>(NODES_SEEN);
+  /**
+   * Whether a yes from this socket may run an action the brain carries out itself (a cloud send, a delete). Once
+   * DEVICE_KEYS is "approvals" or "required", only a socket that proved its install's registered device key may (V-04).
+   */
+  private mayApprove(ws: WebSocket): boolean {
+    const keys = this.env.DEVICE_KEYS;
+    return (keys !== "approvals" && keys !== "required") || attached(ws).keyed === true;
+  }
+
+  /** bind-owner put an install in this home: it's recorded as seen, and the devices online hear that a device was added. */
+  async deviceAdded(node: string, kind: Kind | null): Promise<void> {
+    const seen = await this.ctx.storage.get<Record<string, { name: string; kind?: Kind; at: number }>>(NODES_SEEN);
     if (seen?.[node]) return;
+    await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { name: kind ? KIND[kind].label : "New device", ...(kind ? { kind } : {}), at: Date.now() } });
+    console.log(JSON.stringify({ event: "device_added", install: node.slice(0, 12), first: !seen }));
+    if (!seen) return;
+    const item: ActivityItem = { id: `joined:${node.slice(0, 12)}`, at: Date.now(), app: "remy", text: `A new ${kind ? KIND[kind].label : "device"} was added to your home.`, undoable: false };
+    for (const other of this.ctx.getWebSockets()) if (attached(other).kind) this.activity(other, item);
+  }
+
+  private async joined(ws: WebSocket, node: string, name: string, kind: Kind): Promise<void> {
+    const seen = await this.ctx.storage.get<Record<string, { name: string; kind?: Kind; at: number }>>(NODES_SEEN);
+    const known = seen?.[node];
+    if (known) {
+      if (known.name !== name || known.kind !== kind) await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { ...known, name, kind } });
+      return;
+    }
     await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { name, kind, at: Date.now() } });
     console.log(JSON.stringify({ event: "device_joined", install: node.slice(0, 12), first: !seen }));
     if (!seen) return;
@@ -1821,7 +1923,7 @@ export class Home extends DurableObject<Env> {
       tools: (await this.ctx.storage.get<NodeTool[]>(toolsKey(attachment.node))) ?? [],
       screen: attachment.screen ?? true,
       phone: attachment.phone === true && attachment.home === OWNER,
-      tv: attachment.tv === true && attachment.home === OWNER,
+      tv: attachment.tv === true && tvAllowed(attachment.home === OWNER, this.env.TV),
       call: async (tool, args) => {
         recent.push(`${tool} ${JSON.stringify(args)}`);
         if (recent.length > 3) recent.shift();
@@ -1995,9 +2097,10 @@ export class Home extends DurableObject<Env> {
     }
     const taken = others.map((run) => run.slot);
     tag.slot = carried && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;
+    const unkeyed = mine && this.pendingAction !== undefined && this.pendingAction.tool !== REMY_MAC && !this.mayApprove(ws);
     if (mine && this.pendingConfirm) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
-      ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm.id, outcome: expired ? "expired" : affirmative(text) ? "yes" : "no" }));
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm.id, outcome: expired ? "expired" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes" }));
       if (expired) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
     }
@@ -2019,9 +2122,10 @@ export class Home extends DurableObject<Env> {
     const handoff = HANDOFF.test(text);
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;
-    turn.pending = mine ? this.pending : undefined;
-    turn.pendingToken = mine ? this.pendingToken : undefined;
-    turn.pendingAction = mine ? this.pendingAction : undefined;
+    if (unkeyed && affirmative(text)) console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
+    turn.pending = mine && !unkeyed ? this.pending : undefined;
+    turn.pendingToken = mine && !unkeyed ? this.pendingToken : undefined;
+    turn.pendingAction = mine && !unkeyed ? this.pendingAction : undefined;
     const asked = turn.pendingAction;
     if (mine) {
       this.pending = this.pendingToken = undefined;
@@ -2101,7 +2205,7 @@ export class Home extends DurableObject<Env> {
     const plan = await this.plan(attachment.home);
     const waited = () => !handoff && [...this.runs.values()].filter((other) => !HANDOFF.test(other.request)).at(-1) === run;
     let cents = 0;
-    const budget = this.budget(attachment.home, waited);
+    const budget = this.budget(attachment.home, { waited, handoff });
     const client = keysClient(this.env, attachment.install, model, undefined, budget && {
       ...budget,
       charge: (spent, hold, checkedAt, premium) => {

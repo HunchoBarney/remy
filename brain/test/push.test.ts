@@ -348,6 +348,18 @@ test("the topic is APNS_TOPIC's and the host is the registration's env; nothing 
   assert.deepEqual(topics, ["com.example.remy", "com.example.remy"]);
 });
 
+test("once DEVICE_KEYS asks for it, push.register needs a socket that proved its device key", async () => {
+  const { tell, connect, stored, instance } = await home(() => [say("ok")]);
+  (instance as any).env.DEVICE_KEYS = "required";
+  const phone = await connect("phone-1", IOS);
+  await tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
+  assert.deepEqual(errors(phone), ["device_key_required"]);
+  assert.equal(stored.has("push:" + "phone-1".padEnd(64, "0")), false);
+  phone.serializeAttachment({ ...phone.deserializeAttachment(), keyed: true });
+  await tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
+  assert.equal(stored.has("push:" + "phone-1".padEnd(64, "0")), true);
+});
+
 test("with any APNs secret missing nothing is sent and push_skipped is logged", async () => {
   const logged: string[] = [];
   const log = console.log;
