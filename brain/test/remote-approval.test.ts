@@ -50,6 +50,21 @@ const PROBE: [string, string, Record<string, unknown>?][] = [
   ["pc__type_text", "Type into the gift amount field?", { text: "€25" }],
 ];
 
+/** Pay steps the first fix still let through: a currency code or amount key in the args, other tool name shapes, a card number. */
+const MORE: [string, string, Record<string, unknown>][] = [
+  ["mac__click", "Click Confirm?", { amount: 50, currency: "USD" }],
+  ["pc__click", "Approve the total of 49.99?", {}],
+  ["sendPayment", "Confirm?", {}],
+  ["stripe-create-charge", "Confirm?", {}],
+  ["COMPOSIO_STRIPE_CREATE", "Go ahead?", {}],
+  ["mac__type_text", "Type into the field?", { text: "4242 4242 4242 4242" }],
+  ["mac__click", "Click Confirm?", { paymentMethod: "pm_1" }],
+];
+
+test("P-1: currency codes, amount keys, camelCase or kebab tool names, a toolkit anywhere in the name and a card number are pay", () => {
+  for (const [tool, prompt, args] of MORE) assert.equal(pays({ tool, prompt, args, said: "other" }), true, `${tool}: ${prompt} ${JSON.stringify(args)}`);
+});
+
 test("P-1: the pay tier fails closed: all 20 of JARA-171's probe steps are pay, even when the target labels them send", () => {
   for (const [tool, prompt, args = { x: 1, y: 2 }] of PROBE) assert.equal(pays({ tool, prompt, args, said: "send" }), true, `${tool}: ${prompt}`);
 });

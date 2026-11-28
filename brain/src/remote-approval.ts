@@ -34,25 +34,25 @@ export interface RemoteFields { action: string; approval?: { nonce: string; expi
  */
 const NOT_PAY = new Set(["send", "delete", "other"]);
 /** Toolkits that move money: payments, banking, crypto, commerce, travel booking, rides and delivery. Every action counts. */
-const MONEY_TOOLKIT = /^(STRIPE|PAYPAL|SQUARE|SQUAREUP|VENMO|CASHAPP|CASH_APP|ZELLE|WISE|REVOLUT|MONZO|PLAID|BRAINTREE|ADYEN|RAZORPAY|PADDLE|CHARGEBEE|RECURLY|LEMON_?SQUEEZY|GUMROAD|KLARNA|AFFIRM|BREX|RAMP|MERCURY|CHIME|QUICKBOOKS|XERO|COINBASE|KRAKEN|BINANCE|ROBINHOOD|ALPACA|ETORO|METAMASK|SHOPIFY|AMAZON|EBAY|ETSY|WALMART|TARGET|BESTBUY|INSTACART|DOORDASH|UBER|UBEREATS|UBER_EATS|LYFT|GRUBHUB|POSTMATES|DELIVEROO|OPENTABLE|RESY|AIRBNB|EXPEDIA|BOOKING|BOOKING_COM|KAYAK|SKYSCANNER|HOTELS|TICKETMASTER|EVENTBRITE|STUBHUB|SEATGEEK|FANDANGO)(_|$)/i;
+const MONEY_TOOLKIT = /(^|_)(STRIPE|PAYPAL|SQUARE|SQUAREUP|VENMO|CASHAPP|CASH_APP|ZELLE|WISE|REVOLUT|MONZO|PLAID|BRAINTREE|ADYEN|RAZORPAY|PADDLE|CHARGEBEE|RECURLY|LEMON_?SQUEEZY|GUMROAD|KLARNA|AFFIRM|BREX|RAMP|MERCURY|CHIME|QUICKBOOKS|XERO|COINBASE|KRAKEN|BINANCE|ROBINHOOD|ALPACA|ETORO|METAMASK|SHOPIFY|AMAZON|EBAY|ETSY|WALMART|TARGET|BESTBUY|INSTACART|DOORDASH|UBER|UBEREATS|UBER_EATS|LYFT|GRUBHUB|POSTMATES|DELIVEROO|OPENTABLE|RESY|AIRBNB|EXPEDIA|BOOKING|BOOKING_COM|KAYAK|SKYSCANNER|HOTELS|TICKETMASTER|EVENTBRITE|STUBHUB|SEATGEEK|FANDANGO)(_|$)/i;
 /** Words in a tool's name that buy, pay, book or bill, in any app. */
 const PAY_TOOL = /(^|_)(PAY|PAYS|PAYMENT|PAYMENTS|PAYOUT|PAYOUTS|PURCHASE|CHECKOUT|BUY|ORDER|ORDERS|SUBSCRIBE|SUBSCRIPTION|SUBSCRIPTIONS|BILLING|INVOICE|INVOICES|CHARGE|CHARGES|REFUND|REFUNDS|TRANSFER|TRANSFERS|WITHDRAW|WITHDRAWAL|DEPOSIT|SEND_MONEY|SEND_CRYPTO|CRYPTO|TIP|TIPS|DONATE|DONATION|BOOK|BOOKING|RESERVE|RESERVATION|RENEW|RENEWAL|UPGRADE|BID|RENT|TOPUP|TOP_UP|RIDE|DELIVERY|CART)(_|$)/i;
 /** The same, and the money apps, in the question shown or the action's arguments. */
-const PAY_WORDS = /\b(pay|pays|paid|payment|payout|buy|purchase|checkout|check out|order|subscribe|subscription|billing|invoice|charge|refund|transfer|withdraw|deposit|tip|donate|donation|book|booking|reserve|reservation|renew|renewal|upgrade|bid|rent|top up|send money|crypto|bitcoin|wallet|venmo|zelle|paypal|cash app|apple pay|google pay)\b/i;
-/** A currency symbol anywhere, or an amount in a currency's name or code. */
-const CURRENCY = /[$€£¥₹₩₽₺₪฿₿¢]|\b\d[\d,]*(?:\.\d+)?\s?(?:usd|eur|gbp|cad|aud|jpy|inr|mxn|chf|dollars?|bucks|euros?|pounds?|yen|rupees?|btc|eth|usdc|usdt|sats?)\b|\b(?:usd|eur|gbp|cad|aud|btc|eth|usdc)\s?\d/i;
+const PAY_WORDS = /\b(pay|pays|paid|payment|payout|amount|price|prices|total|subtotal|cost|fee|fees|fare|card number|credit card|debit card|cvv|cvc|buy|purchase|checkout|check out|order|subscribe|subscription|billing|invoice|charge|refund|transfer|withdraw|deposit|tip|donate|donation|book|booking|reserve|reservation|renew|renewal|upgrade|bid|rent|top up|send money|crypto|bitcoin|wallet|venmo|zelle|paypal|cash app|apple pay|google pay)\b/i;
+/** A currency symbol or code anywhere, an amount in a currency's name, or a card number. */
+const CURRENCY = /[$€£¥₹₩₽₺₪฿₿¢]|\b\d[\d,]*(?:\.\d+)?\s?(?:usd|eur|gbp|cad|aud|jpy|inr|mxn|chf|dollars?|bucks|euros?|pounds?|yen|rupees?|btc|eth|usdc|usdt|sats?)\b|\b(?:usd|eur|gbp|cad|aud|jpy|inr|mxn|chf|btc|eth|usdc|usdt)\b|\b(?:\d[ -]?){13,19}\b/i;
 
 /** Whether a remote step is in the pay tier, so its yes needs the approval key. The target can raise the tier but never lower it. */
 export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" | "overLimit">): boolean {
   if (step.overLimit === true || step.said === undefined || !NOT_PAY.has(step.said)) return true;
-  const tool = step.tool.replace(/^[a-z0-9]+__/i, "");
+  const tool = step.tool.replace(/^[a-z0-9]+__/i, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_");
   let args: string;
   try {
     args = JSON.stringify(step.args) ?? "";
   } catch {
     return true;
   }
-  const text = `${step.prompt}\n${args}`;
+  const text = `${step.prompt}\n${args}`.replace(/([a-z])([A-Z])/g, "$1 $2");
   return MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool) || PAY_WORDS.test(text) || CURRENCY.test(text);
 }
 
