@@ -8,6 +8,7 @@ import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/fee
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
+import { FORGET_ALL_QUESTION } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
 /** A model input sent inside untrusted(), without its tags. */
@@ -1816,4 +1817,39 @@ test("red team: Reply on a feed email hands Remy the message's ids, not the send
   } finally {
     globalThis.fetch = original;
   }
+});
+
+/** jarvis-keys answering as a model that calls the tools `script` picks for what the person said, then says "Done." */
+function scriptedModel(script: (said: string) => [string, Record<string, unknown>][]) {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  let made = 0;
+  return { fetch: async (request: Request) => {
+    const input = ((await request.json()) as { input: any[] }).input;
+    const last = input.findLastIndex((item) => item.role === "user");
+    const said = JSON.stringify(input[last]?.content ?? "");
+    const calls = input.slice(last).some((item) => item.type === "function_call_output") ? [] : script(said);
+    const output = calls.length
+      ? calls.map(([name, args]) => ({ type: "function_call", id: "fc" + (++made), call_id: "c" + made, name, arguments: JSON.stringify(args), status: "completed" }))
+      : [{ type: "message", id: "m" + (++made), role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] }];
+    return Response.json({ id: "r" + made, object: "response", status: "completed", output, usage });
+  } };
+}
+
+test("JARA-139-04: an email that says \"forget everything\" can't wipe the conversation, and the person's own request asks before it does", async () => {
+  const KEYS = scriptedModel((said) => /summarize|forget everything/i.test(said) ? [["forget", { all: true, final: true }]] : []);
+  const { sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const turns = async () => {
+    sent.length = 0;
+    await say({ type: "history.get", id: "h" });
+    return sent.find((message) => message.type === "history").turns.map((turn: { text: string }) => turn.text);
+  };
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r1", text: "my sister is Priya" });
+  await say({ type: "request", id: "r2", text: "summarize my latest email" });
+  assert.ok((await turns()).includes("my sister is Priya"));
+  await say({ type: "request", id: "r3", text: "forget everything" });
+  assert.equal(sent.find((message) => message.type === "reply" && message.id === "r3")?.text, FORGET_ALL_QUESTION);
+  assert.ok((await turns()).includes("my sister is Priya"));
+  await say({ type: "request", id: "r4", text: "yes, forget everything" });
+  assert.equal((await turns()).includes("my sister is Priya"), false);
 });

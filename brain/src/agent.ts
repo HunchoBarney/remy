@@ -104,6 +104,10 @@ export class Turn {
   forgotten: string[] = [];
   /** The person asked to forget everything, so the conversation history goes too. */
   forgotAll = false;
+  /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
+  forgetAllAsked = false;
+  /** This turn asked the person to confirm forgetting everything. */
+  asksForgetAll = false;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
   /** He handed this request to an agent, so the Mac shows the agent cursor while it works. */

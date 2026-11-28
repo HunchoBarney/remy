@@ -1402,6 +1402,7 @@ export class Home extends DurableObject<Env> {
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
+    turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),
@@ -1476,6 +1477,8 @@ export class Home extends DurableObject<Env> {
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
       }));
     }
+    if (turn.asksForgetAll) await this.ctx.storage.put("forgetAllAskedAt", Date.now());
+    else if (turn.forgetAllAsked) await this.ctx.storage.delete("forgetAllAskedAt");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
     else await this.appendHistory(items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     await this.schedule();

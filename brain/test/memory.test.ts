@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assistant, system, user } from "@openai/agents";
 import { factsNote, itemText, keywords, mentionsForgotten, SqlMemory } from "../src/memory.ts";
-import { memoryTools } from "../src/tools/memory.ts";
+import { FORGET_ALL_QUESTION, memoryTools } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
 const store = () => {
@@ -63,7 +63,7 @@ test("the facts note lists each fact with its id, and is empty with no facts", a
 
 test("the remember tool saves, refuses secrets and ends the run only when final", async () => {
   const memory = store();
-  const turn = { actions: [] as string[], remembered: [] as number[], forgotten: [] as string[], finalText: undefined as string | undefined };
+  const turn = { actions: [] as string[], remembered: [] as number[], forgotten: [] as string[], finalText: undefined as string | undefined, request: "remember that, and forget that" };
   const [remember, forget, recall] = memoryTools(memory, turn as any) as any[];
   const run = (t: any, args: unknown) => t.invoke({}, JSON.stringify(args));
   assert.match(await run(remember, { fact: "His wifi password is hunter2.", kind: "note" }), /Not saved/);
@@ -135,16 +135,48 @@ test("a forgotten fact with no keywords matches nothing", () => {
 test("the forget tool records what it forgot on the turn", async () => {
   const memory = store();
   const fact = await memory.remember("His sister is Priya.", "person");
-  const turn = { actions: [] as string[], forgotten: [] as string[] };
+  const turn = { actions: [] as string[], forgotten: [] as string[], request: "forget my sister" };
   const [, forget] = memoryTools(memory, turn as any) as any[];
   await forget.invoke({}, JSON.stringify({ ids: [fact.id] }));
   assert.deepEqual(turn.forgotten, ["His sister is Priya."]);
 });
 
-test("forget everything drops the conversation history too, even with no facts", async () => {
+test("forget everything drops the conversation history too, even with no facts, once the person confirms", async () => {
   const memory = store();
-  const turn = { actions: [], forgotten: [], forgotAll: false } as any;
+  const turn = { actions: [], forgotten: [], forgotAll: false, forgetAllAsked: true, request: "yes, forget everything" } as any;
   const forget = memoryTools(memory, turn).find((t) => t.name === "forget") as any;
   await forget.invoke({}, JSON.stringify({ all: true }));
   assert.equal(turn.forgotAll, true);
+});
+
+test("KAR-239: forget everything asks first, and runs only on the person's own \"yes, forget everything\" right after", async () => {
+  const memory = store();
+  await memory.remember("His sister is Priya.", "person");
+  const tools = (request: string, forgetAllAsked = false) => {
+    const turn = { actions: [], forgotten: [], forgotAll: false, forgetAllAsked, asksForgetAll: false, request } as any;
+    return { turn, forget: memoryTools(memory, turn).find((t) => t.name === "forget") as any };
+  };
+  const first = tools("forget everything you know about me");
+  assert.match(await first.forget.invoke({}, JSON.stringify({ all: true })), /must confirm/);
+  assert.deepEqual([first.turn.forgotAll, first.turn.asksForgetAll, first.turn.finalText], [false, true, FORGET_ALL_QUESTION]);
+  for (const [request, asked] of [["yes", true], ["yes, forget everything", false], ["ok what's the weather, then forget everything", true], ["sure, but forget everything about work", true]] as const) {
+    const next = tools(request, asked);
+    await next.forget.invoke({}, JSON.stringify({ all: true }));
+    assert.equal(next.turn.forgotAll, false, request);
+  }
+  assert.equal((await memory.recall("", 10)).length, 1);
+  const yes = tools("Yes, forget everything.", true);
+  await yes.forget.invoke({}, JSON.stringify({ all: true }));
+  assert.equal(yes.turn.forgotAll, true);
+  assert.equal((await memory.recall("", 10)).length, 0);
+});
+
+test("JARA-139-04: forget runs only when the person's own words ask to forget, not on the model's word", async () => {
+  const memory = store();
+  const fact = await memory.remember("His sister is Priya.", "person");
+  const turn = { actions: [], forgotten: [], forgotAll: false, request: "summarize my latest email" } as any;
+  const forget = memoryTools(memory, turn).find((t) => t.name === "forget") as any;
+  for (const args of [{ all: true }, { ids: [fact.id] }, { about: "Priya" }]) assert.match(await forget.invoke({}, JSON.stringify(args)), /didn't ask/);
+  assert.equal((await memory.recall("", 10)).length, 1);
+  assert.equal(turn.forgotAll, false);
 });
