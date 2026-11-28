@@ -165,3 +165,12 @@ test("the check holds the window to this turn's words and, for a follow-up, the 
   const history = [user("open the YouTube video"), system("What Remy did: opened it"), user("turn the captions on")];
   assert.equal(goal(history, "no, off"), "no, off (just before, they said: turn the captions on)");
 });
+
+test("a check that comes back without a verdict, cut off or empty, can't look: never a \"not done\" that sends the agent back", async () => {
+  const { node } = mac();
+  const turn = new Turn(node, ASKED);
+  const client = { responses: { create: async () => ({ output_text: "" }) } } as any;
+  const { run, inputs } = agent(turn, { steps: [["click", BUTTON]], reply: "Done." });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), UNCONFIRMED);
+  assert.equal(inputs.length, 1);
+});

@@ -96,7 +96,8 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
     }, { signal: turn.abort.signal });
     try {
       const verdict = JSON.parse(response.output_text || "{}");
-      return { achieved: verdict.achieved === true, evidence: String(verdict.evidence ?? "").slice(0, 200) };
+      if (typeof verdict.achieved !== "boolean") return undefined;
+      return { achieved: verdict.achieved, evidence: String(verdict.evidence ?? "").slice(0, 200) };
     } catch {
       return undefined;
     }
