@@ -38,6 +38,39 @@ readers="$(grep -rl 'SPARKLE_ED_PRIVATE_KEY' "$repo/.github")"
 [ "$readers" = "$workflow" ] || fail "something other than publish-update.yml names the signing key: $readers"
 pass "only the hand-run publish workflow on main reads the key"
 
+# Each job and the secrets it names; the key and the Cloudflare token never share one.
+job_of() { awk -v pat="$1" '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [a-z_-]+:$/ { job = $1 } in_jobs && index($0, pat) { sub(":", "", job); print job }' "$workflow" | sort -u; }
+[ "$(job_of 'secrets.SPARKLE_ED_PRIVATE_KEY')" = sign ] || fail "the signing key is named outside the sign job"
+[ "$(job_of 'secrets.CLOUDFLARE_API_TOKEN')" = publish ] || fail "the Cloudflare token is named outside the publish job"
+[ "$(job_of 'needs: alert')" = sign ] && [ "$(job_of 'needs: sign')" = publish ] || fail "the jobs don't run alert, then sign, then publish"
+[ "$(job_of 'sleep $((DELAY_MINUTES * 60))')" = alert ] && grep -qE '^  DELAY_MINUTES: [1-9][0-9]+$' "$workflow" ||
+    fail "the alert job doesn't wait DELAY_MINUTES before signing"
+pass "alert, then sign with only the key, then publish with only the Cloudflare token"
+
+# Every repo file the sign and publish jobs run is pinned in the workflow, the
+# pins match, and one changed byte fails them.
+grep -E '^ +[0-9a-f]{64}  ' "$workflow" | sed 's/^ *//' > "$work/pins-all"
+half=$(( $(wc -l < "$work/pins-all") / 2 ))
+head -n "$half" "$work/pins-all" > "$work/pins"
+tail -n "$half" "$work/pins-all" | cmp -s - "$work/pins" || fail "the sign and publish jobs pin different files"
+(cd "$repo" && shasum -a 256 -c --quiet "$work/pins") || fail "a pinned release file changed; update its SHA-256 in publish-update.yml"
+pinned="$(cut -c67- "$work/pins")"
+for need in sign-update.sh r2.sh; do grep -qx "nodes/mac/scripts/release/$need" <<< "$pinned" || fail "$need isn't pinned"; done
+while read -r file; do
+    for ref in $(grep -oE '\$(here|pinned)/[A-Za-z0-9_./-]+' "$repo/$file" | sed -E 's#^\$here/##; s#^\$pinned/#wrangler/#' | grep -v '^\.\./' | sort -u); do
+        grep -qx "nodes/mac/scripts/release/$ref" <<< "$pinned" || fail "$file runs $ref, which isn't pinned"
+    done
+done <<< "$pinned"
+mkdir "$work/copy"
+(cd "$repo" && tar -cf - $pinned) | tar -xf - -C "$work/copy"
+for file in $pinned; do
+    cp "$work/copy/$file" "$work/saved"
+    printf ' ' >> "$work/copy/$file"
+    (cd "$work/copy" && shasum -a 256 -c --quiet "$work/pins" >/dev/null 2>&1) && fail "a changed $file passed the pins"
+    cp "$work/saved" "$work/copy/$file"
+done
+pass "every file the workflow runs with a secret is pinned, and a changed byte fails"
+
 # A throwaway key, and a feed signed with it served on localhost.
 openssl rand -base64 32 > "$work/key"
 openssl rand -base64 32 > "$work/other"
@@ -104,3 +137,9 @@ sign "$work/key" "$sha" || fail "sign-update failed: $(cat "$work/err")"
 grep -q "$base/Remy-0.1.1-2.dmg" "$work/out/appcast.xml" && grep -q '<sparkle:version>1</sparkle:version>' "$work/out/appcast.xml" ||
     fail "the new appcast doesn't list both releases"
 pass "sign-update signs the DMG and an appcast listing it on top of the live one"
+REMY_PREVIOUS_BUILD=0 sign "$work/key" "$sha" && fail "sign-update built on a feed whose newest build wasn't the previous one"
+grep -q "newest build is 1, not 0" "$work/err" || fail "the build check failed for another reason: $(cat "$work/err")"
+python3 -I "$here/appcast.py" add --appcast "$work/signed.xml" --out "$work/next.xml" --previous-build 2 --build 3 \
+    --version 0.1.2 --minimum-system 26.0 --url "$base/Remy-0.1.2-3.dmg" --length 1 --ed-signature x \
+    --notes "$work/notes/0.1.1.md" 2>/dev/null && fail "a live feed missing the previous build was built on"
+pass "a live feed whose newest build isn't the previous one is refused"

@@ -1,8 +1,20 @@
 # Signs and publishes one Remy update (nodes/mac/RELEASE.md). The Sparkle
 # EdDSA private key exists only as the repository secret
-# SPARKLE_ED_PRIVATE_KEY, and only this workflow reads it. Run it by hand
-# from main after `make publish-update` has uploaded the DMG. It never runs
+# SPARKLE_ED_PRIVATE_KEY, and only this workflow names it. Run it by hand
+# from main after `make publish-update` has uploaded the DMG; it never runs
 # on a pull request or a push.
+#
+# 1. alert: opens an issue mentioning the owner with the version, build,
+#    SHA-256 and this run's link, then waits DELAY_MINUTES so he can cancel
+#    a run he didn't start.
+# 2. sign: the only job with the key. Every repo file it runs is checked
+#    against the SHA-256s below first, so only a change to this file can
+#    change what runs with the key.
+# 3. publish: the only job with the Cloudflare token, on another runner. It
+#    gets just the signed appcast and the list of pruned archives.
+#
+# Changing any pinned file means updating its SHA-256 here too
+# (scripts/release/test-release-scripts.sh checks they match).
 name: Publish update
 
 on:
@@ -12,19 +24,54 @@ on:
         description: The SHA-256 make publish-update printed
         required: true
         type: string
+      previous_build:
+        description: Only if the live appcast's newest build isn't this build minus one
+        required: false
+        type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: publish-update
   cancel-in-progress: false
 
+env:
+  DELAY_MINUTES: 30
+
 jobs:
-  publish:
+  alert:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Tell the owner, then wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ inputs.sha256 }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256 isn't a SHA-256"; exit 1; }
+          read -r version build < <(python3 -I -c 'import plistlib; p = plistlib.load(open("nodes/mac/Info.plist", "rb")); print(p["CFBundleShortVersionString"], p["CFBundleVersion"])')
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Signing Remy $version ($build) in $DELAY_MINUTES minutes" \
+            --body "@$OWNER: $ACTOR started Publish update for Remy $version ($build), DMG SHA-256 \`$SHA256\`. It signs and publishes in $DELAY_MINUTES minutes. If you didn't start it, cancel it now: $run"
+          sleep $((DELAY_MINUTES * 60))
+
+  sign:
+    needs: alert
     runs-on: macos-15
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -33,19 +80,74 @@ jobs:
       - name: Sign the DMG and the appcast
         env:
           SHA256: ${{ inputs.sha256 }}
+          REMY_PREVIOUS_BUILD: ${{ inputs.previous_build }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
-        run: nodes/mac/scripts/release/sign-update.sh "$SHA256" "$RUNNER_TEMP/signed"
+        run: |
+          shasum -a 256 -c --quiet <<'PINS'
+          1bd344fa93176fad23785dfe03effb3ccaf3d317dcf5ff4466f19dcff4253b4e  nodes/mac/scripts/release/sign-update.sh
+          bf60f0ed1d049e33a02e13f38df31bcd575bfafed4d6f8e74dc83be5f9067751  nodes/mac/scripts/release/config.sh
+          f93f5de988e8272610d17a503c5bbea214991a13b0fc800c58f07a74a615d26b  nodes/mac/scripts/release/check-dmg.sh
+          396c19631c4d5ce3754c9d25f58e24925bcc7b8037aee5351b8955eb11ab019c  nodes/mac/scripts/release/detach.sh
+          127ab5d8b68c7241197271fafb7c7086b5c05fbe5791ac5ac0d5bc9a9e3e5499  nodes/mac/scripts/release/ed25519-public.swift
+          4cccff0db036a4ab5957474310bfa2230bcfcd24074794162f0cba4d9fa01474  nodes/mac/scripts/release/fetch-sparkle-tools.sh
+          6496660eb4813fb21f816a00e06eaade6933e82256178e8e842a9c6741feadaa  nodes/mac/scripts/release/live-appcast.sh
+          e4b515f73523802bbbbdbab25a227ab4bbb5690760bbd7a99e6d1eaff7147fa5  nodes/mac/scripts/release/appcast.py
+          c3c2d53d8a0ab89c533b114a75b4996449b72c6301b6d3c7bcf6a4641d96a8e0  nodes/mac/scripts/release/r2.sh
+          cd7501c926da93c26ca9c92b9b7dd86ea30e67c37d2789c5588e77a1c0faeab3  nodes/mac/scripts/release/wrangler.sh
+          b6451bb76c4440be4097d457051a054a072a436af112b2e20dc06631c6235a97  nodes/mac/scripts/release/wrangler/package.json
+          b12b608ba4767b469bf90a73bcd08b319ca3bb704a93117bcb3ba731787de785  nodes/mac/scripts/release/wrangler/pnpm-lock.yaml
+          PINS
+          nodes/mac/scripts/release/sign-update.sh "$SHA256" "$RUNNER_TEMP/signed"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: |
+            ${{ runner.temp }}/signed/appcast.xml
+            ${{ runner.temp }}/signed/pruned.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: ${{ runner.temp }}/signed
 
       - name: Publish the appcast
-        working-directory: nodes/mac
         env:
           CLOUDFLARE_ACCOUNT_ID: 0ea011a6ea09b1ea386988909e026658
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
+          shasum -a 256 -c --quiet <<'PINS'
+          1bd344fa93176fad23785dfe03effb3ccaf3d317dcf5ff4466f19dcff4253b4e  nodes/mac/scripts/release/sign-update.sh
+          bf60f0ed1d049e33a02e13f38df31bcd575bfafed4d6f8e74dc83be5f9067751  nodes/mac/scripts/release/config.sh
+          f93f5de988e8272610d17a503c5bbea214991a13b0fc800c58f07a74a615d26b  nodes/mac/scripts/release/check-dmg.sh
+          396c19631c4d5ce3754c9d25f58e24925bcc7b8037aee5351b8955eb11ab019c  nodes/mac/scripts/release/detach.sh
+          127ab5d8b68c7241197271fafb7c7086b5c05fbe5791ac5ac0d5bc9a9e3e5499  nodes/mac/scripts/release/ed25519-public.swift
+          4cccff0db036a4ab5957474310bfa2230bcfcd24074794162f0cba4d9fa01474  nodes/mac/scripts/release/fetch-sparkle-tools.sh
+          6496660eb4813fb21f816a00e06eaade6933e82256178e8e842a9c6741feadaa  nodes/mac/scripts/release/live-appcast.sh
+          e4b515f73523802bbbbdbab25a227ab4bbb5690760bbd7a99e6d1eaff7147fa5  nodes/mac/scripts/release/appcast.py
+          c3c2d53d8a0ab89c533b114a75b4996449b72c6301b6d3c7bcf6a4641d96a8e0  nodes/mac/scripts/release/r2.sh
+          cd7501c926da93c26ca9c92b9b7dd86ea30e67c37d2789c5588e77a1c0faeab3  nodes/mac/scripts/release/wrangler.sh
+          b6451bb76c4440be4097d457051a054a072a436af112b2e20dc06631c6235a97  nodes/mac/scripts/release/wrangler/package.json
+          b12b608ba4767b469bf90a73bcd08b319ca3bb704a93117bcb3ba731787de785  nodes/mac/scripts/release/wrangler/pnpm-lock.yaml
+          PINS
           signed="$RUNNER_TEMP/signed"
-          scripts/release/r2.sh put "$signed/appcast.xml" appcast.xml "application/rss+xml; charset=utf-8" "public, max-age=300"
+          release=nodes/mac/scripts/release
+          "$release/r2.sh" put "$signed/appcast.xml" appcast.xml "application/rss+xml; charset=utf-8" "public, max-age=300"
           while read -r old; do
-            if [ -n "$old" ]; then scripts/release/r2.sh delete "$old" || true; fi
+            if [ -n "$old" ]; then "$release/r2.sh" delete "$old" || true; fi
           done < "$signed/pruned.txt"
           for _ in 1 2 3 4 5 6; do
             if curl -fsS https://remy-updates.pages.dev/appcast.xml | cmp -s - "$signed/appcast.xml"; then

@@ -1,5 +1,5 @@
-# These decide what can read the Sparkle signing key (nodes/mac/RELEASE.md).
-# Agents act on GitHub as the owner, so this keeps changes visible rather
-# than blocked.
+# What can run with the Sparkle signing key (nodes/mac/RELEASE.md). On a
+# private repository on GitHub Free this isn't enforced; it only names who
+# must read these changes.
 /.github/ @HunchoBarney
 /nodes/mac/scripts/release/ @HunchoBarney

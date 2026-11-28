@@ -3,7 +3,7 @@
 
     appcast.py add --appcast live.xml --out appcast.xml --build 7 --version 0.1.6 \
         --minimum-system 26.0 --url https://.../Remy-0.1.6.dmg --length 123 \
-        --ed-signature '...' --notes release-notes/0.1.6.md [--keep 5]
+        --ed-signature '...' --notes release-notes/0.1.6.md [--keep 5] [--previous-build 6]
 
 The live feed may be missing (first release) and may carry sign_update's
 signature comments; both are fine, since ElementTree drops comments and the
@@ -11,7 +11,9 @@ caller re-signs the result. The new item goes first, an item with the same
 build is replaced, a build older than the newest listed is refused, and only
 the newest --keep items stay. The archive file names of items dropped by
 --keep are printed one per line so the caller can delete them, except one a
-kept item still points to.
+kept item still points to. With --previous-build, a live feed whose newest
+build isn't exactly that is refused, so a replayed older feed can't drop
+newer releases.
 """
 import argparse
 import email.utils
@@ -68,6 +70,10 @@ def add(args):
         raise SystemExit("appcast: %s is empty" % args.notes)
 
     root, channel = load(args.appcast)
+    listed = max((build_of(item) for item in channel.findall("item")), default=-1)
+    if args.previous_build is not None and listed != args.previous_build:
+        raise SystemExit("appcast: the live feed's newest build is %d, not %d; refusing to build on it"
+                         % (listed, args.previous_build))
     items = [item for item in channel.findall("item") if build_of(item) != int(args.build)]
     newest = max((build_of(item) for item in items), default=-1)
     if int(args.build) < newest:
@@ -117,6 +123,8 @@ def main(argv):
     adding.add_argument("--ed-signature", required=True)
     adding.add_argument("--notes", required=True)
     adding.add_argument("--keep", type=int, default=5)
+    adding.add_argument("--previous-build", type=int,
+                        help="refuse unless the live feed's newest build is exactly this")
     args = parser.parse_args(argv)
     if args.keep < 1:
         parser.error("--keep must be at least 1")

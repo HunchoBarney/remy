@@ -36,15 +36,21 @@ flowchart LR
 4. Merge the version bump to main, then GitHub → Actions → **Publish
    update** → Run workflow on `main` with that SHA-256. The workflow
    (`.github/workflows/publish-update.yml`, `scripts/release/sign-update.sh`)
-   is the only place the EdDSA private key is used. It downloads the
-   archive, checks its SHA-256 and the app inside, checks the key matches
-   `SUPublicEDKey`, signs the DMG, adds it to the live appcast only if that
-   feed's signature verifies with the key (a missing feed is refused unless
-   `REMY_FIRST_RELEASE=1`), signs the new appcast, publishes it, deletes
-   archives it no longer lists (it keeps 5) and checks the live feed is the
-   one it signed. `sign_update` runs from a fresh copy checked against its
-   pinned SHA-256, and the key reaches it on stdin only. The workflow runs
-   only when started by hand on main, never on a pull request or a push.
+   is the only place the EdDSA private key is used. First it opens an issue
+   that mentions the owner with the version, build, SHA-256 and run link,
+   and waits 30 minutes (`DELAY_MINUTES`): cancel the run there if you
+   didn't start it. The sign job then checks every repo file it runs
+   against SHA-256s kept in the workflow, downloads the archive, checks its
+   SHA-256 and the app inside, checks the key matches `SUPublicEDKey`,
+   signs the DMG, and adds it to the live appcast only if that feed's
+   signature verifies with the key and its newest build is this build minus
+   one (the `previous_build` input overrides that; a missing feed is
+   refused). The key reaches `sign_update`, run from a fresh copy checked
+   against its pinned SHA-256, on stdin only, and no other process inherits
+   it. A separate publish job, on another runner with only the Cloudflare
+   token, uploads the signed appcast, deletes archives it no longer lists
+   (it keeps 5) and checks the live feed is the one signed. Changing a
+   pinned script means updating its SHA-256 in the workflow too.
    `scripts/release/test-release-scripts.sh` checks these guards with
    throwaway keys and a throwaway DMG.
 
@@ -101,10 +107,16 @@ r2.dev URL is no longer used.
      delete the Keychain item: Keychain Access → login → search
      `sparkle-project.org` (account `remy`) → Delete.
 
-  The remaining risk: anything holding the owner's GitHub token can change
-  a workflow, on main or on a branch it then runs, to read the secret.
-  CODEOWNERS covers `.github/` and the release scripts so such a change
-  shows up for review.
+  5. Drop the `workflow` scope from this Mac's GitHub CLI login
+     (`gh auth refresh -h github.com --remove-scopes workflow`) and edit
+     workflows only on github.com. Then nothing on this Mac can change
+     what runs with the key: the workflow pins every script it runs.
+
+  The remaining risk: any token with the `workflow` scope can add or change
+  a workflow on any branch to read the key, and any token that can run
+  workflows can start a signing, which the alert issue and the 30-minute
+  wait leave him time to cancel. On a private repository on GitHub Free,
+  branch protection, environments and CODEOWNERS aren't enforced.
 - **The signing certificate.** Until the Developer ID build, every beta
   build must be signed by the same self-signed "Jev Voice Local Dev"
   certificate (valid to 2036), or testers lose their permissions on the next
