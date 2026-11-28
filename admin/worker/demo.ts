@@ -1,4 +1,5 @@
 import type { Crash, Day, FailureGroup, Feedback, Funnel, GazeDiagnostics, Inbox, Invite, Issued, LiveRun, Outcome, Overview, Person, RequestDetail, Step } from "../shared/types.ts";
+import { funnelOf } from "./insights.ts";
 import { MAX_EXTRA_CENTS, type Source, SourceError } from "./source.ts";
 
 /** The preview's made-up beta: nine testers, a few open invites and two weeks of use. Actions change it until the isolate restarts. */
@@ -272,26 +273,13 @@ export function demoSource(): Source {
       return [...groups.values()].filter((group) => group.total || group.prior).sort((a, b) => b.total - a.total);
     },
     async funnel() {
-      const people = [...s.journeys.values()];
-      const count = (key: keyof Funnel["people"][number]) => people.filter((row) => row[key] !== undefined && row[key] !== false).length;
-      const of = people.length;
-      return {
-        stages: [
-          { key: "invited", label: "Invited", count: of, of },
-          { key: "installed", label: "Installed", count: count("installed"), of },
-          { key: "onboarded", label: "Set up", count: count("onboarded"), of },
-          { key: "firstRequest", label: "First request", count: count("firstRequest"), of },
-          { key: "day2", label: "Back day 2", count: count("day2"), of: people.filter((row) => row.day2 !== undefined).length },
-          { key: "day7", label: "Back day 7", count: count("day7"), of: people.filter((row) => row.day7 !== undefined).length },
-        ],
-        people,
-      };
+      return funnelOf([...s.journeys.values()]);
     },
     async live(): Promise<LiveRun[]> {
       const [maya, dev] = s.people.filter((person) => !person.owner && !person.revoked);
       return [
-        ...(maya ? [{ id: "run_live_1", person: maya.name, home: maya.id, app: "Safari", label: "Table at Nopa", startedAt: now - 42_000, step: "click" }] : []),
-        ...(dev ? [{ id: "run_live_2", person: dev.name, home: dev.id, app: "Mail", label: "Inbox cleanup", startedAt: now - 3 * 60_000, step: "mail.search" }] : []),
+        ...(maya ? [{ id: "run_live_1", person: maya.name, home: maya.id, app: "Safari", startedAt: now - 42_000 }] : []),
+        ...(dev ? [{ id: "run_live_2", person: dev.name, home: dev.id, app: "Mail", startedAt: now - 3 * 60_000 }] : []),
       ];
     },
     async system() {

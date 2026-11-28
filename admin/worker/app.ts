@@ -1,6 +1,6 @@
 import type { AuditOutcome, Plan } from "../shared/types.ts";
 import { attention, inboxWithMarks } from "./insights.ts";
-import { passkeyOptions, passkeyVerify, STEP_UP_ACTIONS } from "./passkey.ts";
+import { bodyHash, passkeyOptions, passkeyVerify, STEP_UP_ACTIONS } from "./passkey.ts";
 import { csrfRefusal, csrfToken, type Identity, SECURITY_HEADERS } from "./security.ts";
 import { ACCOUNT_ID, MAX_EXTRA_CENTS, NAME_CHARS, SHORT_INSTALL, type Source, SourceError } from "./source.ts";
 import type { Store } from "./store.ts";
@@ -12,6 +12,8 @@ export interface Deps {
   store: Store;
   assets(request: Request): Promise<Response>;
   demo: boolean;
+  /** PASSKEY_ENROLL: the one-time secret a passkey registration needs; none means no passkey can be registered. */
+  enroll?: string;
 }
 
 const withHeaders = (response: Response) => {
@@ -46,10 +48,34 @@ const ids = (input: Record<string, unknown>) => {
   return list as string[];
 };
 
+const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro" };
+
+/** What a Touch ID confirmation approves, in words the owner can check: who, which Mac, how much. */
+async function approval(name: string, target: string, input: Record<string, unknown>, source: Source): Promise<string> {
+  const [home, short] = target.split("/");
+  const who = home === "owner" ? "you" : (await source.people().catch(() => [])).find((person) => person.id === home)?.name ?? "this tester";
+  switch (name) {
+    case "invite.issue": return typeof input.name === "string" && input.name.trim() ? `Issue an invite for ${input.name.trim().slice(0, NAME_CHARS)}` : "Issue an invite";
+    case "invite.reissue": return `Make a new code for ${who}`;
+    case "account.revoke": return `Revoke ${who} and delete their data`;
+    case "install.revoke": return `Sign out Mac ${short} (${who})`;
+    case "home.allowance": return typeof input.cents === "number" ? `Give ${who} $${(input.cents / 100).toFixed(2)} more today` : `Give ${who} more today`;
+    case "account.plan": return `Move ${who} to ${PLAN_NAMES[String(input.plan)] ?? "Beta"}`;
+    default: return "Add a Mac to your home";
+  }
+}
+
 function action(path: string, request: Request, who: Identity, deps: Deps): Action | null {
   const { source, store, demo } = deps;
   if (path === "/api/passkey/options") {
-    return { name: "passkey.options", run: async (input) => ({ reply: await passkeyOptions(store, request, who.session, demo, input) }) };
+    return {
+      name: "passkey.options",
+      run: async (input) => {
+        const made = await passkeyOptions(store, request, who.session, demo, input, deps.enroll);
+        const body = (input.body ?? {}) as Record<string, unknown>;
+        return { reply: { ...made, label: await approval(String(input.action), String(input.target ?? ""), body, source) } };
+      },
+    };
   }
   if (path === "/api/passkey/verify") {
     return {
@@ -127,8 +153,8 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
 
 /**
  * The dashboard: the owner's page and its API. Every request must come from the owner through Cloudflare
- * Access. Every POST must also pass the CSRF check, every change needs a Touch ID grant from the last two
- * minutes (a browser Remy drives can't make one), and every POST, done or refused, goes in the audit log.
+ * Access. Every POST must also pass the CSRF check, every change needs a Touch ID grant for exactly that
+ * action, target and body (a browser Remy drives can't make one), and every POST, done or refused, goes in the audit log.
  */
 export async function handle(request: Request, deps: Deps): Promise<Response> {
   const { pathname } = new URL(request.url);
@@ -142,19 +168,24 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     if (!found) return refuse(404, "not_found");
     const log = (outcome: AuditOutcome, detail?: string, target = found.target) =>
       deps.store.record({ actor: who.email, action: found.name, ...(target ? { target } : {}), outcome, ...(detail ? { detail } : {}) });
+    /** An outcome the audit log couldn't take after the action ran: one line in Workers Logs, never a code or token, and false. */
+    const outcome = (result: AuditOutcome, detail?: string, target = found.target) => log(result, detail, target).then(() => true, () => {
+      console.error(JSON.stringify({ audit: "outcome_lost", action: found.name, ...(target ? { target } : {}), outcome: result }));
+      return false;
+    });
     const refused = await csrfRefusal(request, deps.csrfSecret, who.session);
     if (refused) {
       await log("refused", refused);
       return refuse(403, refused);
     }
-    if (STEP_UP_ACTIONS.has(found.name) && !(await deps.store.consumeGrant(who.session, found.name, found.target ?? "", Date.now()))) {
-      await log("refused", "step_up");
-      return json({ error: "step_up", action: found.name, target: found.target ?? "" }, 403);
-    }
     const input = await body(request);
     if (!input) {
       await log("refused", "invalid");
       return refuse(400, "invalid");
+    }
+    if (STEP_UP_ACTIONS.has(found.name) && !(await deps.store.consumeGrant(who.session, found.name, found.target ?? "", await bodyHash(input), Date.now()))) {
+      await log("refused", "step_up");
+      return json({ error: "step_up", action: found.name, target: found.target ?? "", label: await approval(found.name, found.target ?? "", input, deps.source) }, 403);
     }
     if (found.name !== "passkey.options") {
       try {
@@ -168,11 +199,12 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
       done = await found.run(input);
     } catch (error) {
       const known = error instanceof SourceError;
-      await log(known && error.status < 500 ? "refused" : "failed", known ? error.code : "error").catch(() => {});
+      await outcome(known && error.status < 500 ? "refused" : "failed", known ? error.code : "error");
       return known ? refuse(error.status, error.code) : refuse(502, "unavailable");
     }
-    if (found.name !== "passkey.options") await log("ok", done.detail, done.target ?? found.target).catch(() => {});
-    return json(done.reply, 200);
+    const reply = json(done.reply, 200);
+    if (found.name !== "passkey.options" && !(await outcome("ok", done.detail, done.target ?? found.target))) reply.headers.set("x-audit", "incomplete");
+    return reply;
   }
 
   if (request.method !== "GET") return refuse(405, "method_not_allowed");
