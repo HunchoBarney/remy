@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Observation
 import RemyKit
 import UIKit
@@ -42,6 +43,7 @@ final class Remy {
 
     private let link: NodeLink
     private var waitingReplies: [String: CheckedContinuation<String, Never>] = [:]
+    private var waitingNonces: [String: CheckedContinuation<String?, Never>] = [:]
     private var active = true
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var pushToken: String?
@@ -54,7 +56,7 @@ final class Remy {
     }
 
     static func hello() -> [String: Any] {
-        ["type": "hello", "device": ["kind": "ios", "name": UIDevice.current.name], "tools": [] as [Any],
+        ["type": "hello", "device": ["kind": "ios", "name": UIDevice.current.name, "remote": true] as [String: Any], "tools": [] as [Any],
          "time_zone": TimeZone.current.identifier, "runs": false]
     }
 
@@ -209,13 +211,74 @@ final class Remy {
 
     // MARK: the yes
 
-    /// His tap in the app.
+    /// His tap in the app. A yes for a step on another device is signed with
+    /// this iPhone's approval key, which asks for Face ID first.
     func answer(yes: Bool) {
         guard let confirm, !answering else { return }
         answering = true
-        if !link.send(["type": "confirm.answer", "id": confirm.id, "yes": yes]) {
+        if yes, confirm.remote {
+            Task { await approve(confirm) }
+            return
+        }
+        sendAnswer(["type": "confirm.answer", "id": confirm.id, "yes": yes])
+    }
+
+    private func sendAnswer(_ answer: [String: Any]) {
+        guard link.send(answer) else {
             answering = false
             notice = "Remy isn't connected, so nothing was sent. Try again in a moment."
+            return
+        }
+    }
+
+    private func approve(_ confirm: Confirm) async {
+        guard let approval = confirm.approval, let expires = Self.text(approval.expires) else {
+            answering = false
+            notice = "Steps on another device can't be approved from the iPhone yet."
+            return
+        }
+        do {
+            let install = try await Services.installID()
+            let context = try await ApprovalKey.authenticate(reason: "Approve this on your \(confirm.device.map(Self.deviceLabel) ?? "other device")")
+            if !UserDefaults.standard.bool(forKey: "approvalKeyRegistered") {
+                guard let nonce = await registrationNonce() else { throw RemyError("Remy couldn't set up approvals. Try again.") }
+                let made = try ApprovalKey.registration(nonce: nonce, install: install, context: context)
+                guard link.send(["type": "approval_key.register", "id": nextID("key"), "alg": "es256", "key": made.key, "signature": made.signature]) else {
+                    throw RemyError("Remy isn't connected, so nothing was sent.")
+                }
+                UserDefaults.standard.set(true, forKey: "approvalKeyRegistered")
+            }
+            let signature = try ApprovalKey.approve(confirm: confirm.id, nonce: approval.nonce, requester: install, target: approval.target,
+                                                    expires: expires, action: approval.action, context: context)
+            sendAnswer(["type": "confirm.answer", "id": confirm.id, "yes": true, "signature": signature])
+        } catch {
+            answering = false
+            if (error as? LAError)?.code != .userCancel { notice = error.localizedDescription }
+        }
+    }
+
+    private func registrationNonce() async -> String? {
+        let id = nextID("challenge")
+        guard link.send(["type": "approval_key.challenge", "id": id]) else { return nil }
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            self?.waitingNonces.removeValue(forKey: id)?.resume(returning: nil)
+        }
+        defer { timeout.cancel() }
+        return await withCheckedContinuation { waitingNonces[id] = $0 }
+    }
+
+    /// A number exactly as the brain wrote it into the text it verifies.
+    private static func text(_ value: JSONValue) -> String? {
+        if let integer = value.integer { return String(integer) }
+        return value.string
+    }
+
+    private static func deviceLabel(_ prefix: String) -> String {
+        switch prefix.prefix(2) {
+        case "pc": "PC"
+        case "tv": "TV"
+        default: "Mac"
         }
     }
 
@@ -297,7 +360,11 @@ final class Remy {
                 if id.contains("-send-") { sending.removeAll() }
                 if id.contains("-draft-") { drafting.removeAll() }
             }
+            if message["error"]?.string == "approval_key_required" { UserDefaults.standard.set(false, forKey: "approvalKeyRegistered") }
             notice = message["error"]?.string
+        case "approval_key.challenge":
+            guard let id = message["id"]?.string else { return }
+            waitingNonces.removeValue(forKey: id)?.resume(returning: message["nonce"]?.string)
         case "history":
             let turns = message["turns"]?.array ?? []
             let seen = Set(lines.map(\.id))

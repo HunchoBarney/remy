@@ -77,13 +77,23 @@ public struct FeedItem: Decodable, Equatable, Sendable, Identifiable, Hashable {
 }
 
 /// A question the brain holds a step on: the yes for a send, a delete, a pay.
+/// A step on another device (`remote`) carries the challenge his approval key signs.
 public struct Confirm: Decodable, Equatable, Sendable, Identifiable {
     public enum Kind: String, Decodable, Sendable { case send, delete, pay, other }
+    public struct Approval: Decodable, Equatable, Sendable {
+        public let nonce: String
+        public let expires: JSONValue
+        public let target: String
+        public let action: String
+    }
     public let id: String
     public let prompt: String
     public let app: String?
     public let kind: Kind
     public let expiresAt: Double
+    public let remote: Bool
+    public let device: String?
+    public let approval: Approval?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -92,9 +102,12 @@ public struct Confirm: Decodable, Equatable, Sendable, Identifiable {
         app = try? c.decodeIfPresent(String.self, forKey: .app)
         kind = (try? c.decode(Kind.self, forKey: .kind)) ?? .other
         expiresAt = try c.decode(Double.self, forKey: .expiresAt)
+        remote = (try? c.decodeIfPresent(Bool.self, forKey: .remote)) ?? false
+        device = try? c.decodeIfPresent(String.self, forKey: .device)
+        approval = try? c.decodeIfPresent(Approval.self, forKey: .approval)
     }
 
-    enum CodingKeys: String, CodingKey { case id, prompt, app, kind, expiresAt }
+    enum CodingKeys: String, CodingKey { case id, prompt, app, kind, expiresAt, remote, device, approval }
 
     public var expires: Date { Date(timeIntervalSince1970: expiresAt / 1000) }
 }
