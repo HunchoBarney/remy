@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -11,7 +11,9 @@ import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
+import { ApprovalKeys } from "./approval-keys.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
+import { OwnerPasskeys } from "./passkeys.ts";
 import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -191,6 +193,8 @@ const CALLS_REFUSED = {
 };
 /** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
 const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
+/** What a bare yes hears when two questions were waiting on it, so Remy won't guess which one it approves. */
+export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
@@ -273,6 +277,8 @@ export class Directory extends DurableObject<Env> {
   private readonly apps = new Catalog(this.sql, this.env.COMPOSIO_API_KEY);
   private readonly accounts = new Accounts(this.sql);
   private readonly devices = new DeviceKeys(this.sql);
+  private readonly approvals = new ApprovalKeys(this.sql);
+  private readonly passkeys = new OwnerPasskeys(this.sql);
   private readonly inbox = new Inbox(this.sql);
   private readonly spend = new Spend(this.sql);
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
@@ -371,6 +377,8 @@ export class Directory extends DurableObject<Env> {
       accounts: this.accounts,
       devices: this.devices,
       deviceKeysRequired: this.env.DEVICE_KEYS === "required",
+      approvals: this.approvals,
+      passkeys: this.passkeys,
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
@@ -437,6 +445,8 @@ export class Home extends DurableObject<Env> {
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, and when it was asked. */
   private pendingConfirm?: { id: string; at: number };
+  /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
+  private pendingContested = false;
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
@@ -1197,6 +1207,7 @@ export class Home extends DurableObject<Env> {
         const action = this.pendingAction;
         if (!action || action.tool === REMY_MAC) {
           const request = typeof message.request === "string" && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
+          this.pendingContested = false;
           await this.answer(ws, request, "yes", [], "typed");
           return;
         }
@@ -1422,8 +1433,14 @@ export class Home extends DurableObject<Env> {
     }
   }
 
+  /** Whether a question asked of this install is still waiting for its yes. */
+  private waiting(ws: WebSocket): boolean {
+    return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+  }
+
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
   private ask(ws: WebSocket, ask: Ask): void {
+    this.pendingContested = this.waiting(ws);
     this.pending = ask.prompt;
     this.pendingNode = attached(ws).node;
     this.pendingToken = undefined;
@@ -1875,6 +1892,12 @@ export class Home extends DurableObject<Env> {
       }
       return void await this.say(ws, id, text, undefined, `Okay, I cancelled it on the ${where}.`);
     }
+    if (mine && this.pendingContested && this.waiting(ws) && affirmative(text)) {
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
+      this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
+      this.pendingContested = false;
+      return void await this.say(ws, id, text, undefined, CONTESTED_YES);
+    }
     let carried: { label: string; slot: number } | undefined;
     if (concurrent) {
       const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
@@ -2029,6 +2052,8 @@ export class Home extends DurableObject<Env> {
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
     turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
+    const forgetAsked = await this.ctx.storage.get<ForgetTarget & { at: number }>("forgetAsked");
+    if (forgetAsked && Date.now() - forgetAsked.at <= CONFIRM_TTL_MS) turn.forgetAsked = forgetAsked;
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: cacheable,
@@ -2104,6 +2129,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
     if (state === "confirm") {
+      this.pendingContested = this.waiting(ws);
       this.pending = turn.consent;
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;
@@ -2119,6 +2145,8 @@ export class Home extends DurableObject<Env> {
     }
     if (turn.asksForgetAll) await this.ctx.storage.put("forgetAllAskedAt", Date.now());
     else if (turn.forgetAllAsked) await this.ctx.storage.delete("forgetAllAskedAt");
+    if (turn.asksForget) await this.ctx.storage.put("forgetAsked", { ...turn.asksForget, at: Date.now() });
+    else if (turn.forgetAsked) await this.ctx.storage.delete("forgetAsked");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
     else await this.appendHistory(items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     await this.schedule();

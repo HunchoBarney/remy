@@ -25,10 +25,14 @@ struct TurnTiming {
     var replySpoken: TimeInterval?
     /// One entry per brain model call: input, cached, cache_write, output and ms.
     var brain: [[String: Int]] = []
+    /// The Mac heard the request out and chose to run it or open Live.
+    var macDecided: TimeInterval?
+    /// It ran on the Mac with no session: when the person stopped speaking, and when it was done.
+    var ranOnMac: (speechEnded: TimeInterval, done: TimeInterval)?
 
     /// Speech that got no answer is the room, not a turn.
     var row: [String: Any]? {
-        guard firstAudioMs != nil || delegated != nil else { return nil }
+        guard firstAudioMs != nil || delegated != nil || ranOnMac != nil else { return nil }
         var row: [String: Any] = [:]
         func ms(_ from: TimeInterval?, _ to: TimeInterval?) -> Int? {
             guard let from, let to else { return nil }
@@ -38,6 +42,12 @@ struct TurnTiming {
             row["warm"] = wake.warm
             row["wake_confirm_ms"] = ms(wake.phraseEnded, wake.confirmed)
             if let span = ms(wake.phraseEnded, listening) { row["wake_session_ms"] = span }
+        }
+        if let span = ms(wake?.confirmed, macDecided) { row["mac_hear_ms"] = span }
+        if let ranOnMac {
+            row["on_mac"] = true
+            if let span = ms(ranOnMac.speechEnded, ranOnMac.done) { row["speech_done_ms"] = span }
+            if let span = ms(macDecided, ranOnMac.done) { row["mac_run_ms"] = span }
         }
         if let speechEndMs, let firstAudioMs { row["speech_audio_ms"] = firstAudioMs - speechEndMs }
         if let delegation { row["request"] = delegation }
@@ -100,6 +110,17 @@ struct TurnLog {
         guard turn.delegation == id, turn.replied == nil else { return }
         turn.replied = now
         turn.brain = brain
+    }
+
+    mutating func decidedOnMac(at now: TimeInterval) {
+        if turn.wake != nil { turn.macDecided = now }
+    }
+
+    /// The request ran on the Mac with no session: its turn is over.
+    mutating func ranOnMac(_ id: String, speechEnded: TimeInterval, at now: TimeInterval) -> [String: Any]? {
+        turn.delegation = id
+        turn.ranOnMac = (speechEnded, now)
+        return end()
     }
 
     mutating func end() -> [String: Any]? {

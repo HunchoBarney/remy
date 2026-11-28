@@ -242,7 +242,7 @@ final class NodeTools {
     /// ahead: screenshots name what the model clicks, and asking about every
     /// unnamed pixel made the old app unusable. Typing that holds a newline
     /// presses Return, so it's checked as Return too.
-    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?) -> NodeResult? {
+    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?, near: (() -> String?)? = nil) -> NodeResult? {
         let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
         if let file = CodeSurfaces.runnable(tool, args, app: pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, label: label),
@@ -260,6 +260,11 @@ final class NodeTools {
         }
         switch decision {
         case .deny(let why): return .failed(why)
+        case .askFirst(.unnamed):
+            guard let shown = near?() ?? readConsequence(pid: pid, window: args["window_id"]?.integer, around: args["element_token"]?.string) else { break }
+            let place = ["x", "y", "element_token"].compactMap { args[$0].map { "\($0)" } }.joined(separator: ",")
+            return confirm(Consequence.unnamed.question(target: shown), step: [tool, pid.map(String.init) ?? "", args["window_id"]?.integer.map(String.init) ?? "",
+                                                                                 "unnamed", place].joined(separator: "|"), approval: approval)
         case .askFirst(let consequence) where consequence != .unnamed:
             let window = args["window_id"]?.integer.map(String.init) ?? ""
             let typed = (args["text"] ?? args["value"])?.string ?? ""
@@ -267,9 +272,19 @@ final class NodeTools {
                            approval: approval)
         case .allow, .needsConfirm, .askFirst: break
         }
+        if let shown = formSubmit(tool, args, pid: pid) {
+            let field = label.map { "\u{201C}\($0)\u{201D}" } ?? "this field"
+            let beside = shown == Self.unchecked ? "I couldn't check what it would submit" : "\u{201C}\(shown)\u{201D} is right there"
+            let question = "That key in \(field) could submit it, and \(beside). Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+            let app = pid.map(String.init) ?? ""
+            let window = args["window_id"]?.integer.map(String.init) ?? ""
+            let typed: String = (args["text"] ?? args["value"])?.string ?? ""
+            return confirm(question, step: [tool, app, window, "submit", label ?? "", typed].joined(separator: "|"), approval: approval)
+        }
         let typed = CuaPolicy.typingTools.contains(tool) ? (args["text"] ?? args["value"])?.string ?? "" : ""
         guard typed.contains(where: \.isNewline) else { return nil }
-        return check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null], label: label, pid: pid, approval: approval)
+        return check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null, "element_token": args["element_token"] ?? .null],
+                     label: label, pid: pid, approval: approval)
     }
 
     /// Asks before a step only the person can approve, such as a send or a
@@ -473,10 +488,11 @@ final class NodeTools {
             "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID)), "session": .string(session)]
         switch kind {
         case "click", "double_click":
-            let label = elementLabel(atPixel: x, y)
+            let hit = hitElement(atPixel: x, y)
+            let label = hit.flatMap(Self.pressLabel)
             let tool = kind == "double_click" ? "double_click" : "click"
-            if let stop = check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left")], label: label, pid: shot.pid,
-                                approval: approval) { return stop }
+            if let stop = check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left"), "x": .number(x), "y": .number(y)],
+                                label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
@@ -702,14 +718,126 @@ final class NodeTools {
 
     // MARK: accessibility reads for the consent check
 
-    private func elementLabel(atPixel x: Double, _ y: Double) -> String? {
+    /// What the control at a pixel says: the button, link or menu item it sits in, since a hit test often lands on the
+    /// icon or text inside one.
+    private func elementLabel(atPixel x: Double, _ y: Double) -> String? { hitElement(atPixel: x, y).flatMap(Self.pressLabel) }
+
+    private func hitElement(atPixel x: Double, _ y: Double) -> AXUIElement? {
         guard let shot else { return nil }
         var element: AXUIElement?
         let scale = shot.frame.width / shot.width
         let point = (shot.frame.minX + x * scale, shot.frame.minY + y * scale)
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(shot.pid), Float(point.0), Float(point.1), &element) == .success,
-              let element else { return nil }
-        return Self.label(of: element)
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(shot.pid), Float(point.0), Float(point.1), &element) == .success else { return nil }
+        return element
+    }
+
+    private static func pressLabel(_ element: AXUIElement) -> String? {
+        var node: AXUIElement? = element
+        for _ in 0..<6 {
+            guard let current = node else { break }
+            let role = attribute(current, kAXRoleAttribute) ?? ""
+            if textEntry.contains(role) { return label(of: current) }
+            if pressable.contains(role) { return label(of: current) ?? label(of: element) }
+            node = parent(of: current)
+        }
+        return label(of: element)
+    }
+
+    /// Fields a person types in: text a hit test finds inside one is what's typed there, never the field's name.
+    private static let textEntry: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+
+    /// Roles a press acts on, whose label is what the press does.
+    private static let pressable: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem", "AXCheckBox", "AXRadioButton"]
+
+    private static func parent(of element: AXUIElement) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &value) == .success, let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private static func children(of element: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
+        return value as? [AXUIElement] ?? []
+    }
+
+    /// What a press nobody can name, or a key that could submit a form, asks about: a Send, Pay or Delete nearby. A Share
+    /// button opens a sheet that asks for itself, and sits in most toolbars, so it doesn't count.
+    private static let submitting: Set<Consequence> = [.pay, .send, .delete]
+    static func submits(_ label: String) -> Bool {
+        guard let consequence = Consequence.of(control: label), submitting.contains(consequence) else { return false }
+        return !label.lowercased().contains("share")
+    }
+
+    /// A Send, Pay or Delete this run read in that window, beside the pressed element when its frame is known.
+    func readConsequence(pid: Int32?, window: Int?, around token: String? = nil) -> String? {
+        guard let pid else { return nil }
+        let area = token.flatMap { fields[$0]?.rect }.map { $0.insetBy(dx: -240, dy: -160) }
+        for token in fields.keys.sorted() {
+            guard let field = fields[token], Int32(exactly: field.pid) == pid, window == nil || field.window == window,
+                  area.map({ $0.intersects(field.rect) }) != false, let label = labels[token], Self.submits(label) else { continue }
+            return label
+        }
+        return nil
+    }
+
+    /// What nearby and formSubmit give when they couldn't finish looking: the scan ran out of time or elements, or the
+    /// focused element couldn't be read. It still asks, without naming a control.
+    static let unchecked = ""
+
+    /// A Send, Pay or Delete control around an element: up to a few containers up, short of the whole page or window,
+    /// then that container's controls, within a budget of elements and time so a stalled app can't hang Remy. A scan
+    /// that runs out of either gives unchecked, so it asks rather than presses.
+    static func nearby<Node>(_ start: Node, parent: (Node) -> Node?, children: (Node) -> [Node], role: (Node) -> String?, label: (Node) -> String?,
+                             levels: Int = 4, budget: Int = 200, deadline: ContinuousClock.Instant = .now + .milliseconds(300)) -> String? {
+        var scope = start
+        for _ in 0..<levels {
+            guard let up = parent(scope), !["AXWebArea", "AXWindow", "AXApplication"].contains(role(up) ?? "") else { break }
+            scope = up
+        }
+        var queue = [scope]
+        var seen = 0
+        while !queue.isEmpty, seen < budget, ContinuousClock.now < deadline {
+            let node = queue.removeFirst()
+            seen += 1
+            if pressable.contains(role(node) ?? ""), let text = label(node), submits(text) { return text }
+            queue += children(node)
+        }
+        return queue.isEmpty ? nil : unchecked
+    }
+
+    private static func nearby(_ element: AXUIElement) -> String? {
+        let patient = { (element: AXUIElement) in AXUIElementSetMessagingTimeout(element, 0.25) }
+        patient(element)
+        return nearby(element, parent: { patient($0); return parent(of: $0) }, children: { patient($0); return children(of: $0) },
+                      role: { patient($0); return attribute($0, kAXRoleAttribute) }, label: { label(of: $0) })
+    }
+
+    /// The Send, Pay or Delete a key would submit to: Return in any field (a checkout's card number, a chat's "Ask
+    /// anything", an unlabelled box) submits its form, and Space or Return on an unlabelled button presses it. ⌃, ⌥ and ⇧
+    /// Return submit like Return. When focus can't be read, a Return gives unchecked and asks.
+    func formSubmit(_ tool: String, _ args: [String: JSONValue], pid: Int32?) -> String? {
+        let keys = CuaPolicy.keyNames(args)
+        let returnKeys: Set<String> = ["return", "enter", "kp_enter"]
+        let returns = !keys.isDisjoint(with: returnKeys)
+        let pressed = returns ? keys.isSubset(of: returnKeys.union(["shift", "ctrl", "alt", "option", "opt"])) : keys.contains("space") && keys.isSubset(of: ["space", "shift"])
+        guard ["press_key", "hotkey"].contains(tool), pressed else { return nil }
+        if let token = args["element_token"]?.string {
+            guard returns || labels[token] == nil else { return nil }
+            return readConsequence(pid: pid, window: args["window_id"]?.integer, around: token)
+        }
+        guard let element = focused(in: pid) else { return returns ? Self.unchecked : nil }
+        let button = Self.pressable.contains(Self.attribute(element, kAXRoleAttribute) ?? "")
+        guard returns || button else { return nil }
+        return Self.nearby(element)
+    }
+
+    /// The label a run_steps step's own selector gives its press, only when it names a Send, Pay or Delete: the model
+    /// wrote it, so it can add a question but never stand in for what the screen says.
+    static func selectorLabel(_ tool: String, _ args: [String: JSONValue]) -> String? {
+        guard CuaPolicy.pressTools.contains(tool), let name = (args["name"] ?? args["label"])?.string, Consequence.of(control: name) != nil else { return nil }
+        return name
     }
 
     /// The focused element in the app Remy is acting in, which may sit behind
@@ -722,7 +850,7 @@ final class NodeTools {
         return (value as! AXUIElement)
     }
 
-    private func focusedLabel(in pid: Int32?) -> String? { focused(in: pid).flatMap(Self.label(of:)) }
+    private func focusedLabel(in pid: Int32?) -> String? { focused(in: pid).flatMap { Self.label(of: $0) } }
 
     /// What a code surface shows where Remy is typing: a terminal's last line, or a script editor's script.
     private func codeText(in pid: Int32, kind: CodeSurfaces.Kind) -> String? {
@@ -740,11 +868,17 @@ final class NodeTools {
         return DriveCandidates.isSecure(role: role + " " + subrole, label: Self.label(of: element) ?? "")
     }
 
-    private static func label(of element: AXUIElement) -> String? {
+    /// An element's name: its title, description, help or placeholder; for text, a button or a link, the text it
+    /// shows (a web link or a custom button often has nothing else). A text field's value is what's typed in it, never its name.
+    private static func label(of element: AXUIElement, depth: Int = 0) -> String? {
         for key in [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXPlaceholderValueAttribute as String] {
             if let text = attribute(element, key as String), !text.isEmpty { return text }
         }
-        return nil
+        let role = attribute(element, kAXRoleAttribute) ?? ""
+        guard role == "AXStaticText" || pressable.contains(role) else { return nil }
+        if let value = attribute(element, kAXValueAttribute), !value.isEmpty { return value }
+        guard depth < 2 else { return nil }
+        return children(of: element).prefix(6).lazy.compactMap { label(of: $0, depth: depth + 1) }.first
     }
 
     private static func attribute(_ element: AXUIElement, _ key: String) -> String? {
@@ -781,7 +915,8 @@ final class NodeTools {
                 if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
                 if Self.isPasswordManager([pid].compactMap { $0 } + Self.checks(targets).flatMap(apps(of:))) { return .failed(Self.passwordManagerRefusal) }
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] }
-                    ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : stepArgs["name"]?.string ?? stepArgs["label"]?.string)
+                    ?? (name == "invoke_menu" ? stepArgs["path"]?.array?.last?.string : nil)
+                    ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : Self.selectorLabel(name, stepArgs))
                 if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
                 let keys = CuaPolicy.keyNames(stepArgs)
                 let sends = CuaPolicy.typingTools.contains(name) || !keys.isDisjoint(with: ["return", "enter", "kp_enter", "cmd"])
