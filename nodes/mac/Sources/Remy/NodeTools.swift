@@ -291,12 +291,23 @@ final class NodeTools {
     /// Typing and keys land in the focused element, so they're checked against what the app says has focus, never a name the model gave.
     static let focusTools: Set<String> = CuaPolicy.typingTools.union(["press_key", "hotkey"])
 
+    /// A key or typing call with `x`/`y` clicks there to focus first, so the field the check reads isn't the one that
+    /// gets the key: a Return, Enter, ⌘ chord or newline sent that way is refused unless an element_token names the field.
+    static func pixelFocusRefusal(_ tool: String, _ args: [String: JSONValue]) -> NodeResult? {
+        guard focusTools.contains(tool), args["element_token"] == nil, args["x"] != nil || args["y"] != nil else { return nil }
+        let typed = (args["text"] ?? args["value"])?.string ?? ""
+        guard typed.contains(where: \.isNewline) || !CuaPolicy.keyNames(args).isDisjoint(with: ["return", "enter", "kp_enter", "cmd"]) else { return nil }
+        return .failed("That clicks to focus first, so I can't check where the key lands. Click the field in its own call, then send the key, or give it the field's element_token.")
+    }
+
     static let ownWindowRefusal = "Refused: Remy never reads or presses its own windows. Its questions are for the person to answer."
 
-    /// Whether a call acts in Remy's own windows (the Buddy's Approve, Home's composer): a run that could press them could answer its own question.
+    /// Whether a call acts in or reads Remy's own windows (the Buddy's Approve, Home's composer), through its own target or
+    /// its `wait_for`, `expect` and `observe` checks: a run that could press them could answer its own question.
     func touchesRemy(_ args: [String: JSONValue]) -> Bool {
         let own = ProcessInfo.processInfo.processIdentifier
-        return apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
+        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
+        return checks.contains { apps(of: $0).contains(own) } || apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
     }
 
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
@@ -665,12 +676,14 @@ final class NodeTools {
                 guard let (name, stepArgs) = Self.batchStep(step) else {
                     return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
                 }
-                try claimTargets(stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 })
+                let targets = stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
+                try claimTargets(targets)
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
                 if let foreign = foreignToken(stepArgs) { return foreign }
                 let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
-                if touchesRemy(stepArgs) { return .failed(Self.ownWindowRefusal) }
+                if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
+                if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] }
                     ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : stepArgs["name"]?.string ?? stepArgs["label"]?.string)
                 if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
@@ -684,12 +697,16 @@ final class NodeTools {
                 guard stop.consent != nil else { return stop }
                 questions.append(stop)
             }
-            if questions.count > 1 { return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.") }
+            if questions.count > 1 {
+                questions.forEach { consent.drop($0.consentToken) }
+                return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.")
+            }
             if let question = questions.first { return question }
         }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
         if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool), touchesRemy(args) { return .failed(Self.ownWindowRefusal) }
+        if let stop = Self.pixelFocusRefusal(tool, args) { return stop }
         if !CuaPolicy.observationTools.contains(tool) { try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args) }
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)

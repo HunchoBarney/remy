@@ -93,7 +93,7 @@ final class LocalConsentTests: XCTestCase {
         let consent = LocalConsent()
         let key = consent.ask(send, step: step)
         consent.heard("yes", run: "yes-run")
-        consent.heard("yes, send it to Sam", run: "yes-run")
+        consent.heard("yes, send it please", run: "yes-run")
         XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
     }
 
@@ -101,7 +101,8 @@ final class LocalConsentTests: XCTestCase {
         for yes in ["yes", "Yes, send it", "send it, thanks", "pay it", "please do", "delete it", "okay go ahead", "yeah", "sure", "run it", "approve"] {
             XCTAssertTrue(LocalConsent.isYes(yes), yes)
         }
-        for no in ["no", "not yet", "wait", "yes but send it to Dad instead", "don't send it", "what's the weather", "send it later", "stop"] {
+        for no in ["no", "not yet", "wait", "yes but send it to Dad instead", "don't send it", "what's the weather", "send it later", "stop",
+                   "send it to Dad", "yes, send it to Sam", "yes send it for Dad", "pay Jordan", "yes?", "yes play some music"] {
             XCTAssertFalse(LocalConsent.isYes(no), no)
         }
     }
@@ -112,6 +113,28 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertTrue(tools.touchesRemy(["pid": .number(own)]), "the Buddy's Approve sits in Remy's own process")
         XCTAssertFalse(tools.touchesRemy(["pid": .number(1)]))
         XCTAssertEqual(NodeTools.focusTools, ["type_text", "set_value", "browser_type", "press_key", "hotkey"])
+        XCTAssertTrue(tools.touchesRemy(["pid": .number(1), "observe": .object(["pid": .number(own)])]), "a check that reads Remy's window")
+        XCTAssertTrue(tools.touchesRemy(["pid": .number(1), "expect": .array([.object(["pid": .number(own)])])]))
+    }
+
+    /// JARA-164 R1: x/y clicks to focus before the key, so the focused field the check read isn't where the key lands.
+    func testAKeyThatClicksToFocusFirstIsRefused() {
+        let at: [String: JSONValue] = ["pid": .number(1), "x": .number(40), "y": .number(300)]
+        XCTAssertNotNil(NodeTools.pixelFocusRefusal("press_key", at.merging(["key": .string("return")]) { $1 }))
+        XCTAssertNotNil(NodeTools.pixelFocusRefusal("hotkey", at.merging(["keys": .array([.string("cmd"), .string("enter")])]) { $1 }))
+        XCTAssertNotNil(NodeTools.pixelFocusRefusal("type_text", at.merging(["text": .string("hi\n")]) { $1 }))
+        XCTAssertNil(NodeTools.pixelFocusRefusal("type_text", at.merging(["text": .string("hi")]) { $1 }), "typing without a newline sends nothing")
+        XCTAssertNil(NodeTools.pixelFocusRefusal("press_key", ["pid": .number(1), "key": .string("return")]), "no click: the focused field is checked")
+        XCTAssertNil(NodeTools.pixelFocusRefusal("press_key", at.merging(["key": .string("return"), "element_token": .string("s1:4")]) { $1 }))
+    }
+
+    /// JARA-164 R3: a batch refused for asking two things leaves no question open, so his next yes still counts.
+    func testADroppedQuestionLeavesTheOtherApprovable() {
+        let consent = LocalConsent()
+        consent.drop(consent.ask(send, step: "click|42|Send again"))
+        let key = consent.ask(send, step: step)
+        consent.heard("yes", run: "yes-run")
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
     }
 
     func testKeyboardAndMenuSendsAsk() {

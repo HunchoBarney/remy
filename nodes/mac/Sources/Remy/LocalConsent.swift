@@ -63,15 +63,26 @@ final class LocalConsent {
     /// The person said no, or the question expired: nothing asked so far can be approved.
     func clear() { open.removeAll() }
 
-    /// A clear yes: an affirmation, or a consequence's own verb, at the start
-    /// of the reply ("send it, thanks", "pay it", "please do"), and no word
-    /// of doubt or redirection anywhere. The brain's `affirmative` reads the
-    /// same openers, so a yes it acts on is a yes here.
+    /// Withdraws one question that was never put to the person.
+    func drop(_ token: String?) { token.map { open[$0] = nil } }
+
+    /// Words a yes may carry besides the yes itself: politeness, and the step it approves. The brain's `WITH_YES`.
+    private static let withYes: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do", "it", "that", "them", "all",
+        "one", "please", "thanks", "thank", "you", "remy", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good",
+        "fine", "thats", "right", "now", "away", "and", "for", "send", "delete", "pay", "archive", "add", "move", "post", "close", "merge",
+        "accept", "book", "run", "call", "allow"]
+
+    /// A clear yes, the brain's `affirmative`: it opens with a yes or the step's own verb ("send it, thanks", "pay it",
+    /// "please do") and says nothing else but politeness and that step, in a few words, with no doubt anywhere. A yes that
+    /// names anyone or anything ("send it to Dad" for "Send to Jordan?") is a new request, so the question is asked again.
     static func isYes(_ text: String) -> Bool {
-        guard !Consequence.hasNegation(text) else { return false }
-        let words = CuaPolicy.normalize(text.lowercased()) + " "
-        return DriveLoop.affirmative(text)
-            || ["send it", "pay", "delete it", "please do", "call", "run it"].contains { words.hasPrefix($0 + " ") }
+        guard !text.contains("?"), !Consequence.hasNegation(text) else { return false }
+        let said = CuaPolicy.normalize(text.lowercased().replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\u{2019}", with: ""))
+            .split(separator: " ").map(String.init)
+        let words = " " + said.joined(separator: " ") + " "
+        return !said.isEmpty && said.count <= 6 && said.allSatisfy(withYes.contains)
+            && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it",
+                "please do", "absolutely", "sounds good", "run it", "call", "allow"].contains { words.hasPrefix(" \($0) ") }
     }
 
     private func approve(run: String) {

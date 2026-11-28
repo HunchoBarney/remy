@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildAgent, type NodeLink, type NodeResult, REMY_MAC, Turn } from "../src/agent.ts";
+import { affirmative, buildAgent, type NodeLink, type NodeResult, REMY_MAC, Turn } from "../src/agent.ts";
 import { readBack } from "../src/tools/calendar.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
@@ -144,4 +144,9 @@ test("when the Mac asks which person, the model is told to ask him, not to say i
   assert.match(report, /Which one: Alex Kim or Alex Rivera\?/);
   const { node: missing } = mac(() => ({ ok: false, error: "Messages isn't running." }));
   assert.match(String(await invoke(new Turn(missing, "text mom hi"), "messages", { action: "send", chat: "mom", text: "hi" })), /^Failed: /);
+});
+
+test("a yes that names someone or something else is no yes, so the question is asked again (JARA-164 R5)", () => {
+  for (const said of ["send it to Dad", "yes, send it to Sam", "yes send it for Dad", "pay Jordan instead"]) assert.equal(affirmative(said), false, said);
+  assert.equal(affirmative("yes, send it"), true);
 });
