@@ -26,13 +26,29 @@ export type InstallTier = "developer" | "member" | "none";
 export type InstallRef = string | { tokenHash: string };
 /** jarvis-keys' plan for a `member` install, which sets its Live minutes; null is a member on no plan (a free beta tester) and every other tier. */
 export type InstallState =
-  | { ok: true; installID: string; tier: string | null; plan: Plan | null; revoked: boolean }
+  | { ok: true; installID: string; tier: string | null; plan: Plan | null; revoked: boolean; trialEndsAt: number | null; account?: string }
   | { ok: false; error: "unknown_install" | "unknown_tier" | "unknown_plan" };
+
+/** jarvis-keys' answer to a top-up: the install afterwards, with its top-ups and Live seconds limit, or why it refused. */
+export type TopupState =
+  | { ok: true; installID: string; tier: string | null; plan: Plan | null; revoked: boolean; trialEndsAt: number | null; topups: number; liveSecondsLimit: number | null }
+  | { ok: false; error: "unknown_install" | "bad_request" | "wrong_month" | "topup_limit" };
 
 /** jarvis-keys' InstallAdmin entrypoint, reached only over the KEYS_ADMIN service binding. Each call is idempotent; a throw is a transport failure to retry. */
 export interface InstallAdmin {
-  /** A plan is only for `member`; leaving it out puts the install on no plan, so each member call passes its account's current one. */
-  setTier(install: InstallRef, tier: InstallTier, plan?: Plan): Promise<InstallState>;
+  /**
+   * A plan is only for `member`; leaving it out puts the install on no plan, so each member call passes its account's
+   * current one, and a trial's end (epoch ms) with it every time; a repeat never restarts the trial. A member also
+   * passes its `account` (the brain's account id), which jarvis-keys counts plans, caps, Live minutes, the trial and
+   * top-ups once per; developer and none calls never do.
+   */
+  setTier(install: InstallRef, tier: InstallTier, plan?: Plan, options?: { account?: string; trialEndsAt?: number }): Promise<InstallState>;
+  /**
+   * Adds one "Add more this month" top-up's Live minutes (jarvis-keys' own config) for `month`, the current UTC month
+   * as "YYYY-MM"; on an install linked to an account it counts once per account and `purchaseId`, so one install of
+   * the account is enough. Not deployed everywhere yet (JARA-121).
+   */
+  addTopup?(install: InstallRef, purchaseId: string, month: string): Promise<TopupState>;
   revoke(install: InstallRef): Promise<InstallState>;
   getInstall(install: InstallRef): Promise<InstallState>;
 }
