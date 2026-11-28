@@ -9,6 +9,7 @@ final class RemoteConfirmations {
         let prompt: String
         let action: String
         let expires: Date
+        let cloud: Bool
     }
 
     var current: Card? { cards.first }
@@ -16,7 +17,7 @@ final class RemoteConfirmations {
     @ObservationIgnored var send: ([String: Any]) -> Void = { _ in }
     @ObservationIgnored var now: () -> Date = Date.init
     @ObservationIgnored var presents = true
-    @ObservationIgnored private var answered: [String: Date] = [:]
+    @ObservationIgnored private var answered: [String: (expires: Date, cloud: Bool)] = [:]
     @ObservationIgnored private var window: NSPanel?
     @ObservationIgnored private var closeObserver: NSObjectProtocol?
     @ObservationIgnored private var deadline: Task<Void, Never>?
@@ -37,19 +38,18 @@ final class RemoteConfirmations {
                   let millis = message["expires_at"] as? Double, millis.isFinite else { return true }
             let expires = Date(timeIntervalSince1970: millis / 1000)
             let current = now()
-            answered = answered.filter { $0.value > current }
+            answered = answered.filter { $0.value.expires > current }
             guard expires > current, answered[id] == nil, !cards.contains(where: { $0.id == id }) else { return true }
-            cards.append(Card(id: id, prompt: prompt, action: action, expires: expires))
+            cards.append(Card(id: id, prompt: prompt, action: action, expires: expires, cloud: message["device"] as? String == "cloud"))
             update()
             return true
         case "confirm.cleared":
             guard let id = message["id"] as? String else { return false }
-            let matched = cards.first { $0.id == id }
-            guard matched != nil || answered[id] != nil else { return false }
-            if let matched { answered[id] = matched.expires }
+            if let matched = cards.first(where: { $0.id == id }) { answered[id] = (matched.expires, matched.cloud) }
+            guard let matched = answered[id] else { return false }
             cards.removeAll { $0.id == id }
             update()
-            return true
+            return !matched.cloud
         default:
             return false
         }
@@ -60,7 +60,7 @@ final class RemoteConfirmations {
         cards.removeFirst()
         defer { update() }
         guard card.expires > now() else { return }
-        answered[id] = card.expires
+        answered[id] = (card.expires, card.cloud)
         send(["type": "confirm.answer", "id": id, "yes": yes, "action": card.action, "source": "tap"])
     }
 

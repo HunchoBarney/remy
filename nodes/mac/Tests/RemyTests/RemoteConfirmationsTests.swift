@@ -56,4 +56,21 @@ final class RemoteConfirmationsTests: XCTestCase {
         confirmations.answer("second", yes: true)
         XCTAssertNil(confirmations.current)
     }
+
+    func testCloudClearsReachHomeButDeviceClearsStayNative() {
+        let confirmations = RemoteConfirmations(isTap: { _ in true })
+        confirmations.presents = false
+        confirmations.now = { Date(timeIntervalSince1970: 1) }
+
+        XCTAssertTrue(confirmations.fromBrain(card("pc")))
+        XCTAssertTrue(confirmations.fromBrain(["type": "confirm.cleared", "id": "pc", "outcome": "no"]))
+        XCTAssertNil(confirmations.current)
+
+        var cloud = card("cloud")
+        cloud["device"] = "cloud"
+        XCTAssertTrue(confirmations.fromBrain(cloud))
+        confirmations.answer("cloud", yes: true)
+        XCTAssertFalse(confirmations.fromBrain(["type": "confirm.cleared", "id": "cloud", "outcome": "yes"]))
+        XCTAssertNil(confirmations.current)
+    }
 }
