@@ -1,4 +1,4 @@
-import type { Accounts } from "./accounts.ts";
+import type { Accounts, RelinkRefusal } from "./accounts.ts";
 import { fingerprint } from "./approval-keys.ts";
 import { deviceOf, type Kind } from "./devices.ts";
 import { sha256 } from "./homes.ts";
@@ -36,6 +36,7 @@ export interface JoinAsk { link: string; by: string; home: string; install: stri
 export type Claimed =
   | { home: string }
   | { waiting: true; expires: number; fingerprint: string; ask?: JoinAsk }
+  | RelinkRefusal
   | { status: 409 | 410; error: "already_bound" | "used_up" };
 
 export class Links {
@@ -68,6 +69,8 @@ export class Links {
     const plain = linkCode(code);
     if (!plain) return undefined;
     const hash = await sha256(plain);
+    const blocked = this.accounts.relinkRefusal(install);
+    if (blocked) return blocked;
     const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, device_key FROM link_codes WHERE code = ?", hash).toArray()[0];
     if (!row) return undefined;
     const home = row.home as string;
@@ -78,6 +81,8 @@ export class Links {
     if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
     if (!key) return { status: 401, error: "device_key_required" };
     const keySha = await sha256(key);
+    const moved = this.accounts.relinkRefusal(install);
+    if (moved) return moved;
     if (row.claimed_by === install) {
       return row.device_key === key ? { waiting: true, expires: Number(row.expires), fingerprint: fingerprint(keySha, FINGERPRINT_GROUPS) } : { status: 401, error: "device_proof_invalid" };
     }
@@ -100,6 +105,7 @@ export class Links {
     const home = row.home as string;
     if (this.accounts.home(by) !== home) return null;
     const install = row.claimed_by as string;
+    if (this.accounts.relinkRefusal(install)) return null;
     const bound = this.accounts.home(install);
     if (bound && bound !== home && !bound.startsWith("install:")) {
       this.sql.exec("UPDATE link_codes SET decided = 'denied' WHERE code = ?", link);
