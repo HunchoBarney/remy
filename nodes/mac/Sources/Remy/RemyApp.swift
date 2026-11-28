@@ -91,7 +91,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
-        voice.onRequest = { [weak self] id, text, aside in self?.request(id: id, text: text, aside: aside) }
+        voice.onRequest = { [weak self] id, text, aside, quiet in self?.request(id: id, text: text, aside: aside, quiet: quiet) }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
@@ -307,7 +307,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A spoken request. While numbered badges are up, "next" steps through
     /// them here and a number goes to the brain as the target he picked;
     /// otherwise the request carries where he was looking.
-    private func request(id: String, text: String, aside: String) {
+    private func request(id: String, text: String, aside: String, quiet: Bool) {
         switch eyes.reply(id: id, text: text) {
         case .next(let said)?:
             home.requested(id: id, text: text)
@@ -316,22 +316,22 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: false) }
             home.replied(id: id, text: said, state: "done")
         case .pick(let picked)?:
-            route(id: id, text: text, lookingAt: picked, aside: aside)
+            route(id: id, text: text, lookingAt: picked, aside: aside, quiet: quiet)
         case nil:
-            route(id: id, text: text, lookingAt: eyes.lookingAt(text), aside: aside)
+            route(id: id, text: text, lookingAt: eyes.lookingAt(text), aside: aside, quiet: quiet)
         }
     }
 
     /// A short command (scroll, Back, sleep, open an app) runs here at once;
     /// anything else goes to the brain. A request can arrive twice when its
     /// transcript trailed the delegation; the second, fuller text wins.
-    private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "") {
+    private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", quiet: Bool = false) {
         home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
-            brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside)
+            brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside, spoken: !home.isTyped(id), quiet: quiet)
             return
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }
