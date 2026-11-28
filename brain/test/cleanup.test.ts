@@ -254,7 +254,7 @@ const PLAN_15K = "Your inbox has 15,000 emails, 14,764 unread. Of those, 9,395 a
   + "Another 282 automated emails in Primary are over a year old; say if you want those cleared too. Archive those 12,935 and mark them read?";
 
 /** A Home over `fake` Gmail, with a model that plans on "clean up", approves on "yes" and undoes on "undo". */
-function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { reask?: boolean; keyed?: boolean; requireKey?: boolean } = {}) {
+function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { reask?: boolean; keyed?: boolean; requireKey?: boolean; remote?: boolean } = {}) {
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
   let made = 0;
   let modelCalls = 0;
@@ -317,7 +317,11 @@ function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { rea
   const sent: any[] = [];
   const ws = { serializeAttachment: (value: typeof attachment) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment), send: (message: string) => { sent.push(JSON.parse(message)); } };
   sockets.push(ws);
-  const make = () => new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DEVICE_KEYS: options.requireKey ? "approvals" : undefined, DIRECTORY: { idFromName: (name: string) => name, get: () => ({ spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) }) } } as never);
+  const make = () => new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DEVICE_KEYS: options.requireKey ? "approvals" : undefined, REMOTE_YES: options.remote ? "on" : undefined, DIRECTORY: { idFromName: (name: string) => name, get: () => ({
+    spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }),
+    prepareRemote: async ({ target, expires }: { target: string; expires: number }) => ({ action: "fixture-action", approval: { nonce: "fixture-nonce", target, expires, action: "fixture-action" } }),
+    verifyRemote: async (_step: unknown, signature: unknown) => signature === "fixture-signature" ? "ok" : "refused",
+  }) } } as never);
   let instance = make();
   const say = async (...messages: Record<string, unknown>[]) => {
     const original = globalThis.fetch;
@@ -408,6 +412,40 @@ test("ambiguous and untrusted replies keep the question; a trusted spoken do it 
   assert.equal(fake.executed.length, reads + 1);
   assert.equal(home.modelCalls(), calls);
   assert.equal(home.sent.filter((message) => message.type === "confirm.cleared" && message.outcome === "yes").length, 1);
+});
+
+test("existing affirmative replies approve the saved cleanup without asking the model", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake, { reask: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  for (const [i, text] of ["sounds good", "confirm", "approve", "go ahead and archive those"].entries()) {
+    await home.say({ type: "request", id: `phrase-plan-${i}`, text: "clean up my Gmail", via: "typed" });
+    const reads = fake.executed.length;
+    const calls = home.modelCalls();
+    await home.say({ type: "request", id: `phrase-yes-${i}`, text, via: "typed" });
+    assert.equal(home.modelCalls(), calls);
+    assert.equal(fake.executed.length, reads + 1);
+  }
+});
+
+test("a remote cleanup requires the signed card even for a clear typed approval", async () => {
+  const fake = gmail([mail("promo", "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"])]);
+  const home = cleanupHome(fake, { remote: true, requireKey: true, keyed: true });
+  for (const signed of [false, true]) {
+    home.sent.length = 0;
+    await home.say({ type: "request", id: `remote-plan-${signed}`, text: "clean up my Gmail", via: "typed" });
+    const confirm = home.sent.find((message) => message.type === "confirm");
+    assert.equal(confirm.approval.action, confirm.action);
+    const reads = fake.executed.length;
+    const calls = home.modelCalls();
+    await home.say({ type: "request", id: "remote-typed", text: "approve", via: "typed" });
+    assert.match(home.sent.at(-1).text, /Use the confirmation card/);
+    assert.equal(fake.executed.length, reads);
+    assert.equal(home.modelCalls(), calls);
+    await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap", action: confirm.action, ...(signed ? { signature: "fixture-signature" } : {}) });
+    assert.ok(home.sent.some((message) => message.type === "confirm.cleared" && message.outcome === (signed ? "yes" : "refused")));
+    assert.equal(fake.executed.length, reads + Number(signed));
+  }
 });
 
 test("durable archive approval refuses another device or a missing device key", async () => {

@@ -221,8 +221,7 @@ export const archive = (ids: string[], unread: string[], account?: string): Bulk
 export const isCleanup = (action: AppAction | undefined): action is AppAction & { tool: typeof REMY_BULK; arguments: { gmailCleanup: NonNullable<Bulk["gmailCleanup"]> } } =>
   action?.tool === REMY_BULK && Boolean(action.arguments.gmailCleanup);
 
-const YES = /^(?:yes|yeah|yep|yup|sure|ok|okay)\b/i;
-const GO = /^(?:go ahead|do it)\b/i;
+const YES = /^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|absolutely|sounds good|confirm(?: it)?|approve(?: it)?|run it)\b/i;
 const ARCHIVE = /^archive (?:them|it|(?:all )?(?:those|these)(?: [0-9][0-9,.]*)?(?: e-?mails?)?)(?: and mark (?:them|it) (?:as )?read)?$/i;
 
 export function archiveReply(text: string): "yes" | "no" | "clarify" | undefined {
@@ -230,9 +229,9 @@ export function archiveReply(text: string): "yes" | "no" | "clarify" | undefined
   if (/^(?:no|nope|cancel|never mind|(?:please )?(?:don't|do not) (?:do it|archive (?:them|it|those)))[.!]*$/i.test(words)) return "no";
   const said = words.replace(/(?:,? (?:please|thanks|thank you))+$/i, "").trim();
   const rest = said.replace(YES, "").replace(/^[, ]+/, "");
-  if (/^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|absolutely)$/i.test(said)
-      || ARCHIVE.test(rest) || ARCHIVE.test(rest.replace(/^go ahead and /i, "")) || /^(?:go ahead|do it)$/i.test(rest)) return "yes";
-  if (YES.test(words) || GO.test(words) || /^(?:maybe|i guess|probably|archive)\b/i.test(words)) return "clarify";
+  if ((YES.test(said) && !rest)
+      || ARCHIVE.test(rest.replace(/^(?:go ahead )?and /i, "")) || /^(?:go ahead|do it)$/i.test(rest)) return "yes";
+  if (YES.test(words) || /^(?:maybe|i guess|probably|archive)\b/i.test(words)) return "clarify";
   return undefined;
 }
 

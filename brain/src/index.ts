@@ -3057,7 +3057,7 @@ export class Home extends DurableObject<Env> {
     let mine = this.pendingNode === install;
     const owned = [...this.runs.values()].filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
     const archive = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
-    const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) : undefined;
+    const archiveAnswer = archive || owned.some((run) => run.archive) ? archiveReply(text) ?? (archive && affirmative(text) ? "clarify" : undefined) : undefined;
     const approveArchive = archive && !archive.cloud && archiveAnswer === "yes";
     const archiveGone = () => this.say(ws, id, text, via, "That Gmail cleanup plan is no longer waiting for approval.");
     const cardOnly = () => (affirmative(text) || (archiveAnswer === "yes" && !confirmId)) && this.waiting(ws)
