@@ -356,6 +356,17 @@ export class ComposioApps implements Apps {
     }
   }
 
+  /** Deletes every Composio account this home has, for a home being removed. */
+  async disconnectAll(): Promise<void> {
+    const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
+    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
+    const { items = [] } = (await listed.json()) as { items?: { id: string }[] };
+    for (const item of items) {
+      const gone = await this.request("DELETE", `/connected_accounts/${encodeURIComponent(item.id)}`);
+      if (!gone.ok && gone.status !== 404) throw new ComposioError(gone.status, "/connected_accounts", await failure(gone));
+    }
+  }
+
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
   async execute(tool: string, args: Record<string, unknown>): Promise<unknown> {
     const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args });

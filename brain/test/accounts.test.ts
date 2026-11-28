@@ -2,22 +2,59 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts, normalizeCode } from "../src/accounts.ts";
 import { api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
-import { INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
+import { type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
 import { Inbox, redact } from "../src/inbox.ts";
 import { memorySql } from "./sqlite.ts";
 
 const install = (n: number) => `jv1_${String(n).repeat(43).slice(0, 43)}`;
 const ADMIN = "admin-secret";
 
+/** jarvis-keys' InstallAdmin, keyed by the token's hash: each install's tier and whether it's revoked, and every call made. */
+function keysAdmin() {
+  const installs = new Map<string, { tier: InstallTier | null; revoked: boolean }>();
+  const calls: string[] = [];
+  let down = false;
+  const hash = async (install: InstallRef) => (typeof install === "string" ? sha256(install) : install.tokenHash);
+  const state = (key: string): InstallState => {
+    const found = installs.get(key) ?? { tier: null, revoked: false };
+    return { ok: true, installID: key.slice(0, 8), ...found };
+  };
+  const admin: InstallAdmin = {
+    async setTier(install, tier) {
+      if (down) throw new Error("unreachable");
+      const key = await hash(install);
+      calls.push(`setTier ${key.slice(0, 8)} ${tier}`);
+      installs.set(key, { tier, revoked: installs.get(key)?.revoked ?? false });
+      return state(key);
+    },
+    async revoke(install) {
+      if (down) throw new Error("unreachable");
+      const key = await hash(install);
+      calls.push(`revoke ${key.slice(0, 8)}`);
+      installs.set(key, { tier: installs.get(key)?.tier ?? null, revoked: true });
+      return state(key);
+    },
+    async getInstall(install) {
+      if (down) throw new Error("unreachable");
+      return state(await hash(install));
+    },
+  };
+  return { admin, installs, calls, outage: (on: boolean) => { down = on; } };
+}
+
 function brain(statuses: Record<string, number> = {}) {
   const sql = memorySql();
   const signedOut: string[] = [];
+  const wiped: string[] = [];
+  const keys = keysAdmin();
   const deps: ApiDeps = {
     checkInstall: async (token) => statuses[token] ?? 200,
     accounts: new Accounts(sql),
     inbox: new Inbox(sql),
     adminToken: ADMIN,
     signOut: async (home) => { signedOut.push(home); },
+    wipe: async (home) => { wiped.push(home); },
+    admission: keys.admin,
   };
   const call = async (method: string, path: string, token: string, body?: unknown, type = "application/json") => {
     const reply = await api(new Request(`https://brain${path}`, {
@@ -29,13 +66,10 @@ function brain(statuses: Record<string, number> = {}) {
     return { status: reply.status, body: await reply.json().catch(() => null) as Record<string, any> | null };
   };
   const invite = async (body: Record<string, unknown> = {}) => (await call("POST", "/admin/invites", ADMIN, body)).body as { code: string; account: { id: string; name?: string } };
-  const routing = {
-    checkInstall: deps.checkInstall,
-    directory: { home: async (key: string) => deps.accounts.home(key), bind: async (key: string, home: string) => deps.accounts.bind(key, home) },
-    ownsNode: async () => false,
-  };
+  const routing = { checkInstall: deps.checkInstall, directory: { home: async (key: string) => deps.accounts.home(key) } };
   const connect = (token: string) => route(new Request("https://brain/v1/node", { headers: { authorization: `Bearer ${token}` } }), routing);
-  return { sql, deps, call, invite, connect, signedOut };
+  const tier = async (token: string) => keys.installs.get(await sha256(token)) ?? { tier: null, revoked: false };
+  return { sql, deps, call, invite, connect, signedOut, wiped, keys, tier };
 }
 
 test("a tester redeems their invite code once and reaches their own home from then on", async () => {
@@ -100,11 +134,11 @@ test("wrong codes are refused, and an install that keeps guessing is held off fo
 });
 
 test("revoking an account signs out its Macs and turns its code off", async () => {
-  const { call, invite, connect, signedOut } = brain();
+  const { call, invite, connect, wiped } = brain();
   const { code, account } = await invite();
   await call("POST", "/v1/account/redeem", install(1), { code });
-  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN), { status: 200, body: { id: account.id, revoked: true } });
-  assert.deepEqual(signedOut, [account.id]);
+  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN), { status: 200, body: { id: account.id, revoked: true, installs: 1, failed: 0 } });
+  assert.deepEqual(wiped, [account.id]);
   assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
   assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 404, body: { error: "no_account" } });
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 410, body: { error: "used_up" } });
@@ -244,4 +278,89 @@ test("redaction keeps dates, versions and short numbers", () => {
   assert.equal(redact("Call 4155550134 2125550199"), "Call [phone] [phone]");
   assert.equal(redact("Call 4155550134 (2026-11-25)").includes("4155550134"), false);
   assert.equal(redact("order 12345678901234567890"), "order 12345678901234567890");
+});
+
+test("KAR-236: redeeming an invite admits the install as a member at jarvis-keys, and the install it signs out loses the grant", async () => {
+  const { call, invite, tier, keys } = brain();
+  const { code } = await invite({ uses: 2 });
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+  assert.deepEqual(await tier(install(1)), { tier: "member", revoked: false });
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 200);
+  assert.deepEqual(await tier(install(2)), { tier: "member", revoked: false });
+  assert.deepEqual(await tier(install(1)), { tier: "none", revoked: false });
+  keys.outage(true);
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 503, body: { error: "unavailable" } });
+  keys.outage(false);
+  assert.deepEqual((await call("POST", "/v1/account/redeem", install(1), { code })).body, { account: { id: (await call("GET", "/v1/account", install(1))).body?.account.id } });
+  assert.deepEqual(await tier(install(1)), { tier: "member", revoked: false });
+});
+
+test("KAR-236: revoking an account revokes every install that ever signed in to it at jarvis-keys and deletes the home's data, and can be run again", async () => {
+  const { call, invite, tier, wiped, keys } = brain();
+  const { code, account } = await invite({ uses: 2 });
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  await call("POST", "/v1/account/redeem", install(2), { code });
+  keys.outage(true);
+  assert.deepEqual((await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN)).body, { id: account.id, revoked: true, installs: 0, failed: 2 });
+  keys.outage(false);
+  assert.deepEqual((await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN)).body, { id: account.id, revoked: true, installs: 2, failed: 0 });
+  assert.deepEqual([await tier(install(1)), await tier(install(2))].map((state) => state.revoked), [true, true]);
+  assert.deepEqual(wiped, [account.id, account.id]);
+});
+
+test("JARA-139-06: an admin revoke unbinds an install from any home, the owner's included, revokes it at jarvis-keys and signs it out", async () => {
+  const { deps, call, connect, signedOut, tier } = brain();
+  const owner = await sha256(install(1));
+  deps.accounts.bind(owner, OWNER);
+  assert.deepEqual((await call("GET", "/admin/installs?home=owner", ADMIN)).body?.installs.map((row: { install: string; home: string }) => [row.install, row.home]), [[owner, OWNER]]);
+  assert.deepEqual(await call("POST", `/admin/installs/${owner}/revoke`, ADMIN), { status: 200, body: { install: owner, home: OWNER, revoked: true } });
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.deepEqual(signedOut, [OWNER]);
+  assert.equal((await tier(install(1))).revoked, true);
+  assert.equal((await call("POST", `/admin/installs/${owner}/revoke`, ADMIN)).status, 404);
+  assert.equal((await call("POST", "/admin/installs/not-a-hash/revoke", ADMIN)).status, 400);
+});
+
+test("KAR-242: an owner code signs one install in to the owner's home as a developer, once, and only for 15 minutes", async () => {
+  const { deps, call, connect, invite, tier } = brain();
+  const { status, body } = await call("POST", "/admin/owner-code", ADMIN);
+  assert.equal(status, 201);
+  assert.match(body?.code, /^REMY-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code: body?.code }), { status: 200, body: { account: { id: OWNER } } });
+  assert.deepEqual(await connect(install(1)), { home: OWNER, install: install(1) });
+  assert.deepEqual(await tier(install(1)), { tier: "developer", revoked: false });
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: body?.code })).status, 200);
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(2), { code: body?.code }), { status: 410, body: { error: "used_up" } });
+  const stale = await deps.accounts.ownerCode(Date.now() - 16 * 60 * 1000);
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(3), { code: stale.code }), { status: 410, body: { error: "used_up" } });
+  const fresh = await deps.accounts.ownerCode();
+  const { code } = await invite();
+  await call("POST", "/v1/account/redeem", install(4), { code });
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(4), { code: fresh.code }), { status: 409, body: { error: "already_bound" } });
+  const stored = JSON.stringify(deps.accounts.installs());
+  assert.equal(stored.includes(install(1)), false);
+});
+
+test("KAR-236: the backfill puts every known install at its tier, reads each back, changes nothing on a dry run, and can run again", async () => {
+  const { deps, call, invite, tier, keys } = brain();
+  deps.accounts.bind(await sha256(install(1)), OWNER);
+  const sam = await invite({ uses: 2 });
+  await call("POST", "/v1/account/redeem", install(2), { code: sam.code });
+  await call("POST", "/v1/account/redeem", install(3), { code: sam.code });
+  const kim = await invite();
+  await call("POST", "/v1/account/redeem", install(4), { code: kim.code });
+  await call("POST", `/admin/accounts/${kim.account.id}/revoke`, ADMIN);
+  deps.accounts.bind(await sha256(install(5)), `install:${await sha256(install(5))}`);
+  keys.installs.clear();
+  keys.calls.length = 0;
+  const dry = (await call("POST", "/admin/admit?dry=1", ADMIN)).body;
+  assert.deepEqual([dry?.dry, dry?.total, dry?.ok], [true, 5, 0]);
+  assert.deepEqual(keys.calls, []);
+  const done = (await call("POST", "/admin/admit", ADMIN)).body;
+  assert.deepEqual([done?.total, done?.ok], [5, 5]);
+  assert.deepEqual(await Promise.all([1, 2, 3, 4, 5].map((n) => tier(install(n)))), [
+    { tier: "developer", revoked: false }, { tier: "none", revoked: false }, { tier: "member", revoked: false }, { tier: null, revoked: true }, { tier: "none", revoked: false },
+  ]);
+  assert.deepEqual([(await call("POST", "/admin/admit", ADMIN)).body?.ok], [5]);
+  assert.equal(JSON.stringify(done).includes(await sha256(install(1))), false);
 });

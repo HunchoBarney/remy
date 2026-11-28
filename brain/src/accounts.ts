@@ -9,9 +9,12 @@ export const USES_PER_CODE = 5;
 /** Wrong codes one install may try in an hour. */
 const TRIES_PER_HOUR = 10;
 const HOUR = 60 * 60 * 1000;
+/** How long an owner code from the admin command stays good. */
+export const OWNER_CODE_MS = 15 * 60 * 1000;
 
 export interface Account { id: string; name?: string }
-export type Redeemed = { account: Account } | { status: 400 | 409 | 410 | 429; error: "invalid" | "already_bound" | "used_up" | "rate_limited" };
+/** `signedOut`: the installs this sign-in moved off the account, which lose its grant at jarvis-keys. */
+export type Redeemed = { account: Account; signedOut: string[] } | { status: 400 | 409 | 410 | 429; error: "invalid" | "already_bound" | "used_up" | "rate_limited" };
 
 /** The 8 characters of an invite code, however it was typed: any case, spaces, dashes, the REMY prefix, O for 0 and I or L for 1. */
 export function normalizeCode(code: string): string | null {
@@ -21,6 +24,8 @@ export function normalizeCode(code: string): string | null {
 }
 
 const random = (bytes: number) => crypto.getRandomValues(new Uint8Array(bytes));
+const newCode = () => [...random(CODE_CHARS)].map((byte) => ALPHABET[byte % ALPHABET.length]).join("");
+const shown = (plain: string) => `REMY-${plain.slice(0, 4)}-${plain.slice(4)}`;
 
 /**
  * Who may use Remy: the owner, and each person the owner invited. An invite
@@ -38,6 +43,7 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT, code TEXT NOT NULL UNIQUE, uses INTEGER NOT NULL, revoked_at INTEGER, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_ins (account TEXT NOT NULL, install TEXT NOT NULL, PRIMARY KEY (account, install))");
     sql.exec("CREATE TABLE IF NOT EXISTS redeem_tries (install TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (install, hour))");
+    sql.exec("CREATE TABLE IF NOT EXISTS owner_codes (code TEXT PRIMARY KEY, expires INTEGER NOT NULL, install TEXT)");
   }
 
   /** The home an install is bound to, if any. */
@@ -51,14 +57,41 @@ export class Accounts {
     return this.home(install) ?? home;
   }
 
+  /** Every bound install, by its token's SHA-256, with its home: one home's, or all of them. */
+  installs(home?: string): { install: string; home: string; at: number }[] {
+    return this.sql.exec(`SELECT install, home, at FROM homes${home ? " WHERE home = ?" : ""} ORDER BY at DESC, install`, ...(home ? [home] : [])).toArray()
+      .map((row) => ({ install: row.install as string, home: row.home as string, at: Number(row.at) }));
+  }
+
+  /** Takes an install out of its home, the owner's included; the home it was in, or null when it wasn't bound. */
+  unbind(install: string): string | null {
+    const home = this.home(install);
+    if (home) this.sql.exec("DELETE FROM homes WHERE install = ?", install);
+    return home;
+  }
+
+  /** Every install that ever signed in to an account, by its token's SHA-256. */
+  signIns(account: string): string[] {
+    return this.sql.exec("SELECT install FROM sign_ins WHERE account = ? ORDER BY install", account).toArray().map((row) => row.install as string);
+  }
+
+  /** A one-time code that signs one install in to the owner's home, good for OWNER_CODE_MS and shown only now. */
+  async ownerCode(now = Date.now()): Promise<{ code: string; expires: number }> {
+    const plain = newCode();
+    const expires = now + OWNER_CODE_MS;
+    this.sql.exec("DELETE FROM owner_codes WHERE expires < ?", now);
+    this.sql.exec("INSERT INTO owner_codes (code, expires) VALUES (?, ?)", await sha256(plain), expires);
+    return { code: shown(plain), expires };
+  }
+
   /** A new account and its invite code, which is shown only now. */
   async invite(input: { name?: string; uses?: number }, now = Date.now()): Promise<{ code: string; account: Account; uses: number }> {
     const uses = input.uses ?? USES_PER_CODE;
-    const plain = [...random(CODE_CHARS)].map((byte) => ALPHABET[byte % ALPHABET.length]).join("");
+    const plain = newCode();
     const id = `acct_${[...random(10)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
     const name = input.name?.trim() || undefined;
     this.sql.exec("INSERT INTO accounts (id, name, code, uses, at) VALUES (?, ?, ?, ?, ?)", id, name ?? null, await sha256(plain), uses, now);
-    return { code: `REMY-${plain.slice(0, 4)}-${plain.slice(4)}`, account: { id, ...(name ? { name } : {}) }, uses };
+    return { code: shown(plain), account: { id, ...(name ? { name } : {}) }, uses };
   }
 
   /** Signs `install` in to the account whose code this is, and its other Macs out. Redeeming its own account's code again changes nothing. */
@@ -68,6 +101,16 @@ export class Accounts {
     const hour = Math.floor(now / HOUR);
     const tries = Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", install, hour).toArray()[0]?.count ?? 0);
     if (tries >= TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
+    const owner = hash ? this.sql.exec("SELECT expires, install FROM owner_codes WHERE code = ?", hash).toArray()[0] : undefined;
+    if (owner) {
+      const bound = this.home(install);
+      if (owner.install === install && bound === OWNER) return { account: { id: OWNER }, signedOut: [] };
+      if (owner.install !== null || Number(owner.expires) < now) return { status: 410, error: "used_up" };
+      if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
+      this.sql.exec("UPDATE owner_codes SET install = ? WHERE code = ?", install, hash!);
+      this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, OWNER, now);
+      return { account: { id: OWNER }, signedOut: [] };
+    }
     const row = hash ? this.sql.exec("SELECT id, name, uses, revoked_at, (SELECT COUNT(*) FROM sign_ins WHERE account = accounts.id) AS used FROM accounts WHERE code = ?", hash).toArray()[0] : undefined;
     if (!row) {
       this.sql.exec("DELETE FROM redeem_tries WHERE hour < ?", hour);
@@ -76,14 +119,15 @@ export class Accounts {
     }
     const account = { id: row.id as string, ...(row.name ? { name: row.name as string } : {}) };
     const bound = this.home(install);
-    if (bound === account.id && row.revoked_at === null) return { account };
+    if (bound === account.id && row.revoked_at === null) return { account, signedOut: [] };
     if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
     const before = this.sql.exec("SELECT 1 FROM sign_ins WHERE account = ? AND install = ?", account.id, install).toArray().length > 0;
     if (row.revoked_at !== null || (!before && Number(row.used) >= Number(row.uses))) return { status: 410, error: "used_up" };
+    const signedOut = this.installs(account.id).map((row) => row.install);
     this.sql.exec("DELETE FROM homes WHERE home = ?", account.id);
     this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, account.id, now);
     this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", account.id, install);
-    return { account };
+    return { account, signedOut };
   }
 
   /** The account an install is signed in to: the owner's, or an invited person's that isn't revoked. */

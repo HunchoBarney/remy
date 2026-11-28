@@ -70,3 +70,34 @@ test("each status names its request and start, and a step repeated three times w
   await Promise.all(calls);
   link.close();
 });
+
+test("JARA-139-11: a connection whose install jarvis-keys has since revoked is closed on its next message, and runs nothing", async () => {
+  const stored = new Map<string, unknown>();
+  const ctx = { storage: { sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); } }, getWebSockets: () => [], waitUntil: () => {} };
+  let status = 200;
+  const asked: string[] = [];
+  const KEYS = { fetch: async (request: Request) => { asked.push(new URL(request.url).pathname); return new Response("{}", { status }); } };
+  const minute = 60 * 1000;
+  let attachment: Record<string, unknown> = { home: `acct_${"1".repeat(20)}`, install: "jv1_x", checked: Date.now() - minute };
+  const closed: number[] = [];
+  const sent: any[] = [];
+  const ws = {
+    serializeAttachment: (value: Record<string, unknown>) => { attachment = structuredClone(value); },
+    deserializeAttachment: () => structuredClone(attachment),
+    send: (message: string) => { sent.push(JSON.parse(message)); },
+    close: (code: number) => { closed.push(code); },
+  };
+  const home = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys" } as never);
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "quick.pin", id: "q1", text: "weather", pinned: true }));
+  assert.deepEqual(asked, [], "checked a minute ago, so not asked again");
+  attachment.checked = Date.now() - 6 * minute;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "quick.pin", id: "q2", text: "weather", pinned: true }));
+  assert.deepEqual([asked, closed], [["/v1/usage"], []]);
+  assert.ok((attachment.checked as number) > Date.now() - minute);
+  status = 403;
+  attachment.checked = Date.now() - 6 * minute;
+  sent.length = 0;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "feed.detail", id: "f1", item: "gmail:1" }));
+  assert.deepEqual(closed, [4003]);
+  assert.deepEqual(sent, []);
+});

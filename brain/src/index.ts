@@ -7,7 +7,7 @@ import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
-import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
+import { ACCOUNT, type InstallAdmin, OWNER, route } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
@@ -37,6 +37,8 @@ interface Env extends KeysEnv, BrainEnv {
   HOME: DurableObjectNamespace<Home>;
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
+  /** jarvis-keys' InstallAdmin entrypoint (service binding): admits installs on sign-in and revokes them on removal. */
+  KEYS_ADMIN?: InstallAdmin;
   /** Composio's project key; without it there are no cloud apps. */
   COMPOSIO_API_KEY?: string;
   /** Supermemory's key; without it memory is the home's SQLite facts alone. */
@@ -105,7 +107,8 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 /** `suggestions`: the window asked for this suggestion shape (`suggestions.get {shape: 2}`), so it gets `suggestion` pushes. */
 /** `runs`: the node runs several agent runs at once, each with its own cursor; without it a new request stops the one in progress. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
+/** `checked`: when jarvis-keys last admitted its install. */
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
@@ -153,6 +156,8 @@ const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
 /** The routes the Directory answers over HTTP (src/api.ts). */
 const DIRECTORY_ROUTES = /^\/(admin\/|v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+/** How often a connected install is checked with jarvis-keys again, so a revocation there closes its socket. */
+const RECHECK_MS = 5 * 60 * 1000;
 
 /** jarvis-keys' answer for an install token: 200, or the status it refused it with. */
 const installStatus = (env: Env) => async (token: string): Promise<number> => {
@@ -176,15 +181,10 @@ export default {
     if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
-    const found = await route(request, {
-      checkInstall: installStatus(env),
-      directory: { home: (install) => directory.home(install), bind: (install, name) => directory.bind(install, name) },
-      ownsNode: (token) => home(OWNER).ownsNode(token),
-    });
+    const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install) } });
     if ("refused" in found) return new Response(`${found.reason}\n`, { status: found.refused });
     const headers = new Headers(request.headers);
-    headers.delete(BILLING);
-    if (found.install) headers.set(BILLING, found.install);
+    headers.set(BILLING, found.install);
     headers.set(HOME, found.home);
     headers.delete(PLACE);
     const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
@@ -211,10 +211,6 @@ export class Directory extends DurableObject<Env> {
     return this.accounts.home(install);
   }
 
-  bind(install: string, home: string): string {
-    return this.accounts.bind(install, home);
-  }
-
   /** Whether a home may make another model call today; the refusal when it may not. */
   spendCheck(home: string): SpendRefusal | undefined {
     return this.spend.check(home, caps(this.env));
@@ -233,7 +229,9 @@ export class Directory extends DurableObject<Env> {
       inbox: this.inbox,
       adminToken: this.env.ADMIN_TOKEN,
       usage: () => this.spend.usage(caps(this.env)),
+      admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
+      wipe: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).wipe(home),
     })) ?? new Response("Not found\n", { status: 404 });
   }
 
@@ -334,9 +332,10 @@ export class Home extends DurableObject<Env> {
     for (const old of this.ctx.getWebSockets()) old.close(4000, "replaced by a new connection");
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined, checked: Date.now() } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
+    if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
     const place = request.headers.get(PLACE);
     if (place) await this.ctx.storage.put("placeIp", { ...JSON.parse(place), source: "ip" });
     return new Response(null, { status: 101, webSocket: client });
@@ -365,10 +364,41 @@ export class Home extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "signed out");
   }
 
-  /** Whether `token` is this home's node token, from the pairing before installs had homes. */
-  async ownsNode(token: string): Promise<boolean> {
-    const hash = await this.ctx.storage.get<string>("nodeTokenHash");
-    return hash !== undefined && hash === (await sha256(token));
+  /**
+   * Its account was removed: signs it out and deletes everything it holds, its Composio accounts and Supermemory
+   * namespace first and then all of its storage (conversation, facts, feed, calendar, settings). Throws, with the
+   * storage kept, when Composio or Supermemory refuses, so the admin's revoke can be run again.
+   */
+  async wipe(home: string): Promise<void> {
+    await this.signOut();
+    for (const run of this.runs.values()) run.turn.abort.abort();
+    await (await this.apps(home))?.disconnectAll();
+    if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.ctx.waitUntil(work)).erase();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    console.log(JSON.stringify({ event: "home_wiped" }));
+  }
+
+  /**
+   * Whether jarvis-keys still admits this connection's install, asked again once it was last asked RECHECK_MS ago,
+   * so an install revoked there loses its cloud apps too. A refused one is closed and goes back to the sign-in step;
+   * an unreachable jarvis-keys keeps it. Every connection the Worker routes carries its install.
+   */
+  private async admitted(ws: WebSocket): Promise<boolean> {
+    const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    if (!attachment.install) return true;
+    if (attachment.checked === undefined) {
+      ws.serializeAttachment({ ...attachment, checked: Date.now() });
+      return true;
+    }
+    if (Date.now() - attachment.checked < RECHECK_MS) return true;
+    const status = await installStatus(this.env)(attachment.install);
+    if (status === 401 || status === 403) {
+      ws.close(4003, "signed out");
+      return false;
+    }
+    if (status === 200) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment>), checked: Date.now() });
+    return true;
   }
 
   async alarm(): Promise<void> {
@@ -439,6 +469,7 @@ export class Home extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
+    if (message.type !== "result" && message.type !== "stop" && !(await this.admitted(ws))) return;
     switch (message.type) {
       case "hello":
         await this.ctx.storage.put(NODE_TOOLS, message.tools ?? []);

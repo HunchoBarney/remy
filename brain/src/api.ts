@@ -1,5 +1,5 @@
 import { type Accounts, USES_PER_CODE } from "./accounts.ts";
-import { bearer, INSTALL_TOKEN, sha256 } from "./homes.ts";
+import { bearer, type InstallAdmin, type InstallRef, type InstallTier, INSTALL_TOKEN, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 
 /** Largest bodies each route reads. */
@@ -17,6 +17,29 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** Signs out a removed account's home and deletes its apps, memory and storage. */
+  wipe?(home: string): Promise<void>;
+  /** jarvis-keys' InstallAdmin, which admits installs; without it (local runs) nothing is admitted there. */
+  admission?: InstallAdmin;
+}
+
+const HASH = /^[0-9a-f]{64}$/;
+
+/** Sets an install's tier at jarvis-keys; false when it refused or couldn't be reached. */
+async function setTier(admission: InstallAdmin | undefined, install: InstallRef, tier: InstallTier): Promise<boolean> {
+  if (!admission) return true;
+  try {
+    return (await admission.setTier(install, tier)).ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Revokes installs at jarvis-keys by their hashes; how many it couldn't. */
+async function revokeAll(admission: InstallAdmin | undefined, installs: string[]): Promise<number> {
+  if (!admission) return 0;
+  const results = await Promise.all(installs.map((tokenHash) => admission.revoke({ tokenHash }).then((state) => state.ok, () => false)));
+  return results.filter((ok) => !ok).length;
 }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -73,7 +96,16 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
-      return "account" in redeemed ? json(redeemed) : error(redeemed.status, redeemed.error);
+      if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
+      const [admitted] = await Promise.all([
+        setTier(deps.admission, token, tierFor(redeemed.account.id)),
+        ...redeemed.signedOut.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")),
+      ]);
+      if (!admitted) {
+        console.error(JSON.stringify({ event: "admit_failed" }));
+        return error(503, "unavailable");
+      }
+      return json({ account: redeemed.account });
     }
     case "POST /v1/feedback": {
       const body = await readJSON(request, JSON_BYTES);
@@ -88,6 +120,34 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       return "id" in stored ? json(stored, 201) : error(stored.status, stored.error);
     }
   }
+}
+
+/**
+ * The backfill: puts every install the brain knows at its tier in jarvis-keys, so turning anonymous access off
+ * there leaves no admitted Mac behind. A bound install gets its home's tier (the owner's developer, an account's
+ * member); one that signed in to an account and was moved off it, or sits in a pre-account install home, gets none;
+ * one of a revoked account is revoked. Each is read back. Safe to run again; `dry` only reads.
+ */
+async function admit(deps: ApiDeps, dry: boolean) {
+  const admission = deps.admission;
+  if (!admission) return { error: "no_keys_admin" };
+  const wanted = new Map<string, InstallTier | "revoked">();
+  for (const row of deps.accounts.installs()) wanted.set(row.install, tierFor(row.home));
+  for (const account of deps.accounts.list()) {
+    for (const install of deps.accounts.signIns(account.id)) if (!wanted.has(install)) wanted.set(install, account.revoked ? "revoked" : "none");
+  }
+  const rows = await Promise.all([...wanted].map(async ([install, want]) => {
+    const tokenHash = install;
+    try {
+      if (!dry) await (want === "revoked" ? admission.revoke({ tokenHash }) : admission.setTier({ tokenHash }, want));
+      const state = await admission.getInstall({ tokenHash });
+      const ok = state.ok && (want === "revoked" ? state.revoked : state.tier === want && !state.revoked);
+      return { install: install.slice(0, 12), want, ...(state.ok ? { tier: state.tier, revoked: state.revoked } : { error: state.error }), ok };
+    } catch {
+      return { install: install.slice(0, 12), want, error: "unreachable", ok: false };
+    }
+  }));
+  return { dry, total: rows.length, ok: rows.filter((row) => row.ok).length, installs: rows };
 }
 
 async function admin(request: Request, pathname: string, method: string, deps: ApiDeps): Promise<Response> {
@@ -107,10 +167,33 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {
-    if (!deps.accounts.revoke(revoke[1])) return error(404, "not_found");
-    await deps.signOut?.(revoke[1]);
-    return json({ id: revoke[1], revoked: true });
+    const id = revoke[1];
+    if (!deps.accounts.revoke(id)) return error(404, "not_found");
+    const installs = deps.accounts.signIns(id);
+    const failed = await revokeAll(deps.admission, installs);
+    try {
+      await (deps.wipe ?? deps.signOut)?.(id);
+    } catch {
+      return error(502, "wipe_failed");
+    }
+    return json({ id, revoked: true, installs: installs.length - failed, failed });
   }
+  if (method === "GET" && pathname === "/admin/installs") {
+    const home = new URL(request.url).searchParams.get("home") ?? undefined;
+    return json({ installs: deps.accounts.installs(home) });
+  }
+  const unbind = /^\/admin\/installs\/([^/]+)\/revoke$/.exec(pathname);
+  if (method === "POST" && unbind) {
+    const install = unbind[1];
+    if (!HASH.test(install)) return error(400, "invalid");
+    const home = deps.accounts.unbind(install);
+    if (!home) return error(404, "not_found");
+    const failed = await revokeAll(deps.admission, [install]);
+    await deps.signOut?.(home);
+    return failed ? error(502, "keys_unavailable") : json({ install, home, revoked: true });
+  }
+  if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
+  if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));
   if (method === "GET" && pathname === "/admin/feedback") return json({ feedback: deps.inbox.feedbackList(limit) });
   if (method === "GET" && pathname === "/admin/crashes") return json({ crashes: deps.inbox.crashList(limit) });
   const crash = /^\/admin\/crashes\/([^/]+)$/.exec(pathname);
