@@ -125,8 +125,8 @@ actor TVLink: TVShell {
         let transport: ADBTransport
         do {
             transport = try await dial(host)
-        } catch ADBError.unreachable {
-            guard let found = await discover(settings.service), found.host != host else { throw TVError.off(host) }
+        } catch let error as ADBError where error == .unreachable || error == .refused {
+            guard let found = await discover(settings.service), found.host != host else { throw TVError(error, host: host) }
             Self.log.notice("tv_moved")
             remember(found)
             host = found.host
