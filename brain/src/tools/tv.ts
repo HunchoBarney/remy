@@ -1,11 +1,11 @@
 import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, object, type NodeResult, type Turn } from "../agent.ts";
 
-export const TV_GUIDE = "His Fire TV: the tv tool drives it from the Mac over his Wi-Fi, in its own run, so Mac work and TV work go on side by side. Use it whenever he says the TV, or names a streaming app to watch. "
+export const TV_GUIDE = "His TV, a Fire TV or a Roku: the tv tool drives it from the Mac over his Wi-Fi, in its own run, so Mac work and TV work go on side by side. Use it whenever he says the TV, or names a streaming app to watch. "
   + "status: whether it's on, the app in front and what's playing. open: an app by name; with query, an app with a search page (YouTube) opens that search; with url, the app opens that title's page. To play a show or film, find its page with web_search (tv.apple.com, netflix.com/title, youtube.com/watch, disneyplus.com, primevideo.com, hulu.com) and open it in its app with url. "
   + "key presses remote buttons (home, back, up, down, left, right, select, play_pause, rewind, fast_forward, menu, search, captions; times repeats one). type types into the focused search box (submit: true presses enter). volume up, down, mute or set (a level), power on or off, look returns a screenshot so you can see where the focus is. "
-  + "Work step by step and check: after a search or a title page opens, look, move the focus with the arrows, press select in a call of its own, then check with status or look before you say it's playing. Protected video shows black in a screenshot; status still names what's playing. Pausing, playing, volume and power are one key or call: set final: true on it. "
-  + "The Mac asks him before a select that buys, rents or subscribes and before anything chosen in the TV's Settings, so don't ask first yourself. Never install or uninstall apps or change settings he didn't ask for. When it says the TV is off, ADB debugging is off, or to allow the prompt on the TV, tell him that in a few words. When he tells you the TV's IP address, call setup with it once.";
+  + "Work step by step and check: after a search or a title page opens, look, move the focus with the arrows, press select in a call of its own, then check with status or look before you say it's playing. Protected video shows black in a screenshot; status still names what's playing. Pausing, playing, volume and power are one key or call: set final: true on it. A Roku has no look and no volume level, so on a Roku check with status and turn the volume up or down. "
+  + "The Mac asks him before a select that buys, rents or subscribes and before anything chosen in the TV's Settings, so don't ask first yourself. Never install or uninstall apps or change settings he didn't ask for. When it says the TV is off, ADB debugging is off, to allow the prompt on the TV, or to change the Roku's Control by mobile apps setting, tell him that in a few words. When he tells you the TV's IP address, call setup with it once.";
 
 /** Whether a home gets TV control: the owner's always, testers' once the TV var says "testers". */
 export function tvAllowed(owner: boolean, mode: string | undefined): boolean {
@@ -38,11 +38,11 @@ export function tvCall({ action, ...args }: Record<string, unknown>): [string, R
   }
 }
 
-/** His Fire TV, through adb on the Mac. A screenshot goes to the model only from look. */
+/** His TV, through adb (Fire TV) or ECP (Roku) on the Mac. A screenshot goes to the model only from look. */
 export function tvTool(turn: Turn, direct: Direct, report: (result: NodeResult) => string): Tool {
   return tool({
     name: "tv",
-    description: "His Fire TV: status, open (app, with query or url), key (remote buttons), type, volume, power, look (a screenshot), setup (its IP address).",
+    description: "His TV, a Fire TV or a Roku: status, open (app, with query or url), key (remote buttons), type, volume, power, look (a screenshot, Fire TV only), setup (its IP address).",
     parameters: object({
       action: { type: "string", enum: [...ACTIONS] },
       app: { type: "string", description: "open: the app, such as Netflix, YouTube, Prime Video, Disney+, Hulu, Apple TV, Max." },

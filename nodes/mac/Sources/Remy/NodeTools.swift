@@ -184,7 +184,9 @@ final class NodeTools {
                                               confirm: confirm, claim: { [unowned self] in try self.claim($0) })
             case _ where TV.names.contains(tool):
                 if !TV.reads.contains(tool) { try claimTV() }
-                return await TV.run(tool, args, tv: TVLink.shared, settings: TVSettings(.standard), confirm: confirm)
+                let settings = TVSettings(.standard)
+                if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
+                return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval)
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -1598,8 +1600,11 @@ final class NodeTools {
               let end = args["end"]?.string.flatMap(iso.date(from:)), end > start else {
             return .failed("An event needs a title and a start before its end, in ISO 8601.")
         }
-        switch await integrations.addEvent(title, start, end) {
-        case .saved: return NodeResult(text: "Added \(title) to the calendar, \(CalendarTool.when(start, allDay: false)).")
+        let allDay = args["all_day"]?.bool ?? false
+        let event = AppIntegrations.NewEvent(title: title, start: start, end: end, allDay: allDay, place: args["place"]?.string, notes: args["notes"]?.string)
+        switch await integrations.addEvent(event) {
+        case .saved: return NodeResult(text: "Added \(title) to the calendar, \(CalendarTool.when(start, allDay: allDay)).")
+        case .exists: return NodeResult(text: "\(title) is already on the calendar, \(CalendarTool.when(start, allDay: allDay)).")
         case .denied: return .failed("Remy isn't allowed to use Calendar.")
         case .failed: return .failed("Calendar didn't save the event.")
         }

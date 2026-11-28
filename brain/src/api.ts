@@ -3,6 +3,7 @@ import { type ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { type DeviceKeys, sentProof } from "./device-keys.ts";
 import { type OwnerPasskeys, removeMessage, rootChallenge, rootMessage } from "./passkeys.ts";
 import { KIND, type Kind } from "./devices.ts";
+import { type JoinAsk, linkCode, type Links } from "./links.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
@@ -33,6 +34,10 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Tells a home that bind-owner added an install to it, of the kind it was registered as if any. */
   added?(home: string, install: string, kind: Kind | null): Promise<void>;
+  /** Device links (src/links.ts): a 6-character code a signed-in device minted, redeemed where an invite would be. */
+  links?: Links;
+  /** Asks the device that minted a link to Allow or Deny the install that redeemed it. */
+  askJoin?(ask: JoinAsk): Promise<void>;
   /** Closes an install's sockets in its home after its device key was reset, so it connects again with a proof. */
   reverify?(home: string, install: string): Promise<void>;
   /** Puts an account on a paid plan (src/plans.ts), or back on the beta's caps with null; false when there's no such account. */
@@ -147,7 +152,7 @@ function sendTier(admission: InstallAdmin, install: InstallRef, { tier, plan = n
  * Sets an install's grant at jarvis-keys; false when it refused (unknown_plan included, as for a trial before JARA-121)
  * or couldn't be reached.
  */
-async function setTier(admission: InstallAdmin | undefined, install: InstallRef, grant: Grant): Promise<boolean> {
+export async function setTier(admission: InstallAdmin | undefined, install: InstallRef, grant: Grant): Promise<boolean> {
   if (!admission) return true;
   try {
     return (await sendTier(admission, install, grant)).ok;
@@ -165,7 +170,7 @@ function grantFor(deps: ApiDeps, home: string | null): Grant {
 }
 
 /** Revokes installs at jarvis-keys by their hashes; how many it couldn't. One jarvis-keys never had counts as revoked. */
-async function revokeAll(admission: InstallAdmin | undefined, installs: string[]): Promise<number> {
+export async function revokeAll(admission: InstallAdmin | undefined, installs: string[]): Promise<number> {
   if (!admission) return 0;
   const results = await Promise.all(installs.map((tokenHash) => admission.revoke({ tokenHash }).then((state) => state.ok || state.error === "unknown_install", () => false)));
   return results.filter((ok) => !ok).length;
@@ -236,9 +241,32 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
       const key = checked.unregistered;
       if (key && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
+      const code = typeof body.code === "string" ? body.code : "";
+      if (deps.links && linkCode(code)) {
+        if (deps.accounts.limited(install)) return error(429, "rate_limited");
+        const deviceKey = deps.devices.key(install) ?? (fresh ? checked.unregistered : undefined) ?? null;
+        const claimed = await deps.links.claim(install, code, body.device, deviceKey);
+        if (claimed) {
+          if ("status" in claimed) return error(claimed.status, claimed.error);
+          if ("waiting" in claimed) {
+            const sent = claimed.ask && body.approval_key && typeof body.approval_key === "object" ? body.approval_key as Record<string, unknown> : undefined;
+            const held = sent && claimed.ask
+              ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deviceKey)
+              : undefined;
+            if (claimed.ask) await Promise.resolve(deps.askJoin?.(claimed.ask)).catch(() => console.error(JSON.stringify({ event: "join_ask_failed" })));
+            return json({ waiting: true, expires_at: claimed.expires, fingerprint: claimed.fingerprint, ...(sent ? { approval_key: held ? "pending" : "invalid" } : {}) }, 202);
+          }
+          const grant = grantFor(deps, claimed.home);
+          if (!(await setTier(deps.admission, token, grant))) {
+            console.error(JSON.stringify({ event: "admit_failed" }));
+            return error(503, "unavailable");
+          }
+          return json({ account: deps.accounts.account(install) ?? { id: claimed.home }, ...(deps.devices.key(install) ? { device_key: "registered" } : {}) });
+        }
+      }
       let claimed = false;
       const claim = () => !key || !fresh || (claimed = deps.devices.register(install, key));
-      const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "", Date.now(), claim);
+      const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim);
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
       const registered = claimed || (key !== undefined && deps.devices.key(install) === key);
       if (key && !registered && deps.devices.key(install) !== null) return error(401, "device_proof_invalid");

@@ -68,6 +68,7 @@ actor TVLink: TVShell {
                 throw TVError.notTheTV(host)
             }
             defaults.set(host, forKey: "tv.host")
+            defaults.set(TVFound.Brand.fireTV.rawValue, forKey: "tv.brand")
             defaults.removeObject(forKey: "tv.service")
             if let mac { defaults.set(mac, forKey: "tv.mac") } else { defaults.removeObject(forKey: "tv.mac") }
             self.session = made
@@ -91,10 +92,10 @@ actor TVLink: TVShell {
         if let service = tv.service { defaults.set(service, forKey: "tv.service") }
     }
 
-    /// Forgets the TV: its address, Bonjour name, pinned MAC and name.
+    /// Forgets the TV: its address, Bonjour name, pinned MAC, name and kind.
     func forget() async {
         await drop()
-        for key in ["tv.host", "tv.service", "tv.mac", "tv.name"] { defaults.removeObject(forKey: key) }
+        for key in ["tv.host", "tv.service", "tv.mac", "tv.name", "tv.brand"] { defaults.removeObject(forKey: key) }
     }
 
     /// Closes the kept connection, as when he turns TV control off.
@@ -238,10 +239,11 @@ enum TVDiscovery {
         return (host, name)
     }
 
-    /// Every Fire TV on the Wi-Fi with its address and the name it shows, each told to `found` as soon as it resolves.
+    /// Every Fire TV and Roku on the Wi-Fi with its address and the name it shows, each told to `found` as soon as it resolves.
     static func all(timeout: Duration = .seconds(4), found: @escaping @Sendable (TVFound) -> Void) async -> [TVFound] {
+        async let rokus = RokuDiscovery.all(found: found)
         let named = await browse(timeout: timeout)
-        return await withTaskGroup(of: TVFound?.self) { group in
+        let fire = await withTaskGroup(of: TVFound?.self) { group in
             for (service, (endpoint, shown)) in named {
                 group.addTask {
                     guard let host = await address(of: endpoint).flatMap(TV.cleanHost) else { return nil }
@@ -252,8 +254,9 @@ enum TVDiscovery {
             }
             var tvs: [TVFound] = []
             for await tv in group { if let tv { tvs.append(tv) } }
-            return tvs.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            return tvs
         }
+        return (fire + (await rokus)).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// The Whisperplay services by instance name, with the friendly name their TXT record gives (n=), if any.

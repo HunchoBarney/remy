@@ -485,11 +485,18 @@ export class Calendar {
     return (named ?? cloud.find((calendar) => calendar.default) ?? cloud[0])?.id ?? REMY;
   }
 
-  /** Adds `event` to its calendar. `byRemy` is true for the voice tool: an event Remy made itself is deleted without asking. */
+  /**
+   * Adds `event` to its calendar. `byRemy` is true for the voice tool: an event Remy made itself is deleted without asking.
+   * From the voice tool, an event with the same title and start already in that calendar isn't added again (KAR-319).
+   */
   async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false): Promise<ActivityItem> {
     const made = checked(event);
     const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
+    const already = (app: string) => activity({ app, undoable: false, verified: true,
+      text: `"${made.title}" is already on your calendar for ${when(made.start, timeZone, made.all_day, this.now())}` });
+    const same = (found: { title?: string; start: number }) => found.start === made.start && found.title?.trim().toLowerCase() === made.title.toLowerCase();
     if (made.calendar === REMY) {
+      if (byRemy && this.own(made.start, made.start + 1).some(same)) return already(REMY);
       const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_events (id, title, start_at, end_at, all_day, place, link, notes, by_remy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, made.title, made.start, made.end, made.all_day ? 1 : 0, made.place ?? null, made.link ?? null, made.notes ?? null, byRemy ? 1 : 0);
@@ -499,6 +506,8 @@ export class Calendar {
       return created;
     }
     const app = await this.writable(made.calendar, apps, run);
+    const there = byRemy ? await CALENDAR_APPS[app].events(run!, native(made.calendar), made.start, made.start + 1, timeZone).catch(() => []) : [];
+    if (there.some(same)) return already(app);
     const written = await CALENDAR_APPS[app].create(run!, native(made.calendar), made, timeZone);
     this.cache.drop(`cal:${app}:events:`);
     console.log(JSON.stringify({ event: "calendar_write", app, op: "create" }));
