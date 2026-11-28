@@ -32,3 +32,12 @@ import Testing
     #expect(item.from?.name == "Maya")
     #expect(item.draft == "On it")
 }
+
+@Test func tasksKeepTheirListAndEventsTheirMeetingLink() throws {
+    let task = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"id":"todoist:9","list":"todoist:inbox","title":"Pay rent","due_all_day":true}"#.utf8)).decode(TaskItem.self)
+    #expect(task.list == "todoist:inbox")
+    #expect(task.dueAllDay == true)
+    let event = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"id":"g:1","title":"Standup","start":1,"end":2,"place":"Room 4","link":"https://meet.google.com/abc"}"#.utf8)).decode(CalEvent.self)
+    #expect(event.link == "https://meet.google.com/abc")
+    #expect(event.place == "Room 4")
+}
