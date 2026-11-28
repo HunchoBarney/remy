@@ -1,17 +1,20 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Turn } from "../agent.ts";
-import { ComposioError } from "../apps.ts";
+import { type AppAction, ComposioError } from "../apps.ts";
 import { askBulk } from "../bulk.ts";
 import { cleanupPlan, DEFAULT_KINDS, type Kind, KINDS, type Scan, type unsubscribeTargets, unsubscribePlan } from "../cleanup.ts";
 import { untrusted } from "../untrusted.ts";
 
 export const INBOX_GUIDE = `Gmail cleanup: when the person asks to manage, clean up, declutter or sort out their Gmail or inbox, or to get rid of spam, junk, promotions or all those unread emails, call inbox_cleanup at once, without asking first: reading the inbox needs no yes. "Spam" there means clutter (promotions, newsletters, notifications); Gmail already keeps real spam in its Spam folder. It reads the whole inbox (senders, categories and dates only) in the background, and its plan is your whole reply. When they name only some kinds ("just the promotions", "the old ones too"), pass include. Their yes runs it through confirm_pending: it archives and marks read, and never deletes. "Undo" or "put them back" after a cleanup is inbox_cleanup with action undo. "Unsubscribe me from newsletters" is inbox_cleanup with action unsubscribe: it reads the inbox, checks how the biggest senders take an unsubscribe, and its plan is your whole reply.`;
 
+/** A kept undo put to the person: his yes runs `action`, which names the receipt it takes back. */
+export type UndoOffer = string | { question: string; action: AppAction; app: string };
+
 /** What the tool needs from the home: a scan of the inbox (undefined when Gmail isn't connected), and the last cleanup undone. */
 export interface Cleanup {
   scan(progress: (step: string) => void, signal: AbortSignal): Promise<Scan | undefined>;
-  /** Takes back the newest bulk change, in `app` (a toolkit slug) when given, else the last inbox cleanup. */
-  undo(app?: string): Promise<string>;
+  /** The newest bulk change to take back, in `app` (a toolkit slug) when given, else the last inbox cleanup: the question his yes answers, or why there's nothing. */
+  undo(app?: string): Promise<UndoOffer>;
   /** The biggest newsletter senders and how each takes an unsubscribe; absent where the home can't send one. */
   targets?(scan: Scan): ReturnType<typeof unsubscribeTargets>;
 }
@@ -34,10 +37,10 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
     strict: false,
     execute: async (args: any) => {
       if (args.action === "undo") {
-        step("Putting your emails back");
-        turn.finalText = await cleanup.undo();
-        turn.actions.push(`Gmail cleanup undo: ${turn.finalText}`);
-        return turn.finalText;
+        const offer = await cleanup.undo();
+        if (typeof offer !== "string") return turn.ask(offer.question, offer.action, offer.app);
+        turn.finalText = offer;
+        return offer;
       }
       if (args.action === "unsubscribe" && !cleanup.targets) return "Unsubscribing isn't available here.";
       const named = Array.isArray(args.include) ? KINDS.filter((kind) => args.include.includes(kind)) : [];

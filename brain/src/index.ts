@@ -27,9 +27,9 @@ import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
-import { isBulk, REMY_BULK, REMY_BULK_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
-import type { Cleanup } from "./tools/inbox.ts";
+import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 
 setTracingDisabled(true);
 
@@ -111,7 +111,7 @@ interface Attachment { device: string; timeZone: string; screen: boolean; home?:
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
-interface Local { home?: string; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal }
+interface Local { home?: string; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -741,7 +741,7 @@ export class Home extends DurableObject<Env> {
         this.pending = this.pendingAction = this.pendingConfirm = undefined;
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const apps = await this.apps(home);
-        const ran = this.local(action, { home, receipt: (item) => this.activity(ws, item) }) ?? apps?.run(action);
+        const ran = this.local(action, { home, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action);
         const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = ran ? await settle(ran) : { ok: false, text: "Cloud apps aren't available." };
         const app = apps && !this.receipted(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
@@ -972,6 +972,7 @@ export class Home extends DurableObject<Env> {
   private local(action: AppAction, context: Local = {}): Promise<{ ok: boolean; text: string }> | undefined {
     if (action.tool === REMY_BULK) return this.bulk(action, context);
     if (action.tool === REMY_BULK_UNDO) return this.unbulk(action, context);
+    if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
     if (action.tool !== REMY_DELETE_EVENT) return undefined;
     return Promise.resolve(this.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
@@ -979,7 +980,7 @@ export class Home extends DurableObject<Env> {
 
   /** Whether an approved action's receipt comes from the home rather than from the app's answer. */
   private receipted(action: AppAction): boolean {
-    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_UNSUBSCRIBE;
+    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_UNDO || action.tool === REMY_UNSUBSCRIBE;
   }
 
   /** The Gmail inbox, read whole unless a read from the last few minutes still stands; undefined when Gmail isn't connected. */
@@ -1036,20 +1037,39 @@ export class Home extends DurableObject<Env> {
     });
   }
 
-  /** A spoken undo: the newest bulk change from the last week (of `app`, when given) goes back, and its receipt shows it was undone. */
-  private async undoLatest(ws: WebSocket, context: Local, app?: string): Promise<string> {
+  /**
+   * A spoken undo, put to him first (JARA-139-01): the newest bulk change from the last week (of `app`, when given) and a
+   * question naming its receipt; his yes runs that receipt's kept undo, which code built from the change he approved.
+   */
+  private async undoOffer(home: string | undefined, app?: string): Promise<UndoOffer> {
     const id = this.undos.latest(REMY_BULK_UNDO, app);
-    const action = id ? this.undos.take(id) : undefined;
+    const action = id ? this.undos.peek(id) : undefined;
     if (!id || !action) return "There's nothing from the last week to undo.";
+    const steps = (Array.isArray(action.arguments.steps) ? action.arguments.steps : []) as { tool?: string; ids?: unknown[] }[];
+    const count = new Set(steps.flatMap((step) => (Array.isArray(step.ids) ? step.ids : []).map(String))).size;
+    const slug = String(action.arguments.app ?? "");
+    const known = steps[0]?.tool ? (await (await this.apps(home))?.appOf(steps[0].tool).catch(() => undefined))?.name : undefined;
+    const name = known ?? (slug.charAt(0).toUpperCase() + slug.slice(1));
+    return {
+      question: `${name}: undo “${String(action.arguments.receipt ?? "the last change")}”, putting ${fmt(count)} ${String(action.arguments.noun ?? "items")} back as they were. Should I go ahead?`,
+      action: { tool: REMY_UNDO, arguments: { receipt: id } },
+      app: name,
+    };
+  }
+
+  /** The undo kept for receipt `id`, once he said yes to it; that receipt then shows it was undone. */
+  private async undoReceipt(id: string, context: Local): Promise<{ ok: boolean; text: string }> {
+    const action = id ? this.undos.take(id) : undefined;
+    if (!action || action.tool !== REMY_BULK_UNDO) return { ok: false, text: "That change can't be undone any more." };
     const result = await settle(this.unbulk(action, context));
     console.log(JSON.stringify({ event: "bulk_undone", app: action.arguments.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
     if (!result.ok) {
       this.undos.keep(id, action);
-      return result.unsure ? "The app didn't say whether everything went back. Check it, then ask me again." : "The app didn't take it, so not everything went back. Ask me again in a moment.";
+      return { ok: false, text: result.unsure ? "The app didn't say whether everything went back. Check it, then ask me again." : "The app didn't take it, so not everything went back. Ask me again in a moment." };
     }
     this.undos.undone(undefined, id);
-    this.activity(ws, { id, at: Date.now(), app: String(action.arguments.app ?? "remy"), text: String(action.arguments.receipt ?? "Changed"), undoable: false, undone: true });
-    return result.text;
+    context.updated?.({ id, at: Date.now(), app: String(action.arguments.app ?? "remy"), text: String(action.arguments.receipt ?? "Changed"), undoable: false, undone: true });
+    return { ok: true, text: result.text };
   }
 
   /** After actions ran: the receipt for the delete the window asked about, and a fresh calendar or task list for each app a write touched. */
@@ -1361,13 +1381,13 @@ export class Home extends DurableObject<Env> {
     const memory = this.memoryFor(attachment.home);
     const cloud = await this.apps(attachment.home);
     const here: Local = {
-      home: attachment.home, signal: turn.abort.signal, receipt: (item) => link.activity?.(item),
+      home: attachment.home, signal: turn.abort.signal, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
     };
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
-      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoLatest(ws, here, app || "gmail"),
+      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
         targets: async (scan) => {
           const apps = await this.apps(attachment.home);
           if (!apps) throw new Error("Cloud apps aren't available.");

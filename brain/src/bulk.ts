@@ -16,6 +16,8 @@ export type { Execute };
 export const REMY_BULK = "REMY_BULK";
 /** The undo the home keeps for it: `{app, noun, receipt, steps}`, each step with its ids resolved. */
 export const REMY_BULK_UNDO = "REMY_BULK_UNDO";
+/** A spoken or model-asked undo, put to the person first: `{receipt}`, the receipt whose kept undo his yes runs. */
+export const REMY_UNDO = "REMY_UNDO";
 
 /** One scan reads at most this many items, for at most this long, and says so when it stops early. */
 export const SCAN_LIMITS = { items: 25_000, ms: 8 * 60_000 };
@@ -125,6 +127,28 @@ export interface Bulk {
   noun: string;
   verb: string;
   undo?: BulkStep[];
+}
+
+/**
+ * The change that takes a bulk change back, built in code from the change itself and never from the model
+ * (JARA-139-01): the same Gmail labels the other way round, a Notion page unarchived, a GitHub issue reopened.
+ * Undefined when there's no sure inverse, and then the bulk keeps no undo.
+ */
+export function inverseOf(tool: string, idsArg: string, batch: number, args: Record<string, unknown> = {}): BulkStep | undefined {
+  const only = (keys: string[]) => Object.keys(args).every((key) => keys.includes(key));
+  if (/^GMAIL_(BATCH_MODIFY_MESSAGES|ADD_LABEL_TO_EMAIL|MODIFY_THREAD_LABELS)$/.test(tool) && only(["addLabelIds", "removeLabelIds", "add_label_ids", "remove_label_ids", "user_id"])) {
+    const swapped: Record<string, unknown> = args.user_id === undefined ? {} : { user_id: args.user_id };
+    for (const [add, remove] of [["addLabelIds", "removeLabelIds"], ["add_label_ids", "remove_label_ids"]]) {
+      if (args[remove] !== undefined) swapped[add] = args[remove];
+      if (args[add] !== undefined) swapped[remove] = args[add];
+    }
+    return Object.keys(swapped).some((key) => /label/i.test(key)) ? { tool, idsArg, batch, args: swapped } : undefined;
+  }
+  if (tool === "NOTION_ARCHIVE_NOTION_PAGE" && args.archive === true && only(["archive"])) return { tool, idsArg, batch, args: { archive: false } };
+  if (tool === "GITHUB_UPDATE_AN_ISSUE" && args.state === "closed" && only(["owner", "repo", "state", "state_reason"])) {
+    return { tool, idsArg, batch, args: { owner: args.owner, repo: args.repo, state: "open" } };
+  }
+  return undefined;
 }
 
 export const bulkAction = (bulk: Bulk): AppAction => ({ tool: REMY_BULK, arguments: bulk as unknown as Record<string, unknown> });
