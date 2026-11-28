@@ -28,6 +28,18 @@ RATE = 48_000
 FRAME = RATE // 100
 
 
+class AudioCloseError(Exception):
+    pass
+
+
+def _close_stream(stream) -> None:
+    try:
+        stream.close(ignore_errors=False)
+    except Exception as error:
+        log.warning("audio_stop_failed %s", type(error).__name__)
+        raise AudioCloseError("Windows didn't confirm that an audio stream closed.") from error
+
+
 class Playback:
     """Remy's voice and earcons waiting to play, as mono int16. Starts once
     60 ms are queued so network jitter doesn't stutter it, and holds at most
@@ -186,19 +198,23 @@ class AudioEngine:
                 self.echo.far(frame[start:start + FRAME])
         return frame
 
-    def start(self) -> None:
+    def start(self, cancelled: threading.Event | None = None) -> None:
         """Opens the default microphone and speaker. Raises when Windows refuses the microphone."""
         import sounddevice as sd
 
+        stopped = cancelled.is_set if cancelled is not None else lambda: False
         with self._lock:
-            if self._streams:
+            if self._streams or stopped():
                 return
             mic, speaker = _wasapi()
             settings = sd.WasapiSettings(auto_convert=True)
+            channels = max(1, min(2, sd.query_devices(speaker)["max_output_channels"])) if speaker is not None else 2
             pending = np.zeros(0, dtype=np.int16)
 
             def captured(data, frames, info, status) -> None:
                 nonlocal pending
+                if stopped():
+                    return
                 pending = np.concatenate([pending, data[:, 0]])
                 end = time.monotonic()
                 while len(pending) >= FRAME:
@@ -210,17 +226,26 @@ class AudioEngine:
                 out[:] = frame[:, None]
 
             with ExitStack() as rollback:
+                if stopped():
+                    return
                 inp = sd.InputStream(device=mic, samplerate=RATE, channels=1, dtype="int16", blocksize=FRAME,
                                      extra_settings=settings, callback=captured)
-                rollback.callback(inp.close)
-                channels = max(1, min(2, sd.query_devices(speaker)["max_output_channels"])) if speaker is not None else 2
+                rollback.callback(_close_stream, inp)
+                if stopped():
+                    return
                 out = sd.OutputStream(device=speaker, samplerate=RATE, channels=channels, dtype="int16",
                                       blocksize=FRAME, extra_settings=settings, callback=played)
-                rollback.callback(out.close)
+                rollback.callback(_close_stream, out)
+                if stopped():
+                    return
                 inp.start()
+                if stopped():
+                    return
                 out.start()
                 if self.echo:
                     self.echo.delay(int((inp.latency + out.latency) * 1000))
+                if stopped():
+                    return
                 self._streams = [inp, out]
                 rollback.pop_all()
             self.heard_at = time.monotonic()
@@ -229,12 +254,10 @@ class AudioEngine:
     def stop(self) -> None:
         with self._lock:
             streams, self._streams = self._streams, []
-        for stream in streams:
-            try:
-                stream.close()
-            except Exception as error:
-                log.info("audio_stop_failed %s", type(error).__name__)
         self.playback.flush()
+        with ExitStack() as closing:
+            for stream in reversed(streams):
+                closing.callback(_close_stream, stream)
 
     @property
     def running(self) -> bool:

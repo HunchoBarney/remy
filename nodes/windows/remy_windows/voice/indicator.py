@@ -8,6 +8,7 @@ stays on the node's prompt, answered by the person's own hands.
 
 from __future__ import annotations
 
+from threading import Event
 from typing import Callable
 
 from PySide6.QtCore import QObject, QRectF, QSignalBlocker, Qt, QTimer, Signal, Slot
@@ -22,7 +23,8 @@ COLORS = {"listening": "#3c8cff", "thinking": "#f4b242", "speaking": "#3ccf6e", 
 TEXT = {"listening": "Listening", "thinking": "Working on it", "speaking": "Speaking", "idle": "Standby",
         "error": "Voice problem", "unavailable": "Voice unavailable"}
 TRAY = {"listening": "listening", "thinking": "working", "speaking": "speaking", "idle": "say \u201cHey Remy\u201d",
-        "error": "voice problem", "off": "Not listening", "unavailable": "voice unavailable"}
+        "error": "voice problem", "off": "Not listening", "unavailable": "voice unavailable",
+        "starting": "Starting voice…", "stopping": "Stopping voice…", "stop_failed": "Couldn't stop voice"}
 
 
 class Pill(QWidget):
@@ -87,7 +89,7 @@ class Pill(QWidget):
 class VoiceIndicator(QObject):
     """Lives on the Qt thread; `show` is safe from any thread."""
 
-    _view = Signal(object)
+    _view = Signal(object, object)
 
     def __init__(self, surface, on_listen: Callable[[], None], on_toggle: Callable[[bool], None],
                  enabled: bool, save_enabled: Callable[[bool], bool]):
@@ -112,27 +114,28 @@ class VoiceIndicator(QObject):
             self.home_toggle.setChecked(enabled)
             self.home_toggle.setEnabled(True)
             self.home_toggle.toggled.connect(self._set_enabled)
-        if not enabled:
-            self._on_view(View())
+        self._on_view(View("starting") if enabled else View(), None)
 
     @Slot(bool)
     def _set_enabled(self, on: bool) -> None:
+        if not on:
+            self.on_toggle(False)
         self.enabled = self.save_enabled(on)
         for control in (self.toggle, self.home_toggle):
             if control is not None:
                 with QSignalBlocker(control):
                     control.setChecked(self.enabled)
-        if not self.enabled:
-            self.listen.setEnabled(False)
-        self.on_toggle(self.enabled)
+        self._on_view(View("starting" if self.enabled else "stopping"), None)
+        if on:
+            self.on_toggle(self.enabled)
 
-    def show(self, view: View) -> None:
-        self._view.emit(view)
+    def show(self, view: View, cancelled: Event) -> None:
+        self._view.emit(view, cancelled)
 
-    @Slot(object)
-    def _on_view(self, view: View) -> None:
-        if not self.enabled and view.state != "off":
+    @Slot(object, object)
+    def _on_view(self, view: View, cancelled: Event | None) -> None:
+        if cancelled is not None and cancelled.is_set():
             return
         self.pill.show_view(view)
-        self.listen.setEnabled(self.enabled and view.state not in ("off", "unavailable"))
+        self.listen.setEnabled(self.enabled and view.state in ("idle", "listening", "thinking", "speaking", "error"))
         self.surface.set_voice(TRAY.get(view.state, view.state) + (" (mic on)" if view.mic_live else ""))

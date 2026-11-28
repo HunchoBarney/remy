@@ -9,7 +9,7 @@ import logging
 import threading
 from typing import Any, Callable
 
-from .audio import AudioEngine, EchoCanceller
+from .audio import AudioCloseError, AudioEngine, EchoCanceller
 
 log = logging.getLogger("remy.voice")
 
@@ -49,64 +49,88 @@ def start(loop: asyncio.AbstractEventLoop, node: Any, surface: Any, install_toke
 
     voice: Voice | None = None
     detach: Callable[[], None] | None = None
-    requested = enabled
+    current = threading.Event()
+    shutdown_failed = False
 
-    def disable(*, drop: bool) -> None:
-        nonlocal voice, detach
-        if voice is not None:
-            voice.disarm()
+    def disable(*, drop: bool) -> asyncio.Task | None:
+        nonlocal voice, detach, shutdown_failed
+        if voice is None:
+            return None
+        try:
+            return voice.disarm()
+        except AudioCloseError:
+            shutdown_failed = True
+            return None
+        finally:
             if drop:
                 voice.wake_worker.stop()
                 voice = None
-        if drop and detach is not None:
-            detach()
-            detach = None
-        indicator.show(View())
+                if detach is not None:
+                    detach()
+                    detach = None
 
-    def toggle(on: bool) -> None:
-        nonlocal voice, detach
+    def toggle(on: bool, cancelled: threading.Event) -> None:
+        nonlocal voice, detach, shutdown_failed
+        stop_failed = View("stop_failed", detail="Remy couldn't confirm voice stopped. Quit Remy from the tray.")
         if not on:
-            disable(drop=test is None)
+            closing = disable(drop=test is None)
+
+            def stopped(task: asyncio.Task | None = None) -> None:
+                failed = shutdown_failed or (task is not None and (task.cancelled() or task.exception() is not None))
+                indicator.show(stop_failed if failed else View(), cancelled)
+
+            if closing is None:
+                stopped()
+            else:
+                closing.add_done_callback(stopped)
             return
-        if not requested:
+        if shutdown_failed:
+            indicator.show(stop_failed, cancelled)
+            return
+        if cancelled.is_set():
             return
         try:
             if voice is None:
                 if test is None:
                     model.verify()
-                    if not requested:
+                    if cancelled.is_set():
                         return
                 broker = live.Broker(test.keys_url if test else KEYS_URL, install_token, tls_context())
-                voice = Voice(loop, broker, node.request, indicator.show, wake.load_model,
+                voice = Voice(loop, broker, node.request, lambda view: indicator.show(view, cancelled), wake.load_model,
                               engine=AudioEngine(lambda *_: None, EchoCanceller()),
                               asking=lambda: bool(node.asking_calls))
                 detach = attach(node, voice)
                 if test is not None:
                     test.attach(voice)
                     return
-            if requested:
-                voice.arm()
+            if not cancelled.is_set():
+                voice.show = lambda view: indicator.show(view, cancelled)
+                voice.arm(cancelled)
         except Exception as error:
             log.error("voice_unavailable %s", type(error).__name__)
+            if isinstance(error, AudioCloseError):
+                shutdown_failed = True
             disable(drop=True)
             detail = ("The wake-word model is missing or damaged." if isinstance(error, model.ModelError)
                       else "Remy couldn't start voice. Check Windows microphone settings.")
-            indicator.show(View("unavailable", detail=detail))
+            indicator.show(stop_failed if shutdown_failed else View("unavailable", detail=detail), cancelled)
 
-    def listen() -> None:
-        if requested and voice is not None:
+    def listen(cancelled: threading.Event) -> None:
+        if not cancelled.is_set() and voice is not None:
             voice.listen_now()
 
     def request_toggle(on: bool) -> None:
-        nonlocal requested
-        requested = on
-        loop.call_soon_threadsafe(toggle, on)
+        nonlocal current
+        current.set()
+        current = threading.Event()
+        loop.call_soon_threadsafe(toggle, on, current)
 
-    indicator = VoiceIndicator(surface, on_listen=lambda: loop.call_soon_threadsafe(listen),
+    indicator = VoiceIndicator(surface, on_listen=lambda: loop.call_soon_threadsafe(listen, current),
                                on_toggle=request_toggle, enabled=enabled, save_enabled=save_enabled)
 
     def close() -> None:
         """Before the app quits: end Live and close the audio devices."""
+        current.set()
         if test is not None:
             test.stop()
         done = threading.Event()
@@ -124,5 +148,5 @@ def start(loop: asyncio.AbstractEventLoop, node: Any, surface: Any, install_toke
 
     indicator.close = close
     if enabled:
-        loop.call_soon_threadsafe(toggle, True)
+        loop.call_soon_threadsafe(toggle, True, current)
     return indicator

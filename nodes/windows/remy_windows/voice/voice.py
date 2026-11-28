@@ -265,17 +265,23 @@ class Voice:
 
     # ------------------------------------------------------------ arm / disarm
 
-    def arm(self) -> None:
+    def arm(self, cancelled: threading.Event | None = None) -> None:
         if self.armed:
             return
-        self.engine.start()
+        if cancelled is None:
+            self.engine.start()
+        else:
+            self.engine.start(cancelled)
+            if cancelled.is_set():
+                self.engine.stop()
+                return
         self.armed = True
         self.error = ""
         self.wake_worker.listen(True)
         self._watch = asyncio.ensure_future(self._watchdog())
         self._render()
 
-    def disarm(self) -> None:
+    def disarm(self) -> asyncio.Task | None:
         self.armed = False
         self.wake_worker.listen(False)
         if self._watch:
@@ -283,8 +289,11 @@ class Voice:
         if self._connecting:
             self._connecting.cancel()
         self.relay.stop()
-        self.engine.stop()
-        self._ended(self.session)
+        try:
+            self.engine.stop()
+        finally:
+            closing = self._ended(self.session)
+        return closing
 
     # capture thread
     def _heard(self, samples: np.ndarray, end: float, echo: bool = False) -> None:
@@ -563,7 +572,7 @@ class Voice:
             self.relay.stop()
             self.wake_worker.listen(True)
 
-    def _ended(self, closing: live.LiveSession | None) -> None:
+    def _ended(self, closing: live.LiveSession | None) -> asyncio.Task | None:
         was_open = self.session is not None
         self.session = None
         self.ready = False
@@ -575,13 +584,13 @@ class Voice:
         self.woke_at = None
         self.relay.stop()
         self.engine.playback.flush()
-        if closing is not None:
-            asyncio.ensure_future(closing.close())
+        closing_task = asyncio.create_task(closing.close()) if closing is not None else None
         if self.armed:
             self.wake_worker.listen(True)
             if was_open:
                 self._earcon("sleep")
         self._render()
+        return closing_task
 
     def _log_closed(self, event: live.Closed) -> None:
         usage = event.usage

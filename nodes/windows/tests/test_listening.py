@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import winreg
 from pathlib import Path
@@ -105,6 +106,7 @@ def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch
     from remy_windows.voice.audio import AudioEngine
 
     calls, instances = [], []
+    finish_live = asyncio.Event()
 
     class Worker:
         failed = None
@@ -134,6 +136,7 @@ def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch
             calls.append("live")
 
         async def close(self):
+            await finish_live.wait()
             calls.append("closed")
 
     monkeypatch.setattr(voice, "WakeWorker", Worker)
@@ -142,11 +145,11 @@ def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch
     monkeypatch.setattr(model, "verify", lambda: calls.append("verify"))
     monkeypatch.setattr(live, "Broker", lambda *_: calls.append("broker"))
     monkeypatch.setattr(live, "LiveSession", Session)
-    monkeypatch.setattr(AudioEngine, "start", lambda self: calls.append("mic"))
+    monkeypatch.setattr(AudioEngine, "start", lambda self, cancelled=None: calls.append("mic"))
     monkeypatch.setattr(AudioEngine, "stop", lambda self: calls.append("mic_stopped"))
 
     async def drain():
-        for _ in range(3):
+        for _ in range(4):
             await asyncio.sleep(0)
             qt.processEvents()
 
@@ -182,6 +185,10 @@ def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch
             indicator.toggle.trigger()
             assert not home.listen_for_wake.isChecked() and not indicator.listen.isEnabled()
             await drain()
+            assert calls[-2:] == ["mic_stopped", "worker_stopped"]
+            assert surface.tray.toolTip().endswith("Stopping voice…")
+            finish_live.set()
+            await drain()
             assert calls[-3:] == ["mic_stopped", "worker_stopped", "closed"]
             assert active.session is None and not active.relay.sending and not active.wake_worker.listening
             assert surface.tray.toolTip().endswith("Not listening")
@@ -215,6 +222,7 @@ def test_both_controls_stop_live_and_prevent_wake_or_manual_talk(qt, monkeypatch
             assert surface.status_action.text().endswith("Not listening")
             assert calls.count("mic") == 2
         finally:
+            finish_live.set()
             if indicator.toggle.isChecked():
                 indicator.toggle.trigger()
                 await drain()
@@ -229,12 +237,12 @@ def test_failed_speaker_start_closes_the_already_started_mic(monkeypatch):
     from remy_windows.voice import audio
 
     events = []
-    mic = SimpleNamespace(start=lambda: events.append("mic"), close=lambda: events.append("mic_closed"))
+    mic = SimpleNamespace(start=lambda: events.append("mic"), close=lambda **_: events.append("mic_closed"))
 
     def fail():
         raise OSError("speaker unavailable")
 
-    speaker = SimpleNamespace(start=fail, close=lambda: events.append("speaker_closed"))
+    speaker = SimpleNamespace(start=fail, close=lambda **_: events.append("speaker_closed"))
     monkeypatch.setattr(audio, "_wasapi", lambda: (None, None))
     monkeypatch.setattr(sd, "WasapiSettings", lambda **_: None)
     monkeypatch.setattr(sd, "InputStream", lambda **_: mic)
@@ -244,3 +252,82 @@ def test_failed_speaker_start_closes_the_already_started_mic(monkeypatch):
         engine.start()
     assert events == ["mic", "speaker_closed", "mic_closed"]
     assert not engine.running
+
+
+@pytest.mark.parametrize("blocked_at", ["enumeration", "open", "start"])
+def test_off_cancels_inflight_capture_and_waits_for_close(qt, monkeypatch, blocked_at):
+    import sounddevice as sd
+
+    from remy_windows.ui import HomeWindow, QtSurface
+    from remy_windows.voice import audio, live, model, run as voice_run, voice
+
+    reached, resume = threading.Event(), threading.Event()
+    closing, finish_close = threading.Event(), threading.Event()
+    events = []
+
+    def pause(stage):
+        events.append(stage)
+        if blocked_at == stage:
+            reached.set()
+            assert resume.wait(5)
+
+    def devices():
+        pause("enumeration")
+        return None, None
+
+    def close_input(*, ignore_errors):
+        assert not ignore_errors
+        closing.set()
+        assert finish_close.wait(5)
+        events.append("closed")
+
+    def open_input(**_):
+        pause("open")
+        return SimpleNamespace(start=lambda: pause("start"), close=close_input)
+
+    monkeypatch.setattr(audio, "_wasapi", devices)
+    monkeypatch.setattr(sd, "WasapiSettings", lambda **_: None)
+    monkeypatch.setattr(sd, "InputStream", open_input)
+    monkeypatch.setattr(sd, "OutputStream", lambda **_: SimpleNamespace(
+        start=lambda: events.append("speaker_started"), close=lambda **_: None))
+    monkeypatch.setattr(voice, "WakeWorker", lambda *_: SimpleNamespace(listen=lambda _: None, stop=lambda: None))
+    monkeypatch.setattr(voice_run, "EchoCanceller", lambda: None)
+    monkeypatch.setattr(model, "verify", lambda: None)
+    monkeypatch.setattr(live, "Broker", lambda *_: None)
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    home = HomeWindow("0.1.2", True, None)
+    surface = QtSurface(lambda: None, lambda: None, home=home)
+    node = SimpleNamespace(on_brain=None, request=lambda *_: True, asking_calls={})
+    indicator = voice_run.start(loop, node, surface, lambda: None)
+    thread.start()
+    try:
+        assert reached.wait(5)
+        home.listen_for_wake.click()
+        assert not indicator.listen.isEnabled()
+        assert surface.tray.toolTip().endswith("Stopping voice…")
+        resume.set()
+        if blocked_at != "enumeration":
+            assert closing.wait(5)
+            qt.processEvents()
+            assert surface.tray.toolTip().endswith("Stopping voice…")
+        finish_close.set()
+        after_toggle = threading.Event()
+        loop.call_soon_threadsafe(after_toggle.set)
+        assert after_toggle.wait(5)
+        qt.processEvents()
+        assert surface.tray.toolTip().endswith("Not listening")
+        assert events == {
+            "enumeration": ["enumeration"],
+            "open": ["enumeration", "open", "closed"],
+            "start": ["enumeration", "open", "start", "closed"],
+        }[blocked_at]
+    finally:
+        resume.set()
+        finish_close.set()
+        indicator.close()
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
+        home.close()
