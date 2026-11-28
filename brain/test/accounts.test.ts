@@ -748,7 +748,7 @@ test("KAR-242: an owner code signs one install in to the owner's home as a devel
   const { status, body } = await call("POST", "/admin/owner-code", ADMIN);
   assert.equal(status, 201);
   assert.match(body?.code, /^REMY-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
-  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code: body?.code }), { status: 200, body: { account: { id: OWNER }, device_key: "none" } });
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code: body?.code }), { status: 200, body: { account: { id: OWNER } } });
   assert.deepEqual(await connect(install(1)), { home: OWNER, install: install(1) });
   assert.deepEqual(await tier(install(1)), { tier: "developer", revoked: false });
   assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: body?.code })).status, 200);
