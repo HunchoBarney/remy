@@ -10,6 +10,14 @@ const store = () => {
   return new SqlMemory(memorySql(), () => (clock += 1));
 };
 
+test("the remember tool cannot turn inferred device location into a durable fact", async () => {
+  const memory = store();
+  const turn = { request: "remember where I am", location: { city: "Oakland", source: "mac" } };
+  const [remember] = memoryTools(memory, turn as any) as any[];
+  assert.match(await remember.invoke({}, JSON.stringify({ fact: "He is in Oakland.", kind: "place" })), /Not saved/);
+  assert.deepEqual(await memory.recall("Oakland"), []);
+});
+
 test("remembers facts across store instances on the same database", async () => {
   const sql = memorySql();
   const first = new SqlMemory(sql);
