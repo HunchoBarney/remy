@@ -56,6 +56,20 @@ test("JARA-156 K-02: the limiter keys IPv4 callers by address and IPv6 callers b
   assert.deepEqual(both.keys, ["2001:db8:1:2::/64", "2001:db8:1:2::/64"]);
 });
 
+test("JARA-156 K-02: an IPv4-mapped caller keeps its own IPv4 key, and a malformed address gets a key instead of throwing", async () => {
+  assert.equal(limitKey("::ffff:1.2.3.4"), "1.2.3.4");
+  assert.equal(limitKey("::FFFF:5.6.7.8"), "5.6.7.8");
+  assert.notEqual(limitKey("::ffff:1.2.3.4"), limitKey("::ffff:5.6.7.8"));
+  assert.equal(limitKey(""), "");
+  assert.equal(limitKey("::"), "0:0:0:0::/64");
+  for (const junk of ["1:2:3:4:5:6:7:8:9::1", "a::b::c", ":::", "zzz:", "::ffff:999.1.1"]) {
+    assert.equal(typeof limitKey(junk), "string", junk);
+  }
+  const { env: limited, keys } = env(() => true);
+  assert.equal((await worker.fetch(from("/admin/usage", "1:2:3:4:5:6:7:8:9::1"), limited)).status, 200);
+  assert.equal(keys.length, 1);
+});
+
 test("KAR-269: the dashboard's BrainAdmin binding serves /admin as the binding and nothing else, and Mac routes never reach the admin routes", async () => {
   const { env: bound, reached } = env(() => true);
   const admin = new BrainAdmin({} as never, bound);
