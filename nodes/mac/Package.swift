@@ -11,6 +11,9 @@ let package = Package(
         // Auto-update (Sources/Remy/Updates.swift, RELEASE.md). The release
         // tools in scripts/release/fetch-sparkle-tools.sh pin the same version.
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+        .package(url: "https://github.com/apple/swift-certificates", exact: "1.21.2"),
+        // First run's guide beside System Settings (Sources/Remy/Onboarding.swift, PermissionGuide). MIT.
+        .package(url: "https://github.com/jaywcjlove/PermissionFlow", exact: "2.11.4"),
     ],
     targets: [
         .target(name: "RemyBuddy", path: "Sources/RemyBuddy"),
@@ -19,7 +22,11 @@ let package = Package(
         // (make vendor).
         .executableTarget(
             name: "Remy",
-            dependencies: ["RemyBuddy", "LiveKitWebRTC", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: [
+                "RemyBuddy", "LiveKitWebRTC", .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "X509", package: "swift-certificates"),
+                .product(name: "PermissionFlow", package: "PermissionFlow"),
+            ],
             path: "Sources/Remy",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

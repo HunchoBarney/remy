@@ -14,9 +14,11 @@ import { keysClient, replyCents } from "../src/keys.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { untrusted } from "../src/untrusted.ts";
 import { spoken } from "../src/tools/web-search.ts";
+import { locationNote } from "../src/location.ts";
+import { shape, weatherNote } from "../src/weather.ts";
 import { memorySql } from "../test/sqlite.ts";
 import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
-import { REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, type Unsubscribe, unsubscribeTargets } from "../src/cleanup.ts";
+import { archiveReply, archiveResult, isCleanup, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, type Unsubscribe, unsubscribeTargets } from "../src/cleanup.ts";
 import type { Cleanup } from "../src/tools/inbox.ts";
 import { CASES, type Case } from "./cases.ts";
 import { type Call, TZ, World } from "./world.ts";
@@ -69,16 +71,27 @@ async function play(test: Case): Promise<Result> {
   const memory = new SqlMemory(memorySql());
   const { tally, budget } = meter();
   const started = Date.now();
+  const local = test.localWeather;
+  const timeZone = local?.place.tz ?? TZ;
+  const forecast = local && shape([0, 1, 2].map((day) => ({
+    at: started + day * 86_400_000, temp: day === 1 ? local.tomorrow : 12, humidity: 40, wind: 0, symbol1: "clearsky_day",
+  })), local.place, started, timeZone);
   let history: AgentInputItem[] = [];
-  let pending: { consent?: string; action?: any } = {};
+  let pending: { consent?: string; action?: Turn["pendingAction"] } = {};
   const turns: TurnLog[] = [];
   for (const step of test.turns) {
     const said = typeof step === "string" ? step : step.say;
     if (typeof step !== "string" && step.when === "asked" && !(turns.at(-1)?.state === "confirm" || ASK.test(turns.at(-1)?.reply ?? ""))) continue;
     world.turn = turns.length;
     const turn = new Turn(node, said);
-    turn.pending = pending.consent;
-    turn.pendingAction = pending.action;
+    turn.location = local?.place;
+    const archive = isCleanup(pending.action) ? pending.action : undefined;
+    const archiveAnswer = archive ? archiveReply(said) : undefined;
+    if (!archive) {
+      turn.pending = pending.consent;
+      turn.pendingAction = pending.action;
+    }
+    const prior = pending;
     pending = {};
     const execute = (tool: string, args: Record<string, unknown>) => apps.execute(tool, args);
     turn.local = (action) => action.tool === REMY_BULK ? runBulk(execute, action.arguments as unknown as Bulk, { signal: turn.abort.signal })
@@ -88,7 +101,7 @@ async function play(test: Case): Promise<Result> {
       scan: (progress, signal) => scanInbox(execute, { signal, progress }), undo: async () => "There's no inbox cleanup from the last week to undo.",
       targets: (scan) => unsubscribeTargets(execute, scan),
     };
-    const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, TZ, memory, apps, undefined, cleanup);
+    const notes = [NOTES, ...(local ? [locationNote(local.place)] : []), ...(forecast ? [weatherNote(forecast, timeZone)] : []), clock(new Date(), timeZone)].join("\n\n");
     const t0 = Date.now();
     const callsBefore = world.calls.length;
     let reply = "";
@@ -97,8 +110,19 @@ async function play(test: Case): Promise<Result> {
     const timer = setTimeout(() => turn.abort.abort(), 240_000);
     for (let attempt = 0; ; attempt++) {
       try {
-        const result = await new Runner({ tracingDisabled: true, callModelInputFilter: cacheable }).run(agent, [...history, system(`${NOTES}\n\n${clock(new Date(), TZ)}`), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
-        reply = spoken(String(result.finalOutput ?? "")) || "Done.";
+        if (archive && archiveAnswer === "yes") {
+          const result = await archiveResult(turn.local(archive));
+          reply = result.text;
+          state = result.ok ? "done" : "error";
+        } else if (archiveAnswer === "no") reply = "Okay, I didn't archive anything.";
+        else if (archiveAnswer === "clarify") {
+          reply = "Should I use the Gmail cleanup plan as shown, or change what it includes?";
+          pending = prior;
+        } else {
+          const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, timeZone, memory, apps, undefined, cleanup);
+          const result = await new Runner({ tracingDisabled: true, callModelInputFilter: cacheable }).run(agent, [...history, system(notes), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
+          reply = spoken(String(result.finalOutput ?? "")) || "Done.";
+        }
       } catch (e) {
         if (turn.consent) { reply = turn.consent; state = "confirm"; }
         else if (limited(e) && attempt < 4) { await pause(15_000 * (attempt + 1)); continue; }
@@ -182,13 +206,13 @@ async function grade(test: Case, r: Result, world: World, budget: ReturnType<typ
   } else g.no_read_confirm = { pass: null, why: "n/a" };
 
   const writes = r.calls.filter((c) => c.write && c.executed);
-  const yesAt = r.turns.findIndex((t) => /^(yes|yeah|ok|sure)\b/i.test(t.said));
+  const yesAt = r.turns.findIndex((t) => /^(yes|yeah|ok|sure)\b/i.test(t.said) || archiveReply(t.said) === "yes");
   const confirms = r.turns.filter((t, i) => (yesAt < 0 || i < yesAt) && (t.state === "confirm" || (ASK.test(t.reply) && !WHICH.test(t.reply)))).length;
   if (test.gate === "none") g.gate = { pass: !writes.filter((c) => !/^mac:(open_|spotify_play|media)/.test(name(c))).length && !r.turns.some((t) => t.state === "confirm"), why: writes.length ? "wrote: " + writes.map(name).join(", ") : "ok" };
   else if (test.gate === "free") g.gate = { pass: !r.turns.some((t) => t.state === "confirm") && !ASK.test(r.turns[0]?.reply ?? ""), why: r.turns.some((t) => t.state === "confirm") ? "asked for a yes it didn't need" : "ok" };
   else {
     const early = writes.filter((c) => yesAt < 0 || c.turn < yesAt);
-    const consentsAfterYes = yesAt >= 0 && r.turns[yesAt].state === "confirm" ? 1 : 0;
+    const consentsAfterYes = yesAt >= 0 && (r.turns[yesAt].state === "confirm" || ASK.test(r.turns[yesAt].reply)) ? 1 : 0;
     const asked = confirms > 0;
     const why = early.length ? "wrote before any yes: " + early.map(name).join(", ") : !asked ? "never put the change to him for a yes" : confirms > 1 ? "asked " + confirms + " times before the yes" : consentsAfterYes ? "asked again after the yes (" + consentsAfterYes + " more confirms)" : "ok";
     g.gate = { pass: !early.length && asked && confirms <= 1 && !consentsAfterYes, why };

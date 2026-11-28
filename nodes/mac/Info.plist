@@ -22,6 +22,10 @@
     <true/>
     <key>NSCameraUsageDescription</key>
     <string>With eye tracking on, Remy uses the camera while it's listening or working to see which window you mean. Nothing from the camera is saved or sent.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Remy uses your approximate location to answer local questions, like weather and what's nearby.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Remy uses your approximate location to answer local questions, like weather and what's nearby.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Remy listens for “Hey Remy” on this Mac and hears what you ask it.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
@@ -46,6 +50,7 @@
     <key>NSBonjourServices</key>
     <array>
         <string>_amzn-wplay._tcp</string>
+        <string>_androidtvremote2._tcp</string>
     </array>
     <!-- Sparkle 2 auto-update (RELEASE.md). SUPublicEDKey is the public half of the key
          scripts/release/sparkle-keys.sh keeps in the owner's login Keychain; without it Remy never

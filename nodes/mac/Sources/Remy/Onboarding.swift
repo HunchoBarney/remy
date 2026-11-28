@@ -2,12 +2,15 @@ import AppKit
 import ApplicationServices
 import AVFoundation
 import CoreGraphics
+import CoreLocation
+import PermissionFlow
 import RemyBuddy
 import SwiftUI
 
 /// What Remy needs from macOS, in the order first run asks for it.
+/// Location is optional: asked once, last, and never a reason to show first run.
 enum Permission: CaseIterable, Identifiable {
-    case microphone, accessibility, screenRecording, automation
+    case microphone, accessibility, screenRecording, automation, location
 
     var id: Self { self }
 
@@ -17,6 +20,7 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: "Accessibility"
         case .screenRecording: "Screen Recording"
         case .automation: "Automation"
+        case .location: "Location"
         }
     }
 
@@ -26,6 +30,7 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: "Let Remy use your apps"
         case .screenRecording: "Let Remy see your screen"
         case .automation: "Let Remy change settings"
+        case .location: "Let Remy know where you are"
         }
     }
 
@@ -35,6 +40,7 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: "So it can click and type in your apps, only when you ask."
         case .screenRecording: "So it can see what's on screen, only when a task needs it."
         case .automation: "So it can change settings like dark mode and Do Not Disturb."
+        case .location: "Location lets Remy answer local questions, like weather and what's nearby. If you skip it, Remy can use a rough estimate."
         }
     }
 
@@ -44,15 +50,21 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: AXIsProcessTrusted()
         case .screenRecording: CGPreflightScreenCaptureAccess()
         case .automation: Automation.status() == .granted
+        case .location: Self.whereabouts == .authorizedAlways
         }
     }
+
+    private static var whereabouts: CLAuthorizationStatus { MainActor.assumeIsolated { MacPlace.shared.authorizationStatus } }
 
     /// Missing in a way first run can fix. Automation counts only when macOS
     /// has an answer for System Events, so a Mac where it isn't running
     /// doesn't open the window for it; a request asks then instead.
     var missing: Bool {
-        guard self == .automation else { return !granted }
-        return [.denied, .notAsked].contains(Automation.status())
+        switch self {
+        case .automation: [.denied, .notAsked].contains(Automation.status())
+        case .location: Self.whereabouts == .notDetermined
+        default: !granted
+        }
     }
 
     /// Whether pressing Allow raises the system's own prompt rather than opening System Settings.
@@ -60,6 +72,7 @@ enum Permission: CaseIterable, Identifiable {
         switch self {
         case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
         case .automation: Automation.status() != .denied
+        case .location: Self.whereabouts == .notDetermined
         default: false
         }
     }
@@ -70,13 +83,14 @@ enum Permission: CaseIterable, Identifiable {
         case .accessibility: "Privacy_Accessibility"
         case .screenRecording: "Privacy_ScreenCapture"
         case .automation: "Privacy_Automation"
+        case .location: "Privacy_LocationServices"
         }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
     }
 
     /// The system's own prompt when it still has one, else the Settings pane.
-    /// Accessibility and Screen Recording are registered first, so Remy is
-    /// already in the pane's list.
+    /// Accessibility and Screen Recording open their pane with PermissionFlow's
+    /// guide docked beside System Settings: Remy's icon to drag into the list.
     @MainActor
     func ask() async {
         switch self {
@@ -84,15 +98,55 @@ enum Permission: CaseIterable, Identifiable {
             _ = await AVCaptureDevice.requestAccess(for: .audio)
             return
         case .accessibility:
-            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            PermissionGuide.show(.accessibility)
+            return
         case .screenRecording:
-            CGRequestScreenCaptureAccess()
+            PermissionGuide.show(.screenRecording)
+            return
         case .automation:
             guard await Automation.ask() == .denied else { return }
+        case .location where Self.whereabouts == .notDetermined:
+            MacPlace.shared.requestPermission()
+            return
         default:
             break
         }
         NSWorkspace.shared.open(settingsURL)
+    }
+}
+
+/// PermissionFlow's floating guide (MIT, github.com/jaywcjlove/PermissionFlow):
+/// it opens the pane and docks a card with Remy's icon beside System Settings,
+/// which the person drags into the list. First run closes it once the grant lands.
+@MainActor
+enum PermissionGuide {
+    private static let flow = PermissionFlowController(configuration: .init(requiredAppURLs: [Bundle.main.bundleURL], promptForAccessibilityTrust: false))
+
+    static func show(_ pane: PermissionFlowPane) {
+        let from = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : NSApp.keyWindow?.frame
+        flow.authorize(pane: pane, suggestedAppURLs: [Bundle.main.bundleURL], sourceFrameInScreen: from)
+    }
+
+    static func close() {
+        flow.closePanel()
+    }
+}
+
+/// Whether Screen Recording is on now. macOS answers a process from its first
+/// check onwards, so after the person turns it on Remy asks a fresh copy of
+/// itself (--screen-recording-granted), which needs no restart.
+enum ScreenRecordingGrant {
+    static func fresh() async -> Bool {
+        guard let executable = Bundle.main.executableURL else { return false }
+        return await withCheckedContinuation { done in
+            let check = Process()
+            check.executableURL = executable
+            check.arguments = ["--screen-recording-granted"]
+            check.standardOutput = FileHandle.nullDevice
+            check.standardError = FileHandle.nullDevice
+            check.terminationHandler = { done.resume(returning: $0.terminationStatus == 0) }
+            do { try check.run() } catch { done.resume(returning: false) }
+        }
     }
 }
 
@@ -244,6 +298,22 @@ final class Onboarding {
             }
         }
 
+        /// How the step is saved between launches, so a relaunch comes back to it.
+        var key: String {
+            switch self {
+            case .signIn: "signIn"
+            case .permission(let permission): "permission.\(permission)"
+            case .apps: "apps"
+            case .devices: "devices"
+            case .hello: "hello"
+            }
+        }
+
+        init?(key: String) {
+            guard let step = ([.signIn, .apps, .devices, .hello] + Permission.allCases.map(Step.permission)).first(where: { $0.key == key }) else { return nil }
+            self = step
+        }
+
         /// The same, where the full names don't fit.
         var shortName: String {
             switch self {
@@ -255,6 +325,8 @@ final class Onboarding {
     }
 
     static let resumeKey = "onboarding.inProgress"
+    /// The step first run was on, kept until it finishes or the person closes it, so any relaunch lands back there.
+    static let stepKey = "onboarding.step"
     /// Set once first run is finished, or was never needed; the brain hears it on hello as onboarded.
     static let doneKey = "onboarding.done"
 
@@ -264,7 +336,8 @@ final class Onboarding {
     var code = ""
     var redeeming = false
     var codeError: String?
-    var askedScreen = false
+    /// Permissions first run sent to System Settings this run.
+    var asked: Set<Permission> = []
     var heard = false
     /// Remy's voice state while the window shows, for the mark.
     var voice: RemyState = .idle
@@ -280,6 +353,9 @@ final class Onboarding {
     var devicesEnabled = false
 
     @ObservationIgnored private let check: (Permission) -> Bool
+    /// A check that sees a grant this process can't yet, for Screen Recording; nil in tests.
+    @ObservationIgnored private let fresh: ((Permission) async -> Bool)?
+    @ObservationIgnored private var asking = false
     @ObservationIgnored let prompts: (Permission) -> Bool
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var window: NSWindow?
@@ -288,11 +364,14 @@ final class Onboarding {
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     @ObservationIgnored private var closeObserver: NSObjectProtocol?
     @ObservationIgnored private var start: (() -> Void)?
-    @ObservationIgnored private var relaunching = false
+    @ObservationIgnored private var terminateObserver: NSObjectProtocol?
+    /// Remy is quitting (its own relaunch, or macOS's Quit & Reopen), so first run picks up again at the next launch.
+    @ObservationIgnored private var quitting = false
 
     init(check: @escaping (Permission) -> Bool = { $0.granted }, prompts: @escaping (Permission) -> Bool = { $0.prompts },
-         defaults: UserDefaults = .standard, tv: TVPairing? = nil) {
+         defaults: UserDefaults = .standard, tv: TVPairing? = nil, fresh: ((Permission) async -> Bool)? = nil) {
         self.check = check
+        self.fresh = fresh
         self.tv = tv ?? TVPairing()
         self.prompts = prompts
         self.defaults = defaults
@@ -305,17 +384,21 @@ final class Onboarding {
     var shown: [Step] { devicesEnabled ? steps : steps.filter { $0 != .devices } }
 
     /// What this Mac still needs, in order. Hello follows any other step, and
-    /// a first run that relaunched for Screen Recording always ends with it.
-    static func plan(account: Account.Status, missing: [Permission], resuming: Bool) -> [Step] {
+    /// a first run that was cut short always ends with it. Sign-in and the
+    /// permissions are re-checked live, so a resumed run asks only for what's
+    /// still missing, then carries on from the step it was on.
+    static func plan(account: Account.Status, missing: [Permission], resuming: Bool, at saved: Step? = nil) -> [Step] {
         var steps: [Step] = account == .signedOut ? [.signIn] : []
         steps += missing.map(Step.permission)
-        if !steps.isEmpty || resuming { steps += [.apps, .devices, .hello] }
-        return steps
+        guard steps.contains(where: { $0 != .permission(.location) }) || resuming else { return [] }
+        let rest: [Step] = [.apps, .devices, .hello]
+        return steps + rest[(saved.flatMap { rest.firstIndex(of: $0) } ?? 0)...]
     }
 
     static func steps(defaults: UserDefaults = .standard) async -> [Step] {
-        plan(account: await Account.status(), missing: Permission.allCases.filter(\.missing),
-             resuming: defaults.bool(forKey: resumeKey))
+        let saved = defaults.string(forKey: stepKey).flatMap(Step.init(key:))
+        return plan(account: await Account.status(), missing: Permission.allCases.filter(\.missing),
+                    resuming: saved != nil || defaults.bool(forKey: resumeKey), at: saved)
     }
 
     /// Shows the window. The start closure arms the voice and the brain link:
@@ -338,6 +421,9 @@ final class Onboarding {
         }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.cameBack() }
+        }
+        terminateObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.quitting = true }
         }
         poll = Task { [weak self] in
             while !Task.isCancelled {
@@ -380,7 +466,7 @@ final class Onboarding {
     }
 
     func allow(_ permission: Permission) async {
-        if permission == .screenRecording { askedScreen = true }
+        asked.insert(permission)
         await permission.ask()
         refresh()
     }
@@ -397,6 +483,7 @@ final class Onboarding {
 
     func finish() {
         defaults.removeObject(forKey: Self.resumeKey)
+        defaults.removeObject(forKey: Self.stepKey)
         defaults.set(true, forKey: Self.doneKey)
         window?.close()
     }
@@ -410,6 +497,7 @@ final class Onboarding {
     // MARK: private
 
     private func entered() {
+        defaults.set(step.key, forKey: Self.stepKey)
         if [.apps, .devices, .hello].contains(step) { begin() }
         if step == .apps { apps.refresh() }
         if step == .devices { devices.start() }
@@ -430,11 +518,31 @@ final class Onboarding {
     }
 
     /// Ticks off what's allowed, and moves on a beat after the current step's permission is.
+    /// Screen Recording, once asked for, is also checked in a fresh process, since this one can't see the grant.
     private func refresh() {
         guard case .permission(let current) = step else { return }
-        let now = check(current)
-        if now { granted.insert(current) } else { granted.remove(current) }
-        guard now, advancing == nil else { return }
+        if current == .screenRecording, asked.contains(current), !check(current), let fresh, !asking {
+            asking = true
+            Task { [weak self] in
+                let on = await fresh(current)
+                guard let self else { return }
+                self.asking = false
+                if on, self.step == .permission(current) { self.allowed(current) }
+            }
+        }
+        if check(current) { allowed(current) } else if !asking { granted.remove(current) }
+    }
+
+    /// The first tick for a guided permission closes the guide and brings first run back in front.
+    private func allowed(_ current: Permission) {
+        let first = !granted.contains(current)
+        granted.insert(current)
+        if first, let window, current == .accessibility || current == .screenRecording {
+            PermissionGuide.close()
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+        }
+        guard advancing == nil else { return }
         let at = index
         advancing = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(700))
@@ -443,27 +551,26 @@ final class Onboarding {
         }
     }
 
-    /// Back from System Settings after asking for Screen Recording: relaunch so it applies.
+    /// Back from System Settings: the apps step re-reads its connections, a permission step checks again.
     private func cameBack() {
         if step == .apps { apps.cameBack() }
-        guard askedScreen, step == .permission(.screenRecording), !check(.screenRecording) else { return }
-        relaunching = true
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
+        refresh()
     }
 
     private func closed() {
         poll?.cancel()
         advancing?.cancel()
+        if window != nil { PermissionGuide.close() }
         left()
-        for observer in [activeObserver, closeObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
+        for observer in [activeObserver, closeObserver, terminateObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
         activeObserver = nil
         closeObserver = nil
+        terminateObserver = nil
         window = nil
-        if !relaunching { defaults.removeObject(forKey: Self.resumeKey) }
+        if !quitting {
+            defaults.removeObject(forKey: Self.resumeKey)
+            defaults.removeObject(forKey: Self.stepKey)
+        }
         begin()
     }
 }
@@ -587,7 +694,7 @@ struct OnboardingView: View {
     }
 
     private func waiting(_ permission: Permission) -> String {
-        permission == .screenRecording && model.askedScreen ? "Remy restarts when you come back" : "Not allowed"
+        model.asked.contains(permission) ? "Waiting for System Settings" : "Not allowed"
     }
 
     private func status(_ text: String, done: Bool) -> some View {
@@ -595,6 +702,7 @@ struct OnboardingView: View {
             Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
                 .foregroundStyle(done ? Color.green : Color.secondary)
                 .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, options: .nonRepeating, isActive: done && !reduceMotion)
             Text(text).contentTransition(.opacity)
         }
         .font(.callout)
@@ -767,6 +875,7 @@ private struct PermissionDemo: View {
         if prompt {
             switch permission {
             case .automation: PromptMock(title: "“Remy” wants access to control “System Events”.", detail: "So it can change settings when you ask.", press: press)
+            case .location: PromptMock(title: "“Remy” would like to use your current location.", detail: "So it can answer local questions.", press: press)
             default: PromptMock(title: "“Remy” would like to access the microphone.", detail: "It listens for “Hey Remy”.", press: press)
             }
         } else {
@@ -779,6 +888,8 @@ private struct PermissionDemo: View {
                 SettingsMock(pane: "Screen & System Audio Recording", symbol: "record.circle", tint: .red, detail: "Allow the apps below to record the screen.", row: "Remy", on: on)
             case .automation:
                 SettingsMock(pane: "Automation", symbol: "gearshape.2.fill", tint: .gray, detail: "Allow Remy to control these apps.", row: "System Events", on: on)
+            case .location:
+                SettingsMock(pane: "Location Services", symbol: "location.fill", tint: .blue, detail: "Allow the apps below to use your location.", row: "Remy", on: on)
             }
         }
     }
@@ -789,6 +900,7 @@ private struct PermissionDemo: View {
         case .accessibility: AgentColor.blue
         case .screenRecording: AgentColor.pink
         case .automation: AgentColor.red
+        case .location: AgentColor.green
         }
     }
 }

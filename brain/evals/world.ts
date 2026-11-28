@@ -130,7 +130,15 @@ function gmail(now: number, r: ReturnType<typeof rng>) {
   add("jordan.lee@gmail.com", "Jordan Lee", "Dinner Saturday?", ["INBOX", "CATEGORY_PERSONAL", "UNREAD"], today(11), "Are you in for dinner Saturday at 7?");
   add("greg.h@outlook.com", "Landlord (Greg)", "Water shutoff Friday 9-12", ["INBOX", "CATEGORY_PERSONAL", "UNREAD"], today(9), "Heads up, the water will be off Friday from 9 to noon.");
   add("maya@acme.co", "Maya Chen", "Offsite doc", ["INBOX", "CATEGORY_PERSONAL", "UNREAD"], today(8), "Dropped comments in the offsite doc.");
-  for (let i = 0; i < 82; i++) { const [name, domain] = r.pick(PROMO.map(([a, d]) => [a, d] as [string, string])); add("offers@" + domain, name, r.pick(PROMO_SUBJECTS), ["INBOX", "CATEGORY_PROMOTIONS", "UNREAD"], today(1 + r.int(13)), "Deals today."); }
+  for (let i = 0; i < 82; i++) {
+    const [name, domain] = r.pick(PROMO.map(([a, d]) => [a, d] as [string, string]));
+    const subject = r.pick(PROMO_SUBJECTS);
+    const at = today(1 + r.int(13));
+    if (i === 0) add("offers@cars.com", "Cars.com", "Price drop! Claim your Tesla before it's gone", ["INBOX", "CATEGORY_PERSONAL", "UNREAD"], c.midnight + 12 * HOUR, "The price dropped by $2572.");
+    else if (i === 1) add("member@kalshi.com", "Kalshi", "Your $25 bonus is waiting, Karanvir", ["INBOX", "CATEGORY_PERSONAL", "UNREAD"], c.midnight + 10 * HOUR, "Claim your bonus before it expires.");
+    else if (i === 2) add("sam@ortiz.dev", "Sam Ortiz", "Can we move our call?", ["INBOX", "CATEGORY_PROMOTIONS", "UNREAD"], c.midnight + 8 * HOUR, "Does Friday work for you?");
+    else add("offers@" + domain, name, subject, ["INBOX", "CATEGORY_PROMOTIONS", "UNREAD"], at, "Deals today.");
+  }
   inbox.sort((x, y) => y.at - x.at);
   // Exactly 14,744 unread: the oldest people mail and some old updates are read.
   let unread = inbox.filter((m) => m.labelIds.includes("UNREAD")).length;
@@ -141,12 +149,15 @@ function gmail(now: number, r: ReturnType<typeof rng>) {
   while (unread < 14_744) { const m = inbox.find((x) => !x.labelIds.includes("UNREAD") && !x.labelIds.includes("IMPORTANT"))!; m.labelIds.push("UNREAD"); unread++; }
   const spam: Mail[] = [];
   for (let i = 0; i < 37; i++) spam.push({ messageId: "18cspam" + i.toString(16), threadId: "18cspamt" + i, sender: "Winner <claim" + i + "@prize-center.biz>", to: "karan@example.com", subject: "You have won!", labelIds: ["SPAM", "UNREAD"], messageTimestamp: new Date(now - i * 7 * HOUR).toISOString(), at: now - i * 7 * HOUR, body: "Claim your prize now.", from: "claim" + i + "@prize-center.biz" });
-  return { inbox, spam, all: [...inbox, ...spam] };
+  const sent: Mail = { messageId: "18csent1", threadId: "18csentt1", sender: "Me <karan@example.com>", to: "Sam Ortiz <sam@ortiz.dev>", subject: "Thanks for the call", labelIds: ["SENT"],
+    messageTimestamp: new Date(now - 2 * DAY).toISOString(), at: now - 2 * DAY, body: "Thanks!", from: "karan@example.com" };
+  return { inbox, spam, all: [...inbox, ...spam, sent].sort((a, b) => b.at - a.at) };
 }
 
 /** A newsletter's List-Unsubscribe headers, as most senders send them: one-click https and mailto, mailto alone, or none. */
 function listHeaders(from: string): { name: string; value: string }[] {
   const [local, domain = ""] = from.split("@");
+  if (from === "member@kalshi.com") return [{ name: "List-Id", value: "Bonuses <bonuses.kalshi.com>" }];
   if (!/^(offers|news|digest)$/.test(local) || /^(target|bestbuy)\.com$|^brand\d*[37]\.com$/.test(domain)) return [];
   const mailto = "<mailto:unsubscribe@" + domain + "?subject=unsubscribe>";
   if (/^(nike|sephora)\.com$|^forums\.swift\.org$/.test(domain)) return [{ name: "List-Unsubscribe", value: mailto }];
@@ -156,6 +167,11 @@ function listHeaders(from: string): { name: string; value: string }[] {
 /** Gmail search over the fake mailbox: the operators people and models use most. Unknown operators are ignored, as Gmail ignores typos. */
 function gmailQuery(w: World, query: string, labelIds: string[] = []) {
   let pool = w.gmail.all.filter((m) => !m.labelIds.includes("SPAM") && !m.labelIds.includes("TRASH"));
+  query = query.replace(/\{([^{}]+)\}|\(([^()]+\sOR\s[^()]+)\)/gi, (_, braces, group) => {
+    const matches = new Set<Mail>((braces ?? group).split(braces ? /\s+/ : /\s+OR\s+/i).flatMap((term: string) => gmailQuery(w, term)));
+    pool = pool.filter((m) => matches.has(m));
+    return "";
+  });
   const words: string[] = [];
   const age = (value: string) => { const m = /^(\d+)([dmy])$/.exec(value); return m ? Number(m[1]) * (m[2] === "d" ? DAY : m[2] === "m" ? 30 * DAY : 365 * DAY) : 0; };
   for (const raw of query.match(/(?:[^\s"]+:"[^"]*"|"[^"]*"|\S+)/g) ?? []) {
@@ -168,7 +184,7 @@ function gmailQuery(w: World, query: string, labelIds: string[] = []) {
       case "in": case "label":
         if (value === "spam") pool = w.gmail.all.filter((m) => m.labelIds.includes("SPAM"));
         else if (value === "inbox") pool = pool.filter((m) => m.labelIds.includes("INBOX"));
-        else if (value === "sent") pool = [];
+        else if (value === "sent") pool = pool.filter((m) => m.labelIds.includes("SENT"));
         else if (value === "trash") pool = w.gmail.all.filter((m) => m.labelIds.includes("TRASH"));
         else if (value !== "anywhere" && value !== "all") pool = pool.filter((m) => m.labelIds.some((l) => l.toLowerCase().includes(value)));
         break;

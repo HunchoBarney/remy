@@ -90,7 +90,7 @@ export function turnRow(id: string, at: number, steps: Step[], outcome: Outcome,
 }
 
 /** `apps` with every `run` and `execute` noted as a step, for the request it works on. */
-export function recording<T extends { run(action: { tool: string }): Promise<{ ok: boolean }>; execute?(tool: string, args: Record<string, unknown>): Promise<unknown> }>(apps: T, step: (step: Step) => void): T {
+export function recording<T extends { run(action: { tool: string }): Promise<{ ok: boolean }>; execute?(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string): Promise<unknown> }>(apps: T, step: (step: Step) => void): T {
   const timed = async <R>(tool: string, work: () => Promise<R>, ok: (result: R) => boolean): Promise<R> => {
     const started = Date.now();
     const app = appOf(tool);
@@ -108,7 +108,7 @@ export function recording<T extends { run(action: { tool: string }): Promise<{ o
   const execute = apps.execute?.bind(apps);
   return Object.assign(Object.create(apps) as T, {
     run: (action: Parameters<T["run"]>[0]) => timed(action.tool, () => run(action), (result) => result.ok),
-    ...(execute ? { execute: (tool: string, args: Record<string, unknown>) => timed(tool, () => execute(tool, args), () => true) } : {}),
+    ...(execute ? { execute: (tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string) => timed(tool, () => execute(tool, args, signal, account), () => true) } : {}),
   });
 }
 

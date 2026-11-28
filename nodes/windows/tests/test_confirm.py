@@ -35,7 +35,7 @@ def test_a_tap_answers_and_echoes_the_action(tap, yes):
         async with session(tap) as (brain, _, surface, _):
             await brain.send(confirm())
             await brain.until(lambda: brain.messages("confirm.answer"))
-            assert answers(brain) == [{"type": "confirm.answer", "id": "k1", "yes": yes, "action": ACTION}]
+            assert answers(brain) == [{"type": "confirm.answer", "id": "k1", "yes": yes, "source": "tap", "action": ACTION}]
             assert surface.asked == [("confirm:k1", "On your Mac: Send the email to Sam?")]
     run(body())
 
@@ -92,6 +92,23 @@ def test_an_unknown_or_repeated_id_is_ignored():
             await brain.send({"type": "approval", "id": "k1", "yes": True})
             await asyncio.sleep(0.3)
             assert answers(brain) == [] and list(node.confirms) == ["k1"]
+    run(body())
+
+
+def test_the_brain_clearing_a_confirm_closes_it_without_an_answer():
+    async def body():
+        async with session("hold") as (brain, node, surface, _):
+            taps = []
+            surface.ask = lambda call_id, prompt, label, slot, answer: taps.append(answer)
+            await brain.send(confirm())
+            await brain.until(lambda: taps)
+            await brain.send({"type": "confirm.cleared", "id": "another-confirm"})
+            await brain.send({"type": "confirm.cleared", "id": "k1"})
+            await brain.until(lambda: surface.closed)
+            taps[0](True)
+            await asyncio.sleep(0)
+            await brain.run_call("list_windows")
+            assert surface.closed == ["confirm:k1"] and node.confirms == {} and answers(brain) == []
     run(body())
 
 

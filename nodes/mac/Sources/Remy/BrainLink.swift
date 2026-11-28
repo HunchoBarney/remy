@@ -12,7 +12,7 @@ final class BrainLink {
     /// thumbnail: every phone call (its screen can hold codes and messages),
     /// and any call the brain marks private because its run read the phone.
     static func isPrivate(_ tool: String, _ args: [String: JSONValue]) -> Bool {
-        Phone.names.contains(tool) || args["private"]?.bool == true
+        Phone.names.contains(tool) || tool == "tv_screen" || args["private"]?.bool == true
     }
 
     var onStatus: ((RemyState) -> Void)?
@@ -79,17 +79,37 @@ final class BrainLink {
     /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
     /// Every request is what he said or typed on this Mac, so a clear yes in one approves the question waiting for it.
     /// `aside`: what was said in the room just before, not to Remy: background for this request only, never acted on or remembered.
-    /// `spoken` and `quiet`: a spoken request counts as his own words only when no other app played sound and Remy wasn't talking.
-    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", spoken: Bool = false, quiet: Bool = false) {
+    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil) {
         Self.log.notice("request id=\(id, privacy: .public)")
-        LocalConsent.shared.heard(text, run: id, spoken: spoken, quiet: quiet)
         RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
-        sentAt[id] = .now
+        recordRequest(id)
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
+        message["via"] = speech == nil ? "typed" : "voice"
+        switch speech {
+        case .provisional:
+            LocalConsent.shared.stageSpeech(text, run: id)
+            message["quiet"] = false
+            message["final"] = false
+        case .final(let quiet):
+            LocalConsent.shared.heard(text, run: id, spoken: true, quiet: quiet)
+            message["quiet"] = quiet
+            message["final"] = true
+        case nil:
+            LocalConsent.shared.heard(text, run: id)
+        }
         if let lookingAt { message["looking_at"] = lookingAt }
         if !aside.isEmpty { message["aside"] = aside }
+        let local = MacPlace.usesLocation(text)
+        if local {
+            message["place"] = MacPlace.shared.cached?.json as Any? ?? NSNull()
+            message["time_zone"] = TimeZone.autoupdatingCurrent.identifier
+        }
         send(message) { [weak self] in
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false, [])
+        }
+        if local, connected {
+            if case .provisional = speech { return }
+            MacPlace.shared.requestPermission()
         }
     }
 
@@ -113,8 +133,17 @@ final class BrainLink {
         relinking = nil
     }
 
-    /// Stops one agent run, or all of them.
-    func stopRun(_ run: String? = nil) { send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 }) }
+    func recordRequest(_ id: String) { sentAt[id] = .now }
+
+    /// Stops one agent run, or all of them, including requests whose first tool call hasn't arrived yet.
+    func stopRun(_ run: String? = nil) {
+        let stopping = run.map { Set([$0]) } ?? Set(sentAt.keys).union(runs.keys)
+        for id in stopping {
+            sentAt[id] = nil
+            finish(id, keepQuestion: false)
+        }
+        send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
+    }
 
     /// A Home window request for the brain, on this same socket.
     func forward(_ message: [String: Any], failed: @escaping () -> Void) { send(message, failed: failed) }
@@ -180,6 +209,7 @@ final class BrainLink {
     private func receive(on socket: URLSessionWebSocketTask) async throws {
         while running {
             let message = try await socket.receive()
+            guard running, self.socket === socket else { return }
             let data: Data
             switch message {
             case .string(let text): data = Data(text.utf8)
@@ -201,14 +231,15 @@ final class BrainLink {
         case "call":
             guard let id = message["id"]?.string, let tool = message["tool"]?.string else { return }
             let args = message["args"]?.object ?? [:]
-            let tools = message["run"]?.string.map { runs[$0] ?? start($0, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent") } ?? self.tools
-            if let acting { onStatus?(.acting(device: acting.device, app: tools.targetApp(tool, args) ?? "", step: acting.step)) }
+            let run = message["run"]?.string
+            let callSocket = socket
             Task {
-                await self.ending?.value
+                guard self.socket === callSocket else { return }
                 let started = ContinuousClock.now
-                let result = await tools.run(tool, args)
+                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
+                guard self.socket === callSocket else { return }
                 let quiet = Self.isPrivate(tool, args)
-                if let image = result.image, !quiet { self.onFrame?(image, message["run"]?.string) }
+                if let image = result.image, !quiet { self.onFrame?(image, run) }
                 let ms = (ContinuousClock.now - started).milliseconds
                 Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
                 let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
@@ -232,7 +263,7 @@ final class BrainLink {
             acting = nil
             let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
             Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
-            let quiet = message["private"]?.bool == true
+            let quiet = message["private"]?.bool == true || message["location_context"]?.bool == true
             RequestLog.shared.write("reply", ["id": id, "text": quiet ? "private" : message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
                                               "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
@@ -256,6 +287,18 @@ final class BrainLink {
         }
     }
 
+    func dispatchCall(_ tool: String, _ args: [String: JSONValue], run: String?, slot: Int, label: String,
+                      execute: (NodeTools, String, [String: JSONValue]) async -> NodeResult = { await $0.run($1, $2) }) async -> NodeResult {
+        if let run, ended.contains(run) { return .failed("This request was stopped or ended.") }
+        let callSocket = socket
+        let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
+        if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
+        await ending?.value
+        guard socket === callSocket else { return .failed("The brain disconnected.") }
+        if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
+        return await execute(target, tool, args)
+    }
+
     /// A new agent run's tools. A run that carries the person's yes to an ended run's question takes that run's window
     /// reads, so it can press the element the question was about.
     func start(_ run: String, slot: Int, label: String) -> NodeTools {
@@ -274,12 +317,14 @@ final class BrainLink {
     }
 
     /// One run is over: its windows are free and its cursor leaves the screen.
-    private func finish(_ run: String) {
+    private func finish(_ run: String, keepQuestion: Bool = true) {
         ended.insert(run)
+        if !keepQuestion { askers[run] = nil }
         guard let tools = runs.removeValue(forKey: run) else { return }
+        tools.invalidate()
         let now = ContinuousClock.now
         askers = askers.filter { now - $0.value.at < LocalConsent.questionLifetime }
-        if tools.asked { askers[run] = (tools, now) }
+        if keepQuestion, tools.asked { askers[run] = (tools, now) }
         let previous = ending
         ending = Task {
             await previous?.value

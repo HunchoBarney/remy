@@ -6,6 +6,7 @@ signature (devicekey.py never logs either)."""
 from __future__ import annotations
 
 import logging
+import sys
 import logging.handlers
 import os
 import re
@@ -26,7 +27,8 @@ def log_dir() -> Path:
 
 
 def setup(level: int = logging.INFO, to_file: bool = True) -> None:
-    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    # pythonw (the installed Remy.exe) has no stderr.
+    handlers: list[logging.Handler] = [logging.StreamHandler()] if sys.stderr else []
     if to_file:
         directory = log_dir()
         directory.mkdir(parents=True, exist_ok=True)

@@ -172,15 +172,18 @@ def test_a_second_copy_on_the_same_windows_user_exits():
     import subprocess
     import sys
 
+    import uuid
+
     from remy_windows.__main__ import _single_instance
 
+    name = f"Local\\RemyWindowsNodeTest-{uuid.uuid4().hex}"
     holder = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, '.'); "
                                "from remy_windows.__main__ import _single_instance; "
-                               "print(_single_instance(), flush=True); time.sleep(20)"],
+                               f"print(_single_instance({name!r}), flush=True); time.sleep(20)"],
                               stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "True"
-        assert _single_instance() is False
+        assert _single_instance(name) is False
     finally:
         holder.kill()
         holder.wait()

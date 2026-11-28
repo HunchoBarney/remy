@@ -123,16 +123,29 @@ def consequence_ask(kind: str, label: str) -> Ask:
                remote_kind="pay" if kind in ("account", "permission") else "")
 
 
+def web_split(url: str):
+    """urlsplit with WHATWG URL semantics for http and https, the parser the link gate (url_decision) and
+    page_host share: leading and trailing C0 controls and spaces are dropped, tabs and newlines anywhere
+    are removed, and a backslash counts as a slash, so "evil.com\\@mail.google.com" is evil.com's."""
+    raw = "".join(c for c in url.strip("".join(map(chr, range(0x21)))) if c not in "\t\n\r")
+    scheme = re.match(r"([a-zA-Z][a-zA-Z0-9+.-]*):", raw)
+    if scheme and scheme.group(1).lower() in ("http", "https"):
+        raw = raw.replace("\\", "/")
+    return urlsplit(raw)
+
+
 def page_host(text: str | None) -> str | None:
     """The host a browser's address bar shows, lowercase and in punycode; None when it can't be read."""
     raw = (text or "").strip()
     if not raw or any(c.isspace() for c in raw):
         return None
     scheme = re.match(r"([a-zA-Z][a-zA-Z0-9+.-]*):", raw)
-    if scheme and scheme.group(1).lower() not in ("http", "https") and not re.match(r"[^:]+:\d+(/|$)", raw):
+    if scheme and scheme.group(1).lower() not in ("http", "https") and not re.match(r"[^:]+:\d+([/\\]|$)", raw):
         return None
+    if not scheme or scheme.group(1).lower() not in ("http", "https"):
+        raw = "https://" + raw
     try:
-        host = urlsplit(raw if scheme and raw[scheme.end():].startswith("//") else "https://" + raw).hostname
+        host = web_split(raw).hostname
     except ValueError:
         return None
     if not host:
@@ -823,7 +836,7 @@ def url_decision(url: str) -> Decision:
     if "\\" in raw or "@" in raw or any(ord(c) < 0x21 or ord(c) == 0x7F for c in raw):
         return Deny("Refused: that link is written in a way that can hide where it really goes.")
     try:
-        parts = urlsplit(raw)
+        parts = web_split(raw)
         host, port = parts.hostname, parts.port
     except ValueError:
         return Deny("Refused: that isn't a link Remy can read.")

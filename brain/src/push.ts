@@ -23,7 +23,7 @@ export interface Registration { token: string; env: "sandbox" | "production"; ke
  * One notification: its confirm or request id, which also collapses repeats at APNs; what it says, which goes to Apple
  * only sealed with the install's key; and when it stops being worth delivering (ms).
  */
-export interface Notification { kind: "confirm" | "reply"; id: string; alert: { title: string; body: string }; expires?: number }
+export interface Notification { kind: "confirm" | "reply" | "remote"; id: string; alert: { title: string; body: string }; expires?: number }
 
 /** One POST to APNs, and APNs' answer: its status and, on a refusal, its reason. A throw counts as a failed send. */
 export type Transport = (request: { url: string; headers: Record<string, string>; body: string }) => Promise<{ status: number; reason?: string }>;
@@ -67,7 +67,12 @@ export const confirmPush = (id: string, prompt: string, expires: number): Notifi
 export const replyPush = (id: string, text: string): Notification => ({ kind: "reply", id, alert: { title: "Remy", body: cut(text) } });
 
 /** What Apple sees of each kind: a placeholder the app's notification service extension replaces with the sealed alert. */
+export const remotePush = (id: string, expires: number): Notification => ({
+  kind: "remote", id, alert: { title: "Remy", body: "A remote step was approved. Open Remy to check the activity." }, expires,
+});
+
 const SHOWN = {
+  remote: { body: "A remote step was approved", category: "REMY_REMOTE_ACTIVITY", id: "run" },
   confirm: { body: "Remy needs your OK", category: "REMY_CONFIRM", id: "confirm" },
   reply: { body: "Remy answered", category: "REMY_REPLY", id: "request" },
 };

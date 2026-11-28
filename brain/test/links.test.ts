@@ -34,6 +34,7 @@ async function deviceKey() {
 function brain() {
   const sql = memorySql();
   const accounts = new Accounts(sql);
+  const devices = new DeviceKeys(sql);
   const asked: JoinAsk[] = [];
   const tiers: string[] = [];
   const admission = {
@@ -42,13 +43,13 @@ function brain() {
   const deps: ApiDeps = {
     checkInstall: async () => 200,
     accounts,
-    devices: new DeviceKeys(sql),
+    devices,
     approvals: new ApprovalKeys(sql),
     inbox: new Inbox(sql),
     ownerGrant: true,
     signOut: async () => {},
     admission,
-    links: new Links(sql, accounts),
+    links: new Links(sql, accounts, devices),
     askJoin: async (ask) => { asked.push(ask); },
   };
   const keys = new Map<string, Awaited<ReturnType<typeof deviceKey>>>();
@@ -106,13 +107,13 @@ test("device link: a signed-in device mints a code, a new install redeems it and
   assert.equal(asked.length, 1, "and the minting device is asked once");
   assert.deepEqual(links.asks(mac).map((ask) => ask.install), [pc], "a device that comes online is asked again");
 
-  assert.equal(links.decide(asked[0].link, pc, true), null, "only the minting device decides");
-  const decided = links.decide(asked[0].link, mac, true);
-  assert.deepEqual({ ...decided, key: undefined }, { install: pc, home: OWNER, kind: "windows", name: "Desk PC", key: undefined });
-  assert.ok(deps.devices.register(pc, decided!.key), "the Directory registers the claimed key on the Allow");
+  assert.equal(links.decide(asked[0].link, pc, asked[0].fingerprint, true), null, "only the minting device decides");
+  const decided = links.decide(asked[0].link, mac, asked[0].fingerprint, true);
+  assert.deepEqual(decided, { install: pc, home: OWNER, kind: "windows", name: "Desk PC" });
+  assert.ok(deps.devices.key(pc), "the claimed key is registered on the Allow");
   assert.equal(accounts.home(pc), OWNER);
   assert.equal(accounts.pinned(pc), "windows", "pinned to the kind it said");
-  assert.equal(links.decide(asked[0].link, mac, false), null, "decided once");
+  assert.equal(links.decide(asked[0].link, mac, asked[0].fingerprint, false), null, "decided once");
   assert.deepEqual(links.asks(mac), []);
 
   const admitted = await redeem(install(2), { code: minted.code });
@@ -120,6 +121,91 @@ test("device link: a signed-in device mints a code, a new install redeems it and
   assert.deepEqual(admitted.body, { account: { id: OWNER }, device_key: "registered" });
   assert.deepEqual(tiers.map((line) => line.split(" ")[0]), [pc], "admitted once allowed");
   assert.equal((await redeem(install(4), { code: minted.code })).status, 410, "a used code is used up");
+});
+
+for (const required of [false, true]) {
+  test(`a device-link poll that overlaps Allow admits the proved key (required=${required})`, async () => {
+    const { accounts, deps, links, asked, redeem } = brain();
+    deps.deviceKeysRequired = required;
+    const mac = await sha256(install(1));
+    const pc = await sha256(install(2));
+    accounts.bind(mac, OWNER);
+    const minted = await links.mint(mac);
+    assert.ok(!("error" in minted));
+    assert.equal((await redeem(install(2), { code: minted.code })).status, 202);
+
+    const [ask] = asked;
+    const check = deps.devices.check.bind(deps.devices);
+    deps.devices.check = async (...args) => {
+      const result = await check(...args);
+      assert.ok("unregistered" in result && result.unregistered);
+      assert.equal(links.decide(ask.link, mac, ask.fingerprint, true)?.install, pc);
+      return result;
+    };
+    assert.deepEqual(await redeem(install(2), { code: minted.code }), {
+      status: 200, body: { account: { id: OWNER }, device_key: "registered" },
+    });
+  });
+}
+
+test("a link has a single immutable claimant, and only the displayed fingerprint can allow it", { timeout: 5_000 }, async () => {
+  const { accounts, deps, links } = brain();
+  const mac = await sha256(install(1));
+  const first = await sha256(install(2));
+  const second = await sha256(install(3));
+  accounts.bind(mac, OWNER);
+  const minted = await links.mint(mac);
+  assert.ok(!("error" in minted));
+  const keys = ["fixture-first-key", "fixture-second-key"];
+  const savedDigest = crypto.subtle.digest;
+  let arrived = 0;
+  let proceed!: () => void;
+  const both = new Promise<void>((resolve) => { proceed = resolve; });
+  const results = await (async () => {
+    crypto.subtle.digest = async function (algorithm, bytes) {
+      if (keys.includes(new TextDecoder().decode(bytes))) {
+        if (++arrived === 2) proceed();
+        await both;
+      }
+      return savedDigest.call(this, algorithm, bytes);
+    };
+    try {
+      return await Promise.all([links.claim(first, minted.code, undefined, keys[0]), links.claim(second, minted.code, undefined, keys[1])]);
+    } finally {
+      crypto.subtle.digest = savedDigest;
+    }
+  })();
+  const winner = results.findIndex((result) => result && "waiting" in result);
+  assert.ok(winner >= 0);
+  assert.deepEqual(results[1 - winner], { status: 410, error: "used_up" });
+  const [ask] = links.asks(mac);
+  const installs = [first, second];
+  assert.equal(ask.install, installs[winner]);
+  assert.equal(ask.fingerprint, fingerprint(await sha256(keys[winner])));
+  const wrong = fingerprint(await sha256(keys[1 - winner]));
+  assert.equal(links.decide(ask.link, mac, wrong, true), null);
+  assert.equal(accounts.home(ask.install), null);
+  assert.equal(deps.devices.key(ask.install), null);
+  assert.deepEqual(await links.claim(ask.install, minted.code, undefined, keys[1 - winner]), { status: 401, error: "device_proof_invalid" });
+  assert.equal(links.decide(ask.link, mac, ask.fingerprint, true)?.install, ask.install);
+  assert.equal(accounts.home(ask.install), OWNER);
+  assert.equal(deps.devices.key(ask.install), keys[winner]);
+  assert.equal(accounts.home(installs[1 - winner]), null);
+});
+
+test("an Allow cannot bind an install whose registered key changed while its claim was pending", async () => {
+  const { accounts, deps, links } = brain();
+  const mac = await sha256(install(1));
+  const pc = await sha256(install(2));
+  accounts.bind(mac, OWNER);
+  const minted = await links.mint(mac);
+  assert.ok(!("error" in minted));
+  const claim = await links.claim(pc, minted.code, undefined, "shown-key");
+  assert.ok(claim && "waiting" in claim && claim.ask);
+  assert.ok(deps.devices.register(pc, "other-key"));
+  assert.equal(links.decide(claim.ask.link, mac, claim.ask.fingerprint, true), null);
+  assert.equal(accounts.home(pc), null);
+  assert.equal(deps.devices.key(pc), "other-key");
 });
 
 test("device link: a Deny binds nothing, an expired code is used up, a new code replaces the unused one, and minting is limited per hour", async () => {
@@ -131,7 +217,7 @@ test("device link: a Deny binds nothing, an expired code is used up, a new code 
   assert.ok(!("error" in first) && !("error" in second));
   assert.equal((await redeem(install(2), { code: first.code })).status, 410, "the newer code replaced it");
   assert.equal((await redeem(install(2), { code: second.code })).status, 202);
-  assert.deepEqual(links.decide(asked[0].link, mac, false)?.install, await sha256(install(2)));
+  assert.deepEqual(links.decide(asked[0].link, mac, asked[0].fingerprint, false)?.install, await sha256(install(2)));
   assert.equal(accounts.home(await sha256(install(2))), null, "denied: not bound");
   assert.equal(deps.devices.key(await sha256(install(2))), null, "and no device key left behind");
   assert.equal((await redeem(install(2), { code: second.code })).status, 410);
@@ -179,7 +265,7 @@ test("device link: an install in another home can't claim a code or be allowed i
   const late = await sha256(install(4));
   assert.equal((await redeem(install(4), { code: first.code })).status, 202);
   accounts.bind(late, other);
-  assert.equal(links.decide(asked[0].link, mac, true), null, "it signed in to another home before the Allow");
+  assert.equal(links.decide(asked[0].link, mac, asked[0].fingerprint, true), null, "it signed in to another home before the Allow");
   assert.equal(accounts.home(late), other, "and stays there");
   assert.deepEqual(links.asks(mac), [], "nothing is left to ask");
 
@@ -187,7 +273,7 @@ test("device link: an install in another home can't claim a code or be allowed i
   assert.ok(!("error" in second));
   assert.equal((await redeem(install(5), { code: second.code })).status, 202);
   accounts.unbind(mac);
-  assert.equal(links.decide(asked[1].link, mac, true), null, "a device that left can't allow a join");
+  assert.equal(links.decide(asked[1].link, mac, asked[1].fingerprint, true), null, "a device that left can't allow a join");
   assert.equal(accounts.home(await sha256(install(5))), null);
   accounts.bind(mac, OWNER);
   const third = await links.mint(mac);
@@ -247,14 +333,14 @@ test("D-1: the minting device's Allow endorses the new install's pending approva
   const [offer] = dir.linkAsks(mac) as (JoinAsk & { approval?: { nonce: string; key_sha256: string } })[];
   assert.equal(offer.approval?.key_sha256, pcKey.keySha, "the ask names the key to endorse");
   const signature = await macKey.sign(endorseMessage(offer.approval!.nonce, mac, pc, pcKey.keySha));
-  const decided = await dir.linkDecide(link, mac, true, { nonce: offer.approval!.nonce, signature });
+  const decided = await dir.linkDecide(link, mac, offer.fingerprint, true, { nonce: offer.approval!.nonce, signature });
   assert.equal(decided?.endorsed, true);
   assert.equal(approvals.trusted(pc, OWNER)?.by, mac);
 
   const bad = await joining({});
   const [ask] = bad.dir.linkAsks(bad.mac) as (JoinAsk & { approval?: { nonce: string } })[];
   const forged = await bad.pcKey.sign(endorseMessage(ask.approval!.nonce, bad.mac, bad.pc, bad.pcKey.keySha));
-  assert.equal((await bad.dir.linkDecide(bad.link, bad.mac, true, { nonce: ask.approval!.nonce, signature: forged }))?.endorsed, false);
+  assert.equal((await bad.dir.linkDecide(bad.link, bad.mac, ask.fingerprint, true, { nonce: ask.approval!.nonce, signature: forged }))?.endorsed, false);
   assert.equal(bad.accounts.home(bad.pc), OWNER, "the device is linked");
   assert.equal(bad.approvals.trusted(bad.pc, OWNER), null, "its key isn't trusted on first use");
   assert.ok(bad.approvals.pending(bad.pc));
@@ -266,7 +352,7 @@ test("D-1: a minting device with no trusted approval key is offered nothing to e
   const [offer] = d.dir.linkAsks(d.mac) as (JoinAsk & { approval?: unknown })[];
   assert.equal(offer.approval, undefined);
   assert.equal(offer.fingerprint, fingerprint(await sha256("pc-device-key")));
-  const decided = await d.dir.linkDecide(d.link, d.mac, true);
+  const decided = await d.dir.linkDecide(d.link, d.mac, offer.fingerprint, true);
   assert.equal(decided?.endorsed, false);
   assert.equal(d.approvals.trusted(d.pc, OWNER), null, "its approval key stays pending");
   assert.equal((d.dir as unknown as { devices: DeviceKeys }).devices.key(d.pc), "pc-device-key");
@@ -318,9 +404,9 @@ function home(env: Record<string, unknown> = {}) {
     homeInstalls: async () => installs,
     linkAsks: async (by: string) => asks[by] ?? [],
     linkMint: async (by: string) => { calls.push(["mint", by]); return { code: "K7Q2XP", expires: 1_000 }; },
-    linkDecide: async (link: string, by: string, allowed: boolean, endorse?: unknown) => {
-      calls.push(["decide", link, by, allowed, endorse]);
-      return link === "j1" && by === MAC ? { install: "c".repeat(64), home: "owner", kind: "ios", name: "Sam's iPhone", endorsed: false } : null;
+    linkDecide: async (link: string, by: string, fingerprint: string, allowed: boolean, endorse?: unknown) => {
+      calls.push(["decide", link, by, fingerprint, allowed, endorse]);
+      return link === "j1" && by === MAC && fingerprint === "ABCD-EFGH-JKLM-NPQR" ? { install: "c".repeat(64), home: "owner", kind: "ios", name: "Sam's iPhone", endorsed: false } : null;
     },
     deviceRemove: async (_home: string, install: string) => {
       calls.push(["remove", install]);
@@ -396,22 +482,26 @@ test("devices.link mints a code with its page and app link; the minting device a
   assert.deepEqual(last(mac, "devices.link"), { type: "devices.link", id: "l1", code: "K7Q2XP", url: "https://brain.test/link/K7Q2XP", app_url: "remy://link?code=K7Q2XP", expires_at: 1_000 });
   assert.deepEqual(calls[0], ["mint", MAC]);
 
-  const ask: JoinAsk = { link: "j1", by: MAC, home: "owner", install: "c".repeat(64), kind: "ios", name: "Sam's iPhone", fingerprint: "ABCD-EFGH", expires: 2_000 };
+  const ask: JoinAsk = { link: "j1", by: MAC, home: "owner", install: "c".repeat(64), kind: "ios", name: "Sam's iPhone", fingerprint: "ABCD-EFGH-JKLM-NPQR", expires: 2_000 };
   await instance.joinAsk(ask);
-  const join = { type: "devices.join", join: "j1", device: { id: "c".repeat(64), name: "Sam's iPhone", kind: "ios", fingerprint: "ABCD-EFGH" }, expires_at: 2_000 };
+  const join = { type: "devices.join", join: "j1", device: { id: "c".repeat(64), name: "Sam's iPhone", kind: "ios", fingerprint: "ABCD-EFGH-JKLM-NPQR" }, expires_at: 2_000 };
   assert.deepEqual(last(mac, "devices.join"), join);
   assert.equal(last(pc, "devices.join"), undefined, "only the device that showed the code");
   asks[MAC] = [ask];
   const again = await connect(MAC, { kind: "mac", name: "Mac" });
   assert.deepEqual(last(again, "devices.join"), join, "asked again on connect");
 
-  await tell(mac, { type: "devices.join.answer", id: "a1", join: "j1", allow: true });
+  await tell(mac, { type: "devices.join.answer", id: "missing", join: "j1", allow: true });
+  assert.deepEqual(last(mac, "error"), { type: "error", id: "missing", error: "invalid" });
+  assert.equal(calls.filter(([type]) => type === "decide").length, 0);
+  await tell(mac, { type: "devices.join.answer", id: "a1", join: "j1", fingerprint: ask.fingerprint, allow: true });
+  assert.deepEqual(calls.find(([type]) => type === "decide"), ["decide", "j1", MAC, ask.fingerprint, true, undefined]);
   await settled();
   assert.deepEqual(last(mac, "devices.join.cleared"), { type: "devices.join.cleared", id: "a1", join: "j1", outcome: "allowed" });
   assert.deepEqual(last(again, "devices.join.cleared"), { type: "devices.join.cleared", join: "j1", outcome: "allowed" }, "its other windows clear the ask");
   assert.ok(pc.sent.some((message) => message.type === "activity" && /added to your home/.test(JSON.stringify(message))), "the home hears a device was added");
   assert.ok(last(pc, "devices"), "and gets the new list");
-  await tell(pc, { type: "devices.join.answer", id: "a2", join: "j1", allow: true });
+  await tell(pc, { type: "devices.join.answer", id: "a2", join: "j1", fingerprint: ask.fingerprint, allow: true });
   assert.deepEqual(last(pc, "devices.join.cleared"), { type: "devices.join.cleared", id: "a2", join: "j1", outcome: "expired" }, "nothing to decide for another device");
 });
 

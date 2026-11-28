@@ -260,14 +260,25 @@ actor ADBSession {
 
     /// Runs a service such as "shell:input keyevent 3" or "exec:screencap -p" and returns everything it wrote, at most
     /// `limit` bytes. `timeout` bounds each wait for the device; the whole command ends after `longest`.
-    func run(_ service: String, timeout: Duration = .seconds(15), limit: Int = 4 << 20) async throws -> Data {
+    func run(_ service: String, timeout: Duration = .seconds(15), limit: Int = 4 << 20,
+             authorize: (@MainActor @Sendable () throws -> Void)? = nil) async throws -> Data {
         let previous = tail
         let task = Task { () throws -> Data in
             await previous?.value
+            if let authorize {
+                try Task.checkCancellation()
+                try await authorize()
+                try Task.checkCancellation()
+            }
             return try await self.stream(service, timeout: timeout, limit: limit)
         }
         tail = Task { _ = try? await task.value }
-        return try await task.value
+        guard authorize != nil else { return try await task.value }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     private func stream(_ service: String, timeout: Duration, limit: Int) async throws -> Data {
@@ -333,11 +344,12 @@ final class TCPTransport: ADBTransport, @unchecked Sendable {
 
     private init(_ connection: NWConnection) { self.connection = connection }
 
-    static func open(host: String, port: UInt16 = 5555, timeout: Duration = .seconds(4)) async throws -> TCPTransport {
+    static func open(host: String, port: UInt16 = 5555, timeout: Duration = .seconds(4),
+                     tls: NWProtocolTLS.Options? = nil) async throws -> TCPTransport {
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = max(1, Int(timeout.components.seconds))
         tcp.noDelay = true
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: nil, tcp: tcp))
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: tls, tcp: tcp))
         let transport = TCPTransport(connection)
         let done = OSAllocatedUnfairLock(initialState: false)
         try await withThrowingTaskGroup(of: Void.self) { group in

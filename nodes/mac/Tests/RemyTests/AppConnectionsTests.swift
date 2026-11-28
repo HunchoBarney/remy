@@ -145,4 +145,18 @@ struct AppConnectionsTests {
         #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: true) == [.apps, .devices, .hello])
         #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: false).isEmpty)
     }
+
+    @Test func aRelaunchedFirstRunComesBackToItsStep() async {
+        #expect(Onboarding.plan(account: .signedIn, missing: [], resuming: true, at: .devices) == [.devices, .hello])
+        #expect(Onboarding.plan(account: .signedIn, missing: [.automation], resuming: true, at: .hello) == [.permission(.automation), .hello])
+        #expect(Onboarding.plan(account: .signedIn, missing: [.automation], resuming: true, at: .permission(.screenRecording)) == [.permission(.automation), .apps, .devices, .hello])
+        #expect(Onboarding.plan(account: .signedIn, missing: [.location], resuming: false).isEmpty, "Location alone never opens first run")
+        #expect(Onboarding.plan(account: .signedIn, missing: [.microphone, .location], resuming: false) == [.permission(.microphone), .permission(.location), .apps, .devices, .hello])
+        let all: [Onboarding.Step] = [.signIn, .apps, .devices, .hello] + Permission.allCases.map(Onboarding.Step.permission)
+        #expect(all.map { Onboarding.Step(key: $0.key) } == all)
+        let defaults = UserDefaults(suiteName: "remy.onboarding.resume.\(UUID().uuidString)")!
+        defaults.set(Onboarding.Step.devices.key, forKey: Onboarding.stepKey)
+        let saved = defaults.string(forKey: Onboarding.stepKey).flatMap(Onboarding.Step.init(key:))
+        #expect(saved == .devices)
+    }
 }

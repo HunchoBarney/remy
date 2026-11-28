@@ -13,6 +13,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
         if CommandLine.arguments.contains("--remove-remy") { Uninstaller.runFromCommandLine() }
         if CommandLine.arguments.contains("--release-check") { ReleaseCheck.run() }
+        if CommandLine.arguments.contains("--screen-recording-granted") { exit(CGPreflightScreenCaptureAccess() ? 0 : 1) }
         #if DEBUG
         if CommandLine.arguments.contains("--tool") { Harness.run(CommandLine.arguments) }
         if CommandLine.arguments.contains("--home-shots") { HomeHarness.run(CommandLine.arguments) }
@@ -29,7 +30,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let tools = NodeTools()
     private let tvPairing = TVPairing()
-    private lazy var onboarding = Onboarding(tv: tvPairing)
+    private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
     /// Sign-in reopens at most once a launch, so closing it doesn't loop.
     private var askedToSignIn = false
     private let feedback = FeedbackWindow()
@@ -39,7 +40,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let buddy = RemyBuddy()
     private lazy var home = HomeLink(brain: brain)
     private let nextEvent = NextEventItem()
-    private let place = MacPlace()
+    private let place = MacPlace.shared
     private let eyes = Eyes()
     /// Whether the brain offers TV control to this home, which shows it in Labs.
     private var tvAllowed = false
@@ -63,12 +64,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nextEvent.start()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
+        place.onChange = { [weak self] place in self?.reportPlace(place) }
         brain.onConnected = { [weak self] up in
             self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
             self?.home.connected(up)
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
             if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
-            if up { self?.place.report { message in self?.brain.forward(message) {} } }
+            if up, let place = self?.place.cached { self?.reportPlace(place) }
             if up { self?.relinkIfNeeded() }
         }
         brain.onRefused = { [weak self] in self?.signInAgain() }
@@ -92,7 +94,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
-        voice.onRequest = { [weak self] id, text, aside, quiet in self?.request(id: id, text: text, aside: aside, quiet: quiet) }
+        voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
+        voice.onSettledRequest = { [weak self] id, text, quiet in
+            LocalConsent.shared.settleSpeech(text, run: id, quiet: quiet)
+            if let self, brain.connected, sentToBrain.contains(id), quiet, let text, MacPlace.usesLocation(text) {
+                place.requestPermission()
+            }
+        }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
@@ -109,8 +117,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.ask = { [weak self] id, text in self?.route(id: id, text: text) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
-            self?.brain.stopRun(run)
-            if run == nil { self?.tools.stopScrolling() }
+            guard let self else { return }
+            guard let run else { return self.stopRun() }
+            self.voice.cancelRequest(run)
+            self.brain.stopRun(run)
         }
         home.listen = { [weak self] in self?.voice.listenNow() }
         home.eyes = { [weak self] in self?.eyes.settings }
@@ -312,6 +322,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.paused(paused)
         if paused {
             brain.stopRun()
+            place.stop()
             brain.stop()
             voice.disarm()
             eyes.pause()
@@ -323,8 +334,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func stopRun() {
+        voice.sleep()
         brain.stopRun()
         tools.stopScrolling()
+    }
+
+    private func reportPlace(_ place: CoarsePlace?) {
+        guard brain.connected else { return }
+        brain.forward(["type": "place.mac", "place": place?.json as Any? ?? NSNull()]) {}
     }
 
     /// Requests the Mac runs itself, by delegation id: their brain replies, if any, are dropped.
@@ -334,7 +351,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A spoken request. While numbered badges are up, "next" steps through
     /// them here and a number goes to the brain as the target he picked;
     /// otherwise the request carries where he was looking.
-    private func request(id: String, text: String, aside: String, quiet: Bool) {
+    private func request(id: String, text: String, aside: String, trust: SpeechTrust) {
         switch eyes.reply(id: id, text: text) {
         case .next(let said)?:
             home.requested(id: id, text: text)
@@ -343,22 +360,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: false) }
             home.replied(id: id, text: said, state: "done")
         case .pick(let picked)?:
-            route(id: id, text: text, lookingAt: picked, aside: aside, quiet: quiet)
+            route(id: id, text: text, lookingAt: picked, aside: aside, speech: trust)
         case nil:
-            route(id: id, text: text, lookingAt: eyes.lookingAt(text), aside: aside, quiet: quiet)
+            route(id: id, text: text, lookingAt: eyes.lookingAt(text), aside: aside, speech: trust)
         }
     }
 
     /// A short command (scroll, Back, sleep, open an app) runs here at once;
-    /// anything else goes to the brain. A request can arrive twice when its
-    /// transcript trailed the delegation; the second, fuller text wins.
-    private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", quiet: Bool = false) {
+    /// anything else goes to the brain.
+    private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil) {
         home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
-            brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside, spoken: !home.isTyped(id), quiet: quiet)
+            brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside, speech: speech)
             return
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }

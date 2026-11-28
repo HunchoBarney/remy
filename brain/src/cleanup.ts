@@ -1,6 +1,7 @@
-import { type Bulk, fmt, SCAN_LIMITS, scanAll } from "./bulk.ts";
-import type { AppAction } from "./apps.ts";
+import { type Bulk, fmt, REMY_BULK, SCAN_LIMITS, scanAll } from "./bulk.ts";
+import { type AppAction, unknownOutcome } from "./apps.ts";
 import { type Execute, person } from "./feed.ts";
+import { clutterCategories, gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
 import { listed } from "./runs.ts";
 
 /**
@@ -32,6 +33,7 @@ interface Sender { names: Map<string, number>; count: number; /** One of its mes
 interface Bucket { ids: string[]; unread: string[]; senders: Map<string, Sender> }
 
 export interface Scan {
+  gmailAccount?: string;
   /** Gmail's own count for the inbox, when it gave one. */
   inbox?: { total: number; unread: number };
   scanned: number;
@@ -42,12 +44,15 @@ export interface Scan {
   people: number;
   marked: number;
   ms: number;
+  inboxPages: number;
+  inboxMs: number;
+  sentMs: number;
+  classifyMs: number;
 }
 
 const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
 const count = (value: unknown) => (Number.isFinite(Number(value)) && value !== null && value !== "" ? Number(value) : undefined);
 
-const ADDRESS = /[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/g;
 /** Mailboxes people own, as opposed to a company's domain. */
 const PERSONAL = new Set(("gmail.com googlemail.com icloud.com me.com mac.com outlook.com hotmail.com live.com msn.com yahoo.com ymail.com aol.com "
   + "proton.me protonmail.com pm.me hey.com fastmail.com gmx.com zoho.com").split(" "));
@@ -102,21 +107,29 @@ const INBOX = {
  */
 export async function scanInbox(run: Execute, options: { signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number } = {}): Promise<Scan> {
   const now = options.now ?? Date.now();
-  const [label, sent] = await Promise.all([
-    run("GMAIL_GET_LABEL", { id: "INBOX" }).catch(() => undefined) as Promise<any>,
+  const started = Date.now();
+  let inbox: Scan["inbox"];
+  const [, sent, read] = await Promise.all([
+    run("GMAIL_GET_LABEL", { id: "INBOX" }).then((label: any) => {
+      const total = count(label?.messagesTotal ?? label?.messages_total);
+      const unread = count(label?.messagesUnread ?? label?.messages_unread);
+      if (total !== undefined && unread !== undefined) inbox = { total, unread };
+    }).catch(() => {}),
     scanAll(run, SENT, { signal: options.signal, limits: SENT_LIMITS }),
+    scanAll(run, INBOX, {
+      signal: options.signal, limits: options.limits, clock: options.clock, key: (message) => String(message.messageId ?? message.id ?? "") || undefined,
+      progress: (n) => options.progress?.(`Reading your inbox: ${fmt(n)}${inbox ? ` of ${fmt(inbox.total)}` : ""}`),
+    }),
   ]);
-  const known = new Set(sent.items.flatMap((message) => String(message.to ?? "").toLowerCase().match(ADDRESS) ?? []));
+  options.signal?.throwIfAborted();
+  const classifying = Date.now();
+  const known = new Set(sent.items.flatMap((message) => gmailAddresses(message.to)));
   const threads = new Set(sent.items.map((message) => String(message.threadId ?? "")).filter(Boolean));
-  const total = count(label?.messagesTotal ?? label?.messages_total);
-  const unread = count(label?.messagesUnread ?? label?.messages_unread);
-  const inbox = total !== undefined && unread !== undefined ? { total, unread } : undefined;
-  const read = await scanAll(run, INBOX, {
-    signal: options.signal, limits: options.limits, clock: options.clock, key: (message) => String(message.messageId ?? message.id ?? "") || undefined,
-    progress: (n) => options.progress?.(`Reading your inbox: ${fmt(n)}${inbox ? ` of ${fmt(inbox.total)}` : ""}`),
-  });
-  const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: read.items.length, ...(read.stopped ? { stopped: read.stopped } : {}), kinds: empty(), people: 0, marked: 0, ms: read.ms };
+  const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: read.items.length, ...(read.stopped ? { stopped: read.stopped } : {}),
+    kinds: empty(), people: 0, marked: 0, ms: 0, inboxPages: read.pages, inboxMs: read.ms, sentMs: sent.ms, classifyMs: 0 };
   for (const message of read.items) sort(scan, message, String(message.messageId ?? message.id), known, threads, now);
+  scan.classifyMs = Date.now() - classifying;
+  scan.ms = Date.now() - started;
   return scan;
 }
 
@@ -132,17 +145,15 @@ function fromPerson(message: Record<string, any>, labels: Set<string>, handle: s
 
 /** Puts one message in its kind's bucket, or counts it as left alone. */
 function sort(scan: Scan, message: Record<string, any>, id: string, known: Set<string>, threads: Set<string>, now: number): void {
-  const labels = new Set<string>(Array.isArray(message.labelIds) ? message.labelIds.map(String) : []);
+  const labels = gmailLabels(message);
   if (!labels.size) return;
   if (labels.has("STARRED") || labels.has("IMPORTANT")) { scan.marked++; return; }
   const from = person(message.sender);
   if (fromPerson(message, labels, from?.handle, known, threads)) { scan.people++; return; }
   const at = Date.parse(String(message.messageTimestamp ?? ""));
   const age = Number.isFinite(at) ? now - at : 0;
-  const kind: Kind | undefined = labels.has("CATEGORY_PROMOTIONS") ? "promotions" : labels.has("CATEGORY_SOCIAL") ? "social"
-    : labels.has("CATEGORY_FORUMS") ? "forums" : labels.has("CATEGORY_UPDATES") ? (age > UPDATES_AFTER ? "updates" : undefined)
-    : age > OLD_AFTER ? "old" : undefined;
-  if (!kind) return;
+  const kind = clutterCategories(labels)[0] ?? (age > OLD_AFTER ? "old" : undefined);
+  if (!kind || (kind === "updates" && age <= UPDATES_AFTER)) return;
   const bucket = scan.kinds[kind];
   bucket.ids.push(id);
   if (labels.has("UNREAD")) bucket.unread.push(id);
@@ -193,19 +204,47 @@ export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS): { text: 
   const ids = chosen.flatMap((kind) => scan.kinds[kind].ids);
   const unread = chosen.flatMap((kind) => scan.kinds[kind].unread);
   const text = `${head}${partial} Of those, ${listed(parts)}. ${top.length === 1 ? `They're all from ${top[0]}` : `The biggest senders are ${listed(top)}`}.${kept}${older} ${ids.length === 1 ? "Archive it and mark it read?" : `Archive those ${fmt(ids.length)} and mark them read?`}`;
-  return { text, bulk: archive(ids, unread) };
+  return { text, bulk: archive(ids, unread, scan.gmailAccount) };
 }
 
 /** Archive and mark read `ids`, 1,000 at a time; undo puts them all back in the inbox, and the `unread` ones back to unread. */
-export const archive = (ids: string[], unread: string[]): Bulk => ({
+export const archive = (ids: string[], unread: string[], account?: string): Bulk => ({
   app: "gmail", tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { removeLabelIds: ["INBOX", "UNREAD"] },
   ids, noun: ids.length === 1 ? "email" : "emails", verb: "archived and marked read",
+  gmailCleanup: { account },
   undo: [
     { tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { addLabelIds: ["INBOX"] } },
     { tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { addLabelIds: ["UNREAD"] }, ids: unread },
   ],
 });
 
+export const isCleanup = (action: AppAction | undefined): action is AppAction & { tool: typeof REMY_BULK; arguments: { gmailCleanup: NonNullable<Bulk["gmailCleanup"]> } } =>
+  action?.tool === REMY_BULK && Boolean(action.arguments.gmailCleanup);
+
+const YES = /^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|absolutely|sounds good|confirm(?: it)?|approve(?: it)?|run it)\b/i;
+const ARCHIVE = /^archive (?:them|it|(?:all )?(?:those|these)(?: [0-9][0-9,.]*)?(?: e-?mails?)?)(?: and mark (?:them|it) (?:as )?read)?$/i;
+
+export function archiveReply(text: string): "yes" | "no" | "clarify" | undefined {
+  const words = text.trim().replace(/[.!]+$/, "").replace(/\s+/g, " ");
+  if (/^(?:no|nope|cancel|never mind|(?:please )?(?:don't|do not) (?:do it|archive (?:them|it|those)))[.!]*$/i.test(words)) return "no";
+  const said = words.replace(/(?:,? (?:please|thanks|thank you))+$/i, "").trim();
+  const rest = said.replace(YES, "").replace(/^[, ]+/, "");
+  if ((YES.test(said) && !rest)
+      || ARCHIVE.test(rest.replace(/^(?:go ahead )?and /i, "")) || /^(?:go ahead|do it)$/i.test(rest)) return "yes";
+  if (YES.test(words) || /^(?:maybe|i guess|probably|archive)\b/i.test(words)) return "clarify";
+  return undefined;
+}
+
+export async function archiveResult(run: Promise<{ ok: boolean; text: string; unsure?: boolean }> | undefined):
+  Promise<{ ok: boolean; text: string; unsure?: boolean }> {
+  if (!run) return { ok: false, text: "Gmail isn't connected, so I archived 0 emails." };
+  try {
+    return await run;
+  } catch (error) {
+    console.error(JSON.stringify({ event: "cleanup_result_unknown", error: error instanceof Error ? error.name : "error" }));
+    return { ok: false, unsure: true, text: "I couldn't confirm how many emails Gmail archived. Check Gmail before trying again." };
+  }
+}
 
 /** The action one yes to an unsubscribe runs; the home runs it itself. Its arguments are `{ targets: Unsubscribe[] }`. */
 export const REMY_UNSUBSCRIBE = "REMY_UNSUBSCRIBE";
@@ -234,22 +273,7 @@ const publicHost = (url: URL) => {
  * sender's own domain, from its From header or else `domain` (JARA-139-03, 16). Undefined when there's neither.
  */
 export function unsubscribeOf(message: unknown, domain?: string): Pick<Unsubscribe, "domain" | "post" | "mailto"> | undefined {
-  const headers = new Map<string, string>();
-  const look = (value: unknown, depth: number) => {
-    if (!value || typeof value !== "object" || depth > 4) return;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item && typeof item === "object" && typeof (item as any).name === "string" && typeof (item as any).value === "string") headers.set((item as any).name.toLowerCase(), (item as any).value);
-        else look(item, depth + 1);
-      }
-      return;
-    }
-    for (const [key, inner] of Object.entries(value)) {
-      if (typeof inner === "string" && /^list[-_]unsubscribe([-_]post)?$/i.test(key)) headers.set(key.toLowerCase().replaceAll("_", "-"), inner);
-      else look(inner, depth + 1);
-    }
-  };
-  look(message, 0);
+  const headers = gmailHeaders(message);
   const from = headers.get("from") ?? "";
   const own = (from ? site(/<([^>]+)>/.exec(from)?.[1] ?? from) : "") || (domain ? site(`x@${domain}`) : "");
   if (!own) return undefined;
@@ -304,22 +328,29 @@ export function unsubscribePlan(found: Awaited<ReturnType<typeof unsubscribeTarg
 }
 
 /** Runs an approved unsubscribe: a one-click POST through `post`, or an email to the list address, one sender at a time. */
-export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[]): Promise<{ ok: boolean; text: string }> {
+export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[], signal?: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
   const failed: string[] = [];
+  let done = 0;
+  let unconfirmed = 0;
   for (const target of targets) {
+    if (signal?.aborted) break;
     try {
       const ours = (host: string) => Boolean(target.domain) && site(`x@${host}`) === target.domain;
-      if (target.post && publicHost(new URL(target.post)) && ours(new URL(target.post).hostname.replace(/\.$/, ""))) { if (!(await post(target.post))) failed.push(target.name); }
-      else if (target.mailto && ours(target.mailto.to.split("@")[1] ?? "")) await run("GMAIL_SEND_EMAIL", { recipient_email: target.mailto.to, ...UNSUBSCRIBE_MAIL });
+      if (target.post && publicHost(new URL(target.post)) && ours(new URL(target.post).hostname.replace(/\.$/, ""))) {
+        if (await post(target.post)) done++; else failed.push(target.name);
+      } else if (target.mailto && ours(target.mailto.to.split("@")[1] ?? "")) {
+        await run("GMAIL_SEND_EMAIL", { recipient_email: target.mailto.to, ...UNSUBSCRIBE_MAIL });
+        done++;
+      } else failed.push(target.name);
+    } catch (error) {
+      if (unknownOutcome(error)) unconfirmed++;
       else failed.push(target.name);
-    } catch {
-      failed.push(target.name);
     }
   }
-  const done = targets.length - failed.length;
   console.log(JSON.stringify({ event: "unsubscribed", done, failed: failed.length }));
   return {
     ok: done > 0,
-    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}. Senders can take a few days to stop.`,
+    ...(unconfirmed ? { unsure: true } : {}),
+    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}${unconfirmed ? `; ${fmt(unconfirmed)} unconfirmed` : ""}${signal?.aborted ? "; stopped" : ""}. Senders can take a few days to stop.`,
   };
 }

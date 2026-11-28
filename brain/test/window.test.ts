@@ -59,7 +59,8 @@ test("deleting a turn or a conversation returns the exchanges to unlearn; a forg
 
 const NOW = Date.UTC(2026, 10, 25, 18);
 const DATA: Record<string, unknown> = {
-  GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString() }] },
+  GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString(),
+    payload: { headers: [{ name: "From", value: "Priya Shah <priya@example.com>" }] } }] },
   SLACK_WHO_AM_I: { data: { user_id: "UME" } },
   LINEAR_GET_CURRENT_USER: { user: { id: "LME" } },
   SLACK_SEARCH_MESSAGES: { messages: { matches: [
@@ -289,20 +290,23 @@ function home(env: Record<string, unknown> = {}) {
     getWebSockets: () => sockets,
     waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
   };
-  let attachment: unknown = { home: "owner" };
-  const sent: any[] = [];
-  const ws = {
-    serializeAttachment: (value: unknown) => { attachment = structuredClone(value); },
-    deserializeAttachment: () => structuredClone(attachment),
-    send: (message: string) => { sent.push(JSON.parse(message)); },
-  };
-  sockets.push(ws);
   const instance = new Home(ctx as never, env as never);
-  const say = async (message: Record<string, unknown>) => {
-    await instance.webSocketMessage(ws as never, JSON.stringify(message));
-    while (work.length) await work.shift();
+  const connect = () => {
+    let attachment: unknown = { home: "owner" };
+    const sent: any[] = [];
+    const ws = {
+      serializeAttachment: (value: unknown) => { attachment = structuredClone(value); },
+      deserializeAttachment: () => structuredClone(attachment),
+      send: (message: string) => { sent.push(JSON.parse(message)); },
+    };
+    sockets.push(ws);
+    const say = async (message: Record<string, unknown>) => {
+      await instance.webSocketMessage(ws as never, JSON.stringify(message));
+      while (work.length) await work.shift();
+    };
+    return { ws, sent, say };
   };
-  return { instance, sql, stored, sent, say, ws, work };
+  return { instance, sql, stored, ...connect(), work, connect };
 }
 
 /** The current minute in Los Angeles as HH:MM, a brief time that is due now. */
@@ -454,12 +458,16 @@ test("the Mac's own location beats the IP guess, a set place beats both, and onl
   t.after(met.restore);
   const { stored, sent, say } = home();
   stored.set("placeIp", { city: "Yuba City", country: "US", lat: 39.14, lon: -121.62, source: "ip" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  sent.length = 0;
   const mac = { city: "Oakland", region: "California", country: "US", lat: 37.8, lon: -122.27, tz: "America/Los_Angeles" };
   await say({ type: "place.mac", place: { city: "Oakland", lat: 37.8 } });
   assert.deepEqual(sent, []);
   await say({ type: "place.mac", place: mac });
   assert.deepEqual(sent.filter((message) => message.type === "place"), [{ type: "place", ...mac, source: "mac" }]);
   assert.deepEqual(sent.find((message) => message.type === "weather")?.place, { city: "Oakland", source: "mac" });
+  assert.equal(stored.has("placeMac"), false);
+  assert.equal(stored.has("weather"), false);
   sent.length = 0;
   await say({ type: "place.mac", place: mac });
   assert.deepEqual(sent, []);
@@ -469,6 +477,52 @@ test("the Mac's own location beats the IP guess, a set place beats both, and onl
   assert.deepEqual(sent, []);
   await say({ type: "hello", device: "mac", tools: [] });
   assert.equal(sent.find((message) => message.type === "place")?.city, "Berkeley");
+});
+
+test("weather uses its Mac or fallback, without putting an inferred answer in shared history or changing the operational clock", async (t) => {
+  const met = fakeMet();
+  t.after(met.restore);
+  const bodies: any[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    const body = await request.json() as { input: string };
+    bodies.push(body);
+    const input = typeof body.input === "string" ? body.input : JSON.stringify(body.input);
+    const city = input.match(/Weather where the person is \(([^,)]+)/)?.[1];
+    const text = city ? `Clear and 54 tomorrow in ${city}.` : "What city should I check?";
+    return Response.json({ id: "r", object: "response", status: "completed", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+  } };
+  const { ws, stored, sent, say, connect } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "big", SIMPLE_MODEL: "small" });
+  const ip = { city: "San Francisco", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" };
+  ws.serializeAttachment({ home: "owner", conn: "mac-one", ipPlace: ip });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "America/Chicago" });
+  const mac = { city: "Oakland", region: "California", country: "US", lat: 37.80443, lon: -122.27679, tz: ip.tz };
+  await say({ type: "place.mac", place: mac });
+  await say({ type: "request", id: "weather1", text: "What's the weather tomorrow?", place: mac });
+  await say({ type: "request", id: "weather2", text: "What's the weather tomorrow?", place: null });
+  const replies = sent.filter((message) => message.type === "reply");
+  assert.deepEqual(replies.map((reply) => reply.text), ["Clear and 54 tomorrow in Oakland.", "Clear and 54 tomorrow in San Francisco."]);
+  assert.ok(replies.every((reply) => reply.location_context));
+  assert.ok(met.asked.some((url) => url.endsWith("lat=37.80&lon=-122.28")));
+  assert.doesNotMatch(JSON.stringify(bodies), /37\.80443|122\.27679|California/);
+  assert.equal(stored.has("placeMac"), false);
+  assert.equal(stored.has("weather"), false);
+  assert.doesNotMatch(JSON.stringify([...stored.values()]), /37\.80443|122\.27679|122\.28|California/);
+  assert.ok(sent.some(({ type, turn }) => type === "turn" && turn.text === "Clear and 54 tomorrow in Oakland."));
+
+  await say({ type: "request", id: "work", text: "Add lunch tomorrow at noon" });
+  assert.match(JSON.stringify(bodies.at(-1).input), /\(America\/Chicago\)/);
+  assert.doesNotMatch(JSON.stringify(bodies.at(-1)), /Oakland|San Francisco|America\/Los_Angeles/);
+
+  const other = connect();
+  other.ws.serializeAttachment({ home: "owner", conn: "mac-two" });
+  await other.say({ type: "hello", device: "mac", tools: [], time_zone: "Europe/London" });
+  await other.say({ type: "history.get", id: "history" });
+  const turns = other.sent.find((message) => message.type === "history").turns;
+  assert.equal(turns.filter((turn: { text: string }) => turn.text === "Local answer not saved.").length, 2);
+  assert.doesNotMatch(JSON.stringify(turns), /Oakland|San Francisco/);
+  await other.say({ type: "request", id: "other", text: "Tell me a joke" });
+  assert.doesNotMatch(JSON.stringify(bodies.at(-1)), /Oakland|San Francisco/);
 });
 
 test("a place the person set wins over every IP guess and is never replaced by one, and its forecast follows", async (t) => {
@@ -530,6 +584,43 @@ test("a muted sender leaves the feed in that app only, a Linear item can't be mu
   assert.equal((await feed.get(["slack"], run)).items.length, 1);
   feed.hide("gmail:m1", NOW - 1);
   assert.equal((await feed.get(["gmail"], run)).items[0].draft, undefined);
+});
+
+test("feed.draft ignores marketing ids from an old Home, but still drafts a real reply", async (t) => {
+  const person = { ...(DATA.GMAIL_FETCH_EMAILS as any).messages[0] };
+  const ads = [
+    { ...person, messageId: "cars", sender: "Cars.com <offers@cars.com>", subject: "Price drop! Claim your Tesla before it's gone",
+      payload: undefined, preview: { body: "Price dropped by $2572." } },
+    { ...person, messageId: "kalshi", sender: "Kalshi <members@kalshi.com>", subject: "Your $25 bonus is waiting, Karanvir",
+      payload: { headers: [{ name: "From", value: "Kalshi <members@kalshi.com>" }, { name: "List-Id", value: "<bonus.kalshi.com>" }] } },
+  ];
+  const fake = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/tool_router/session")) return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.endsWith("/toolkits")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    assert.ok(path.endsWith("/execute"));
+    const { tool_slug, arguments: args } = JSON.parse(String(init?.body));
+    assert.equal(tool_slug, "GMAIL_FETCH_EMAILS");
+    return Response.json({ result_type: "completed", data: { messages: String(args.query).startsWith("in:inbox") ? [...ads, person] : [] } });
+  });
+  t.after(() => fake.mock.restore());
+  const asked: any[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    asked.push(await request.json());
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ drafts: ["Yes, still on!"] }), annotations: [] }] }] });
+  } };
+  const { sql, say, sent } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail", Date.now(), JSON.stringify(ads.map((ad) => ({
+    id: `gmail:${ad.messageId}`, app: "gmail", kind: "reply", title: ad.subject, at: Date.parse(ad.messageTimestamp),
+  }))));
+  await say({ type: "feed.draft", id: "old", items: ["gmail:cars", "gmail:kalshi"] });
+  assert.deepEqual(asked, []);
+  assert.deepEqual(sent.find((reply) => reply.id === "old").items.map((item: FeedItem) => item.id), ["gmail:m1"]);
+  await say({ type: "feed.draft", id: "mixed", items: ["gmail:cars", "gmail:kalshi", "gmail:m1"] });
+  assert.equal(asked.length, 1);
+  assert.deepEqual(JSON.parse(unwrapped(asked[0].input)).map((item: { subject: string }) => item.subject), ["Dinner Friday?"]);
+  assert.equal(sent.find((reply) => reply.id === "mixed").items[0].draft, "Yes, still on!");
 });
 
 test("the window pages the transcript and deletes turns, dropping the model's chat when they were in it", async () => {
@@ -627,7 +718,8 @@ test("a yes from the window runs the stored app action once; done hides an item 
   }
 });
 
-test("feed.send sends exactly the person's words in each item's own thread, pushes a receipt with proof, and names what failed", async () => {
+test("feed.send sends exactly the person's words in each item's own thread, pushes a receipt with proof, and names what failed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const executed: any[] = [];
   const ts = String((NOW - 2 * HOUR) / 1000);
   const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" },
@@ -726,7 +818,8 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
   }
 });
 
-test("feed.send sends one reply once however fast Send is tapped, and a send the app calls unsuccessful is failed, not hidden", async () => {
+test("feed.send sends one reply once however fast Send is tapped, and a send the app calls unsuccessful is failed, not hidden", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const executed: any[] = [];
   const ts = String((NOW - 2 * HOUR) / 1000);
   const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" }, permalink: "https://acme.slack.com/archives/C1/p1" }] } };
@@ -1144,7 +1237,8 @@ test("the window's app browser asks the shared catalog for a page, with the home
   }
 });
 
-test("a send whose outcome is unknown never posts twice: Remy checks the thread for the earlier text, and says it may have sent when it can't tell", async () => {
+test("a send whose outcome is unknown never posts twice: Remy checks the thread for the earlier text, and says it may have sent when it can't tell", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const executed: any[] = [];
   const ts = String((NOW - 2 * HOUR) / 1000);
   const other = `${Math.floor(Date.now() / 1000) + 60}.000100`;
@@ -1628,7 +1722,8 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
         attachmentList: [{ filename: "Q3 deck.pdf", mimeType: "application/pdf", size: 2048 }, { mimeType: "image/png" }] },
       { messageId: "m0", threadId: "t1", sender: "Me <me@example.com>", labelIds: ["SENT"], messageText: "Sounds good\n\nOn Mon, Priya wrote:\n> old", messageTimestamp: at(2 * DAY) },
     ] }
-      : query.startsWith("in:inbox") ? { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Deck", preview: { body: "Here's the deck." }, messageTimestamp: at(HOUR) }] }
+      : query.startsWith("in:inbox") ? { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Deck", preview: { body: "Here's the deck." }, messageTimestamp: at(HOUR),
+        payload: { headers: [{ name: "From", value: "Priya Shah <priya@example.com>" }] } }] }
       : query.startsWith("newer_than:14d") ? { messages: [
         { messageId: "s9", threadId: "t9", sender: "Me <me@example.com>", to: "Lee <lee@example.com>", subject: "Contract", preview: { body: "Could you sign the contract?" }, labelIds: ["SENT"], messageTimestamp: at(3 * DAY) },
         { messageId: "s8", threadId: "t8", sender: "Me <me@example.com>", to: "Kim <kim@example.com>", subject: "Invoice", preview: { body: "Did the invoice arrive?" }, labelIds: ["SENT"], messageTimestamp: at(2 * DAY) },
@@ -2436,7 +2531,8 @@ test("red team: Reply on a feed email hands Remy the message's ids, not the send
     if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
     if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
     if (path.endsWith("/execute")) return Response.json({ result_type: "completed", data: body.tool_slug === "GMAIL_FETCH_EMAILS"
-      ? { messages: [{ messageId: "m1", threadId: "t1", sender: evil + " <priya@example.com>", subject: evil, preview: { body: evil }, messageTimestamp: new Date(NOW - HOUR).toISOString() }] } : {} });
+      ? { messages: [{ messageId: "m1", threadId: "t1", sender: evil + " <priya@example.com>", subject: evil, preview: { body: evil }, messageTimestamp: new Date(NOW - HOUR).toISOString(),
+        payload: { headers: [{ name: "From", value: evil + " <priya@example.com>" }] } }] } : {} });
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   const bodies: any[] = [];
