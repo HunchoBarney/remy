@@ -415,7 +415,7 @@ struct TVToolTests {
     private let on = TVSettings(enabled: true, host: "192.168.1.154")
 
     private func call(_ tv: FakeTV, _ tool: String, _ args: [String: JSONValue] = [:], tools: NodeTools = NodeTools()) async -> NodeResult {
-        await TV.run(tool, args, tv: tv, settings: on) { tools.confirm($0, approved: args["approved"]?.string) }
+        await TV.run(tool, args, tv: tv, settings: on) { tools.confirm($0, step: tool, approval: args["approval"]?.string) }
     }
 
     @Test func tvControlIsOffUntilTheOwnerTurnsItOn() async {
@@ -477,13 +477,14 @@ struct TVToolTests {
             <hierarchy><node text="" focused="false" bounds="[0,0][1920,1080]"><node text="Watch with Prime" focused="false" bounds="[100,800][500,900]" />\
             <node text="" content-desc="" focused="true" bounds="[600,800][1000,900]"><node text="Rent HD $3.99" focused="false" bounds="[620,820][980,880]" /></node></node></hierarchy>
             """
-        let tools = NodeTools()
+        let tools = NodeTools(run: AgentRun(id: "tv-yes", label: "TV", slot: 0), consent: LocalConsent())
         let asked = await call(tv, "tv_key", ["keys": ["select"]], tools: tools)
         #expect(asked.consent == "Select “Rent HD $3.99” on the TV? It may buy, rent or subscribe.")
         #expect(tv.keyevents.isEmpty)
-        let done = await call(tv, "tv_key", ["keys": ["select"], "approved": .string(asked.consent!)], tools: tools)
+        tools.consent.tapped(run: "tv-yes")
+        let done = await call(tv, "tv_key", ["keys": ["select"], "approval": .string(asked.consentToken!)], tools: tools)
         #expect(done.ok && tv.keyevents == ["input keyevent 23"])
-        let again = await call(tv, "tv_key", ["keys": ["select"], "approved": .string(asked.consent!)], tools: tools)
+        let again = await call(tv, "tv_key", ["keys": ["select"], "approval": .string(asked.consentToken!)], tools: tools)
         #expect(again.consent != nil && tv.keyevents.count == 1)
     }
 
@@ -524,11 +525,12 @@ struct TVToolTests {
     @Test func enterAfterTypingGetsTheSameCheckAsSelect() async {
         let tv = FakeTV()
         tv.ui = #"<hierarchy><node text="Rent HD $3.99" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
-        let tools = NodeTools()
+        let tools = NodeTools(run: AgentRun(id: "tv-yes", label: "TV", slot: 0), consent: LocalConsent())
         let asked = await call(tv, "tv_type", ["text": "x", "submit": true], tools: tools)
         #expect(asked.consent == "Select “Rent HD $3.99” on the TV? It may buy, rent or subscribe.")
         #expect(tv.commands.filter { $0.hasPrefix("input") }.isEmpty)
-        let done = await call(tv, "tv_type", ["text": "x", "submit": true, "approved": .string(asked.consent!)], tools: tools)
+        tools.consent.tapped(run: "tv-yes")
+        let done = await call(tv, "tv_type", ["text": "x", "submit": true, "approval": .string(asked.consentToken!)], tools: tools)
         #expect(done.ok && tv.commands.filter { $0.hasPrefix("input") } == ["input text 'x'", "input keyevent 66"])
         #expect(await call(tv, "tv_type", ["text": "x"]).ok)
     }

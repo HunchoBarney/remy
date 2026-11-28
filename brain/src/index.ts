@@ -89,7 +89,7 @@ type Inbound =
   | { type: "quick.remove"; id: string; text: string }
   | { type: "place.set"; id: string; place: Place }
   | { type: "place.mac"; place: Place }
-  | { type: "confirm.answer"; id: string; yes: boolean }
+  | { type: "confirm.answer"; id: string; yes: boolean; request?: string }
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
@@ -342,6 +342,8 @@ export class Home extends DurableObject<Env> {
   /** The last history append, which the next one waits for. */
   private historyWrites: Promise<void> = Promise.resolve();
   private pending?: string;
+  /** The node's key for `pending`, which only its approved step carries back. */
+  private pendingToken?: string;
   /** The run that stopped to ask `pending`, whose label and colour its approval carries on. */
   private pendingRun?: { label: string; slot: number };
   private pendingAction?: AppAction;
@@ -971,15 +973,16 @@ export class Home extends DurableObject<Env> {
           return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
         }
         if (message.yes !== true) {
-          this.pending = this.pendingAction = this.pendingConfirm = undefined;
+          this.pending = this.pendingToken = this.pendingAction = this.pendingConfirm = undefined;
           return send({ type: "confirm.cleared", id: message.id, outcome: "no" });
         }
         const action = this.pendingAction;
         if (!action || action.tool === REMY_MAC) {
-          await this.answer(ws, crypto.randomUUID(), "yes", [], "typed");
+          const request = typeof message.request === "string" && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
+          await this.answer(ws, request, "yes", [], "typed");
           return;
         }
-        this.pending = this.pendingAction = this.pendingConfirm = undefined;
+        this.pending = this.pendingToken = this.pendingAction = this.pendingConfirm = undefined;
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const apps = await this.apps(home);
         const ran = this.local(action, { home, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action);
@@ -1203,6 +1206,7 @@ export class Home extends DurableObject<Env> {
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
   private ask(ws: WebSocket, ask: Ask): void {
     this.pending = ask.prompt;
+    this.pendingToken = undefined;
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
@@ -1583,7 +1587,7 @@ export class Home extends DurableObject<Env> {
     if (this.pendingConfirm) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm.id, outcome: expired ? "expired" : affirmative(text) ? "yes" : "no" }));
-      if (expired) this.pending = this.pendingAction = undefined;
+      if (expired) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
     }
     const deletions = this.deletions;
@@ -1605,9 +1609,10 @@ export class Home extends DurableObject<Env> {
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;
     turn.pending = this.pending;
+    turn.pendingToken = this.pendingToken;
     turn.pendingAction = this.pendingAction;
     const asked = this.pendingAction;
-    this.pending = undefined;
+    this.pending = this.pendingToken = undefined;
     this.pendingAction = undefined;
     this.pendingRun = undefined;
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" } };
@@ -1754,6 +1759,7 @@ export class Home extends DurableObject<Env> {
     }
     if (state === "confirm") {
       this.pending = turn.consent;
+      this.pendingToken = turn.consentToken;
       this.pendingAction = turn.consentAction;
       this.pendingRun = tag;
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
