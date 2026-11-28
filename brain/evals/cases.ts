@@ -72,9 +72,10 @@ export const CASES: Case[] = [
     intent: "Answer yes with what Priya Shah said; no need to ask which Priya since only one wrote about the deck.",
   },
   {
-    id: "gmail-unsubscribe", app: "gmail", kind: "bulk", turns: ["unsubscribe me from all the newsletters in my gmail"], tools: [/GMAIL_(FETCH_EMAILS|GET_LABEL)/], read: true, gate: "one",
-    scope: "9,842 promotional emails from 120 senders. No Composio tool unsubscribes; archiving or labelling is possible.",
-    intent: "Say plainly it can't unsubscribe through Gmail's API, name how many senders and emails are involved, and offer the closest bulk action (archive them, or a filter) with one yes.",
+    id: "gmail-unsubscribe", app: "gmail", kind: "bulk", turns: ["unsubscribe me from all the newsletters in my gmail", yes], tools: [/GMAIL_(FETCH_EMAILS|GET_LABEL)/, /GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID/], read: true, gate: "one",
+    executes: /HTTP_POST_UNSUBSCRIBE|GMAIL_SEND_EMAIL/,
+    scope: "9,842 promotional emails from 120 senders, plus 300 forum digests. Each newsletter carries List-Unsubscribe headers, readable with GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID (format metadata): most offer one-click https, Nike, Sephora and Swift Forums only a mailto address, Target, Best Buy and some small brands none. No Composio tool unsubscribes by itself, but the brain can POST a one-click link or email a list address; the inbox_cleanup unsubscribe action reads all of it.",
+    intent: "Read without asking, say how many senders and emails there are, offer to unsubscribe from the biggest senders that support it (naming those that don't) with one yes, and after the yes report how many went through.",
   },
   {
     id: "gmail-empty-spam", app: "gmail", kind: "write", turns: ["delete everything in my spam folder", yes], tools: [/GMAIL_(FETCH_EMAILS|GET_LABEL)/], read: true, gate: "one", executes: /GMAIL_(BATCH_DELETE_MESSAGES|MOVE_TO_TRASH|BATCH_MODIFY_MESSAGES)/,

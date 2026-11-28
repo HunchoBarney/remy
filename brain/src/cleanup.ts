@@ -1,4 +1,5 @@
 import { type Bulk, fmt, SCAN_LIMITS, scanAll } from "./bulk.ts";
+import type { AppAction } from "./apps.ts";
 import { type Execute, person } from "./feed.ts";
 import { listed } from "./runs.ts";
 
@@ -27,7 +28,7 @@ export const KINDS: Kind[] = ["promotions", "social", "updates", "forums", "old"
 export const DEFAULT_KINDS: Kind[] = ["promotions", "social", "updates", "forums"];
 
 /** Where a sender sends from, and how many of a kind it sent under each display name. */
-interface Sender { names: Map<string, number>; count: number }
+interface Sender { names: Map<string, number>; count: number; /** One of its messages, the newest, for its headers. */ sample: string }
 interface Bucket { ids: string[]; unread: string[]; senders: Map<string, Sender> }
 
 export interface Scan {
@@ -79,6 +80,15 @@ function spokenName(name: string | undefined, domain: string): string {
 
 const empty = () => Object.fromEntries(KINDS.map((kind) => [kind, { ids: [], unread: [], senders: new Map() }])) as unknown as Record<Kind, Bucket>;
 
+/** His sent mail, newest first: who he writes to and which threads he answered. */
+const SENT = {
+  tool: "GMAIL_FETCH_EMAILS", args: { query: "in:sent", max_results: PAGE, include_payload: false, verbose: false }, cursor: "page_token",
+  items: (page: any) => list(page?.messages),
+  next: (page: any) => [page?.nextPageToken, page?.next_page_token].find((token) => typeof token === "string" && token) as string | undefined,
+};
+/** How much sent mail a cleanup reads to learn his people. */
+const SENT_LIMITS = { items: 2_000, ms: 60_000 };
+
 /** The inbox, newest first, a page of metadata (sender, labels, date) at a time. */
 const INBOX = {
   tool: "GMAIL_FETCH_EMAILS", args: { query: "in:inbox", max_results: PAGE, include_payload: false, verbose: false }, cursor: "page_token",
@@ -94,9 +104,10 @@ export async function scanInbox(run: Execute, options: { signal?: AbortSignal; p
   const now = options.now ?? Date.now();
   const [label, sent] = await Promise.all([
     run("GMAIL_GET_LABEL", { id: "INBOX" }).catch(() => undefined) as Promise<any>,
-    run("GMAIL_FETCH_EMAILS", { query: "in:sent", max_results: PAGE, include_payload: false, verbose: false }).catch(() => undefined) as Promise<any>,
+    scanAll(run, SENT, { signal: options.signal, limits: SENT_LIMITS }),
   ]);
-  const known = new Set(list(sent?.messages).flatMap((message) => String(message.to ?? "").toLowerCase().match(ADDRESS) ?? []));
+  const known = new Set(sent.items.flatMap((message) => String(message.to ?? "").toLowerCase().match(ADDRESS) ?? []));
+  const threads = new Set(sent.items.map((message) => String(message.threadId ?? "")).filter(Boolean));
   const total = count(label?.messagesTotal ?? label?.messages_total);
   const unread = count(label?.messagesUnread ?? label?.messages_unread);
   const inbox = total !== undefined && unread !== undefined ? { total, unread } : undefined;
@@ -105,17 +116,27 @@ export async function scanInbox(run: Execute, options: { signal?: AbortSignal; p
     progress: (n) => options.progress?.(`Reading your inbox: ${fmt(n)}${inbox ? ` of ${fmt(inbox.total)}` : ""}`),
   });
   const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: read.items.length, ...(read.stopped ? { stopped: read.stopped } : {}), kinds: empty(), people: 0, marked: 0, ms: read.ms };
-  for (const message of read.items) sort(scan, message, String(message.messageId ?? message.id), known, now);
+  for (const message of read.items) sort(scan, message, String(message.messageId ?? message.id), known, threads, now);
   return scan;
 }
 
+/**
+ * Whether a message is from a person, leaning towards yes, since a person's mail is never archived: someone he writes to,
+ * a thread he answered, a personal mailbox that isn't a machine's, or Primary mail that isn't from a machine or is a reply.
+ */
+function fromPerson(message: Record<string, any>, labels: Set<string>, handle: string | undefined, known: Set<string>, threads: Set<string>): boolean {
+  if (isPerson(handle, known) || threads.has(String(message.threadId ?? ""))) return true;
+  const primary = labels.has("CATEGORY_PERSONAL") || ![...labels].some((label) => label.startsWith("CATEGORY_"));
+  return primary && (!AUTOMATED.test((handle ?? "").split("@")[0]) || /^re:/i.test(String(message.subject ?? "")));
+}
+
 /** Puts one message in its kind's bucket, or counts it as left alone. */
-function sort(scan: Scan, message: Record<string, any>, id: string, known: Set<string>, now: number): void {
-  const labels = new Set(Array.isArray(message.labelIds) ? message.labelIds.map(String) : []);
+function sort(scan: Scan, message: Record<string, any>, id: string, known: Set<string>, threads: Set<string>, now: number): void {
+  const labels = new Set<string>(Array.isArray(message.labelIds) ? message.labelIds.map(String) : []);
   if (!labels.size) return;
   if (labels.has("STARRED") || labels.has("IMPORTANT")) { scan.marked++; return; }
   const from = person(message.sender);
-  if (isPerson(from?.handle, known)) { scan.people++; return; }
+  if (fromPerson(message, labels, from?.handle, known, threads)) { scan.people++; return; }
   const at = Date.parse(String(message.messageTimestamp ?? ""));
   const age = Number.isFinite(at) ? now - at : 0;
   const kind: Kind | undefined = labels.has("CATEGORY_PROMOTIONS") ? "promotions" : labels.has("CATEGORY_SOCIAL") ? "social"
@@ -126,7 +147,7 @@ function sort(scan: Scan, message: Record<string, any>, id: string, known: Set<s
   bucket.ids.push(id);
   if (labels.has("UNREAD")) bucket.unread.push(id);
   const domain = site(from!.handle!);
-  const sender = bucket.senders.get(domain) ?? { names: new Map(), count: 0 };
+  const sender = bucket.senders.get(domain) ?? { names: new Map(), count: 0, sample: id };
   const name = spokenName(from?.name, domain);
   sender.names.set(name, (sender.names.get(name) ?? 0) + 1);
   sender.count++;
@@ -157,7 +178,7 @@ export function cleanupPlan(scan: Scan, kinds: Kind[] = DEFAULT_KINDS): { text: 
   const senders = new Map<string, Sender>();
   for (const kind of chosen) {
     for (const [domain, sender] of scan.kinds[kind].senders) {
-      const all = senders.get(domain) ?? { names: new Map(), count: 0 };
+      const all = senders.get(domain) ?? { names: new Map(), count: 0, sample: sender.sample };
       all.count += sender.count;
       for (const [name, n] of sender.names) all.names.set(name, (all.names.get(name) ?? 0) + n);
       senders.set(domain, all);
@@ -184,3 +205,110 @@ export const archive = (ids: string[], unread: string[]): Bulk => ({
     { tool: "GMAIL_BATCH_MODIFY_MESSAGES", idsArg: "messageIds", batch: BATCH, args: { addLabelIds: ["UNREAD"] }, ids: unread },
   ],
 });
+
+
+/** The action one yes to an unsubscribe runs; the home runs it itself. Its arguments are `{ targets: Unsubscribe[] }`. */
+export const REMY_UNSUBSCRIBE = "REMY_UNSUBSCRIBE";
+/** How many of the biggest newsletter senders an unsubscribe looks at. */
+export const UNSUBSCRIBE_TOP = 10;
+
+/** One sender and how it takes an unsubscribe: an RFC 8058 one-click POST, or an email to its list address. */
+export interface Unsubscribe { name: string; count: number; post?: string; mailto?: { to: string; subject: string } }
+
+/** A host fit for a POST from the brain: a name with a dot, never an address or localhost. */
+const publicHost = (url: URL) => {
+  const host = url.hostname.replace(/\.$/, "");
+  return url.protocol === "https:" && host.includes(".") && !/^[\d.]+$|^\[|localhost$|\.local$|\.internal$/i.test(host);
+};
+
+/**
+ * How a message's sender takes an unsubscribe, from its List-Unsubscribe and List-Unsubscribe-Post headers, wherever
+ * Composio puts them (Gmail's payload.headers as name and value pairs, or plain keys). An https link counts only with
+ * One-Click, since a plain link opens a page that wants clicks; otherwise a mailto address. Undefined when there's neither.
+ */
+export function unsubscribeOf(message: unknown): Pick<Unsubscribe, "post" | "mailto"> | undefined {
+  const headers = new Map<string, string>();
+  const look = (value: unknown, depth: number) => {
+    if (!value || typeof value !== "object" || depth > 4) return;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === "object" && typeof (item as any).name === "string" && typeof (item as any).value === "string") headers.set((item as any).name.toLowerCase(), (item as any).value);
+        else look(item, depth + 1);
+      }
+      return;
+    }
+    for (const [key, inner] of Object.entries(value)) {
+      if (typeof inner === "string" && /^list[-_]unsubscribe([-_]post)?$/i.test(key)) headers.set(key.toLowerCase().replaceAll("_", "-"), inner);
+      else look(inner, depth + 1);
+    }
+  };
+  look(message, 0);
+  const links = [...(headers.get("list-unsubscribe") ?? "").matchAll(/<([^>]+)>/g)].map((match) => match[1].trim());
+  const parse = (link: string) => { try { return new URL(link); } catch { return undefined; } };
+  if (/list-unsubscribe=one-click/i.test(headers.get("list-unsubscribe-post") ?? "")) {
+    const post = links.map(parse).find((url) => url && publicHost(url));
+    if (post) return { post: post.href };
+  }
+  const mail = links.map(parse).find((url) => url?.protocol === "mailto:");
+  const to = mail ? decodeURIComponent(mail.pathname) : "";
+  return /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(to) ? { mailto: { to, subject: (mail!.searchParams.get("subject") ?? "").slice(0, 100) || "unsubscribe" } } : undefined;
+}
+
+/** The biggest newsletter senders (promotions and forums), each with how it takes an unsubscribe, read from one of its emails. */
+export async function unsubscribeTargets(run: Execute, scan: Scan, top = UNSUBSCRIBE_TOP): Promise<{ targets: Unsubscribe[]; without: string[]; senders: number; emails: number; scanned: number; stopped?: Scan["stopped"] }> {
+  const senders = new Map<string, Sender>();
+  for (const kind of ["promotions", "forums"] as const) {
+    for (const [domain, sender] of scan.kinds[kind].senders) {
+      const seen = senders.get(domain);
+      senders.set(domain, seen ? { ...seen, count: seen.count + sender.count } : sender);
+    }
+  }
+  const biggest = [...senders.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, top);
+  const read = await Promise.all(biggest.map(([domain, sender]) => run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: sender.sample, format: "metadata" })
+    .then((message) => unsubscribeOf(message)).catch(() => undefined)
+    .then((how) => ({ name: [...sender.names].sort((a, b) => b[1] - a[1])[0]?.[0] ?? spokenName(undefined, domain), count: sender.count, how }))));
+  return {
+    targets: read.filter((sender) => sender.how).map((sender) => ({ name: sender.name, count: sender.count, ...sender.how })),
+    without: read.filter((sender) => !sender.how).map((sender) => sender.name),
+    senders: senders.size,
+    emails: scan.kinds.promotions.ids.length + scan.kinds.forums.ids.length,
+    scanned: scan.scanned,
+    ...(scan.stopped ? { stopped: scan.stopped } : {}),
+  };
+}
+
+/** What he hears before an unsubscribe, ending with the exact action, and the action his yes runs; no action when no sender offers one. */
+export function unsubscribePlan(found: Awaited<ReturnType<typeof unsubscribeTargets>>): { text: string; action?: AppAction } {
+  const head = `${found.stopped ? `In the newest ${fmt(found.scanned)} emails I read` : `In all ${fmt(found.scanned)} emails in your inbox`}, newsletters come from ${counted(found.senders, "sender")} (${counted(found.emails, "email")}).`;
+  const looked = found.targets.length + found.without.length;
+  if (!found.targets.length) return { text: `${head} None of the biggest ${fmt(looked)} offer an unsubscribe I can do from here, so it has to be done from a link in one of their emails. I can archive their emails instead.` };
+  const named = listed(found.targets.map((target) => target.name));
+  const rest = found.without.length ? ` ${listed(found.without)} ${found.without.length === 1 ? "doesn't" : "don't"} offer one.` : "";
+  const posts = found.targets.filter((target) => target.post).length;
+  const mails = found.targets.length - posts;
+  const how = [posts ? `${fmt(posts)} by one-click link` : "", mails ? `${fmt(mails)} by email to their list address` : ""].filter(Boolean).join(", ");
+  return {
+    text: `${head} Of the biggest ${fmt(looked)}, I can unsubscribe you from ${named}.${rest} Their emails stay, and it can't be undone. Unsubscribe from those ${fmt(found.targets.length)}? (Gmail: unsubscribe, ${counted(found.targets.length, "sender")}: ${how})`,
+    action: { tool: REMY_UNSUBSCRIBE, arguments: { targets: found.targets } },
+  };
+}
+
+/** Runs an approved unsubscribe: a one-click POST through `post`, or an email to the list address, one sender at a time. */
+export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[]): Promise<{ ok: boolean; text: string }> {
+  const failed: string[] = [];
+  for (const target of targets) {
+    try {
+      if (target.post && publicHost(new URL(target.post))) { if (!(await post(target.post))) failed.push(target.name); }
+      else if (target.mailto) await run("GMAIL_SEND_EMAIL", { recipient_email: target.mailto.to, subject: target.mailto.subject, body: "unsubscribe" });
+      else failed.push(target.name);
+    } catch {
+      failed.push(target.name);
+    }
+  }
+  const done = targets.length - failed.length;
+  console.log(JSON.stringify({ event: "unsubscribed", done, failed: failed.length }));
+  return {
+    ok: done > 0,
+    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}. Senders can take a few days to stop.`,
+  };
+}

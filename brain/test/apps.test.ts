@@ -337,7 +337,7 @@ test("scan reads every page and filters it; bulk asks once with the count, and n
   assert.match(read, /^Read 120 over 3 pages, to the last page\. 41 match the conditions\. This is scan 1, ids in id: pass scan 1 to bulk/);
   assert.deepEqual(calls.map((call) => call.args.cursor), [undefined, "50", "100"]);
   await tool.invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", scan: 1, noun: "overdue tasks", verb: "closed", plan: "41 tasks are overdue, the oldest from November 1. Mark all 41 done?" }));
-  assert.equal(turn.consent, "41 tasks are overdue, the oldest from November 1. Mark all 41 done?");
+  assert.equal(turn.consent, "41 tasks are overdue, the oldest from November 1. Mark all 41 done? (Todoist: close task, 41 overdue tasks)");
   assert.equal(turn.consentAction?.tool, REMY_BULK);
   const bulk = turn.consentAction!.arguments as unknown as Bulk;
   assert.deepEqual([bulk.app, bulk.tool, bulk.idsArg, bulk.batch, bulk.ids.length, bulk.ids[0]], ["todoist", "TODOIST_CLOSE_TASK_V1", "task_id", 1, 41, "t0"]);
@@ -346,11 +346,11 @@ test("scan reads every page and filters it; bulk asks once with the count, and n
 
   const vague = new Turn(node([]), "close them");
   await (appsTool(apps, vague, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1", "t2", "t2"], noun: "tasks", verb: "closed", plan: "Close them?" }));
-  assert.equal(vague.consent, "Todoist: close task v1 on 2 tasks. Should I go ahead?");
+  assert.equal(vague.consent, "Should I go ahead? (Todoist: close task, 2 tasks)");
   for (const plan of ["Mark all 141 tasks done?", "Close the tasks due before 2026-11-02?", "Close the 2,000 tasks?"]) {
     const misstated = new Turn(node([]), "close them");
     await (appsTool(apps, misstated, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1", "t2"], noun: "tasks", verb: "closed", plan }));
-    assert.equal(misstated.consent, "Todoist: close task v1 on 2 tasks. Should I go ahead?", plan);
+    assert.equal(misstated.consent, "Should I go ahead? (Todoist: close task, 2 tasks)", plan);
   }
   const reading = new Turn(node([]), "x");
   assert.match(await (appsTool(apps, reading, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_GET_ALL_TASKS", id_arg: "id", ids: ["t1"] })), /only reads/);
