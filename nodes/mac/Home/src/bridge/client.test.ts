@@ -55,6 +55,13 @@ describe("RemyClient", () => {
     expect(client.state.tv.pairing).toBeNull()
   })
 
+  it("puts a failure for an address the Mac couldn't use on the pairing in flight", () => {
+    const { client, push } = harness()
+    client.pairTv("8.8.8.8")
+    push({ type: "tv.pairing", host: "", state: "failed", message: "That isn't an address on this Wi-Fi." })
+    expect(client.state.tv.pairing).toMatchObject({ host: "8.8.8.8", state: "failed", message: "That isn't an address on this Wi-Fi." })
+  })
+
   it("opens the paused sheet once per month, though the brain repeats usage.paused after each request", () => {
     const { client, push } = harness()
     const usage = { plan: "pro", month: "2026-11", budget: { cents: 6000, limit: 6000 }, today: { cents: 0, guard: 400 }, speed: { cents: 0, allowance: 100 }, tasks: 9, percent: 100 }

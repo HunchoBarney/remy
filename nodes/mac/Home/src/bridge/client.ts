@@ -335,9 +335,10 @@ export class RemyClient {
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
       case "tv.pairing": {
         this.tvAnswered()
-        const was = s.tv.pairing?.host === message.host ? s.tv.pairing : null
-        const found = s.tv.found.find((t) => t.host === message.host)
-        return this.set({ tv: { ...s.tv, pairing: { host: message.host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
+        const host = message.host || s.tv.pairing?.host || ""
+        const was = s.tv.pairing?.host === host ? s.tv.pairing : null
+        const found = s.tv.found.find((t) => t.host === host)
+        return this.set({ tv: { ...s.tv, pairing: { host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
       }
       case "usage":
         if (message.id) this.pending.delete(message.id)

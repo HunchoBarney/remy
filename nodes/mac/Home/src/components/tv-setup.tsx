@@ -153,7 +153,7 @@ export function TVSetup({ onDone }: { onDone: () => void }) {
           className="mt-3 flex items-center gap-2.5 border-t pt-3.5"
           onSubmit={(e) => {
             e.preventDefault()
-            const host = address.trim()
+            const host = address.trim().replace(/:5555$/, "")
             if (host) pair({ host, name: tv.found.find((t) => t.host === host)?.name })
           }}
         >
