@@ -747,7 +747,11 @@ test("daily remote notices count successful sends per requester and allow retry 
   assert.equal(sent, 3, "the next UTC day can notify again");
 });
 
-test("a Windows request that omits remote:true still gets action-bound cloud consent; a pay step stays closed", async () => {
+test("a Windows request that omits remote:true still gets action-bound cloud consent; a pay step stays closed", async (t) => {
+  const expiry = Date.parse("2099-04-20T00:00:00Z");
+  const now = Date.now;
+  let clock: number | undefined;
+  t.mock.method(Date, "now", () => clock ?? now());
   const original = globalThis.fetch;
   const executed: string[] = [];
   globalThis.fetch = (async (input, init) => {
@@ -771,7 +775,7 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
         action: "run", tool: pay ? "GMAIL_RENEW_SUBSCRIPTION" : "GMAIL_SEND_EMAIL",
         arguments: { recipient_email: "sam@example.com", subject: "Lunch", body: "See you at noon" },
       })];
-    }, { REMOTE_YES_HOMES: "owner", COMPOSIO_API_KEY: "test-composio" });
+    }, { REMOTE_YES_HOMES: "owner@2099-04-20", COMPOSIO_API_KEY: "test-composio" });
     const keys = new ApprovalKeys(memorySql());
     directory.callsTake = async () => ({ granted: 30 });
     directory.prepareRemote = async (step: RemoteStep) => pays(step) ? null : remoteConfirm(keys, step);
@@ -837,30 +841,33 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
     assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 3);
     directory.prepareRemote = prepare;
 
-    await tell(pc, { type: "request", id: "stop-before-dispatch", text: "Send the lunch email", via: "typed" });
-    await settled();
-    const dispatchCard = pc.sent.findLast((message) => message.type === "confirm");
-    const sessionLookup = Promise.withResolvers<void>();
-    const releaseSession = Promise.withResolvers<void>();
-    const get = ctx.storage.get;
-    ctx.storage.get = async (key) => {
-      if (key === "composioSessionAll") {
-        sessionLookup.resolve();
-        await releaseSession.promise;
+    const beforeDispatch = async (requester: Socket, run: string, delay: () => Promise<void> | void) => {
+      await tell(requester, { type: "request", id: run, text: "Send the lunch email", via: "typed" });
+      await settled();
+      const dispatchCard = requester.sent.findLast((message) => message.type === "confirm");
+      const sessionLookup = Promise.withResolvers<void>();
+      const releaseSession = Promise.withResolvers<void>();
+      const get = ctx.storage.get;
+      ctx.storage.get = async (key) => {
+        if (key === "composioSessionAll") {
+          sessionLookup.resolve();
+          await releaseSession.promise;
+        }
+        return get(key);
+      };
+      const dispatch = tell(requester, { type: "confirm.answer", id: dispatchCard.id, yes: true, action: dispatchCard.action, source: "tap" });
+      await sessionLookup.promise;
+      try {
+        const notice = phone.sent.findLast((message) => message.type === "activity" && message.item.stop === run);
+        assert.ok(notice);
+        await delay();
+      } finally {
+        releaseSession.resolve();
+        await dispatch;
+        ctx.storage.get = get;
       }
-      return get(key);
     };
-    const dispatch = tell(pc, { type: "confirm.answer", id: dispatchCard.id, yes: true, action: dispatchCard.action, source: "tap" });
-    await sessionLookup.promise;
-    const notice = phone.sent.findLast((message) => message.type === "activity" && message.item.stop === "stop-before-dispatch");
-    try {
-      assert.ok(notice);
-      await tell(phone, { type: "stop", run: notice.item.stop });
-    } finally {
-      releaseSession.resolve();
-      await dispatch;
-      ctx.storage.get = get;
-    }
+    await beforeDispatch(pc, "stop-before-dispatch", () => tell(phone, { type: "stop", run: "stop-before-dispatch" }));
     assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "activity Stop reaches Composio before the write is dispatched");
 
     await tell(pc, { type: "request", id: "pay", text: "test pay operation", via: "typed" });
@@ -883,6 +890,10 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
     await tell(next, answer);
     assert.equal(next.sent.filter((message) => message.type === "confirm.cleared" && message.id === card.id && message.outcome === "expired").length, 2);
     assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "a new socket of the same requester cannot release a cloud write");
+
+    clock = expiry - 1_000;
+    await beforeDispatch(next, "expires-before-dispatch", () => { clock = expiry; });
+    assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "the connector cannot dispatch after the home closes");
   } finally {
     globalThis.fetch = original;
   }

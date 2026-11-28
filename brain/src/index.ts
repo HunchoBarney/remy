@@ -198,7 +198,7 @@ interface Attachment { device: string; timeZone: string; locationTimeZone?: stri
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
-interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
+interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -750,7 +750,7 @@ export class Home extends DurableObject<Env> {
    * The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window.
    * Its calls are metered unless `metered` is false, which only a disconnect uses, so a capped home can still revoke an app.
    */
-  private async apps(home: string | undefined, metered = true): Promise<ComposioApps | undefined> {
+  private async apps(home: string | undefined, metered = true, canDispatch?: () => boolean): Promise<ComposioApps | undefined> {
     if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
     let key = await this.ctx.storage.get<string>("appsKey");
     if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
@@ -758,7 +758,7 @@ export class Home extends DurableObject<Env> {
     return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
-    }, metered ? this.metered("composio", home) : undefined, callback);
+    }, metered ? this.metered("composio", home, canDispatch) : undefined, callback);
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -919,13 +919,16 @@ export class Home extends DurableObject<Env> {
    * refuses once the home's or the beta's day is used up. Calls are taken from the Directory CALL_BLOCK at a time.
    * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
    */
-  private metered(service: Service, home: string): typeof fetch {
+  private metered(service: Service, home: string, canDispatch?: () => boolean): typeof fetch {
     return async (input, init) => {
       if (init?.method === "DELETE") return fetch(input, init);
       for (;;) {
         const day = new Date().toISOString().slice(0, 10);
         const held = this.allowances.get(service);
         if (held?.day === day && held.left > 0) {
+          if (canDispatch && init?.method === "POST" && String(input).endsWith("/execute") && !canDispatch()) {
+            throw new Error("Remote approval expired before the step was sent.");
+          }
           held.left--;
           const body = init?.body;
           if (service === "supermemory" && init?.method === "POST" && typeof body === "string" && String(input).endsWith("/document")) {
@@ -1641,16 +1644,18 @@ export class Home extends DurableObject<Env> {
         this.clearConfirm();
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const stop = cloud ? new AbortController() : undefined;
+        const canDispatch = cloud ? () => remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home) : undefined;
         if (cloud && stop) {
           this.remoteWrites.set(cloud, stop);
           this.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
         }
         const { apps, result } = await (async () => {
-          const apps = await this.apps(home);
-          const ran = stop?.signal.aborted ? undefined
-            : this.local(action, { home, signal: stop?.signal, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
+          const apps = await this.apps(home, true, canDispatch);
+          const expired = canDispatch?.() === false;
+          const ran = expired || stop?.signal.aborted ? undefined
+            : this.local(action, { home, apps: cloud ? apps : undefined, signal: stop?.signal, canDispatch, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
-            : { ok: false, text: stop?.signal.aborted ? "Stopped before the step was sent." : "Cloud apps aren't available." };
+            : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stop?.signal.aborted ? "Stopped before the step was sent." : "Cloud apps aren't available." };
           return { apps, result };
         })().finally(() => {
           if (cloud) this.remoteWrites.delete(cloud);
@@ -2071,6 +2076,7 @@ export class Home extends DurableObject<Env> {
     const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const post = async (url: string) => {
+      if (context.canDispatch?.() === false) return false;
       const deadline = AbortSignal.timeout(15_000);
       const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", redirect: "manual", signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline });
       return reply.status < 400;
