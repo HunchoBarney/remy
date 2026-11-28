@@ -643,9 +643,9 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
     assert.fail("unexpected test fetch: " + path);
   }) as typeof fetch;
   try {
-    const { tell, settled, connect, directory } = home((body) => {
+    const { instance, tell, settled, connect, ctx, directory } = home((body) => {
       if (outputs(body).has("app")) return [say("Done.")];
-      const pay = JSON.stringify(body.input).includes("test pay operation");
+      const pay = JSON.stringify(body.input.at(-1)).includes("test pay operation");
       return [call("app", "apps", {
         action: "run", tool: pay ? "GMAIL_RENEW_SUBSCRIPTION" : "GMAIL_SEND_EMAIL",
         arguments: { recipient_email: "sam@example.com", subject: "Lunch", body: "See you at noon" },
@@ -670,11 +670,98 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
     await tell(pc, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "tap" });
     await settled();
     assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"]);
+    assert.equal(pc.sent.findLast((message) => message.type === "activity" && message.item.stop)?.item.stop, "send");
+
+    const phone = await connect("iphone-1", { device: { kind: "ios", name: "iPhone" } }, 2);
+    const stopped = async (run: string, verifyInFlight: boolean) => {
+      await tell(pc, { type: "request", id: run, text: "Send the lunch email", via: "typed" });
+      await settled();
+      const card = pc.sent.findLast((message) => message.type === "confirm");
+      assert.notEqual(card.id, confirm.id);
+      const answer = () => tell(pc, { type: "confirm.answer", id: card.id, yes: true, action: card.action, source: "tap" });
+      if (verifyInFlight) {
+        const original = directory.verifyRemote;
+        const checking = Promise.withResolvers<void>();
+        const verdict = Promise.withResolvers<"ok">();
+        directory.verifyRemote = () => { checking.resolve(); return verdict.promise; };
+        const approved = answer();
+        await checking.promise;
+        await tell(phone, { type: "stop", run });
+        verdict.resolve("ok");
+        await approved;
+        directory.verifyRemote = original;
+      } else {
+        await tell(phone, { type: "stop", run });
+        await answer();
+      }
+      assert.ok(pc.sent.some((message) => message.type === "confirm.cleared" && message.id === card.id && message.outcome === "no"));
+      assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "Stop cancels the pending cloud write");
+    };
+    await stopped("stop-before-yes", false);
+    await stopped("stop-during-verify", true);
+
+    const prepare = directory.prepareRemote as (step: RemoteStep) => Promise<RemoteFields>;
+    const preparing = Promise.withResolvers<void>();
+    const prepared = Promise.withResolvers<void>();
+    directory.prepareRemote = async (step: RemoteStep) => {
+      preparing.resolve();
+      await prepared.promise;
+      return prepare(step);
+    };
+    await tell(pc, { type: "request", id: "stop-during-prepare", text: "Send the lunch email", via: "typed" });
+    await preparing.promise;
+    await tell(phone, { type: "stop", run: "stop-during-prepare" });
+    prepared.resolve();
+    await settled();
+    assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 3);
+    directory.prepareRemote = prepare;
+
+    await tell(pc, { type: "request", id: "stop-before-dispatch", text: "Send the lunch email", via: "typed" });
+    await settled();
+    const dispatchCard = pc.sent.findLast((message) => message.type === "confirm");
+    const sessionLookup = Promise.withResolvers<void>();
+    const releaseSession = Promise.withResolvers<void>();
+    const get = ctx.storage.get;
+    ctx.storage.get = async (key) => {
+      if (key === "composioSessionAll") {
+        sessionLookup.resolve();
+        await releaseSession.promise;
+      }
+      return get(key);
+    };
+    const dispatch = tell(pc, { type: "confirm.answer", id: dispatchCard.id, yes: true, action: dispatchCard.action, source: "tap" });
+    await sessionLookup.promise;
+    const notice = phone.sent.findLast((message) => message.type === "activity" && message.item.stop === "stop-before-dispatch");
+    try {
+      assert.ok(notice);
+      await tell(phone, { type: "stop", run: notice.item.stop });
+    } finally {
+      releaseSession.resolve();
+      await dispatch;
+      ctx.storage.get = get;
+    }
+    assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "activity Stop reaches Composio before the write is dispatched");
+
     await tell(pc, { type: "request", id: "pay", text: "test pay operation", via: "typed" });
     await settled();
-    assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 1, "no ordinary card for the pay step");
+    assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 4, "no ordinary card for the pay step");
     assert.match(replies(pc).at(-1).text, /needs an approval key/);
     assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"]);
+
+    const next = socket({ ...pc.deserializeAttachment(), conn: "pc-new" });
+    ctx.acceptWebSocket(next);
+    await tell(next, { type: "hello", device: { kind: "windows", name: "PC" }, tools: [] });
+    await tell(pc, { type: "request", id: "disconnect", text: "Send the lunch email", via: "typed" });
+    await settled();
+    const card = pc.sent.findLast((message) => message.type === "confirm");
+    assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 5);
+    const answer = { type: "confirm.answer", id: card.id, yes: true, action: card.action, source: "tap" };
+    await tell(next, answer);
+    pc.close(1000);
+    await instance.webSocketClose(pc as never);
+    await tell(next, answer);
+    assert.equal(next.sent.filter((message) => message.type === "confirm.cleared" && message.id === card.id && message.outcome === "expired").length, 2);
+    assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "a new socket of the same requester cannot release a cloud write");
   } finally {
     globalThis.fetch = original;
   }

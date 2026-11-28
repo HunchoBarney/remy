@@ -99,6 +99,7 @@ type RemoteHold = {
   busy: boolean;
   finish(outcome: RemoteOutcome): void;
 };
+type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
 
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
 const remoteText = (value: unknown, limit: number) => typeof value === "string"
@@ -169,7 +170,7 @@ interface Attachment { device: string; timeZone: string; screen: boolean; home?:
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean }
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
@@ -593,7 +594,7 @@ export class Home extends DurableObject<Env> {
   /** The calls waiting on a node, each with the connection and install it went to: only that install may answer it, from the newer connection an iPhone's call was sent on after it reconnected. */
   private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; asking: (message: Asking) => void; remote?: true }>();
   private remoteHolds = new Map<string, RemoteHold>();
-  private remoteWrites = new Map<string, AbortController>();
+  private remoteWrites = new Map<CloudHold, AbortController>();
   private readonly remoteUsage = new RemoteUsage(this.ctx.storage.sql);
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
   private sending = new Set<string>();
@@ -612,7 +613,7 @@ export class Home extends DurableObject<Env> {
   private pendingRun?: { label: string; slot: number };
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
-  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: RemoteStep & RemoteFields; busy?: boolean };
+  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean };
   /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
   private pendingContested = false;
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
@@ -1099,7 +1100,7 @@ export class Home extends DurableObject<Env> {
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
         const waiting = this.pendingConfirm;
-        if (waiting?.sent && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
+        if (waiting?.sent && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
         if (place) this.ctx.waitUntil(this.forecast(ws, true));
         break;
       }
@@ -1120,12 +1121,19 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "stop": {
-        if (typeof message.run === "string") this.remoteWrites.get(message.run)?.abort();
+        const cloud = this.pendingConfirm?.cloud;
+        if (cloud && (message.run === cloud.run || (message.run === undefined && cloud.requester === ws))) this.cancelCloudConfirm();
+        for (const [write, stop] of this.remoteWrites) {
+          if (message.run === write.run || (message.run === undefined && write.requester === ws)) stop.abort();
+        }
         const run = typeof message.run === "string" ? this.runs.get(message.run) : undefined;
         if (message.run !== undefined && !run) break;
         const { conn, node, registered } = attached(ws);
         const asked = (going: Run) => going.from === conn || (registered === "ios" && node !== undefined && going.node === node);
-        for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) going.turn.abort.abort();
+        for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
+          going.stopped = true;
+          going.turn.abort.abort();
+        }
         break;
       }
       case "push.register": {
@@ -1434,29 +1442,31 @@ export class Home extends DurableObject<Env> {
         const hold = this.remoteHolds.get(message.id);
         if (hold) return this.remoteAnswer(ws, message, hold);
         if (!(await this.admitted(ws, true))) return;
-        if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
+        const pending = this.pendingConfirm;
+        const cloud = pending?.cloud;
+        if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
+            || (cloud && cloud.requester !== ws)) {
           return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
         }
         if (message.yes !== true) {
           this.pending = this.pendingToken = this.pendingAction = this.pendingConfirm = undefined;
           return send({ type: "confirm.cleared", id: message.id, outcome: "no" });
         }
-        const pending = this.pendingConfirm;
         const action = this.pendingAction;
-        const cloud = pending.cloud;
         if (cloud) {
-          if (message.yes !== true || pending.busy) return;
-          if (message.source === "spoken" && (!remoteYesSource(message) || pays(cloud))) {
+          const { step } = cloud;
+          if (pending.busy) return;
+          if (message.source === "spoken" && (!remoteYesSource(message) || pays(step))) {
             return send({ type: "error", id: message.id, error: "tap_required" });
           }
           pending.busy = true;
-          const verdict = action?.tool === cloud.tool && action.arguments === cloud.args && attached(ws).keyed === true && message.action === cloud.action && remoteYesSource(message)
-            ? await this.directory().verifyRemote(cloud, message.signature).catch(() => "refused" as const)
+          const verdict = action?.tool === step.tool && action.arguments === step.args && attached(ws).keyed === true && message.action === step.action && remoteYesSource(message)
+            ? await this.directory().verifyRemote(step, message.signature).catch(() => "refused" as const)
             : "refused";
           if (this.pendingConfirm !== pending) return;
           const now = Date.now();
-          const outcome = verdict !== "ok" ? verdict : cloud.expires <= now || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) ? "expired"
-            : this.remoteUsage.record(cloud.requester, pays(cloud), now) ? "yes" : "approval_key_required";
+          const outcome = verdict !== "ok" ? verdict : step.expires <= now || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) ? "expired"
+            : this.remoteUsage.record(step.requester, pays(step), now) ? "yes" : "approval_key_required";
           if (outcome !== "yes") {
             this.pending = this.pendingToken = this.pendingAction = this.pendingConfirm = undefined;
             return send({ type: "confirm.cleared", id: message.id, outcome });
@@ -1480,8 +1490,8 @@ export class Home extends DurableObject<Env> {
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const stop = cloud ? new AbortController() : undefined;
         if (cloud && stop) {
-          this.remoteWrites.set(message.id, stop);
-          this.remoteActivity(cloud, message.id, "in a connected app", Date.now());
+          this.remoteWrites.set(cloud, stop);
+          this.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
         }
         const { apps, result } = await (async () => {
           const apps = await this.apps(home);
@@ -1490,7 +1500,9 @@ export class Home extends DurableObject<Env> {
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = ran ? await settle(ran)
             : { ok: false, text: stop?.signal.aborted ? "Stopped before the step was sent." : "Cloud apps aren't available." };
           return { apps, result };
-        })().finally(() => this.remoteWrites.delete(message.id));
+        })().finally(() => {
+          if (cloud) this.remoteWrites.delete(cloud);
+        });
         const app = apps && !this.receipted(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
         const unsure = result.unsure === true;
@@ -1908,8 +1920,8 @@ export class Home extends DurableObject<Env> {
     console.log(JSON.stringify({ event: "bulk_undone", app: action.arguments.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
     if (!result.ok) {
       this.undos.keep(id, action);
-    return result.unsure ? { ok: false, unsure: true, text: "The app didn't say whether everything went back. Check it, then ask me again." }
-      : { ok: false, text: "The app didn't take it, so not everything went back. Ask me again in a moment." };
+      return result.unsure ? { ok: false, unsure: true, text: "The app didn't say whether everything went back. Check it, then ask me again." }
+        : { ok: false, text: "The app didn't take it, so not everything went back. Ask me again in a moment." };
     }
     this.undos.undone(undefined, id);
     context.updated?.({ id, at: Date.now(), app: String(action.arguments.app ?? "remy"), text: String(action.arguments.receipt ?? "Changed"), undoable: false, undone: true });
@@ -2004,6 +2016,8 @@ export class Home extends DurableObject<Env> {
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
     const { conn, kind, registered, node } = attached(ws);
+    if (this.pendingConfirm?.cloud?.requester === ws) this.cancelCloudConfirm("expired");
+    for (const [write, stop] of this.remoteWrites) if (write.requester === ws) stop.abort();
     for (const hold of this.remoteHolds.values()) if (hold.requester === ws || hold.target === ws) hold.finish("expired");
     for (const [id, call] of this.calls) {
       if (call.conn !== conn) continue;
@@ -2150,6 +2164,14 @@ export class Home extends DurableObject<Env> {
     if (this.env.APNS_KEY && this.env.APNS_KEY_ID && this.env.APNS_TEAM_ID) {
       this.ctx.waitUntil(this.remoteUsage.pushOnce(step.requester, now, () => this.remoteDayPush(step.home, run, now)).catch(() => {}));
     }
+  }
+
+  private cancelCloudConfirm(outcome: "no" | "expired" = "no"): void {
+    const pending = this.pendingConfirm;
+    if (!pending?.cloud) return;
+    this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
+    this.pendingContested = false;
+    try { pending.cloud.requester.send(JSON.stringify({ type: "confirm.cleared", id: pending.id, outcome })); } catch {}
   }
 
   private async remoteDayPush(home: string, run: string, now: number): Promise<boolean> {
@@ -2442,6 +2464,7 @@ export class Home extends DurableObject<Env> {
     if (steer.kind === "stop") {
       for (const run of runs) {
         run.quiet = true;
+        run.stopped = true;
         run.turn.abort.abort();
       }
       return this.say(ws, id, text, via, runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
@@ -2458,6 +2481,7 @@ export class Home extends DurableObject<Env> {
   /** Answers one request; says how it ended, or nothing when a newer request replaced it or it steered the runs going. */
   private async answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside = "", speechTrusted = false): Promise<{ state: "done" | "confirm" | "error"; deleted: boolean } | undefined> {
     const started = Date.now();
+    const requester = ws;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
@@ -2728,7 +2752,7 @@ export class Home extends DurableObject<Env> {
       } satisfies RemoteStep : undefined;
       const fields = step?.prompt && [...step.prompt].length <= 300 ? await this.directory().prepareRemote(step).catch(() => null) : null;
       if (step && fields && (!pays(step) || fields.approval) && !run.replaced) {
-        confirm.cloud = { ...step, ...fields };
+        confirm.cloud = { step: { ...step, ...fields }, requester, run: id };
         reply = step.prompt;
       } else {
         state = "error";
@@ -2737,6 +2761,11 @@ export class Home extends DurableObject<Env> {
       }
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
+    if (confirm.cloud && (run.stopped || run.replaced || requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester))) {
+      state = "done";
+      stopped = true;
+      reply = "Okay, I stopped.";
+    }
     if (this.runs.get(id) === run) this.runs.delete(id);
     clearTimeout(run.alone);
     const items: AgentInputItem[] = [user(text)];
@@ -2769,17 +2798,17 @@ export class Home extends DurableObject<Env> {
       this.pendingRun = tag;
       this.pendingConfirm = confirm;
       const tool = this.pendingAction?.tool ?? "";
-      if (attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
+      if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
       this.pendingConfirm.sent = {
         type: "confirm", id: this.pendingConfirm.id, prompt: reply, ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(tool) ? "send" : /_(DELETE|TRASH|REMOVE)(_|$)/.test(tool) ? "delete" : /_PAY(_|$)/.test(tool) ? "pay" : "other",
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
         ...(confirm.cloud ? { kind: "other", remote: true, device: "cloud", target: CLOUD_TARGET,
-          tier: pays(confirm.cloud) ? "payment" : "ordinary", action: confirm.cloud.action,
-          ...(confirm.cloud.approval ? { approval: confirm.cloud.approval } : {}),
+          tier: pays(confirm.cloud.step) ? "payment" : "ordinary", action: confirm.cloud.step.action,
+          ...(confirm.cloud.step.approval ? { approval: confirm.cloud.step.approval } : {}),
         } : {}),
       };
-      ws.send(JSON.stringify(this.pendingConfirm.sent));
+      (confirm.cloud?.requester ?? ws).send(JSON.stringify(this.pendingConfirm.sent));
     }
     if (turn.asksForgetAll) await this.ctx.storage.put("forgetAllAskedAt", Date.now());
     else if (turn.forgetAllAsked) await this.ctx.storage.delete("forgetAllAskedAt");
