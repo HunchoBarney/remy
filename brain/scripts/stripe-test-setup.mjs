@@ -39,8 +39,17 @@ export async function provision(key, send = fetch) {
     return JSON.parse(await reply.text(), (field, value) => field === "secret" ? undefined : value);
   };
   const testObject = (value, id) => {
-    if (!value || value.livemode !== false || !id.test(value.id)) throw new Error("Unexpected Stripe sandbox object.");
+    if (!value || value.livemode !== false || typeof value.id !== "string" || !id.test(value.id)) {
+      throw new Error("Unexpected Stripe sandbox object.");
+    }
     return value;
+  };
+  const ensure = async (route, operation, form, idPattern, existing) => {
+    if (existing != null) return testObject(existing, idPattern);
+    const created = testObject(await json(route, operation, form), idPattern);
+    const saved = testObject(await json(`${route}/${created.id}`, `verify-${operation}`), idPattern);
+    if (saved.id !== created.id) throw new Error(`Unexpected ${operation} ID after creation.`);
+    return saved;
   };
   const prices = {};
   for (const [name, product, label, amount, interval] of CATALOG) {
@@ -59,10 +68,10 @@ export async function provision(key, send = fetch) {
     const lookup = `${id}_${interval}`;
     const { data } = await json(`prices?lookup_keys%5B%5D=${lookup}&limit=2`, `find-${product}-${interval}`);
     if (!Array.isArray(data) || data.length > 1) throw new Error("Unexpected sandbox Price lookup result.");
-    const price = testObject(data[0] ?? await json("prices", `price-${product}-${interval}`, {
+    const price = await ensure("prices", `price-${product}-${interval}`, {
       product: id, unit_amount: String(amount), currency: "usd", "recurring[interval]": interval,
       tax_behavior: "exclusive", lookup_key: lookup,
-    }), /^price_[A-Za-z0-9]+$/);
+    }, /^price_[A-Za-z0-9]+$/, data[0]);
     if (price.product !== id || price.lookup_key !== lookup || price.unit_amount !== amount || price.currency !== "usd" ||
         price.tax_behavior !== "exclusive" || price.transform_quantity !== null || price.active !== true ||
         price.recurring?.interval !== interval || price.recurring.interval_count !== 1 || price.recurring.usage_type !== "licensed") {
@@ -84,25 +93,25 @@ export async function provision(key, send = fetch) {
     }
   };
 
-  const portal = testObject(await find("billing_portal/configurations", "find-portal", (item) => item.metadata?.remy_scope === SCOPE) ??
-    await json("billing_portal/configurations", "portal", {
-      "metadata[remy_scope]": SCOPE,
-      "features[subscription_cancel][enabled]": "true",
-      "features[subscription_cancel][mode]": "at_period_end",
-      "features[subscription_update][enabled]": "false",
-      "features[payment_method_update][enabled]": "true",
-      "features[invoice_history][enabled]": "true",
-    }), /^bpc_[A-Za-z0-9]+$/);
-  if (!portal.active || !portal.features?.subscription_cancel?.enabled ||
+  const existingPortal = await find("billing_portal/configurations", "find-portal", (item) => item.metadata?.remy_scope === SCOPE);
+  const portal = await ensure("billing_portal/configurations", "portal", {
+    "metadata[remy_scope]": SCOPE,
+    "features[subscription_cancel][enabled]": "true",
+    "features[subscription_cancel][mode]": "at_period_end",
+    "features[subscription_update][enabled]": "false",
+    "features[payment_method_update][enabled]": "true",
+    "features[invoice_history][enabled]": "true",
+  }, /^bpc_[A-Za-z0-9]+$/, existingPortal);
+  if (portal.metadata?.remy_scope !== SCOPE || !portal.active || !portal.features?.subscription_cancel?.enabled ||
       portal.features.subscription_cancel.mode !== "at_period_end" || portal.features.subscription_update?.enabled ||
       !portal.features.payment_method_update?.enabled || !portal.features.invoice_history?.enabled) {
     throw new Error("Check the gate's existing sandbox Portal configuration.");
   }
 
-  const endpoint = testObject(await find("webhook_endpoints", "find-webhook", (item) => item.url === WEBHOOK) ??
-    await json("webhook_endpoints", "webhook", [
-      ["url", WEBHOOK], ["api_version", VERSION], ...EVENTS.map((event) => ["enabled_events[]", event]),
-    ]), /^we_[A-Za-z0-9]+$/);
+  const existingEndpoint = await find("webhook_endpoints", "find-webhook", (item) => item.url === WEBHOOK);
+  const endpoint = await ensure("webhook_endpoints", "webhook", [
+    ["url", WEBHOOK], ["api_version", VERSION], ...EVENTS.map((event) => ["enabled_events[]", event]),
+  ], /^we_[A-Za-z0-9]+$/, existingEndpoint);
   if (endpoint.url !== WEBHOOK || endpoint.api_version !== VERSION || endpoint.status !== "enabled" ||
       !Array.isArray(endpoint.enabled_events) || endpoint.enabled_events.length !== EVENTS.length ||
       !EVENTS.every((event) => endpoint.enabled_events.includes(event))) {

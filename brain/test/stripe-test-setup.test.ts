@@ -27,8 +27,14 @@ function sandbox() {
         const price = prices.get(searchParams.get("lookup_keys[]"));
         return Response.json({ data: price ? [price] : [] });
       }
+      if (pathname.startsWith("/v1/prices/")) {
+        const price = [...prices.values()].find(({ id }) => pathname === `/v1/prices/${id}`);
+        return price ? Response.json(price) : new Response(null, { status: 404 });
+      }
       if (pathname === "/v1/billing_portal/configurations") return Response.json({ data: portal ? [portal] : [] });
+      if (pathname === "/v1/billing_portal/configurations/bpc_1" && portal) return Response.json(portal);
       if (pathname === "/v1/webhook_endpoints") return Response.json({ data: webhook ? [webhook] : [] });
+      if (pathname === "/v1/webhook_endpoints/we_1" && webhook) return Response.json(webhook);
     }
     assert.equal(init.method, "POST");
     assert.match(headers.get("idempotency-key") ?? "", /^remy_gate4_staging_v1-/);
@@ -130,4 +136,33 @@ test("refuses reused Prices with billing settings that would charge differently"
 test("only HTTP 401 confirms revocation", async () => {
   await checkRevoked(key, async () => new Response(null, { status: 401 }));
   await assert.rejects(checkRevoked(key, async () => new Response(null, { status: 403 })), /Expected HTTP 401/);
+});
+
+test("rejects a non-sandbox webhook readback", async () => {
+  const { send } = sandbox();
+  await assert.rejects(provision(key, async (url: string, init: RequestInit) => {
+    const reply = await send(url, init);
+    if (new URL(url).pathname === "/v1/webhook_endpoints/we_1") {
+      return Response.json({ ...await reply.json(), livemode: true });
+    }
+    return reply;
+  }), /Unexpected Stripe sandbox object/);
+});
+
+test("does not return a deleted webhook ID from a cached creation response", async () => {
+  const { send } = sandbox();
+  let created: Response;
+  await provision(key, async (url: string, init: RequestInit) => {
+    const reply = await send(url, init);
+    if (init.method === "POST" && new URL(url).pathname === "/v1/webhook_endpoints") created = reply.clone();
+    return reply;
+  });
+  await assert.rejects(provision(key, async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === "/v1/webhook_endpoints") {
+      return init.method === "GET" ? Response.json({ data: [] }) : created;
+    }
+    if (path === "/v1/webhook_endpoints/we_1") return new Response(null, { status: 404 });
+    return send(url, init);
+  }), /verify-webhook: Stripe returned HTTP 404/);
 });
