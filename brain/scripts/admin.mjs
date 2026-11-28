@@ -4,7 +4,8 @@
 // secret in REMY_ADMIN_TOKEN, for example from the Keychain:
 //   REMY_ADMIN_TOKEN=$(security find-generic-password -s remy-admin-token -w) node scripts/admin.mjs feedback
 //
-//   invite [name] [--uses N]   a new invite code (shown once), good on N installs (default 5); one Mac at a time
+//   invite [name]              a new account and its invite code (shown once), good on the first Mac that redeems it
+//   reissue <account id>       a new code for that account (shown once): the old one stops working, its home and data stay
 //   accounts                   every account, its installs, whether a Mac is signed in and whether it's revoked
 //   usage                      today's spend (UTC): every tester together against the beta's cap, the owner, each home
 //   revoke <account id>        turn a code off, revoke its Macs at jarvis-keys and delete its apps, memory and history
@@ -50,15 +51,19 @@ if (!token) {
 const limit = flag("limit") ?? "50";
 switch (command) {
   case "invite": {
-    const uses = Number(flag("uses") ?? 5);
     const name = rest.join(" ").trim() || undefined;
-    const { code, account } = await call("POST", "/admin/invites", { name, uses });
-    console.log(`${code}  (${account.id}${account.name ? `, ${account.name}` : ""}, ${uses} installs)`);
+    const { code, account } = await call("POST", "/admin/invites", { name });
+    console.log(`${code}  (${account.id}${account.name ? `, ${account.name}` : ""}, one Mac)`);
+    break;
+  }
+  case "reissue": {
+    const { code, account } = await call("POST", `/admin/accounts/${encodeURIComponent(rest[0] ?? "")}/code`);
+    console.log(`${code}  (${account.id}${account.name ? `, ${account.name}` : ""}, one Mac; the old code no longer works)`);
     break;
   }
   case "accounts":
     for (const row of (await call("GET", "/admin/accounts")).accounts) {
-      console.log([row.id, row.name ?? "-", `${row.used}/${row.uses} installs`, row.signedIn ? "signed in" : "signed out", row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
+      console.log([row.id, row.name ?? "-", row.used ? "code used" : "code unused", row.signedIn ? "signed in" : "signed out", row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
     }
     break;
   case "usage": {
@@ -116,6 +121,6 @@ switch (command) {
     console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
     break;
   default:
-    console.error("Usage: admin.mjs invite [name] [--uses N] | accounts | usage | revoke <id> | installs [home] | revoke-install <sha256> | owner-code | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
+    console.error("Usage: admin.mjs invite [name] | reissue <id> | accounts | usage | revoke <id> | installs [home] | revoke-install <sha256> | owner-code | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
     process.exit(2);
 }

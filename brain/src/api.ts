@@ -1,4 +1,4 @@
-import { type Accounts, USES_PER_CODE } from "./accounts.ts";
+import type { Accounts } from "./accounts.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallTier, INSTALL_TOKEN, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 
@@ -158,13 +158,18 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && pathname === "/admin/invites") {
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
-    const { name, uses = USES_PER_CODE } = body;
-    if ((name !== undefined && (typeof name !== "string" || name.length > 60)) || !Number.isInteger(uses) || (uses as number) < 1 || (uses as number) > 20) {
+    const { name } = body;
+    if (name !== undefined && (typeof name !== "string" || name.length > 60)) {
       return error(400, "invalid");
     }
-    return json(await deps.accounts.invite({ name: name as string | undefined, uses: uses as number }), 201);
+    return json(await deps.accounts.invite({ name: name as string | undefined }), 201);
   }
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
+  const reissue = /^\/admin\/accounts\/([^/]+)\/code$/.exec(pathname);
+  if (method === "POST" && reissue) {
+    const issued = await deps.accounts.reissue(reissue[1]);
+    return issued ? json(issued, 201) : error(404, "not_found");
+  }
   if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {

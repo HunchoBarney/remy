@@ -69,7 +69,9 @@ function brain(statuses: Record<string, number> = {}) {
   const routing = { checkInstall: deps.checkInstall, directory: { home: async (key: string) => deps.accounts.home(key) } };
   const connect = (token: string) => route(new Request("https://brain/v1/node", { headers: { authorization: `Bearer ${token}` } }), routing);
   const tier = async (token: string) => keys.installs.get(await sha256(token)) ?? { tier: null, revoked: false };
-  return { sql, deps, call, invite, connect, signedOut, wiped, keys, tier };
+  /** A new code for an account, from the owner's reissue. */
+  const reissue = async (id: string) => (await call("POST", `/admin/accounts/${id}/code`, ADMIN)).body?.code as string;
+  return { sql, deps, call, invite, connect, signedOut, wiped, keys, tier, reissue };
 }
 
 test("a tester redeems their invite code once and reaches their own home from then on", async () => {
@@ -85,34 +87,41 @@ test("a tester redeems their invite code once and reaches their own home from th
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 200, body: { account: { id: account.id, name: "Sam" } } });
 });
 
-test("the same code signs in again after a reinstall, up to its installs, and two people never share a home", async () => {
-  const { call, invite, connect } = brain();
-  const sam = await invite({ uses: 2 });
+test("KAR-243: a code signs in only the first Mac that redeems it; a reinstall needs a reissued code, and two people never share a home", async () => {
+  const { call, invite, connect, reissue } = brain();
+  const sam = await invite();
   const kim = await invite();
   assert.notEqual(sam.account.id, kim.account.id);
   assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: sam.code })).status, 200);
-  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: sam.code })).status, 200);
-  assert.deepEqual(await call("POST", "/v1/account/redeem", install(3), { code: sam.code }), { status: 410, body: { error: "used_up" } });
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(2), { code: sam.code }), { status: 410, body: { error: "used_up" } });
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: sam.code })).status, 200);
+  const again = await reissue(sam.account.id);
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(2), { code: sam.code }), { status: 400, body: { error: "invalid" } });
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: again })).status, 200);
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(3), { code: again }), { status: 410, body: { error: "used_up" } });
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(2), { code: kim.code }), { status: 409, body: { error: "already_bound" } });
   assert.deepEqual(await connect(install(2)), { home: sam.account.id, install: install(2) });
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
   assert.deepEqual(await connect(install(3)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.equal((await call("POST", "/admin/accounts/acct_nope/code", ADMIN)).status, 404);
 });
 
-test("an account is on one Mac at a time: signing in on one signs the other out, and signing it back in uses nothing up", async () => {
-  const { call, invite, connect } = brain();
-  const { code, account } = await invite({ uses: 2 });
+test("an account is on one Mac at a time: signing in on one signs the other out, and only the current code's Mac gets back in", async () => {
+  const { call, invite, connect, reissue } = brain();
+  const { code, account } = await invite();
   await call("POST", "/v1/account/redeem", install(1), { code });
-  await call("POST", "/v1/account/redeem", install(2), { code });
+  const second = await reissue(account.id);
+  await call("POST", "/v1/account/redeem", install(2), { code: second });
   assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
   assert.deepEqual(await call("GET", "/v1/account", install(1)), { status: 404, body: { error: "no_account" } });
   assert.deepEqual(await connect(install(2)), { home: account.id, install: install(2) });
   for (let n = 0; n < 3; n++) {
-    assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
-    assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 200);
+    assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 400);
+    assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: second })).status, 200);
   }
   assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
   assert.deepEqual(await connect(install(2)), { home: account.id, install: install(2) });
-  assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { used: number; uses: number; signedIn: boolean }) => [row.used, row.uses, row.signedIn]), [[2, 2, true]]);
+  assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { used: number; uses: number; signedIn: boolean }) => [row.used, row.uses, row.signedIn]), [[1, 1, true]]);
 });
 
 test("the owner's install answers as the owner and can't be moved to another account", async () => {
@@ -131,6 +140,35 @@ test("wrong codes are refused, and an install that keeps guessing is held off fo
   for (let n = 0; n < 9; n++) assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: "REMY-ZZZZ-ZZZZ" })).status, 400);
   assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 429, body: { error: "rate_limited" } });
   assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 200);
+});
+
+test("JARA-147-05: installs are free, so 100 wrong codes an hour across every install hold off everyone until the next hour", async () => {
+  const accounts = new Accounts(memorySql());
+  const { code } = await accounts.invite({});
+  const hour = 60 * 60 * 1000;
+  const now = 5 * hour;
+  for (let n = 0; n < 10; n++) {
+    for (let guess = 0; guess < 10; guess++) assert.deepEqual(await accounts.redeem(`guesser-${n}`, "REMY-ZZZZ-ZZZZ", now), { status: 400, error: "invalid" });
+  }
+  assert.deepEqual(await accounts.redeem("tester", code, now + 1), { status: 429, error: "rate_limited" });
+  assert.equal("account" in await accounts.redeem("tester", code, now + hour), true);
+});
+
+test("KAR-243: an account from before single-use codes keeps its Mac, and the installs it signed out can't use the old code", async () => {
+  const sql = memorySql();
+  const before = new Accounts(sql);
+  sql.exec("ALTER TABLE accounts DROP COLUMN code_install");
+  const plain = "ABCD2345";
+  sql.exec("INSERT INTO accounts (id, name, code, uses, at) VALUES ('acct_old', NULL, ?, 5, 1)", await sha256(normalizeCode(plain)!));
+  for (const mac of ["mac-a", "mac-b"]) sql.exec("INSERT INTO sign_ins (account, install) VALUES ('acct_old', ?)", mac);
+  sql.exec("INSERT INTO homes (install, home, at) VALUES ('mac-b', 'acct_old', 1)");
+  assert.equal(before.home("mac-b"), "acct_old");
+  const accounts = new Accounts(sql);
+  new Accounts(sql);
+  assert.deepEqual(await accounts.redeem("mac-b", plain), { account: { id: "acct_old" } });
+  assert.deepEqual(await accounts.redeem("mac-a", plain), { status: 410, error: "used_up" });
+  assert.deepEqual(await accounts.redeem("mac-c", plain), { status: 410, error: "used_up" });
+  assert.equal(accounts.home("mac-b"), "acct_old");
 });
 
 test("revoking an account signs out its Macs and turns its code off", async () => {
@@ -266,7 +304,7 @@ test("the admin routes need the admin token, and don't exist without one", async
   const { deps, call } = brain();
   assert.equal((await call("GET", "/admin/feedback", "wrong")).status, 401);
   assert.equal((await call("GET", "/admin/feedback", install(1))).status, 401);
-  assert.equal((await call("POST", "/admin/invites", ADMIN, { uses: 0 })).status, 400);
+  assert.equal((await call("POST", "/admin/invites", ADMIN, { name: 42 })).status, 400);
   assert.equal((await call("POST", "/admin/accounts/acct_nope/revoke", ADMIN)).status, 404);
   deps.adminToken = undefined;
   assert.equal((await call("GET", "/admin/feedback", ADMIN)).status, 404);
@@ -281,25 +319,26 @@ test("redaction keeps dates, versions and short numbers", () => {
 });
 
 test("KAR-236: redeeming an invite admits the install as a member at jarvis-keys, and the install it signs out loses the grant", async () => {
-  const { call, invite, tier, keys } = brain();
-  const { code } = await invite({ uses: 2 });
+  const { call, invite, tier, keys, reissue } = brain();
+  const { code, account } = await invite();
   assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
   assert.deepEqual(await tier(install(1)), { tier: "member", revoked: false });
-  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 200);
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: await reissue(account.id) })).status, 200);
   assert.deepEqual(await tier(install(2)), { tier: "member", revoked: false });
   assert.deepEqual(await tier(install(1)), { tier: "none", revoked: false });
+  const third = await reissue(account.id);
   keys.outage(true);
-  assert.deepEqual(await call("POST", "/v1/account/redeem", install(1), { code }), { status: 503, body: { error: "unavailable" } });
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(3), { code: third }), { status: 503, body: { error: "unavailable" } });
   keys.outage(false);
-  assert.deepEqual((await call("POST", "/v1/account/redeem", install(1), { code })).body, { account: { id: (await call("GET", "/v1/account", install(1))).body?.account.id } });
-  assert.deepEqual(await tier(install(1)), { tier: "member", revoked: false });
+  assert.deepEqual((await call("POST", "/v1/account/redeem", install(3), { code: third })).body, { account: { id: account.id } });
+  assert.deepEqual(await tier(install(3)), { tier: "member", revoked: false });
 });
 
 test("KAR-236: revoking an account revokes every install that ever signed in to it at jarvis-keys and deletes the home's data, and can be run again", async () => {
-  const { call, invite, tier, wiped, keys } = brain();
-  const { code, account } = await invite({ uses: 2 });
+  const { call, invite, tier, wiped, keys, reissue } = brain();
+  const { code, account } = await invite();
   await call("POST", "/v1/account/redeem", install(1), { code });
-  await call("POST", "/v1/account/redeem", install(2), { code });
+  await call("POST", "/v1/account/redeem", install(2), { code: await reissue(account.id) });
   keys.outage(true);
   assert.deepEqual((await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN)).body, { id: account.id, revoked: true, installs: 0, failed: 2 });
   keys.outage(false);
@@ -356,11 +395,11 @@ test("KAR-242: an owner code signs one install in to the owner's home as a devel
 });
 
 test("KAR-236: the backfill puts every known install at its tier, reads each back, changes nothing on a dry run, and can run again", async () => {
-  const { deps, call, invite, tier, keys } = brain();
+  const { deps, call, invite, tier, keys, reissue } = brain();
   deps.accounts.bind(await sha256(install(1)), OWNER);
-  const sam = await invite({ uses: 2 });
+  const sam = await invite();
   await call("POST", "/v1/account/redeem", install(2), { code: sam.code });
-  await call("POST", "/v1/account/redeem", install(3), { code: sam.code });
+  await call("POST", "/v1/account/redeem", install(3), { code: await reissue(sam.account.id) });
   const kim = await invite();
   await call("POST", "/v1/account/redeem", install(4), { code: kim.code });
   await call("POST", `/admin/accounts/${kim.account.id}/revoke`, ADMIN);
@@ -380,14 +419,14 @@ test("KAR-236: the backfill puts every known install at its tier, reads each bac
 });
 
 test("revoking an account leaves alone a Mac that once signed in to it and now belongs to another home", async () => {
-  const { call, invite, tier, deps } = brain();
-  const a = await invite({ uses: 3 });
+  const { call, invite, tier, deps, reissue } = brain();
+  const a = await invite();
   await call("POST", "/v1/account/redeem", install(1), { code: a.code });
-  await call("POST", "/v1/account/redeem", install(2), { code: a.code });
+  await call("POST", "/v1/account/redeem", install(2), { code: await reissue(a.account.id) });
   const b = await invite();
   assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: b.code })).status, 200);
   const owner = await deps.accounts.ownerCode();
-  await call("POST", "/v1/account/redeem", install(3), { code: a.code });
+  await call("POST", "/v1/account/redeem", install(3), { code: await reissue(a.account.id) });
   assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: owner.code })).status, 200);
   assert.deepEqual((await call("POST", `/admin/accounts/${a.account.id}/revoke`, ADMIN)).body, { id: a.account.id, revoked: true, installs: 1, failed: 0 });
   assert.deepEqual([await tier(install(1)), await tier(install(2)), await tier(install(3))], [
@@ -396,12 +435,12 @@ test("revoking an account leaves alone a Mac that once signed in to it and now b
 });
 
 test("a sign-in takes the account's grant from every Mac it once had and no home holds now, so a failed demotion is retried by the next one", async () => {
-  const { call, invite, tier, keys } = brain();
-  const { code } = await invite({ uses: 3 });
+  const { call, invite, tier, keys, reissue } = brain();
+  const { code, account } = await invite();
   await call("POST", "/v1/account/redeem", install(1), { code });
   keys.admin.setTier = (() => { const real = keys.admin.setTier; let n = 0; return async (install: InstallRef, wanted: InstallTier) => (wanted === "none" && n++ === 0 ? { ok: false, error: "unknown_install" } as InstallState : real(install, wanted)); })();
-  await call("POST", "/v1/account/redeem", install(2), { code });
+  await call("POST", "/v1/account/redeem", install(2), { code: await reissue(account.id) });
   assert.deepEqual(await tier(install(1)), { tier: "member", revoked: false });
-  await call("POST", "/v1/account/redeem", install(3), { code });
+  await call("POST", "/v1/account/redeem", install(3), { code: await reissue(account.id) });
   assert.deepEqual([await tier(install(1)), await tier(install(2)), await tier(install(3))].map((state) => state.tier), ["none", "none", "member"]);
 });
