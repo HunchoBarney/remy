@@ -79,15 +79,20 @@ struct TVScreensTests {
         var running = true
         let stop: @MainActor @Sendable () -> Void = { running = false }
         let device = FakeADBDevice()
-        let tv = TVLink(defaults: defaults, keys: MemoryTVKeys(), dial: { _ in
-            await stop()
-            return device
-        }, macAddress: { _ in nil })
+        let tv = Self.fakeLink(suite: name, device: device, onConnect: stop)
         let stopped = await TVScreens.run(["action": "small", "session": .string(session)],
                                            settings: { expected }, active: { running },
                                            shell: { try await tv.screenShell($0, authorize: $1) })
         #expect(stopped.error == "The run stopped.")
         #expect(device.opened.isEmpty)
+    }
+
+    private nonisolated static func fakeLink(suite: String, device: FakeADBDevice,
+                                            onConnect: @escaping @MainActor @Sendable () -> Void) -> TVLink {
+        TVLink(defaults: UserDefaults(suiteName: suite)!, keys: MemoryTVKeys(), dial: { _ in
+            await onConnect()
+            return device
+        }, macAddress: { _ in nil })
     }
 
     @Test func aKnownFireTVThatChangesAddressDuringPreflightCanStillLaunch() async {
