@@ -329,6 +329,12 @@ final class LocalConsentTests: XCTestCase {
         let unwindowed = drag(40, 620).filter { $0.key != "window_id" }
         XCTAssertEqual(tools.stepLabel("drag", unwindowed, batch: ["window_id": .number(51)], pid: 999_994), "Trash")
         XCTAssertNil(tools.stepLabel("drag", unwindowed, batch: ["window_id": .number(52)], pid: 999_994), "the batch's window, not another window's reads")
+        XCTAssertNil(tools.dropLabel(unwindowed, pid: 999_994), "a drop in no known window")
+        tools.remember(.object(["snapshot_id": .string("f2"), "elements": .array([
+            element("f2:1", "Desktop", 0, 0, 1000, 800), element("f2:2", "Documents", 20, 600, 80, 40), element("f2:3", "Trash", 900, 600, 80, 40),
+        ])]), pid: 999_994, window: 51)
+        XCTAssertEqual(tools.dropLabel(drag(40, 620), pid: 999_994), "Documents", "only the newest read of the window, after the Trash moved")
+        XCTAssertEqual(tools.dropLabel(drag(920, 620), pid: 999_994), "Trash")
     }
 
     /// JARA-174 gap 12: his yes releases the press of one element, never another control with the same label in that window.

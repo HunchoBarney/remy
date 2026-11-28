@@ -80,6 +80,9 @@ final class NodeTools {
     /// Where those elements sit in their window's screenshot pixels, the space of a pixel drag, so a drag is judged by
     /// what it drops on.
     private var pixels: [String: CGRect] = [:]
+    /// The newest read of each window, by window id: a pixel drag is judged only by it, since positions go stale with
+    /// every scroll or relayout.
+    private var latestRead: [Int: String] = [:]
     /// The cua-driver snapshots this run's own window reads returned. cua-driver accepts any live element
     /// token, whichever session read it, so a run that guesses or borrows another run's token could act
     /// in that run's window; a run may use only tokens from its own snapshots.
@@ -313,6 +316,7 @@ final class NodeTools {
         next.labels.merge(labels) { mine, _ in mine }
         next.fields.merge(fields) { mine, _ in mine }
         next.pixels.merge(pixels) { mine, _ in mine }
+        next.latestRead.merge(latestRead) { mine, _ in mine }
         next.workingPID = next.workingPID ?? workingPID
     }
 
@@ -844,13 +848,14 @@ final class NodeTools {
         return Self.nearby(element)
     }
 
-    /// What a pixel drag drops on, from this run's reads of its window: the smallest labelled element whose screenshot
+    /// What a pixel drag drops on, from this run's newest read of its window: the smallest labelled element whose screenshot
     /// frame holds the drop point. cua-driver drags by pixel only, so no element token names it.
     func dropLabel(_ args: [String: JSONValue], pid: Int32?) -> String? {
-        guard let pid, let x = args["to_x"]?.double, let y = args["to_y"]?.double else { return nil }
-        let window = args["window_id"]?.integer
+        guard let pid, let window = args["window_id"]?.integer, let read = latestRead[window],
+              let x = args["to_x"]?.double, let y = args["to_y"]?.double else { return nil }
         let under = pixels.filter { token, rect in
-            guard let field = fields[token], Int32(exactly: field.pid) == pid, window == nil || field.window == window, labels[token] != nil else { return false }
+            guard token.split(separator: ":").first.map(String.init) == read, let field = fields[token], Int32(exactly: field.pid) == pid,
+                  field.window == window, labels[token] != nil else { return false }
             return rect.contains(CGPoint(x: x, y: y))
         }
         return under.min { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }.flatMap { labels[$0.key] }
@@ -1158,6 +1163,7 @@ final class NodeTools {
         if let snapshot = state["snapshot_id"]?.string {
             snapshots.insert(snapshot)
             if let pid = pid.flatMap({ Int32(exactly: $0) }) { snapshotApps[snapshot] = pid }
+            if let window { latestRead[window] = snapshot }
         }
         let origin = state["window_bounds"].flatMap { bounds in
             bounds["x"]?.double.flatMap { x in bounds["y"]?.double.map { CGPoint(x: x, y: $0) } }
