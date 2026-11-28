@@ -11,6 +11,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
 
     static func main() {
+        #if DEBUG
+        if Services.isEvalBundle || CommandLine.arguments.contains("--eval") { EvalHarness.run(CommandLine.arguments) }
+        #endif
         if CommandLine.arguments.contains("--remove-remy") { Uninstaller.runFromCommandLine() }
         if CommandLine.arguments.contains("--release-check") { ReleaseCheck.run() }
         #if DEBUG
@@ -19,7 +22,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--gaze-shots") { GazeHarness.shots(CommandLine.arguments) }
         if CommandLine.arguments.contains("--gaze-check") { GazeHarness.check(CommandLine.arguments) }
         if CommandLine.arguments.contains("--onboarding-shots") || CommandLine.arguments.contains("--onboarding-film") { OnboardingHarness.run(CommandLine.arguments) }
-        if CommandLine.arguments.contains("--eval") { EvalHarness.run(CommandLine.arguments) }
         #endif
         let app = NSApplication.shared
         let delegate = RemyApp()

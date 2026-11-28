@@ -15,13 +15,14 @@ node --test evals/metrics.test.ts           # the unit tests
 ## How it runs
 
 - **The node** is a debug Remy started with `--eval <dir>` (Sources/Remy/EvalHarness.swift). It is its own app
-  (`com.karanvirkang.remy.eval`), its own jarvis-keys install (Keychain account `eval-install-token`, registered on
-  first use) and its own request log, so it never uses the installed Remy's permissions, token, home or log. No microphone,
+  (`com.karanvirkang.remy.eval`), with its own permissions, jarvis-keys install, device key and request log. Its Keychain
+  accounts are `eval-install-token` and `eval-device-key`, distinct from the installed app's. No microphone,
   wake word, Live voice or Home window: each request goes to the brain exactly as Live's words would. The eval talks to it
   through two files: commands in, events out. Its install must be signed in to an account of its own, with an invite code
-  from the owner (`scripts/admin.mjs invite remy-eval`) typed at `--grant` and handed to the node at launch, never written
-  to a file. It refuses to run in the owner's home: a home serves one node, so it would cut his own Remy off the brain,
-  and his connected calendars and memory would take the eval's writes.
+  from the owner typed at `--grant`. The runner redeems the code directly over HTTPS, without writing it to a file or
+  passing it to a subprocess. This sign-in flow and existing unkeyed eval installs require the brain to admit unkeyed
+  devices. The runner refuses to send test requests in the owner's home, where they could change his connected apps and
+  memory.
 - **The tasks** (tasks.ts) are seeded: each trial gets its own made-up person, day, time and values, and everything it
   makes or reads carries that person's name, so checks see only the eval's fixtures and cleanups remove only them. Fixtures
   live in a "Remy Eval" calendar, Reminders list and Notes folder, and in ~/RemyEval.

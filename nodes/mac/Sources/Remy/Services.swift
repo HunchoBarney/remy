@@ -8,10 +8,14 @@ enum Services {
 
     @MainActor private static var registering: Task<String, Error>?
 
-    /// The Keychain account that holds the install token. The real-Mac eval
-    /// (EvalHarness, debug builds only) sets its own, so it runs as a separate
-    /// install with its own home and allowance and never reads this Mac's.
-    nonisolated(unsafe) static var installAccount = "install-token"
+    static let isEvalBundle: Bool = {
+        #if DEBUG
+        return Bundle.main.bundleIdentifier == "com.karanvirkang.remy.eval"
+        #else
+        return false
+        #endif
+    }()
+    private static let installAccount = isEvalBundle ? "eval-install-token" : "install-token"
 
     /// This Mac's jarvis-keys install token, registered on first use. The brain
     /// link and the voice both ask for it at launch, so they share one
@@ -47,5 +51,5 @@ enum Services {
 
     /// The node token from the pairing before installs had their own homes.
     /// The brain uses it once, to keep this Mac in the home it already had.
-    static var pairedNodeToken: String? { installAccount == "install-token" ? Keychain.read("node-token") : nil }
+    static var pairedNodeToken: String? { isEvalBundle ? nil : Keychain.read("node-token") }
 }

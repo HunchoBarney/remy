@@ -28,6 +28,10 @@ import Foundation
 @MainActor
 enum EvalHarness {
     static func run(_ arguments: [String]) -> Never {
+        guard Services.isEvalBundle else {
+            print("--eval requires the separate Remy Eval.app bundle")
+            exit(2)
+        }
         guard let index = arguments.firstIndex(of: "--eval"), arguments.indices.contains(index + 1) else {
             print("usage: --eval <dir>")
             exit(2)
@@ -35,7 +39,6 @@ enum EvalHarness {
         let dir = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         RequestLog.directory = dir
-        Services.installAccount = "eval-install-token"
         MessagesTool.asksForAutomation = false
         let eventsURL = dir.appending(path: "events.jsonl")
         let commandsURL = dir.appending(path: "commands.jsonl")
@@ -56,7 +59,7 @@ enum EvalHarness {
         let brain = BrainLink(tools: NodeTools())
         brain.onConnected = { emit(["type": "connected", "connected": $0]) }
         brain.onRunStatus = { emit(["type": "status", "message": $0.foundation]) }
-        brain.onReply = { id, text, state, ms, quiet in
+        brain.onReply = { id, text, state, ms, quiet, _ in
             emit(["type": "reply", "id": id, "text": text, "state": state, "ms": ms, "quiet": quiet])
         }
         brain.onRunEnded = { emit(["type": "ended", "id": $0]) }

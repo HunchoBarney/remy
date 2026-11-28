@@ -10,7 +10,7 @@ import Security
 enum DeviceKey {
     static let keyHeader = "X-Remy-Device-Key"
     static let proofHeader = "X-Remy-Device-Proof"
-    private static let account = "device-key"
+    private static let account = Services.isEvalBundle ? "eval-device-key" : "device-key"
     private static var cached: SecureEnclave.P256.Signing.PrivateKey?
 
     struct Unavailable: Error {}
