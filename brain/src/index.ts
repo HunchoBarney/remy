@@ -1450,7 +1450,7 @@ export class Home extends DurableObject<Env> {
           if (!apps) throw new Error("Cloud apps aren't available.");
           return unsubscribeTargets((tool, args) => apps.execute(tool, args), scan);
         } } : undefined;
-    const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
+    const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
       changed: (item: ActivityItem, what: "calendar" | "tasks") => {
@@ -1563,10 +1563,10 @@ export class Home extends DurableObject<Env> {
     const ms = Date.now() - started;
     console.log(JSON.stringify({
       event: "answered", request: id, ms, state, steps: turn.actions.length, agent: turn.agent, running: others.length, ...(lane ? { lane, handed_off: !simple } : {}),
-      memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
+      memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs, model_usage: model.usage,
     }));
     if (changes.length) link.finish(changes);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return { state, deleted };
