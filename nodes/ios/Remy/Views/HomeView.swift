@@ -96,7 +96,7 @@ struct HomeView: View {
 
     private var needsYou: some View {
         let forYou = remy.forYou, owed = remy.owed
-        let items = waitingOn && !owed.isEmpty ? owed : forYou
+        let items = (waitingOn || forYou.isEmpty) && !owed.isEmpty ? owed : forYou
         return VStack(alignment: .leading, spacing: 0) {
             if !remy.feedLoaded {
                 ForEach(0..<2, id: \.self) { _ in FeedRow(item: nil, unfolded: $unfolded) }

@@ -12,7 +12,7 @@ struct InboxPage: View {
 
     var body: some View {
         let forYou = remy.forYou, owed = remy.owed
-        let items = waitingOn && !owed.isEmpty ? owed : forYou
+        let items = (waitingOn || forYou.isEmpty) && !owed.isEmpty ? owed : forYou
         List {
             Group {
                 PageTitle(text: "Inbox").padding(.top, 4).padding(.bottom, 10)
