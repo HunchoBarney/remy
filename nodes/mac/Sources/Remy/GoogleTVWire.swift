@@ -139,6 +139,10 @@ struct GoogleTVWire: GoogleTVFramedLink {
         return Data(SHA256.hash(data: bytes))
     }
 
+    static func fingerprint(_ certificate: Data) -> Data? {
+        SecCertificateCreateWithData(nil, certificate as CFData).flatMap(fingerprint)
+    }
+
     func send(_ data: Data) async throws {
         try Task.checkCancellation()
         try await socket.send(GoogleTVMessage.encode(UInt64(data.count)) + data)
@@ -159,8 +163,8 @@ struct GoogleTVWire: GoogleTVFramedLink {
 }
 
 enum GoogleTVPairingProtocol {
-    static func run(_ wire: any GoogleTVFramedLink, clientCertificate: Data, peerCertificate: Data,
-                    code: @Sendable () async -> String?) async throws -> Data {
+    static func run(_ wire: any GoogleTVFramedLink, code: @Sendable () async -> String?,
+                    proof: (String) throws -> Data) async throws {
         typealias Message = GoogleTVMessage
         let encoding = Message.integer(1, 3) + Message.integer(2, 6)
         try await step(10, Message.string(1, "atvremote") + Message.string(2, "Remy"), expects: 11, wire: wire)
@@ -170,12 +174,9 @@ enum GoogleTVPairingProtocol {
             try Task.checkCancellation()
             throw GoogleTVError.code
         }
-        let proof = try GoogleTVIdentity.proof(code: entered, client: clientCertificate, server: peerCertificate)
-        let acknowledged = try await step(40, Message.bytes(1, proof), expects: 41, wire: wire)
-        guard acknowledged.bytes(1) == proof else { throw GoogleTVError.protocolError }
-        guard let cert = SecCertificateCreateWithData(nil, peerCertificate as CFData),
-              let pin = GoogleTVWire.fingerprint(cert) else { throw GoogleTVError.protocolError }
-        return pin
+        let digest = try proof(entered)
+        let acknowledged = try await step(40, Message.bytes(1, digest), expects: 41, wire: wire)
+        guard acknowledged.bytes(1) == digest else { throw GoogleTVError.protocolError }
     }
 
     @discardableResult

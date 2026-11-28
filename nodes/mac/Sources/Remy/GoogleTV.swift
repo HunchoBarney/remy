@@ -49,8 +49,10 @@ enum GoogleTV {
         } ?? GoogleTVIdentity.make()
         let wire = try await GoogleTVWire.open(host: tv.host, port: 6467, identity: identity, pin: nil)
         defer { wire.socket.close() }
-        let pin = try await GoogleTVPairingProtocol.run(wire, clientCertificate: identity.certificate,
-                                                        peerCertificate: wire.peerCertificate, code: code)
+        try await GoogleTVPairingProtocol.run(wire, code: code) { entered in
+            try GoogleTVIdentity.proof(code: entered, client: identity.certificate, server: wire.peerCertificate)
+        }
+        guard let pin = GoogleTVWire.fingerprint(wire.peerCertificate) else { throw GoogleTVError.protocolError }
         await TVLink.shared.disconnect()
         let record = GoogleTVPairingRecord(certificate: identity.certificate, privateKey: identity.privateKey, peerPin: pin)
         try await MainActor.run {
@@ -182,7 +184,7 @@ enum GoogleTV {
             if submit, let ask = confirm("Google TV doesn’t show what Enter will choose. Type the text and press Enter?", .submit(text)) { return ask }
             guard try await remote.type(text) else { return .failed("Put the cursor in a text field on the Google TV first.") }
             if submit { try await remote.key(66) }
-            return NodeResult(text: submit ? "Typed the text and pressed Enter on the TV." : "Typed the text on the TV.")
+            return NodeResult(text: submit ? "Sent the text and Enter to the Google TV." : "Sent the text to the Google TV.")
         case "tv_volume":
             guard remote.features.contains(.volume), remote.features.contains(.key) else {
                 return .failed("The Google TV didn’t offer remote volume control.")

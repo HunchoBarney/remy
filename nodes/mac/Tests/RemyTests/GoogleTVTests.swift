@@ -38,17 +38,38 @@ struct GoogleTVTests {
     }
 
     @Test func pairingRequestsAHexCodeOnlyAfterConfigurationAndSendsNoProofOnCancel() async throws {
-        let link = FakeGoogleTVLink([11, 20, 31].map { field in
-            Message.integer(1, 2) + Message.integer(2, 200) + Message.bytes(field, Data())
-        })
+        let link = FakeGoogleTVLink(Self.pairingReplies)
         await #expect(throws: GoogleTVError.code) {
-            try await GoogleTVPairingProtocol.run(link, clientCertificate: Data(), peerCertificate: Data()) { nil }
+            try await GoogleTVPairingProtocol.run(link, code: { nil }) { _ in
+                Issue.record("Pairing asked for proof after the code prompt was canceled")
+                return Data()
+            }
         }
         let sent = try await link.sent.map(Message.init)
         #expect(sent.count == 3)
         #expect(try sent[0].message(10)?.string(1) == "atvremote")
         #expect(try sent[1].message(20)?.message(1)?.integer(2) == 6)
         #expect(try sent[2].message(30)?.message(1)?.integer(1) == 3)
+    }
+
+    @Test(arguments: [true, false])
+    func pairingRequiresTheTVToAcknowledgeTheExactProof(matches: Bool) async throws {
+        let proof = Data(repeating: 1, count: 32)
+        let acknowledged = matches ? proof : Data(repeating: 2, count: 32)
+        let reply = Message.integer(1, 2) + Message.integer(2, 200) + Message.bytes(41, Message.bytes(1, acknowledged))
+        let link = FakeGoogleTVLink(Self.pairingReplies + [reply])
+        if matches {
+            try await GoogleTVPairingProtocol.run(link, code: { "A1B2C3" }) { code in
+                #expect(code == "A1B2C3")
+                return proof
+            }
+        } else {
+            await #expect(throws: GoogleTVError.protocolError) {
+                try await GoogleTVPairingProtocol.run(link, code: { "A1B2C3" }) { _ in proof }
+            }
+        }
+        let last = try #require(await link.sent.last)
+        #expect(try Message(last).message(40)?.bytes(1) == proof)
     }
 
     @Test func startupNegotiatesFeaturesAndRepliesToPing() async throws {
@@ -172,4 +193,8 @@ struct GoogleTVTests {
         Message.bytes(40, Message.integer(1, 1)),
         Message.bytes(20, Message.bytes(1, Message.string(12, "com.google.android.youtube.tv")) + Message.bytes(2, Data())),
     ]
+
+    private static let pairingReplies = [UInt64(11), 20, 31].map {
+        Message.integer(1, 2) + Message.integer(2, 200) + Message.bytes($0, Data())
+    }
 }
