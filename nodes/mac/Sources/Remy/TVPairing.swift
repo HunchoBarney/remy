@@ -26,6 +26,7 @@ final class TVPairing {
         case idle
         case searching([TVFound])
         case found([TVFound])
+        case connecting(TVFound)
         case needsDebugging(TVFound)
         /// The TV shows a code or PIN to type in, `length` characters long.
         case needsCode(TVFound, length: Int)
@@ -160,7 +161,7 @@ final class TVPairing {
     /// The TV being paired, or nil.
     var current: TVFound? {
         switch state {
-        case .needsDebugging(let tv), .waitingForAllow(let tv), .connected(let tv), .needsCode(let tv, _): tv
+        case .connecting(let tv), .needsDebugging(let tv), .waitingForAllow(let tv), .connected(let tv), .needsCode(let tv, _): tv
         case .failed(let tv, _): tv
         default: nil
         }
@@ -258,6 +259,7 @@ final class TVPairing {
 
     private func runLG(_ tv: TVFound) {
         let mine = attempt
+        state = .connecting(tv)
         task = Task { [weak self, pairLG] in
             do {
                 try await pairLG(tv) {
@@ -381,6 +383,7 @@ extension TVPairing {
         case .searching(let list): return ["type": "tv.found", "tvs": list.map(shown), "done": false]
         case .found(let list): return ["type": "tv.found", "tvs": list.map(shown), "done": true]
         case .notFound: return ["type": "tv.found", "tvs": [[String: Any]](), "done": true]
+        case .connecting(let tv): return pairing(tv, "connecting")
         case .needsDebugging(let tv): return pairing(tv, "needs_debugging")
         case .needsCode(let tv, let length): return pairing(tv, "needs_code").merging(["length": length]) { $1 }
         case .waitingForAllow(let tv): return pairing(tv, "waiting_for_allow")

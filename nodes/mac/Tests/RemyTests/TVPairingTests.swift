@@ -80,6 +80,22 @@ struct TVPairingTests {
         #expect(await until(none) { $0 == .notFound })
     }
 
+    @Test func aNewLGPairingReplacesTheOldConnectedStateBeforeItsPrompt() async {
+        let roku = TVFound(name: "Roku", host: "192.168.1.60", brand: .roku)
+        let lg = TVFound(name: "LG TV", host: "192.168.1.63", brand: .lg)
+        let pairing = TVPairing(pairRoku: { _ in }, pairLG: { _, prompted in
+            prompted()
+            try await Task.sleep(for: .seconds(30))
+        })
+        defer { pairing.cancel() }
+        pairing.pick(roku)
+        #expect(await until(pairing) { $0 == .connected(roku) })
+        pairing.pick(lg)
+        #expect(pairing.current == lg)
+        #expect(TVPairing.homeMessage(pairing.state)?["state"] as? String == "connecting")
+        #expect(await until(pairing) { $0 == .waitingForAllow(lg) })
+    }
+
     @Test func aTypedAddressOffHisNetworkAndATVThatNeverAllowsFail() async {
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in throw TVError.allowPrompt },
                                 isRoku: { _ in false }, isGoogleTV: { _ in false }, isLG: { _ in false })
