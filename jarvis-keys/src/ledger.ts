@@ -515,8 +515,9 @@ export class Ledger {
    * plan when it's omitted; false for an unknown install. The caller checks
    * both exist. With `account` (the brain's account id) the tier and plan
    * are that account's and the install draws on it (see `subject`); with
-   * `null` the install leaves any account and stands alone, and when it's
-   * left out any link stays, so only the install's own tier changes. The
+   * `null` the install leaves any account and stands alone; leaving it out
+   * is refused (`"linked_to_account"`) for an install on an account, whose
+   * tier is the account's, and otherwise changes only the install's. The
    * first time the account, or with none the install's Mac (see
    * `spendScope`), goes on `trial` the trial starts at `trial.now` and ends
    * at `trial.endsAt`, or `trialDays` later. Later calls never restart it. An
@@ -526,8 +527,10 @@ export class Ledger {
    */
   setTier(input: {
     installID: string; tier: string; plan?: string; account?: string | null; trial?: { now: number; endsAt?: number };
-  }): boolean | "trial_end_refused" {
+  }): boolean | "trial_end_refused" | "linked_to_account" {
     if (this.sql.all("SELECT id FROM installs WHERE id = ?", input.installID).length === 0) return false;
+    if (input.account === undefined
+      && this.sql.all("SELECT 1 FROM install_brain_accounts WHERE install_id = ?", input.installID).length > 0) return "linked_to_account";
     const trialKey = typeof input.account === "string" ? `brain:${input.account}` : this.spendScope(input.installID);
     const endsAt = input.tier === "member" && input.plan === "trial" ? input.trial?.endsAt : undefined;
     const running = endsAt === undefined ? undefined : this.sql.all<{ started_at: number; ends_at: number }>(

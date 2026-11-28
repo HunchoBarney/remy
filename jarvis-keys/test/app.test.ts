@@ -2634,14 +2634,16 @@ describe("brain admin interface (KAR-213)", () => {
       expect(await admin.addTopup(fresh.token, "topup_1", "2026-11")).toEqual({ ok: false, error: "not_member" });
     });
 
-    it("keeps the brain account over a Google sign-in and the owner's tier route, and refuses an account id with spaces", async () => {
+    it("keeps the brain account over a Google sign-in, refuses the owner's tier route on a linked install, and refuses an account id with spaces", async () => {
       const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none" });
       const { admin } = adminOf(h);
       const { installID, token } = await h.register();
       await admin.setTier(token, "member", "pro", { account: "acct_1" });
       h.local.linkAccount({ installID, accountID: "google:owner", email: "owner@example.com", now: h.now() });
       expect(await usageOf(h, token)()).toMatchObject({ tier: "member", liveSecondsLimit: 700 * 60 });
-      expect((await h.request(`/admin/installs/${installID}/tier`, { token: ADMIN, body: { tier: "none" } })).status).toBe(200);
+      const route = await h.request(`/admin/installs/${installID}/tier`, { token: ADMIN, body: { tier: "none" } });
+      expect(route.status).toBe(409);
+      expect((await body(route)).error.code).toBe("linked_to_account");
       expect(await admin.getInstall(token)).toMatchObject({ tier: "member", plan: "pro", account: "acct_1" });
       expect(await usageOf(h, token)()).toMatchObject({ tier: "member", liveSecondsLimit: 700 * 60 });
       for (const account of [" ", "acct 1", " acct_1", "acct_1\n"]) {

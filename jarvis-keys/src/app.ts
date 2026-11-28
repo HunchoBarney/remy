@@ -325,6 +325,9 @@ export function createApp(deps: Deps) {
       return fail(c, { status: 400, code: "unknown_tier", message: "No such tier." });
     }
     const found = await ledger.setTier({ installID: c.req.param("id"), tier });
+    if (found === "linked_to_account") {
+      return fail(c, { status: 409, code: "linked_to_account", message: "This install's tier comes from its Remy account; set it through the brain." });
+    }
     return found ? c.json({ installID: c.req.param("id"), tier })
       : fail(c, { status: 404, code: "not_found", message: "No such install." });
   });

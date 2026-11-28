@@ -86,13 +86,13 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | `POST /admin/pause`, `/admin/resume` | admin token | Kill switch for every install |
 | `POST /admin/installs/:id/revoke`, `/restore` | admin token | Turn one install off or on |
 | `POST /admin/accounts/tier` | admin token | `{ email, tier }`: put a signed-in account on a tier, such as the owner's uncapped `developer`, until a Stripe event changes it |
-| `POST /admin/installs/:id/tier` | admin token | `{ tier }`: put one install on a tier from `TIERS` |
+| `POST /admin/installs/:id/tier` | admin token | `{ tier }`: put one install on a tier from `TIERS`; 409 `linked_to_account` for an install the brain put on an account |
 | `GET /health` | none | `{ ok: true }` |
 
 Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `rate_limited`, `daily_limit`, `monthly_limit`, `service_daily_limit`, `registration_limited`,
-`live_limit`, `speaks_first_limit`, `live_sessions_limited`, `service_busy`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
+`live_limit`, `speaks_first_limit`, `live_sessions_limited`, `service_busy`, `unknown_tier`, `linked_to_account`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
 `crash_reports_unavailable`, `alert_not_delivered`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
 `billing_unavailable`, `signed_out`, `already_subscribed`, `trial_used`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
@@ -151,7 +151,8 @@ env.KEYS_ADMIN.revoke(install: InstallRef): Promise<InstallState>;
   it counts on its own again (the owner's `developer` installs, and a Mac the
   brain sets to `none`). A call naming another account moves it. The brain
   account comes before a Google sign-in, and `POST /admin/installs/:id/tier`
-  sets only the install's own tier, which counts once it leaves its account.
+  answers an install on an account with 409 `linked_to_account`, since its
+  tier is the account's.
   Log lines don't name the account.
 - **Trial (KAR-295).** `setTier(install, "member", "trial", { account })`
   needs an account (else `bad_request`), and its first call starts the
