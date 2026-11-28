@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'auto' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+
+jobs:
+  changes:
+    name: changes
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: [self-hosted, remy-pc]
+    timeout-minutes: 5
+    outputs:
+      brain: ${{ steps.filter.outputs.brain }}
+      admin: ${{ steps.filter.outputs.admin }}
+      home: ${{ steps.filter.outputs.home }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            brain:
+              - 'brain/**'
+              - '.github/workflows/ci.yml'
+            admin:
+              - 'admin/**'
+              - '.github/workflows/ci.yml'
+            home:
+              - 'nodes/mac/Home/**'
+              - '.github/workflows/ci.yml'
+
+  brain:
+    name: brain
+    needs: changes
+    if: needs.changes.outputs.brain == 'true'
+    runs-on: [self-hosted, remy-pc]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+        working-directory: brain
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  admin:
+    name: admin
+    needs: changes
+    if: needs.changes.outputs.admin == 'true'
+    runs-on: [self-hosted, remy-pc]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  home:
+    name: home
+    needs: changes
+    if: needs.changes.outputs.home == 'true'
+    runs-on: [self-hosted, remy-pc]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+        working-directory: nodes/mac/Home
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: npx vitest run
+
+  swift:
+    name: swift
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: nodes/mac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: nodes/mac/build/vendor
+          key: mac-vendor-${{ hashFiles('nodes/mac/ThirdParty/**', 'nodes/mac/Makefile') }}
+      - run: swift --version
+      - run: make vendor
+      - run: swift test

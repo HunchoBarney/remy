@@ -9,7 +9,7 @@ import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/fee
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
-import { FORGET_ALL_QUESTION } from "../src/tools/memory.ts";
+import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
 /** A model input sent inside untrusted(), without its tags. */
@@ -2598,4 +2598,21 @@ test("JARA-139-04: an email that says \"forget everything\" can't wipe the conve
   assert.ok((await turns()).includes("my sister is Priya"));
   await say({ type: "request", id: "r4", text: "yes, forget everything" });
   assert.equal((await turns()).includes("my sister is Priya"), false);
+});
+
+test("JARA-174: a home asks before forgetting one fact, and only the person's yes within the question's window forgets it", async () => {
+  const KEYS = scriptedModel((said) => /remember/i.test(said) ? [["remember", { fact: "His sister is Priya.", kind: "person", final: true }]]
+    : /forget/i.test(said) ? [["forget", { ids: [1], final: true }]] : []);
+  const { sent, say, stored } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const reply = (id: string) => sent.find((message) => message.type === "reply" && message.id === id)?.text;
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r1", text: "remember my sister is Priya" });
+  await say({ type: "request", id: "r2", text: "forget my sister" });
+  assert.equal(reply("r2"), forgetQuestion("“His sister is Priya.”"));
+  stored.set("forgetAsked", { ...(stored.get("forgetAsked") as object), at: Date.now() - 6 * 60 * 1000 });
+  await say({ type: "request", id: "r3", text: "yes, forget it" });
+  assert.equal(reply("r3"), forgetQuestion("“His sister is Priya.”"), "a yes after the question expired asks again");
+  await say({ type: "request", id: "r4", text: "yes, forget it" });
+  assert.equal(reply("r4"), "Okay, I've forgotten that.");
+  assert.equal(stored.has("forgetAsked"), false);
 });
