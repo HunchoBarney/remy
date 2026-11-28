@@ -62,11 +62,22 @@ MEMBER_MONTHLY_CENTS = "4000"
 # A member on a plan instead gets that plan's caps (Remy CEO, provisional until
 # KAR-279): a backstop above the brain's plan budgets against a bug or abuse,
 # never a wall a legitimate user hits. A plan this leaves out gets the no-plan caps.
-MEMBER_PLAN_CAPS = '{"standard":{"dailyCents":1000,"monthlyCents":2800},"pro":{"dailyCents":2500,"monthlyCents":10000},"max":{"dailyCents":5000,"monthlyCents":20000}}'
+# The 7-day trial's monthlyCents covers the whole trial: its $3 AI budget plus
+# 90 Live minutes at 5¢, so Live can't carry it past that (KAR-295).
+MEMBER_PLAN_CAPS = '{"standard":{"dailyCents":1000,"monthlyCents":2800},"pro":{"dailyCents":2500,"monthlyCents":10000},"max":{"dailyCents":5000,"monthlyCents":20000},"trial":{"dailyCents":300,"monthlyCents":800}}'
 # Live minutes a month for each plan the brain puts a member install on
-# (setTier(install, "member", plan), remy#113); no plan is standard. The numbers
-# may still move (JARA-169), so they live here rather than in TIERS.
-MEMBER_PLAN_LIVE_MINUTES = '{"standard":200,"pro":700,"max":1200}'
+# (setTier(install, "member", plan), remy#113); no plan is standard, and the
+# trial's are for the whole trial. The numbers may still move (JARA-169), so
+# they live here rather than in TIERS.
+MEMBER_PLAN_LIVE_MINUTES = '{"standard":200,"pro":700,"max":1200,"trial":90}'
+# A trial lasts this many days unless the brain passes trialEndsAt.
+TRIAL_DAYS = "7"
+# One "Add more this month" (addTopup, KAR-296) adds these for its UTC month:
+# 30 Live minutes, and 700¢ on the monthly cap for its $5 of AI budget and the
+# minutes. An install can have TOPUP_MAX_PER_MONTH of them a month.
+TOPUP_LIVE_MINUTES = "30"
+TOPUP_BACKSTOP_CENTS = "700"
+TOPUP_MAX_PER_MONTH = "10"
 GLOBAL_DAILY_CENTS = "3500"
 # Anonymous installs (no plan, member or developer tier) share 300¢ of it, so
 # 3,200¢ a day stays for members and the owner whatever strangers spend.

@@ -27,7 +27,7 @@ function harness(vars: Record<string, string> = {}, options: {
   const local = new Ledger(sql, config.metering);
   const ledger = Object.fromEntries(
     ([
-      "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "installState", "addLiveUsage", "liveStatus",
+      "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "installState", "addTopup", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setCustomer", "applyBilling", "setAccountTier",
       "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts",
       "openLiveSession", "endLiveSession",
@@ -1184,7 +1184,9 @@ describe("Live metering and tiers", () => {
         developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
       },
       defaultTier: "jarvis",
-      memberLiveMinutes: { standard: 200, pro: 700, max: 1_200 },
+      memberLiveMinutes: { standard: 200, pro: 700, max: 1_200, trial: 90 },
+      topup: { liveMinutes: 30, backstopCents: 700, maxPerMonth: 10 },
+      trialDays: 7,
       warnFraction: 0.8,
       activeCentsPerMinute: 5,
       graceSeconds: 60,
@@ -2198,7 +2200,7 @@ describe("brain admin interface (KAR-213)", () => {
 
   it("keeps the default plan minutes in wrangler order, and moves a member between plans", async () => {
     const h = harness({ LIVE_METERING: "1" });
-    expect(h.config.metering.memberLiveMinutes).toEqual({ standard: 200, pro: 700, max: 1_200 });
+    expect(h.config.metering.memberLiveMinutes).toEqual({ standard: 200, pro: 700, max: 1_200, trial: 90 });
     const { admin, lines } = adminOf(h);
     const install = await h.register();
     const limit = async () => (await body(await h.request("/v1/usage", { method: "GET", token: install.token }))).liveSecondsLimit;
@@ -2253,9 +2255,10 @@ describe("brain admin interface (KAR-213)", () => {
   it("gives plans the no-plan caps until MEMBER_PLAN_CAPS names them, and refuses a malformed one", async () => {
     const base = { OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c", MEMBER_DAILY_CENTS: "300", MEMBER_MONTHLY_CENTS: "4000" };
     const noPlan = { dailyCents: 300, monthlyCents: 4_000 };
-    expect(loadConfig(base).limits.memberCaps).toEqual({ none: noPlan, standard: noPlan, pro: noPlan, max: noPlan });
+    const trial = { dailyCents: 300, monthlyCents: 800 };
+    expect(loadConfig(base).limits.memberCaps).toEqual({ none: noPlan, standard: noPlan, pro: noPlan, max: noPlan, trial });
     expect(loadConfig({ ...base, MEMBER_PLAN_CAPS: '{"pro":{"dailyCents":2500,"monthlyCents":10000}}' }).limits.memberCaps)
-      .toEqual({ none: noPlan, standard: noPlan, pro: { dailyCents: 2_500, monthlyCents: 10_000 }, max: noPlan });
+      .toEqual({ none: noPlan, standard: noPlan, pro: { dailyCents: 2_500, monthlyCents: 10_000 }, max: noPlan, trial });
     for (const caps of ["not json", "[]", '{"none":{"dailyCents":1,"monthlyCents":1}}', '{"pro":{"dailyCents":1}}',
       '{"pro":{"dailyCents":-1,"monthlyCents":1}}', '{"pro":{"dailyCents":1,"monthlyCents":1,"extra":1}}']) {
       expect(() => loadConfig({ ...base, MEMBER_PLAN_CAPS: caps })).toThrow(/MEMBER_PLAN_CAPS/);
@@ -2282,6 +2285,390 @@ describe("brain admin interface (KAR-213)", () => {
     expect(entrypoint).not.toMatch(/\bfetch\b/);
     expect(worker.slice(worker.indexOf("export default"))).not.toMatch(/InstallAdmin|createInstallAdmin/);
     expect(readFileSync(new URL("../src/app.ts", import.meta.url), "utf8")).not.toMatch(/admin\.ts|createInstallAdmin/);
+  });
+
+  describe("trial and top-ups (KAR-295, KAR-296)", () => {
+    const DAY = 86_400_000;
+    const usageOf = (h: ReturnType<typeof harness>, token: string) => async () => body(await h.request("/v1/usage", { method: "GET", token }));
+    const jevCall = (h: ReturnType<typeof harness>) => async (token: string) => {
+      const response = await h.request("/v1/jev", { token, body: jev });
+      return response.status === 200 ? 200 : (await body(response)).error.code;
+    };
+
+    it("starts a trial at the first trial setTier, for TRIAL_DAYS or until the brain's trialEndsAt, and never restarts it", async () => {
+      const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none" });
+      const { admin } = adminOf(h);
+      const install = await h.register();
+      const usage = usageOf(h, install.token);
+      const start = h.now();
+      expect(await admin.setTier(install.token, "member", "trial", { account: "acct_trial" })).toEqual({
+        ok: true, installID: install.installID, tier: "member", plan: "trial", revoked: false, account: "acct_trial", trialEndsAt: start + 7 * DAY,
+      });
+      expect(await usage()).toMatchObject({ tier: "member", liveSeconds: 0, liveSecondsLimit: 90 * 60, capped: false });
+      h.advance(DAY);
+      expect(await admin.setTier(install.token, "member", "trial", { account: "acct_trial" })).toMatchObject({ plan: "trial", trialEndsAt: start + 7 * DAY });
+      expect(await admin.setTier(install.token, "member", "trial", { account: "acct_trial", trialEndsAt: start + 3 * DAY }))
+        .toMatchObject({ plan: "trial", trialEndsAt: start + 3 * DAY });
+      for (const trialEndsAt of [h.now() + 32 * DAY, Number.NaN, Number.POSITIVE_INFINITY, "soon" as never]) {
+        expect(await admin.setTier(install.token, "member", "trial", { account: "acct_trial", trialEndsAt })).toEqual({ ok: false, error: "bad_request" });
+      }
+      expect(await admin.setTier(install.token, "member", "standard", { trialEndsAt: start + 3 * DAY })).toEqual({ ok: false, error: "bad_request" });
+      expect(await admin.getInstall(install.token)).toMatchObject({ plan: "trial", trialEndsAt: start + 3 * DAY });
+      expect((await h.request("/v1/live/sessions", { token: install.token, body: live })).status).toBe(201);
+      h.setClock(start + 3 * DAY);
+      expect(await usage()).toMatchObject({ tier: "none", liveSecondsLimit: 0, capped: true });
+      const ended = await h.request("/v1/live/sessions", { token: install.token, body: live });
+      expect(ended.status).toBe(429);
+      expect((await body(ended)).error.code).toBe("live_limit");
+      expect(await admin.setTier(install.token, "member", "standard")).toEqual({
+        ok: true, installID: install.installID, tier: "member", plan: "standard", revoked: false,
+      });
+      expect(await usage()).toMatchObject({ tier: "member", liveSecondsLimit: 200 * 60 });
+      expect(await admin.setTier(install.token, "member", "trial", { account: "acct_trial" })).toMatchObject({ plan: "trial", trialEndsAt: start + 3 * DAY });
+      expect(await usage()).toMatchObject({ tier: "none", liveSecondsLimit: 0 });
+    });
+
+    it("gives a trial 90 Live minutes for the whole trial across a month boundary, not counting Live used before it", async () => {
+      const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none" });
+      h.setClock(Date.UTC(2026, 10, 28, 12, 0, 0));
+      const { admin } = adminOf(h);
+      const { installID, token } = await h.register();
+      const usage = usageOf(h, token);
+      const report = (sessionID: string, minutes: number) =>
+        h.local.addLiveUsage({ installID, sessionID, weightedSeconds: minutes * 60, cents: 0, now: h.now() });
+      await admin.setTier(token, "member");
+      await report("live_a", 150);
+      await admin.setTier(token, "member", "trial", { account: "acct_trial" });
+      expect(await usage()).toMatchObject({ tier: "member", liveSeconds: 0, liveSecondsLimit: 90 * 60, capped: false });
+      await report("live_b", 50);
+      h.setClock(Date.UTC(2026, 11, 2, 12, 0, 0));
+      expect(await usage()).toMatchObject({ liveSeconds: 50 * 60, liveSecondsLimit: 90 * 60, capped: false });
+      expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
+      await report("live_c", 40);
+      expect(await usage()).toMatchObject({ liveSeconds: 90 * 60, liveSecondsLimit: 90 * 60, capped: true });
+      const refused = await h.request("/v1/live/sessions", { token, body: live });
+      expect(refused.status).toBe(429);
+      expect((await body(refused)).error.code).toBe("live_limit");
+    });
+
+    it("caps a trial at its daily cap, and at its trial cap over the whole trial rather than the month", async () => {
+      const h = harness({
+        GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100", MEMBER_PLAN_CAPS: JSON.stringify({ trial: { dailyCents: 300, monthlyCents: 500 } }),
+      });
+      h.setClock(Date.UTC(2026, 10, 29, 12, 0, 0));
+      const { admin } = adminOf(h);
+      const { token } = await h.register();
+      await admin.setTier(token, "member", "trial", { account: "acct_trial" });
+      const call = jevCall(h);
+      for (let i = 0; i < 3; i++) expect(await call(token)).toBe(200);
+      expect(await call(token)).toBe("daily_limit");
+      h.setClock(Date.UTC(2026, 11, 1, 12, 0, 0));
+      for (let i = 0; i < 2; i++) expect(await call(token)).toBe(200);
+      const refused = await h.request("/v1/jev", { token, body: jev });
+      expect(refused.status).toBe(429);
+      expect(await body(refused)).toEqual({ error: { code: "monthly_limit", message: "This Mac reached its trial's limit." } });
+      expect(refused.headers.get("retry-after")).toBe(String(5 * 86_400));
+      const base = { OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c" };
+      expect(loadConfig(base).limits.memberCaps.trial).toEqual({ dailyCents: 300, monthlyCents: 800 });
+      expect(loadConfig(base).metering).toMatchObject({ trialDays: 7, topup: { liveMinutes: 30, backstopCents: 700, maxPerMonth: 10 } });
+      for (const [name, value] of [["TOPUP_LIVE_MINUTES", "-1"], ["TOPUP_BACKSTOP_CENTS", "lots"], ["TOPUP_MAX_PER_MONTH", "2.5"], ["TRIAL_DAYS", "-7"]]) {
+        expect(() => loadConfig({ ...base, [name]: value })).toThrow(new RegExp(name));
+      }
+    });
+
+    it("adds a top-up's Live minutes and backstop for the current month only, once per purchase, at most TOPUP_MAX_PER_MONTH", async () => {
+      const h = harness({
+        LIVE_METERING: "1", DEFAULT_TIER: "none", GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100", TOPUP_MAX_PER_MONTH: "3",
+        MEMBER_PLAN_CAPS: JSON.stringify({ standard: { dailyCents: 100_000, monthlyCents: 300 } }),
+      });
+      const { admin, lines } = adminOf(h);
+      const install = await h.register();
+      const { installID, token } = install;
+      const usage = usageOf(h, token);
+      const call = jevCall(h);
+      await admin.setTier(token, "member", "standard");
+      for (let i = 0; i < 3; i++) expect(await call(token)).toBe(200);
+      expect(await call(token)).toBe("monthly_limit");
+      const topped = { ok: true, installID, tier: "member", plan: "standard", revoked: false };
+      expect(await admin.addTopup(token, "topup_1", "2026-11")).toEqual({ ...topped, topups: 1, liveSecondsLimit: 230 * 60 });
+      expect(await admin.addTopup({ tokenHash: hashed(token) }, "topup_1", "2026-11")).toEqual({ ...topped, topups: 1, liveSecondsLimit: 230 * 60 });
+      expect(await usage()).toMatchObject({ tier: "member", liveSecondsLimit: 230 * 60 });
+      for (let i = 0; i < 7; i++) expect(await call(token)).toBe(200);
+      expect(await call(token)).toBe("monthly_limit");
+      expect(await admin.addTopup(token, "topup_2", "2026-11")).toMatchObject({ ok: true, topups: 2 });
+      expect(await admin.addTopup(token, "topup_3", "2026-11")).toEqual({ ...topped, topups: 3, liveSecondsLimit: 290 * 60 });
+      expect(await admin.addTopup(token, "topup_4", "2026-11")).toEqual({ ok: false, error: "topup_limit" });
+      expect(await admin.addTopup(token, "topup_3", "2026-11")).toMatchObject({ ok: true, topups: 3 });
+      for (const month of ["2026-12", "2026-10"]) expect(await admin.addTopup(token, "topup_5", month)).toEqual({ ok: false, error: "wrong_month" });
+      for (const [purchase, month] of [["", "2026-11"], ["x".repeat(201), "2026-11"], ["topup_5", "2026-13"], ["topup_5", "nov"], [7 as never, "2026-11"]]) {
+        expect(await admin.addTopup(token, purchase, month)).toEqual({ ok: false, error: "bad_request" });
+      }
+      expect(await admin.addTopup("jv1_nobody", "topup_5", "2026-11")).toEqual({ ok: false, error: "unknown_install" });
+      const topupLines = lines.map((line) => JSON.parse(line)).filter((line) => line.action === "topup");
+      expect(topupLines).toEqual([1, 2, 3].map(() => ({ event: "install_admin", action: "topup", installID, month: "2026-11" })));
+      expect(lines.join("\n")).not.toContain(token);
+      expect(lines.join("\n")).not.toContain(hashed(token));
+      h.setClock(Date.UTC(2026, 11, 1, 0, 0, 0));
+      expect(await usage()).toMatchObject({ liveSecondsLimit: 200 * 60 });
+      for (let i = 0; i < 3; i++) expect(await call(token)).toBe(200);
+      expect(await call(token)).toBe("monthly_limit");
+      expect(await admin.addTopup(token, "topup_1", "2026-12")).toEqual({ ...topped, topups: 0, liveSecondsLimit: 200 * 60 });
+      expect(await admin.addTopup(token, "topup_6", "2026-12")).toEqual({ ...topped, topups: 1, liveSecondsLimit: 230 * 60 });
+    });
+
+    it("refuses a top-up from any HTTP request, the install's own token included", async () => {
+      const h = harness({ LIVE_METERING: "1" });
+      const { admin } = adminOf(h);
+      const install = await h.register();
+      await admin.setTier(install.token, "member", "standard");
+      const paths = ["/InstallAdmin/addTopup", "/addTopup", "/topup", "/v1/topup", "/v1/topups", "/v1/installs/topup",
+        `/admin/installs/${install.installID}/topup`, "/admin/topup", "/admin/addTopup", "/v1/usage/topup"];
+      for (const path of paths) {
+        for (const token of [install.token, ADMIN, undefined]) {
+          for (const payload of [{ install: install.token, purchaseId: "topup_1", month: "2026-11" }, [install.token, "topup_1", "2026-11"]]) {
+            expect((await h.request(path, { token, body: payload })).status).toBeGreaterThanOrEqual(400);
+          }
+        }
+      }
+      expect(await body(await h.request("/v1/usage", { method: "GET", token: install.token }))).toMatchObject({ liveSecondsLimit: 200 * 60 });
+      expect(readFileSync(new URL("../src/app.ts", import.meta.url), "utf8")).not.toMatch(/addTopup|install_topups|trialEndsAt/);
+    });
+
+    it("keeps one trial per account, so a new install on the same Mac can't start another", async () => {
+      const h = harness({
+        LIVE_METERING: "1", GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100",
+        MEMBER_PLAN_CAPS: JSON.stringify({ trial: { dailyCents: 100_000, monthlyCents: 300 } }),
+      });
+      const { admin } = adminOf(h);
+      const device = "b".repeat(32);
+      const first = await body(await h.request("/v1/installs", { body: { device: device } }));
+      const ends = h.now() + 7 * DAY;
+      await admin.setTier(first.token, "member", "trial", { account: "acct_trial", trialEndsAt: ends });
+      const call = jevCall(h);
+      for (let i = 0; i < 3; i++) expect(await call(first.token)).toBe(200);
+      await h.local.addLiveUsage({ installID: first.installID, sessionID: "live_a", weightedSeconds: 90 * 60, cents: 0, now: h.now() });
+      h.advance(DAY);
+      const again = await body(await h.request("/v1/installs", { body: { device: device } }));
+      expect(await admin.setTier(again.token, "member", "trial", { account: "acct_trial", trialEndsAt: ends })).toMatchObject({ plan: "trial", trialEndsAt: ends });
+      expect(await call(again.token)).toBe("monthly_limit");
+      expect(await usageOf(h, again.token)()).toMatchObject({ liveSeconds: 90 * 60, liveSecondsLimit: 90 * 60, capped: true });
+    });
+
+    it("never moves a trial's end past 31 days from its start, nor once it has ended", async () => {
+      const h = harness({ LIVE_METERING: "1" });
+      const { admin } = adminOf(h);
+      const { token } = await h.register();
+      const start = h.now();
+      await admin.setTier(token, "member", "trial", { account: "acct_trial", trialEndsAt: start + 20 * DAY });
+      h.advance(15 * DAY);
+      expect(await admin.setTier(token, "member", "trial", { account: "acct_trial", trialEndsAt: start + 35 * DAY })).toEqual({ ok: false, error: "bad_request" });
+      expect(await admin.setTier(token, "member", "trial", { account: "acct_trial", trialEndsAt: start + 31 * DAY })).toMatchObject({ trialEndsAt: start + 31 * DAY });
+      h.setClock(start + 31 * DAY);
+      expect(await admin.setTier(token, "member", "trial", { account: "acct_trial", trialEndsAt: start + 31 * DAY })).toMatchObject({ trialEndsAt: start + 31 * DAY });
+      expect(await admin.setTier(token, "member", "trial", { account: "acct_trial", trialEndsAt: start + 33 * DAY })).toEqual({ ok: false, error: "bad_request" });
+      expect(await admin.getInstall(token)).toMatchObject({ plan: "trial", trialEndsAt: start + 31 * DAY });
+      expect(await usageOf(h, token)()).toMatchObject({ tier: "none", liveSecondsLimit: 0 });
+    });
+
+    it("tops up only a member install that isn't revoked", async () => {
+      const h = harness({ LIVE_METERING: "1" });
+      const { admin } = adminOf(h);
+      const plain = await h.register();
+      const none = await h.register();
+      const revoked = await h.register();
+      const owner = await h.register();
+      await admin.setTier(none.token, "none");
+      await admin.setTier(revoked.token, "member", "standard");
+      await admin.revoke(revoked.token);
+      await admin.setTier(owner.token, "developer");
+      for (const { token } of [plain, none, revoked, owner]) {
+        expect(await admin.addTopup(token, "topup_1", "2026-11")).toEqual({ ok: false, error: "not_member" });
+      }
+      expect(await usageOf(h, plain.token)()).toMatchObject({ liveSecondsLimit: 200 * 60 });
+    });
+
+    it("reads the top-up and trial vars as numbers or strings, refuses other types, and bounds TRIAL_DAYS at 31", () => {
+      const base = { OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c" };
+      expect(loadConfig({ ...base, TOPUP_MAX_PER_MONTH: 0, TOPUP_LIVE_MINUTES: "45", TRIAL_DAYS: 3 }).metering)
+        .toMatchObject({ trialDays: 3, topup: { liveMinutes: 45, maxPerMonth: 0 } });
+      for (const [name, value] of [["TRIAL_DAYS", "1e6"], ["TRIAL_DAYS", "32"], ["TOPUP_MAX_PER_MONTH", {}], ["TOPUP_LIVE_MINUTES", true]] as const) {
+        expect(() => loadConfig({ ...base, [name]: value })).toThrow(new RegExp(name));
+      }
+    });
+
+    it("gives top-up minutes only while the install has a tier, not once it's set to none or its trial ends", async () => {
+      const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none" });
+      const { admin } = adminOf(h);
+      const paid = await h.register();
+      await admin.setTier(paid.token, "member", "standard");
+      expect(await admin.addTopup(paid.token, "topup_1", "2026-11")).toMatchObject({ ok: true, liveSecondsLimit: 230 * 60 });
+      await admin.setTier(paid.token, "none");
+      expect(await usageOf(h, paid.token)()).toMatchObject({ tier: "none", liveSecondsLimit: 0, capped: true });
+      const refused = await h.request("/v1/live/sessions", { token: paid.token, body: live });
+      expect((await body(refused)).error.code).toBe("live_limit");
+      const trial = await h.register();
+      await admin.setTier(trial.token, "member", "trial", { account: "acct_trial", trialEndsAt: h.now() + DAY });
+      expect(await admin.addTopup(trial.token, "topup_1", "2026-11")).toMatchObject({ ok: true, liveSecondsLimit: 120 * 60 });
+      h.advance(DAY);
+      expect(await usageOf(h, trial.token)()).toMatchObject({ tier: "none", liveSecondsLimit: 0, capped: true });
+    });
+
+    it("doesn't count what the Mac spent earlier on the day its trial starts against the trial cap", async () => {
+      const h = harness({
+        GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100", MEMBER_DAILY_CENTS: "100000",
+        MEMBER_PLAN_CAPS: JSON.stringify({ trial: { dailyCents: 100_000, monthlyCents: 300 } }),
+      });
+      const { admin } = adminOf(h);
+      const { token } = await h.register();
+      const call = jevCall(h);
+      await admin.setTier(token, "member");
+      for (let i = 0; i < 5; i++) expect(await call(token)).toBe(200);
+      await admin.setTier(token, "member", "trial", { account: "acct_trial" });
+      for (let i = 0; i < 3; i++) expect(await call(token)).toBe(200);
+      expect(await call(token)).toBe("monthly_limit");
+    });
+
+    it("hangs up a member's Live session once its spend reaches its trial or monthly cap", async () => {
+      const h = harness({
+        LIVE_METERING: "1", GLOBAL_DAILY_CENTS: "100000",
+        MEMBER_PLAN_CAPS: JSON.stringify({ standard: { dailyCents: 1_000, monthlyCents: 500 }, trial: { dailyCents: 300, monthlyCents: 800 } }),
+      });
+      const { admin } = adminOf(h);
+      const memberCaps = h.config.limits.memberCaps;
+      for (const [plan, cap] of [["trial", 800], ["standard", 500]] as const) {
+        const { installID, token } = await h.register();
+        await admin.setTier(token, "member", plan, plan === "trial" ? { account: "acct_trial" } : undefined);
+        const report = (cents: number) => h.local.addLiveUsage({
+          installID, sessionID: `live_${plan}`, weightedSeconds: cents, cents, now: h.now(), memberCaps,
+        });
+        expect((await report(cap - 1)).capped, plan).toBe(false);
+        expect((await report(cap)).capped, plan).toBe(true);
+      }
+      const worker = readFileSync(new URL("../src/worker.ts", import.meta.url), "utf8");
+      expect(worker).toMatch(/addLiveUsage\(\{[^}]*memberCaps: config\.limits\.memberCaps/);
+    });
+  });
+
+  describe("plans, trials and top-ups per brain account", () => {
+    const DAY = 86_400_000;
+    const usageOf = (h: ReturnType<typeof harness>, token: string) => async () => body(await h.request("/v1/usage", { method: "GET", token }));
+    const jevCall = (h: ReturnType<typeof harness>) => async (token: string) => {
+      const response = await h.request("/v1/jev", { token, body: jev });
+      return response.status === 200 ? 200 : (await body(response)).error.code;
+    };
+
+    it("shares one account's plan, Live minutes and caps across its installs, and leaves other installs alone", async () => {
+      const h = harness({
+        LIVE_METERING: "1", DEFAULT_TIER: "none", GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100",
+        MEMBER_PLAN_LIVE_MINUTES: '{"standard":10}', MEMBER_PLAN_CAPS: JSON.stringify({ standard: { dailyCents: 300, monthlyCents: 500 } }),
+      });
+      const { admin } = adminOf(h);
+      const [mac, phone, other] = [await h.register(), await h.register(), await h.register()];
+      for (const install of [mac, phone]) {
+        expect(await admin.setTier(install.token, "member", "standard", { account: "acct_1" })).toEqual({
+          ok: true, installID: install.installID, tier: "member", plan: "standard", revoked: false, account: "acct_1",
+        });
+      }
+      await admin.setTier(other.token, "member", "standard");
+      await h.local.addLiveUsage({ installID: mac.installID, sessionID: "live_a", weightedSeconds: 6 * 60, cents: 0, now: h.now() });
+      expect(await usageOf(h, phone.token)()).toMatchObject({ liveSeconds: 6 * 60, liveSecondsLimit: 10 * 60, capped: false });
+      await h.local.addLiveUsage({ installID: phone.installID, sessionID: "live_b", weightedSeconds: 4 * 60, cents: 0, now: h.now() });
+      for (const install of [mac, phone]) {
+        expect(await usageOf(h, install.token)()).toMatchObject({ liveSeconds: 10 * 60, capped: true });
+        const refused = await h.request("/v1/live/sessions", { token: install.token, body: live });
+        expect((await body(refused)).error.code).toBe("live_limit");
+      }
+      expect(await usageOf(h, other.token)()).toMatchObject({ liveSeconds: 0, capped: false });
+      const call = jevCall(h);
+      for (const token of [mac.token, mac.token, phone.token]) expect(await call(token)).toBe(200);
+      expect(await call(phone.token)).toBe("daily_limit");
+      expect(await call(mac.token)).toBe("daily_limit");
+      for (let i = 0; i < 3; i++) expect(await call(other.token)).toBe(200);
+      h.setClock(Date.UTC(2026, 10, 21, 12, 0, 0));
+      for (const token of [phone.token, mac.token]) expect(await call(token)).toBe(200);
+      expect(await call(mac.token)).toBe("monthly_limit");
+      expect(await call(phone.token)).toBe("monthly_limit");
+      await admin.setTier(phone.token, "member", "pro", { account: "acct_1" });
+      expect(await admin.getInstall(mac.token)).toMatchObject({ plan: "pro", account: "acct_1" });
+      const top = (await body(await h.admin("/admin/usage", "GET"))).top.map((row: { installID: string }) => row.installID);
+      expect(top.some((scope: string) => scope.includes("brain:"))).toBe(false);
+    });
+
+    it("gives an account one trial ever, which a second device or a fresh install can't restart", async () => {
+      const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none" });
+      const { admin } = adminOf(h);
+      const start = h.now();
+      const mac = await h.register();
+      expect(await admin.setTier(mac.token, "member", "trial", { account: "acct_1" }))
+        .toMatchObject({ plan: "trial", account: "acct_1", trialEndsAt: start + 7 * DAY });
+      await h.local.addLiveUsage({ installID: mac.installID, sessionID: "live_a", weightedSeconds: 60 * 60, cents: 0, now: h.now() });
+      h.advance(2 * DAY);
+      const phone = await h.register();
+      expect(await admin.setTier(phone.token, "member", "trial", { account: "acct_1" })).toMatchObject({ trialEndsAt: start + 7 * DAY });
+      expect(await usageOf(h, phone.token)()).toMatchObject({ tier: "member", liveSeconds: 60 * 60, liveSecondsLimit: 90 * 60 });
+      h.setClock(start + 7 * DAY);
+      for (const install of [mac, phone]) expect(await usageOf(h, install.token)()).toMatchObject({ tier: "none", liveSecondsLimit: 0 });
+      const fresh = await h.register();
+      expect(await admin.setTier(fresh.token, "member", "trial", { account: "acct_1" })).toMatchObject({ trialEndsAt: start + 7 * DAY });
+      expect(await usageOf(h, fresh.token)()).toMatchObject({ tier: "none", liveSecondsLimit: 0 });
+      expect(await admin.setTier(fresh.token, "member", "standard", { account: "acct_1" })).toMatchObject({ plan: "standard" });
+      expect(await admin.setTier(fresh.token, "member", "trial", { account: "acct_1" })).toMatchObject({ trialEndsAt: start + 7 * DAY });
+      expect(await usageOf(h, mac.token)()).toMatchObject({ tier: "none" });
+      expect(await admin.setTier(fresh.token, "member", "trial")).toEqual({ ok: false, error: "bad_request" });
+      await admin.setTier(fresh.token, "none");
+      expect(await admin.setTier(fresh.token, "member", "trial")).toEqual({ ok: false, error: "bad_request" });
+      expect(await admin.setTier(fresh.token, "member", "trial", { account: "acct_1" })).toMatchObject({ trialEndsAt: start + 7 * DAY });
+      expect(await usageOf(h, fresh.token)()).toMatchObject({ tier: "none", liveSecondsLimit: 0 });
+      expect(await admin.addTopup(fresh.token, "topup_1", "2026-11")).toEqual({ ok: false, error: "not_member" });
+    });
+
+    it("keeps the brain account over a Google sign-in and the owner's tier route, and refuses an account id with spaces", async () => {
+      const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none" });
+      const { admin } = adminOf(h);
+      const { installID, token } = await h.register();
+      await admin.setTier(token, "member", "pro", { account: "acct_1" });
+      h.local.linkAccount({ installID, accountID: "google:owner", email: "owner@example.com", now: h.now() });
+      expect(await usageOf(h, token)()).toMatchObject({ tier: "member", liveSecondsLimit: 700 * 60 });
+      expect((await h.request(`/admin/installs/${installID}/tier`, { token: ADMIN, body: { tier: "none" } })).status).toBe(200);
+      expect(await admin.getInstall(token)).toMatchObject({ tier: "member", plan: "pro", account: "acct_1" });
+      expect(await usageOf(h, token)()).toMatchObject({ tier: "member", liveSecondsLimit: 700 * 60 });
+      for (const account of [" ", "acct 1", " acct_1", "acct_1\n"]) {
+        expect(await admin.setTier(token, "member", "pro", { account })).toEqual({ ok: false, error: "bad_request" });
+      }
+    });
+
+    it("applies a top-up once per account, whichever of its installs the brain sends it to", async () => {
+      const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none", TOPUP_MAX_PER_MONTH: "2" });
+      const { admin, lines } = adminOf(h);
+      const [mac, phone] = [await h.register(), await h.register()];
+      for (const install of [mac, phone]) await admin.setTier(install.token, "member", "standard", { account: "acct_1" });
+      expect(await admin.addTopup(mac.token, "topup_1", "2026-11")).toMatchObject({ ok: true, account: "acct_1", topups: 1, liveSecondsLimit: 230 * 60 });
+      expect(await admin.addTopup(phone.token, "topup_1", "2026-11")).toMatchObject({ ok: true, topups: 1, liveSecondsLimit: 230 * 60 });
+      expect(await admin.addTopup(phone.token, "topup_2", "2026-11")).toMatchObject({ ok: true, topups: 2, liveSecondsLimit: 260 * 60 });
+      expect(await usageOf(h, mac.token)()).toMatchObject({ liveSecondsLimit: 260 * 60 });
+      expect(await admin.addTopup(mac.token, "topup_3", "2026-11")).toEqual({ ok: false, error: "topup_limit" });
+      expect(lines.filter((line) => JSON.parse(line).action === "topup")).toHaveLength(2);
+      expect(lines.join("\n")).not.toContain("acct_1");
+    });
+
+    it("takes an install off its account when a call names none, and moves it to the account a call names", async () => {
+      const h = harness({ LIVE_METERING: "1", DEFAULT_TIER: "none" });
+      const { admin } = adminOf(h);
+      const [mac, phone] = [await h.register(), await h.register()];
+      for (const install of [mac, phone]) await admin.setTier(install.token, "member", "pro", { account: "acct_1" });
+      await h.local.addLiveUsage({ installID: mac.installID, sessionID: "live_a", weightedSeconds: 60, cents: 0, now: h.now() });
+      expect(await admin.setTier(phone.token, "none")).toEqual({ ok: true, installID: phone.installID, tier: "none", plan: null, revoked: false });
+      expect(await usageOf(h, phone.token)()).toMatchObject({ tier: "none", liveSeconds: 0, liveSecondsLimit: 0 });
+      expect(await admin.getInstall(mac.token)).toMatchObject({ tier: "member", plan: "pro", account: "acct_1" });
+      expect(await usageOf(h, mac.token)()).toMatchObject({ liveSeconds: 60, liveSecondsLimit: 700 * 60 });
+      await admin.setTier(mac.token, "member", "max", { account: "acct_2" });
+      expect(await usageOf(h, mac.token)()).toMatchObject({ liveSeconds: 0, liveSecondsLimit: 1_200 * 60 });
+      expect(await admin.setTier(mac.token, "developer")).toEqual({ ok: true, installID: mac.installID, tier: "developer", plan: null, revoked: false });
+      expect(await usageOf(h, mac.token)()).toMatchObject({ liveSecondsLimit: null });
+      for (const account of ["", "x".repeat(201), 7 as never]) {
+        expect(await admin.setTier(mac.token, "member", "standard", { account })).toEqual({ ok: false, error: "bad_request" });
+      }
+    });
   });
 });
 

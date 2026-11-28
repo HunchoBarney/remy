@@ -50,6 +50,7 @@ export class LedgerObject extends DurableObject<Env> {
   lookup(input: Parameters<Ledger["lookup"]>[0]) { return this.ledger.lookup(input); }
   setTier(input: Parameters<Ledger["setTier"]>[0]) { return this.ledger.setTier(input); }
   installState(input: Parameters<Ledger["installState"]>[0]) { return this.ledger.installState(input); }
+  addTopup(input: Parameters<Ledger["addTopup"]>[0]) { return this.ledger.addTopup(input); }
   addLiveUsage(input: Parameters<Ledger["addLiveUsage"]>[0]) { return this.ledger.addLiveUsage(input); }
   liveStatus(installID: string, now: number) { return this.ledger.liveStatus(installID, now); }
   linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) { return this.ledger.linkAccount(input); }
@@ -167,7 +168,7 @@ export class LiveMeter extends DurableObject<Env> {
       attach: (handlers) => attachSideband(config, session.sessionID, handlers),
       report: (usage) => ledger.addLiveUsage({
         installID: session.installID, sessionID: session.sessionID, globalDailyCents: config.limits.globalDailyCents,
-        anonymousDailyCents: config.limits.anonymousDailyCents, ...usage,
+        anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps, ...usage,
       }),
       wakeAt: (at) => (at === null ? storage.deleteAlarm() : storage.setAlarm(at)),
       save: async (state) => {
@@ -192,7 +193,10 @@ export class InstallAdmin extends WorkerEntrypoint<Env> {
   }
 
   getInstall(install: InstallRef) { return this.admin().getInstall(install); }
-  setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan) { return this.admin().setTier(install, tier, plan); }
+  setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan, options?: { account?: string; trialEndsAt?: number }) {
+    return this.admin().setTier(install, tier, plan, options);
+  }
+  addTopup(install: InstallRef, purchaseId: string, month: string) { return this.admin().addTopup(install, purchaseId, month); }
   revoke(install: InstallRef) { return this.admin().revoke(install); }
 }
 

@@ -114,13 +114,18 @@ entrypoint = "InstallAdmin"
 ```ts
 type InstallTier = "developer" | "member" | "none";
 type InstallRef = string /* raw jv1_ token */ | { tokenHash: string /* sha256Hex(token), 64 lowercase hex */ };
-type MemberPlan = "standard" | "pro" | "max";
+type MemberPlan = "standard" | "pro" | "max" | "trial";
 type InstallState =
-  | { ok: true; installID: string; tier: string | null; plan: MemberPlan | null; revoked: boolean }
-  | { ok: false; error: "unknown_install" | "unknown_tier" | "unknown_plan" };
+  | { ok: true; installID: string; tier: string | null; plan: MemberPlan | null; revoked: boolean;
+      account?: string /* the brain's account, when linked */; trialEndsAt?: number /* epoch ms, on trial only */ }
+  | { ok: false; error: "unknown_install" | "unknown_tier" | "unknown_plan" | "bad_request" };
+type TopupState =
+  | (InstallState & { ok: true; topups: number /* this month's */; liveSecondsLimit: number | null /* as /v1/usage reports it */ })
+  | { ok: false; error: "unknown_install" | "not_member" | "bad_request" | "wrong_month" | "topup_limit" };
 
 env.KEYS_ADMIN.getInstall(install: InstallRef): Promise<InstallState>;
-env.KEYS_ADMIN.setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan): Promise<InstallState>;
+env.KEYS_ADMIN.setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan, options?: { account?: string; trialEndsAt?: number }): Promise<InstallState>;
+env.KEYS_ADMIN.addTopup(install: InstallRef, purchaseId: string, month: string /* "YYYY-MM", UTC */): Promise<TopupState>;
 env.KEYS_ADMIN.revoke(install: InstallRef): Promise<InstallState>;
 ```
 
@@ -136,6 +141,40 @@ env.KEYS_ADMIN.revoke(install: InstallRef): Promise<InstallState>;
   `GLOBAL_DAILY_CENTS`. `none` takes the grant away, and the
   install is back in the anonymous pool on no Live minutes. `tier: null`
   means no tier was ever set.
+- **Per account.** `options.account` is the brain's account id (1 to 200
+  visible ASCII characters, no spaces). With it, `setTier` sets the tier and
+  plan for that account and links the install, and every linked install
+  shares the account's plan, Live minutes (`/v1/usage` shows the account's),
+  spend caps, trial and top-ups. The account's caps sum all its installs'
+  spend, and each install also keeps its plan's daily cap on its own as a
+  backstop. A call without `account` takes the install off its account, so
+  it counts on its own again (the owner's `developer` installs, and a Mac the
+  brain sets to `none`). A call naming another account moves it. The brain
+  account comes before a Google sign-in, and `POST /admin/installs/:id/tier`
+  sets only the install's own tier, which counts once it leaves its account.
+  Log lines don't name the account.
+- **Trial (KAR-295).** `setTier(install, "member", "trial", { account })`
+  needs an account (else `bad_request`), and its first call starts the
+  account's one trial ever: a second device or a fresh install linked later
+  shares it, and nothing restarts it, so moving to a plan and back keeps the
+  old end. It ends at `options.trialEndsAt` (epoch ms) or `TRIAL_DAYS`
+  later. A later `trialEndsAt` moves the end of a running trial, to at most
+  31 days after it started; a further end, or a move once the trial has
+  ended, is `bad_request`. The trial gets `MEMBER_PLAN_LIVE_MINUTES.trial`
+  (90) Live minutes for the whole trial, not counting Live the Mac used
+  before it, and `MEMBER_PLAN_CAPS.trial`: `dailyCents` a day and
+  `monthlyCents` over the whole trial (300 / 800: the $3 AI budget plus 90
+  Live minutes at 5¢). Once `trialEndsAt` passes the install reads as tier
+  `none`, with no Live minutes, until the brain puts it on a plan.
+- **Top-ups (KAR-296).** `addTopup` applies one "Add more this month" to a
+  `member` install that isn't revoked or past its trial (else `not_member`), for the current
+  UTC `month` only (another month is `wrong_month`): it adds
+  `TOPUP_LIVE_MINUTES` (30) to the install's Live minutes and
+  `TOPUP_BACKSTOP_CENTS` (700) to its monthly cap. It's idempotent per
+  `purchaseId` (1 to 200 characters). On a linked install it applies to the
+  account, once per `purchaseId` whichever of its installs gets the call. An
+  account, or an install on none, gets at most `TOPUP_MAX_PER_MONTH` (10) a
+  month, then `topup_limit`. The next month starts without them.
 - Unknown installs, malformed hashes and other tiers return `{ ok: false }`.
   A thrown error is a transport failure, so retry it.
 - Every method is idempotent. `revoke` turns the install away on every route
@@ -169,8 +208,11 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `GOOGLE_CLIENT_ID` | none | The Web application OAuth client whose redirect URI is this Worker's `/v1/auth/google/callback` |
 | `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1), except `member` and `developer` installs. Metered Live isn't counted: the tier's monthly minutes bound it |
 | `MEMBER_DAILY_CENTS` / `MEMBER_MONTHLY_CENTS` | 300 / 4000 | A `member` install on no plan: its spend per UTC day ($3, metered Live not counted) and per UTC month ($40, metered Live included): 429 `daily_limit` / `monthly_limit`. A `developer` install has no per-install cap |
-| `MEMBER_PLAN_CAPS` | none (wrangler.toml: standard 1000 / 2800, pro 2500 / 10000, max 5000 / 20000) | A JSON object of `{ dailyCents, monthlyCents }` per plan, replacing the no-plan caps above for a `member` on that plan; a plan it leaves out keeps the no-plan caps |
-| `MEMBER_PLAN_LIVE_MINUTES` | `{"standard":200,"pro":700,"max":1200}` | Live minutes a month for each plan a `member` install is on; no plan is `standard`. A `member` install's limit comes from here, not from `TIERS` |
+| `MEMBER_PLAN_CAPS` | trial 300 / 800 (wrangler.toml: standard 1000 / 2800, pro 2500 / 10000, max 5000 / 20000, trial 300 / 800) | A JSON object of `{ dailyCents, monthlyCents }` per plan, replacing the no-plan caps above for a `member` on that plan; `trial`'s `monthlyCents` covers the whole trial. A plan it leaves out keeps the no-plan caps, except `trial`, which keeps 300 / 800 |
+| `MEMBER_PLAN_LIVE_MINUTES` | `{"standard":200,"pro":700,"max":1200,"trial":90}` | Live minutes a month for each plan a `member` install is on, and `trial`'s for the whole trial; no plan is `standard`. A `member` install's limit comes from here, not from `TIERS` |
+| `TOPUP_LIVE_MINUTES` / `TOPUP_BACKSTOP_CENTS` | 30 / 700 | What one top-up (`addTopup`) adds for its UTC month: Live minutes, and cents on the install's monthly cap |
+| `TOPUP_MAX_PER_MONTH` | 10 | Top-ups an install can have in a UTC month |
+| `TRIAL_DAYS` | 7 | A trial's length when the brain doesn't pass `trialEndsAt`, at most 31 |
 | `GLOBAL_DAILY_CENTS` | 500 (3500 in wrangler.toml) | Estimated spend across all installs per day ($5 default, $35 deployed), metered Live included. At the cap new paid calls are refused and Live calls hang up like a capped month |
 | `ANONYMOUS_DAILY_CENTS` | `GLOBAL_DAILY_CENTS` | The part of the global cap that anonymous installs share per day, metered Live included: those whose tier wasn't assigned by Stripe or the admin, or is `none`, signed-in accounts with no plan among them. Past it they get 503 `service_daily_limit` while paid and developer accounts keep at least `GLOBAL_DAILY_CENTS` minus this. Must be at most `GLOBAL_DAILY_CENTS`; wrangler.toml sets 300 |
 | `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 20 / 120 | Requests per install per minute, and per signed-in account across its Macs. The `IP_LIMITER` binding also allows 300 `/v1` requests per network per minute |

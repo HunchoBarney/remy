@@ -150,11 +150,13 @@ export const DEFAULT_TIERS: Record<string, Tier> = {
   developer: { liveMinutes: null, tasks: null, priceUSD: 0 },
 };
 
-/** The plans a `member` install can be on (remy#113), with their default Live minutes a month. */
-export const MEMBER_PLANS = ["standard", "pro", "max"] as const;
-export const DEFAULT_MEMBER_LIVE_MINUTES: Record<(typeof MEMBER_PLANS)[number], number> = { standard: 200, pro: 700, max: 1_200 };
+/** The plans a `member` install can be on (remy#113), with their default Live minutes a month, and the trial's for the whole trial. */
+export const MEMBER_PLANS = ["standard", "pro", "max", "trial"] as const;
+export const DEFAULT_MEMBER_LIVE_MINUTES: Record<(typeof MEMBER_PLANS)[number], number> = { standard: 200, pro: 700, max: 1_200, trial: 90 };
+/** The trial's caps when MEMBER_PLAN_CAPS doesn't name it: a day, and the whole trial (KAR-295). */
+const DEFAULT_TRIAL_CAPS = { dailyCents: 300, monthlyCents: 800 };
 
-/** Reads TIERS, DEFAULT_TIER and MEMBER_PLAN_LIVE_MINUTES. Throws when one is malformed. */
+/** Reads TIERS, DEFAULT_TIER, MEMBER_PLAN_LIVE_MINUTES, the TOPUP_ vars and TRIAL_DAYS. Throws when one is malformed. */
 export function loadPlans(env: Record<string, unknown>): Plans {
   const raw = typeof env.TIERS === "string" ? env.TIERS.trim() : env.TIERS;
   const bad = new Error(
@@ -175,7 +177,7 @@ export function loadPlans(env: Record<string, unknown>): Plans {
   }
   const defaultTier = typeof env.DEFAULT_TIER === "string" && env.DEFAULT_TIER.trim() ? env.DEFAULT_TIER.trim() : "jarvis";
   if (!Object.hasOwn(tiers, defaultTier)) throw new Error(`DEFAULT_TIER names no tier in TIERS: ${defaultTier}.`);
-  const minutesBad = new Error("MEMBER_PLAN_LIVE_MINUTES must be a JSON object of standard, pro and max, each a number of minutes.");
+  const minutesBad = new Error("MEMBER_PLAN_LIVE_MINUTES must be a JSON object of standard, pro, max and trial, each a number of minutes.");
   let minutes: unknown = {};
   const rawMinutes = typeof env.MEMBER_PLAN_LIVE_MINUTES === "string" ? env.MEMBER_PLAN_LIVE_MINUTES.trim() : "";
   if (rawMinutes) {
@@ -185,7 +187,26 @@ export function loadPlans(env: Record<string, unknown>): Plans {
     || !Object.entries(minutes).every(([plan, value]) => (MEMBER_PLANS as readonly string[]).includes(plan) && amount(value, false))) {
     throw minutesBad;
   }
-  return { tiers: tiers as Record<string, Tier>, defaultTier, memberLiveMinutes: { ...DEFAULT_MEMBER_LIVE_MINUTES, ...minutes } };
+  const count = (name: string, fallback: number, whole = false, max = Number.POSITIVE_INFINITY) => {
+    const raw = env[name];
+    if (raw === undefined || (typeof raw === "string" && !raw.trim())) return fallback;
+    const value = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : Number.NaN;
+    if (!Number.isFinite(value) || value < 0 || value > max || (whole && !Number.isInteger(value))) {
+      throw new Error(`${name} must be a non-negative ${whole ? "whole " : ""}number${max < Number.POSITIVE_INFINITY ? ` of at most ${max}` : ""}.`);
+    }
+    return value;
+  };
+  return {
+    tiers: tiers as Record<string, Tier>,
+    defaultTier,
+    memberLiveMinutes: { ...DEFAULT_MEMBER_LIVE_MINUTES, ...minutes },
+    topup: {
+      liveMinutes: count("TOPUP_LIVE_MINUTES", 30),
+      backstopCents: count("TOPUP_BACKSTOP_CENTS", 700),
+      maxPerMonth: count("TOPUP_MAX_PER_MONTH", 10, true),
+    },
+    trialDays: count("TRIAL_DAYS", 7, false, 31),
+  };
 }
 
 /** Reads the Worker's secrets and vars. Throws when a required secret is missing. */
@@ -217,7 +238,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
   const anonymousDailyCents = number("ANONYMOUS_DAILY_CENTS", globalDailyCents);
   if (anonymousDailyCents > globalDailyCents) throw new Error("ANONYMOUS_DAILY_CENTS must be at most GLOBAL_DAILY_CENTS.");
   const noPlan = { dailyCents: number("MEMBER_DAILY_CENTS", 300), monthlyCents: number("MEMBER_MONTHLY_CENTS", 4_000) };
-  const capsBad = new Error("MEMBER_PLAN_CAPS must be a JSON object of standard, pro and max, each { dailyCents, monthlyCents }.");
+  const capsBad = new Error("MEMBER_PLAN_CAPS must be a JSON object of standard, pro, max and trial, each { dailyCents, monthlyCents }.");
   let planCaps: unknown = {};
   if (text("MEMBER_PLAN_CAPS")) {
     try { planCaps = JSON.parse(text("MEMBER_PLAN_CAPS")); } catch { throw capsBad; }
@@ -229,7 +250,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
     throw capsBad;
   }
   const memberCaps: Record<string, { dailyCents: number; monthlyCents: number }> = {
-    none: noPlan, ...Object.fromEntries(MEMBER_PLANS.map((plan) => [plan, noPlan])), ...planCaps,
+    none: noPlan, ...Object.fromEntries(MEMBER_PLANS.map((plan) => [plan, noPlan])), trial: DEFAULT_TRIAL_CAPS, ...planCaps,
   };
   return {
     openAIKey: secret("OPENAI_API_KEY"),

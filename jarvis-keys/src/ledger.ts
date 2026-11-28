@@ -71,8 +71,15 @@ export interface Tier {
 export interface Plans {
   tiers: Record<string, Tier>;
   defaultTier: string;
-  /** Live minutes a month for each plan a `member` install can be on; `standard`'s for one on no plan. */
+  /**
+   * Live minutes a month for each plan a `member` install can be on;
+   * `standard`'s for one on no plan, and `trial`'s for the whole trial.
+   */
   memberLiveMinutes: Record<string, number>;
+  /** What one "Add more this month" top-up adds for its UTC month, and how many an install can have a month. */
+  topup: { liveMinutes: number; backstopCents: number; maxPerMonth: number };
+  /** How long a trial lasts when the brain doesn't set its end. */
+  trialDays: number;
 }
 
 export interface LiveStatus {
@@ -135,6 +142,28 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS install_plans (
     install_id TEXT PRIMARY KEY,
     plan TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS brain_accounts (
+    account_id TEXT PRIMARY KEY,
+    tier TEXT NOT NULL,
+    plan TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS install_brain_accounts (
+    install_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS install_trials (
+    install_id TEXT PRIMARY KEY,
+    started_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    base_seconds REAL NOT NULL,
+    base_cents REAL NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS install_topups (
+    install_id TEXT NOT NULL,
+    purchase_id TEXT NOT NULL,
+    period TEXT NOT NULL,
+    PRIMARY KEY (install_id, purchase_id)
   )`,
   `CREATE TABLE IF NOT EXISTS live_usage (
     install_id TEXT NOT NULL,
@@ -200,6 +229,9 @@ export const PAUSED: Denial = {
   message: "Remy's service is paused by its owner.",
   retryAfter: 300,
 };
+
+/** The longest a trial can run from its start, however the brain moves its end. */
+export const MAX_TRIAL_MS = 31 * DAY;
 
 const NETWORK_LIMITED = "Too many new Macs were set up on this network today. Sign in to continue, or try again tomorrow.";
 
@@ -321,7 +353,8 @@ export class Ledger {
    * in the anonymous pool (see `pool`) must also fit `anonymousDailyCents`.
    * A `member` install's daily cap is its plan's `memberCaps` (`none` with no
    * plan), and its month's spend, Live included, must fit that plan's monthly
-   * cap; a `developer`
+   * cap raised by the month's top-ups; on a `trial` the monthly cap counts
+   * the spend since the trial started instead; a `developer`
    * install has no per-install cap, only the global one.
    * A call admitted with an `inFlight` id also takes one of the install's
    * and the service's in-flight slots until `charge` settles it with that
@@ -354,11 +387,12 @@ export class Ledger {
       this.hit("global_refusals", Math.floor(now / DAY), Number.MAX_SAFE_INTEGER);
       return serviceLimit;
     }
-    if (this.pool(install.id) === "anonymous" && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
-    const { tier, plan } = this.subject(install.id);
+    if (this.pool(install.id, now) === "anonymous" && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
+    const { tier, plan, trial, holder, account: accountScope } = this.subject(install.id, now);
     const own = this.spendScope(install.id);
     const caps = tier === "member" ? limits.memberCaps[plan ?? "none"] ?? limits.memberCaps.none : undefined;
-    if (!live && tier !== "developer" && overCap(own, caps?.dailyCents ?? limits.installDailyCents)) {
+    const scopes = caps && accountScope !== undefined ? [own, accountScope] : [own];
+    if (!live && tier !== "developer" && scopes.some((scope) => overCap(scope, caps?.dailyCents ?? limits.installDailyCents))) {
       return {
         status: 429,
         code: "daily_limit",
@@ -366,18 +400,22 @@ export class Ledger {
         retryAfter: untilTomorrow(now),
       };
     }
-    if (caps) {
-      const month = this.sql.all<{ cents: number }>(
-        "SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE scope IN (?, ?) AND day LIKE ?", own, `live:${own}`, `${utcPeriod(now)}-%`)[0];
-      if ((month?.cents ?? 0) + reserveCents > caps.monthlyCents) {
-        const date = new Date(now);
+    if (caps && this.periodSpend(accountScope ?? own, now, trial) + reserveCents > this.periodCap(holder, caps, now)) {
+      if (trial) {
         return {
           status: 429,
           code: "monthly_limit",
-          message: "This Mac reached this month's limit. It resets on the 1st, UTC.",
-          retryAfter: Math.ceil((Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) - now) / 1000),
+          message: "This Mac reached its trial's limit.",
+          retryAfter: Math.ceil((trial.endsAt - now) / 1000),
         };
       }
+      const date = new Date(now);
+      return {
+        status: 429,
+        code: "monthly_limit",
+        message: "This Mac reached this month's limit. It resets on the 1st, UTC.",
+        retryAfter: Math.ceil((Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) - now) / 1000),
+      };
     }
     if (inFlight !== undefined) {
       this.sql.all("DELETE FROM in_flight WHERE started_at <= ?", now - IN_FLIGHT_EXPIRY);
@@ -475,10 +513,27 @@ export class Ledger {
   /**
    * Puts an install on a tier, and a `member` install on `plan`, or on no
    * plan when it's omitted; false for an unknown install. The caller checks
-   * both exist.
+   * both exist. With `account` (the brain's account id) the tier and plan
+   * are that account's and the install draws on it (see `subject`); with
+   * `null` the install leaves any account and stands alone, and when it's
+   * left out any link stays, so only the install's own tier changes. The
+   * first time the account, or with none the install's Mac (see
+   * `spendScope`), goes on `trial` the trial starts at `trial.now` and ends
+   * at `trial.endsAt`, or `trialDays` later. Later calls never restart it. An
+   * `endsAt` moves the end of a running trial up to `MAX_TRIAL_MS` after it
+   * started; moving it further, or moving the end of a trial that has
+   * ended, is refused before anything changes.
    */
-  setTier(input: { installID: string; tier: string; plan?: string }): boolean {
+  setTier(input: {
+    installID: string; tier: string; plan?: string; account?: string | null; trial?: { now: number; endsAt?: number };
+  }): boolean | "trial_end_refused" {
     if (this.sql.all("SELECT id FROM installs WHERE id = ?", input.installID).length === 0) return false;
+    const trialKey = typeof input.account === "string" ? `brain:${input.account}` : this.spendScope(input.installID);
+    const endsAt = input.tier === "member" && input.plan === "trial" ? input.trial?.endsAt : undefined;
+    const running = endsAt === undefined ? undefined : this.sql.all<{ started_at: number; ends_at: number }>(
+      "SELECT started_at, ends_at FROM install_trials WHERE install_id = ?", trialKey)[0];
+    if (running && endsAt !== undefined && endsAt !== running.ends_at
+      && (running.ends_at <= (input.trial?.now ?? 0) || endsAt > running.started_at + MAX_TRIAL_MS)) return "trial_end_refused";
     this.sql.all(
       "INSERT INTO install_tiers (install_id, tier) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET tier = excluded.tier",
       input.installID, input.tier);
@@ -489,17 +544,98 @@ export class Ledger {
     } else {
       this.sql.all("DELETE FROM install_plans WHERE install_id = ?", input.installID);
     }
+    const plan = input.tier === "member" ? input.plan ?? null : null;
+    if (input.account === null) {
+      this.sql.all("DELETE FROM install_brain_accounts WHERE install_id = ?", input.installID);
+    } else if (input.account !== undefined) {
+      this.sql.all(
+        "INSERT INTO install_brain_accounts (install_id, account_id) VALUES (?, ?) ON CONFLICT (install_id) DO UPDATE SET account_id = excluded.account_id",
+        input.installID, input.account);
+      this.sql.all(
+        "INSERT INTO brain_accounts (account_id, tier, plan) VALUES (?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET tier = excluded.tier, plan = excluded.plan",
+        input.account, input.tier, plan);
+    }
+    if (plan === "trial" && input.trial) {
+      const { now } = input.trial;
+      const scope = trialKey;
+      const seconds = this.sql.all<{ seconds: number }>(
+        "SELECT seconds FROM live_usage WHERE install_id = ? AND period = ?", scope, utcPeriod(now))[0]?.seconds ?? 0;
+      const cents = this.sql.all<{ cents: number }>(
+        "SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE scope IN (?, ?) AND day = ?", scope, `live:${scope}`, utcDay(now))[0]?.cents ?? 0;
+      this.sql.all(
+        "INSERT INTO install_trials (install_id, started_at, ends_at, base_seconds, base_cents) VALUES (?, ?, ?, ?, ?) ON CONFLICT (install_id) DO NOTHING",
+        scope, now, endsAt ?? now + this.plans.trialDays * DAY, seconds, cents);
+      if (endsAt !== undefined) this.sql.all("UPDATE install_trials SET ends_at = ? WHERE install_id = ?", endsAt, scope);
+    }
     return true;
   }
 
-  /** A registered install's own tier, its plan when on `member`, and revocation, by its token's hash; null for none. */
-  installState(input: { tokenHash: string }): { installID: string; tier: string | null; plan: string | null; revoked: boolean } | null {
-    const row = this.sql.all<{ id: string; revoked_at: number | null; tier: string | null; plan: string | null }>(
-      `SELECT i.id, i.revoked_at, t.tier, p.plan FROM installs i LEFT JOIN install_tiers t ON t.install_id = i.id
-       LEFT JOIN install_plans p ON p.install_id = i.id WHERE i.token_hash = ?`,
+  /**
+   * A registered install's tier and its plan when on `member` (its
+   * account's when it has one), its account, when its trial ends while
+   * it's on `trial`, and revocation, by its token's hash; null for none.
+   */
+  installState(input: { tokenHash: string }): {
+    installID: string; tier: string | null; plan: string | null; revoked: boolean; account?: string; trialEndsAt?: number;
+  } | null {
+    const row = this.sql.all<{
+      id: string; revoked_at: number | null; account_id: string | null; tier: string | null; plan: string | null; ends_at: number | null;
+    }>(
+      `SELECT i.id, i.revoked_at, b.account_id, COALESCE(a.tier, t.tier) AS tier,
+         CASE WHEN a.account_id IS NULL THEN p.plan ELSE a.plan END AS plan, r.ends_at
+       FROM installs i LEFT JOIN install_tiers t ON t.install_id = i.id LEFT JOIN install_plans p ON p.install_id = i.id
+       LEFT JOIN install_brain_accounts b ON b.install_id = i.id LEFT JOIN brain_accounts a ON a.account_id = b.account_id
+       LEFT JOIN install_devices d ON d.install_id = i.id
+       LEFT JOIN install_trials r ON r.install_id = COALESCE('brain:' || b.account_id, 'device:' || d.device, i.id) WHERE i.token_hash = ?`,
       input.tokenHash)[0];
     if (!row) return null;
-    return { installID: row.id, tier: row.tier, plan: row.tier === "member" ? row.plan : null, revoked: row.revoked_at !== null };
+    const plan = row.tier === "member" ? row.plan : null;
+    return {
+      installID: row.id, tier: row.tier, plan, revoked: row.revoked_at !== null,
+      ...(row.account_id !== null ? { account: row.account_id } : {}),
+      ...(plan === "trial" && row.ends_at !== null ? { trialEndsAt: row.ends_at } : {}),
+    };
+  }
+
+  /**
+   * Records an "Add more this month" top-up for `period` on the install's
+   * account, or the install when it has none, once per `purchaseID`, so a
+   * replay on any of the account's installs changes nothing. Null when
+   * the account or install already has `topup.maxPerMonth` that month;
+   * `count` is the month's top-ups afterwards.
+   */
+  addTopup(input: { installID: string; purchaseID: string; period: string; now: number }): { applied: boolean; count: number } | null {
+    const { holder } = this.subject(input.installID, input.now);
+    const count = this.topups(holder, input.period);
+    if (this.sql.all("SELECT 1 FROM install_topups WHERE install_id = ? AND purchase_id = ?", holder, input.purchaseID).length > 0) {
+      return { applied: false, count };
+    }
+    if (count >= this.plans.topup.maxPerMonth) return null;
+    this.sql.all("INSERT INTO install_topups (install_id, purchase_id, period) VALUES (?, ?, ?)", holder, input.purchaseID, input.period);
+    return { applied: true, count: count + 1 };
+  }
+
+  /** Top-ups for a UTC month, by holder: `brain:<account>`, or an install's Mac (see `spendScope`). */
+  private topups(holder: string, period: string): number {
+    return this.sql.all<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM install_topups WHERE install_id = ? AND period = ?", holder, period)[0]?.count ?? 0;
+  }
+
+  /**
+   * A member's spend, metered Live included, that counts toward its monthly
+   * cap: since the start of the UTC month, or on a trial since the trial
+   * started, less what the scope spent earlier that day.
+   */
+  private periodSpend(scope: string, now: number, trial?: { startedAt: number; baseCents: number }): number {
+    const spent = this.sql.all<{ cents: number }>(
+      "SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE scope IN (?, ?) AND day >= ?",
+      scope, `live:${scope}`, trial ? utcDay(trial.startedAt) : `${utcPeriod(now)}-01`)[0]?.cents ?? 0;
+    return spent - (trial?.baseCents ?? 0);
+  }
+
+  /** A member's monthly cap, or its trial's cap, raised by its holder's top-ups for the month (see `topups`). */
+  private periodCap(holder: string, caps: { monthlyCents: number }, now: number): number {
+    return caps.monthlyCents + this.topups(holder, utcPeriod(now)) * this.plans.topup.backstopCents;
   }
 
   /**
@@ -646,18 +782,41 @@ export class Ledger {
   }
 
   /**
-   * Whose usage and tier an install draws on: its account's when signed in,
-   * else its Mac's usage (see `spendScope`) with its own tier.
+   * Whose usage and tier an install draws on: for an install the brain put
+   * on an account, that account's
+   * (`brain:<account>`, which is also `holder`, whose trial and top-ups
+   * count, and `account`, the spend scope its caps sum), else its Mac's
+   * usage, trial and top-ups (see `spendScope`, also `holder`) with its
+   * own tier, or with its Google account's tier and usage when it's signed
+   * in. A `trial` that has ended reads as tier `none`.
    */
-  private subject(installID: string): { key: string; tier?: string; plan?: string } {
-    const linked = this.sql.all<{ id: string; tier: string | null }>(
+  private subject(installID: string, now: number): {
+    key: string; holder: string; account?: string; tier?: string; plan?: string;
+    trial?: { startedAt: number; endsAt: number; baseSeconds: number; baseCents: number };
+  } {
+    const brain = this.sql.all<{ account_id: string; tier: string; plan: string | null }>(
+      `SELECT a.account_id, a.tier, a.plan FROM install_brain_accounts l JOIN brain_accounts a ON a.account_id = l.account_id
+       WHERE l.install_id = ?`,
+      installID)[0];
+    const linked = brain ? undefined : this.sql.all<{ id: string; tier: string | null }>(
       "SELECT a.id, a.tier FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?",
       installID)[0];
-    if (linked) return { key: `account:${linked.id}`, tier: linked.tier ?? undefined };
-    const own = this.sql.all<{ tier: string; plan: string | null }>(
+    if (linked) return { key: `account:${linked.id}`, holder: this.spendScope(installID), tier: linked.tier ?? undefined };
+    const own = brain ?? this.sql.all<{ tier: string; plan: string | null }>(
       "SELECT t.tier, p.plan FROM install_tiers t LEFT JOIN install_plans p ON p.install_id = t.install_id WHERE t.install_id = ?",
       installID)[0];
-    return { key: this.spendScope(installID), tier: own?.tier, plan: own?.plan ?? undefined };
+    const holder = brain ? `brain:${brain.account_id}` : this.spendScope(installID);
+    const base = { key: holder, holder, ...(brain ? { account: holder } : {}) };
+    if (own?.tier === "member" && own.plan === "trial") {
+      const row = this.sql.all<{ started_at: number; ends_at: number; base_seconds: number; base_cents: number }>(
+        "SELECT started_at, ends_at, base_seconds, base_cents FROM install_trials WHERE install_id = ?", holder)[0];
+      if (!row || row.ends_at <= now) return { ...base, tier: "none" };
+      return {
+        ...base, tier: "member", plan: "trial",
+        trial: { startedAt: row.started_at, endsAt: row.ends_at, baseSeconds: row.base_seconds, baseCents: row.base_cents },
+      };
+    }
+    return { ...base, tier: own?.tier, plan: own?.plan ?? undefined };
   }
 
   /**
@@ -666,8 +825,8 @@ export class Ledger {
    * other than `none`; else `anonymous`, which includes signed-in accounts
    * with no plan and installs on the default tier.
    */
-  private pool(installID: string): "member" | "anonymous" {
-    const { tier } = this.subject(installID);
+  private pool(installID: string, now: number): "member" | "anonymous" {
+    const { tier } = this.subject(installID, now);
     return tier !== undefined && tier !== "none" && Object.hasOwn(this.plans.tiers, tier) ? "member" : "anonymous";
   }
 
@@ -682,13 +841,14 @@ export class Ledger {
    * releases the reserve the session's slot held since admission, so spend
    * never counts both. `capped` is true once
    * the month's minutes are used up, the day's global spend reaches
-   * `globalDailyCents`, or, for an install in the anonymous pool, the
-   * pool's spend reaches `anonymousDailyCents`, so the meter hangs up in
-   * any case.
+   * `globalDailyCents`, for an install in the anonymous pool the pool's
+   * spend reaches `anonymousDailyCents`, or for a `member` its spend reaches
+   * its plan's monthly (or trial) cap in `memberCaps`, so the meter hangs
+   * up in any case.
    */
   addLiveUsage(input: {
     installID: string; sessionID: string; weightedSeconds: number; cents: number; now: number;
-    startedAt?: number; globalDailyCents?: number; anonymousDailyCents?: number;
+    startedAt?: number; globalDailyCents?: number; anonymousDailyCents?: number; memberCaps?: Limits["memberCaps"];
   }): {
     used: number; limit: number | null; capped: boolean;
   } {
@@ -704,7 +864,7 @@ export class Ledger {
       "INSERT INTO live_sessions (session_id, seconds, cents, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET seconds = excluded.seconds, cents = excluded.cents, updated_at = excluded.updated_at",
       sessionID, seconds, cents, now);
     if (seconds > prior.seconds) {
-      const key = this.subject(installID).key;
+      const key = this.subject(installID, now).key;
       const add = (period: string, amount: number) => {
         if (amount <= 0) return;
         this.sql.all(
@@ -722,22 +882,32 @@ export class Ledger {
     const status = this.liveStatus(installID, now);
     const day = utcDay(now);
     const overGlobal = input.globalDailyCents !== undefined && this.spent("global", day) >= input.globalDailyCents;
-    const overPool = input.anonymousDailyCents !== undefined && this.pool(installID) === "anonymous"
+    const overPool = input.anonymousDailyCents !== undefined && this.pool(installID, now) === "anonymous"
       && this.spent(ANONYMOUS_POOL, day) >= input.anonymousDailyCents;
-    return { used: status.liveSeconds, limit: status.liveSecondsLimit, capped: status.capped || overGlobal || overPool };
+    const { tier, plan, trial, holder, account } = this.subject(installID, now);
+    const caps = tier === "member" && input.memberCaps ? input.memberCaps[plan ?? "none"] ?? input.memberCaps.none : undefined;
+    const overMember = caps !== undefined
+      && this.periodSpend(account ?? this.spendScope(installID), now, trial) >= this.periodCap(holder, caps, now);
+    return { used: status.liveSeconds, limit: status.liveSecondsLimit, capped: status.capped || overGlobal || overPool || overMember };
   }
 
   liveStatus(installID: string, now: number): LiveStatus {
-    const subject = this.subject(installID);
+    const subject = this.subject(installID, now);
     const stored = subject.tier;
     const name = stored !== undefined && Object.hasOwn(this.plans.tiers, stored) ? stored : this.plans.defaultTier;
     const tier = this.plans.tiers[name];
     const period = utcPeriod(now);
-    const used = this.sql.all<{ seconds: number }>(
-      "SELECT seconds FROM live_usage WHERE install_id = ? AND period = ?", subject.key, period)[0]?.seconds ?? 0;
+    const { trial } = subject;
+    const used = trial
+      ? Math.max(0, (this.sql.all<{ seconds: number }>(
+        "SELECT COALESCE(SUM(seconds), 0) AS seconds FROM live_usage WHERE install_id = ? AND period >= ? AND period <= ?",
+        subject.key, utcPeriod(trial.startedAt), period)[0]?.seconds ?? 0) - trial.baseSeconds)
+      : this.sql.all<{ seconds: number }>(
+        "SELECT seconds FROM live_usage WHERE install_id = ? AND period = ?", subject.key, period)[0]?.seconds ?? 0;
     const minutes = name === "member" ? this.plans.memberLiveMinutes[subject.plan ?? "standard"] ?? this.plans.memberLiveMinutes.standard
       : tier.liveMinutes;
-    const limit = minutes === null ? null : minutes * 60;
+    const topups = name === "none" ? 0 : this.topups(subject.holder, period);
+    const limit = minutes === null ? null : (minutes + topups * this.plans.topup.liveMinutes) * 60;
     return {
       tier: name,
       period,
@@ -761,9 +931,10 @@ export class Ledger {
     if (input.slot !== undefined) this.sql.all("DELETE FROM live_open WHERE slot = ? AND session_id IS NULL", input.slot);
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
-    const own = this.spendScope(input.installID);
-    const pooled = this.pool(input.installID) === "anonymous" ? [ANONYMOUS_POOL] : [];
-    for (const scope of [input.live ? `live:${own}` : own, "global", ...pooled]) {
+    const { account } = this.subject(input.installID, input.now);
+    const mine = [this.spendScope(input.installID), ...(account === undefined ? [] : [account])];
+    const pooled = this.pool(input.installID, input.now) === "anonymous" ? [ANONYMOUS_POOL] : [];
+    for (const scope of [...mine.map((scope) => (input.live ? `live:${scope}` : scope)), "global", ...pooled]) {
       this.sql.all(
         "INSERT INTO spend (scope, day, cents) VALUES (?, ?, ?) ON CONFLICT (scope, day) DO UPDATE SET cents = cents + excluded.cents",
         scope, day, input.cents);
@@ -786,7 +957,7 @@ export class Ledger {
     const counts = this.sql.all<{ installs: number; revoked: number }>(
       "SELECT COUNT(*) AS installs, COUNT(revoked_at) AS revoked FROM installs")[0];
     const top = this.sql.all<{ scope: string; cents: number }>(
-      "SELECT scope, cents FROM spend WHERE day = ? AND scope != 'global' AND scope NOT LIKE 'pool:%' ORDER BY cents DESC LIMIT 20", day);
+      "SELECT scope, cents FROM spend WHERE day = ? AND scope != 'global' AND scope NOT LIKE 'pool:%' AND scope NOT LIKE 'brain:%' AND scope NOT LIKE 'live:brain:%' ORDER BY cents DESC LIMIT 20", day);
     return {
       day,
       paused: this.paused(),
@@ -857,7 +1028,7 @@ export class Ledger {
 
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
-  [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "installState" | "addLiveUsage" | "liveStatus"
+  [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
     | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"
     | "openLiveSession" | "endLiveSession"]:
