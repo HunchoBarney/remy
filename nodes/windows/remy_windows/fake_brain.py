@@ -21,7 +21,7 @@ from websockets.http11 import Request, Response
 from websockets.datastructures import Headers
 
 PUSHES = [
-    {"type": "features", "features": {}},
+    {"type": "features", "types": []},
     {"type": "quick", "items": []},
     {"type": "place", "place": {"city": "Test", "country": "US", "lat": 0, "lon": 0, "source": "ip"}},
     {"type": "weather", "place": {"city": "Test", "source": "ip"}},

@@ -584,7 +584,8 @@ def test_an_asking_in_a_browser_carries_the_page_host(origin):
     async def body():
         desktop = FakeDesktop()
         desktop.label = "Place order"
-        desktop.front = WindowInfo(pid=9, process="chrome.exe", class_name="Chrome_WidgetWin_1", title="Shop", hwnd=1)
+        desktop.front = desktop.at = WindowInfo(pid=9, process="chrome.exe", class_name="Chrome_WidgetWin_1",
+                                                title="Shop", hwnd=1)
         desktop.host = "xn--bcher-kva.de"
         async with session("yes", desktop) as (brain, _, _, _):
             call_id = await brain.call("computer", {"action": CLICK}, run="r1", origin=origin)
@@ -598,9 +599,31 @@ def test_an_asking_in_a_browser_carries_the_page_host(origin):
     ("http://Shop.Example.com.:8443/a", "shop.example.com"), ("localhost:8080", "localhost"),
     ("about:blank", None), ("chrome://settings", None), ("file:///C:/x.txt", None), ("search words here", None),
     ("", None), (None, None),
+    ("evil.com\\@mail.google.com", "evil.com"), ("https://evil.com\\@mail.google.com/", "evil.com"),
+    ("https:\\\\evil.com\\x", "evil.com"), ("http://a.com\\.b.com@c.com", "a.com"),
 ])
 def test_the_page_host_is_lowercase_punycode_or_left_out(text, host):
     assert policy.page_host(text) == host
+
+
+def test_aa01_page_host_and_the_link_gate_split_urls_the_same_way():
+    assert policy.web_split("https://evil.com\\@mail.google.com/").hostname == "evil.com"
+    assert policy.web_split(" \thttps://Exa\nmple.com/a ").hostname == "example.com"
+    assert policy.web_split("file:\\\\x").scheme == "file"
+    assert isinstance(policy.url_decision("https://evil.com\\@mail.google.com"), Deny)
+
+
+def test_aa02_an_asking_names_the_window_the_step_acts_on_not_the_foreground():
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = "Send"
+        target = desktop.at
+        desktop.front = WindowInfo(pid=9, process="chrome.exe", class_name="Chrome_WidgetWin_1", title="x", hwnd=777)
+        async with session("yes", desktop) as (brain, _, _, _):
+            call_id = await brain.call("computer", {"action": CLICK}, run="r1")
+            asking = await brain.asking(call_id)
+            assert asking["app"] == target.process != "chrome.exe"
+    run(body())
 
 
 # ---- Z-01, Z-04: drops onto the nav pane, more folders Windows runs things from ----

@@ -38,9 +38,9 @@ from urllib.parse import urlsplit
 from websockets.asyncio.client import connect as _connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from . import devicekey
+from . import devicekey, devicelink
 from .surface import Surface
-from .token import USER_AGENT
+from .token import USER_AGENT, RegistrationError, sha256_hex
 from .tools import TOOLS, Call, Result, ToolBox, failed, strip_reserved
 
 log = logging.getLogger("remy.node")
@@ -56,11 +56,18 @@ DEVICE_NAME_MAX = 30
 ASKING_KINDS = {"send", "delete", "other", "pay"}
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 HELLO_NEEDED = "Needs Windows Hello: approving a payment from this PC isn't available yet."
+JOIN_UNCHECKABLE = "A device asked to join your home without a security code to compare, so Remy didn't answer."
+LINK_ERRORS = {
+    "no_account": "This PC isn't in a Remy home yet, so it can't add devices.",
+    "rate_limited": "That's the most link codes for this hour. Try again later.",
+    "device_key_required": "This PC needs its security key to add devices. Sign in to Remy again.",
+}
+LINK_FAILED = "Remy can't make a link code right now. Try again in a minute."
 
 
-def confirm_seconds_left(expires_at: Any, now: float) -> float | None:
+def confirm_seconds_left(expires_at: Any, now: float, limit: float = CONFIRM_MAX_S) -> float | None:
     """How long a relayed confirm may stay up: until expires_at (epoch seconds or milliseconds, or an
-    ISO 8601 time), at most CONFIRM_MAX_S. None when it's missing, unreadable or already past."""
+    ISO 8601 time), at most limit. None when it's missing, unreadable or already past."""
     if isinstance(expires_at, bool):
         return None
     if isinstance(expires_at, (int, float)):
@@ -73,7 +80,7 @@ def confirm_seconds_left(expires_at: Any, now: float) -> float | None:
     else:
         return None
     left = at - now
-    return min(left, CONFIRM_MAX_S) if left > 0 else None
+    return min(left, limit) if left > 0 else None
 
 
 def asking_kind(question: str) -> str:
@@ -132,6 +139,7 @@ class Node:
         self.device_key = device_key
         self.http = http
         self._proof_retried = False
+        self._fingerprint = ""
         self.ws = None
         self.state = "connecting"
         self.calls: dict[str, tuple[Call, asyncio.Task]] = {}
@@ -142,8 +150,14 @@ class Node:
         self._send_lock = asyncio.Lock()
         self._stopping = False
         self._wake: asyncio.Event | None = None
+        self._connection: asyncio.Task | None = None
         self._replaced = 0
         self.confirms: dict[str, tuple[Any, asyncio.TimerHandle | None]] = {}  # open relayed confirms: action, expiry
+        self.can_link = False  # the brain lists devices.link in features (only on a keyed socket)
+        self.link_requests: set[str] = set()
+        self.joins: dict[str, tuple[str, asyncio.TimerHandle]] = {}
+        self._conflicted_joins: set[str] = set()
+        self._sent = 0
         self.asking_calls: set[str] = set()
         self.on_brain: Callable[[dict[str, Any]], None] | None = None
 
@@ -167,10 +181,19 @@ class Node:
         self._wake = asyncio.Event()
         delay = 1.0
         while not self._stopping:
-            wait, delay = await self._connect_once(delay)
+            self._wake.clear()
+            self._connection = asyncio.create_task(self._connect_once(delay))
+            try:
+                wait, delay = await self._connection
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                delay = 1.0
+                continue
+            finally:
+                self._connection = None
             if self._stopping:
                 break
-            self._wake.clear()
             try:
                 await asyncio.wait_for(self._wake.wait(), None if wait is None else wait * random.uniform(0.8, 1.2))
                 delay = 1.0
@@ -180,13 +203,23 @@ class Node:
     async def _connect_once(self, delay: float) -> tuple[float | None, float]:
         """One connection; returns (seconds to wait before the next, or None to wait for reconnect_now,
         and the next backoff)."""
+        url, key = self.url, self.device_key
         self._set_state("connecting")
-        token = self.token()
+        try:
+            token = self.token()
+        except RegistrationError as error:
+            log.warning("no install token: %s", error)
+            self._set_state("error", "Couldn't register this PC with Remy")
+            return delay, min(delay * 2, 300)
+        fingerprint = sha256_hex(token)[:12]
+        if fingerprint != self._fingerprint:
+            self._fingerprint = fingerprint
+            self.surface.set_fingerprint(fingerprint)
         headers = {"Authorization": f"Bearer {token}"}
-        if self.device_key is not None:
+        if key is not None:
             try:
-                headers.update(await asyncio.to_thread(devicekey.node_headers, devicekey.http_base(self.url), token,
-                                                       self.device_key, self.http))
+                headers.update(await asyncio.to_thread(devicekey.node_headers, devicekey.http_base(url), token,
+                                                       key, self.http))
             except devicekey.SignedOut:
                 log.info("brain refused the install token at challenge")
                 self._set_state("revoked")
@@ -198,10 +231,14 @@ class Node:
         kwargs: dict[str, Any] = {"additional_headers": headers,
                                   "open_timeout": 15, "ping_interval": 20, "max_size": 8 * 2**20,
                                   "user_agent_header": USER_AGENT}
-        if urlsplit(self.url).scheme == "wss":
+        if self.url != url:
+            return 0, delay
+        if urlsplit(url).scheme == "wss":
             kwargs["ssl"] = self.ssl_context
         try:
-            async with connect(self.url, **kwargs) as ws:
+            async with connect(url, **kwargs) as ws:
+                if self.url != url:
+                    return 0, delay
                 self.ws = ws
                 await self._send(self.hello())
                 ready = False
@@ -258,11 +295,13 @@ class Node:
         self._set_state("offline")
         return delay, min(delay * 2, 30)
 
-    async def _send(self, message: dict[str, Any]) -> None:
+    async def _send(self, message: dict[str, Any], guard: Callable[[], bool] | None = None) -> None:
         ws = self.ws
         if ws is None:
             return
         async with self._send_lock:
+            if self.ws is not ws or (guard is not None and not guard()):
+                return
             try:
                 await ws.send(json.dumps(message))
             except ConnectionClosed:
@@ -273,6 +312,13 @@ class Node:
             self._cancel(call_id)
         for confirm_id in list(self.confirms):
             self._close_confirm(confirm_id)
+        for join in list(self.joins):
+            self._close_join(join)
+        self._conflicted_joins.clear()
+        self.link_requests.clear()
+        if self.can_link:
+            self.can_link = False
+            self.surface.set_can_link(False)
         self.surface.hide_all()
         for run in list(self.remote_runs):
             self._hide_remote(run)
@@ -304,18 +350,120 @@ class Node:
                 waiting.set_result(message.get("yes") is True)
         elif kind == "confirm" and message.get("remote") is True:
             self._confirm(message)
+        elif kind == "confirm.cleared" and isinstance(message.get("id"), str):
+            self._close_confirm(message["id"])
         elif kind == "cancel":
             self._cancel(str(message.get("id")))
         elif kind == "ended":
             self._end_run(str(message.get("id")))
+        elif kind == "features":
+            types = message.get("types")
+            can = isinstance(types, list) and "devices.link" in types
+            if can != self.can_link:
+                self.can_link = can
+                self.surface.set_can_link(can)
+        elif kind == "devices.link":
+            self._link_minted(message)
+        elif kind == "error" and isinstance(message.get("id"), str) and message["id"] in self.link_requests:
+            self.link_requests.discard(message["id"])
+            error = message.get("error")
+            self.surface.link_failed(LINK_ERRORS.get(error, LINK_FAILED) if isinstance(error, str) else LINK_FAILED)
+        elif kind == "devices.join":
+            self._join(message)
+        elif kind == "devices.join.cleared" and isinstance(message.get("join"), str):
+            self._close_join(message["join"])
+            self._conflicted_joins.discard(message["join"])
         if kind in ("reply", "status", "ended") and self.on_brain:
             self.on_brain(message)
-        # ready, activity, features, quick, place, weather and anything newer need nothing here.
+        # ready, activity, quick, place, weather and anything newer need nothing here.
+
+    # ------------------------------------------------------------ device links (the PC adds a device, #172)
+
+    def _next_id(self, prefix: str) -> str:
+        self._sent += 1
+        return f"{prefix}{self._sent}"
+
+    def link_device(self) -> None:
+        """Ask the brain for a link code (thread-safe). Offered only while features lists devices.link."""
+        if self.loop is None:
+            return
+
+        def mint() -> None:
+            if self.can_link and self.ws is not None:
+                request = self._next_id("link")
+                self.link_requests.add(request)
+                asyncio.ensure_future(self._send({"type": "devices.link", "id": request}))
+
+        self.loop.call_soon_threadsafe(mint)
+
+    def _link_minted(self, message: dict[str, Any]) -> None:
+        request = message.get("id")
+        if not isinstance(request, str) or request not in self.link_requests:
+            return
+        self.link_requests.discard(request)
+        code = message.get("code")
+        left = confirm_seconds_left(message.get("expires_at"), time.time(), devicelink.LINK_MAX_S)
+        if not isinstance(code, str) or not devicelink.LINK_CODE.fullmatch(code) or left is None:
+            self.surface.link_failed(LINK_FAILED)
+            return
+        self.surface.show_link_code(code, left)
+
+    def _join(self, message: dict[str, Any]) -> None:
+        """devices.join {join, device: {id, kind?, name, fingerprint}, expires_at}: another install redeemed
+        this PC's link code. Only the person's own tap on the Allow prompt answers it (the prompt takes
+        hardware input only). The answer echoes the exact fingerprint shown on that prompt."""
+        join, device = message.get("join"), message.get("device")
+        if not isinstance(join, str) or not join or len(join) > 200 or join in self._conflicted_joins:
+            return
+        shown = device.get("fingerprint") if isinstance(device, dict) else None
+        if offer := self.joins.get(join):
+            if isinstance(device, dict) and "fingerprint" in device and shown != offer[0]:
+                self._conflicted_joins.add(join)
+                self._close_join(join)
+            return
+        left = confirm_seconds_left(message.get("expires_at"), time.time(), devicelink.LINK_MAX_S)
+        if left is None:
+            return
+        if not isinstance(shown, str) or not devicelink.FINGERPRINT.fullmatch(shown):
+            self.surface.notice(JOIN_UNCHECKABLE)
+            log.info("ignored a join without a fingerprint to compare")
+            return
+        name = plain_prompt(device["name"], DEVICE_NAME_MAX) if isinstance(device.get("name"), str) else ""
+        kind = devicelink.KINDS.get(device.get("kind"), "device") if isinstance(device.get("kind"), str) else "device"
+        loop = asyncio.get_running_loop()
+        offer = self.joins[join] = (shown, loop.call_later(left, self._close_join, join))
+
+        def answered(allow: bool) -> None:
+            loop.call_soon_threadsafe(self._answer_join, join, offer, allow is True)
+
+        self.surface.ask_join(f"join:{join}", name or "A new device", kind, shown, answered)
+
+    def _answer_join(self, join: str, offer: tuple[str, asyncio.TimerHandle], allow: bool) -> None:
+        def still_offered() -> bool:
+            if self.joins.get(join) is not offer or offer[1].when() <= asyncio.get_running_loop().time():
+                return False
+            self.joins.pop(join)
+            offer[1].cancel()
+            return True
+
+        asyncio.ensure_future(self._send({"type": "devices.join.answer", "id": self._next_id("join"),
+                                          "join": join, "fingerprint": offer[0], "allow": allow}, guard=still_offered))
+
+    def _close_join(self, join: str) -> None:
+        offer = self.joins.pop(join, None)
+        if offer is None:
+            return
+        offer[1].cancel()
+        self.surface.close_prompt(f"join:{join}")
 
     # ------------------------------------------------------------ relayed confirms (the PC as requester)
 
-    def _answer_confirm(self, confirm_id: str, yes: bool, action: Any) -> None:
+    def _answer_confirm(self, confirm_id: str, yes: bool, action: Any, tapped: bool = False) -> None:
+        """tapped: the person's own tap on the prompt answered (source "tap"); otherwise the node declined
+        it itself. A spoken yes never answers a relayed confirm."""
         answer: dict[str, Any] = {"type": "confirm.answer", "id": confirm_id, "yes": yes}
+        if tapped:
+            answer["source"] = "tap"
         if isinstance(action, str):
             answer["action"] = action
         asyncio.ensure_future(self._send(answer))
@@ -344,7 +492,7 @@ class Node:
         def answered(yes: bool) -> None:
             loop.call_soon_threadsafe(self._confirm_answered, confirm_id, yes is True)
 
-        self.surface.ask(f"confirm:{confirm_id}", shown, device or "another device", 0, answered)
+        self.surface.ask_confirm(f"confirm:{confirm_id}", shown, device or "another device", answered)
 
     def _confirm_answered(self, confirm_id: str, yes: bool) -> None:
         entry = self.confirms.pop(confirm_id, None)
@@ -353,7 +501,7 @@ class Node:
         action, expiry = entry
         if expiry is not None:
             expiry.cancel()
-        self._answer_confirm(confirm_id, yes, action)
+        self._answer_confirm(confirm_id, yes, action, tapped=True)
 
     def _close_confirm(self, confirm_id: str) -> None:
         entry = self.confirms.pop(confirm_id, None)
@@ -483,19 +631,24 @@ class Node:
 
         self.loop.call_soon_threadsafe(wake)
 
+    def restart_connection(self) -> None:
+        """On the brain loop: invalidate the current connection, including an unfinished handshake."""
+        self.ws = None
+        self._set_state("connecting")
+        self._drop_all()
+        self._proof_retried = False
+        self._replaced = 0
+        if self._connection is not None:
+            self._connection.cancel()
+        if self._wake is not None:
+            self._wake.set()
+
     def shutdown(self) -> None:
         self._stopping = True
         if self.loop is None:
             return
 
-        def close() -> None:
-            if self._wake is not None:
-                self._wake.set()
-            self._drop_all()
-            if self.ws is not None:
-                asyncio.ensure_future(self.ws.close())
-
-        self.loop.call_soon_threadsafe(close)
+        self.loop.call_soon_threadsafe(self.restart_connection)
 
 
 __all__ = ["Node", "Result", "check_brain_url", "is_loopback"]

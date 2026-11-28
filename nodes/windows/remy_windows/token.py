@@ -12,12 +12,16 @@ import secrets
 import ssl
 import urllib.request
 
+from . import build_info
+
 KEYS_URL = "https://jarvis-keys.gokayakusa.workers.dev"
+# A source checkout's install (the one bound on staging); an installed Remy keeps one per brain, see
+# config.credential_targets.
 TOKEN_TARGET = "Remy/install-token"
 DEVICE_TARGET = "Remy/device-id"
 TOKEN_PATTERN = re.compile(r"^jv1_[A-Za-z0-9_-]{43}$")
 # Cloudflare turns away Python's default User-Agent (error 1010), so the node names itself.
-USER_AGENT = "Remy-Windows/0.1.0"
+USER_AGENT = f"Remy-Windows/{build_info.VERSION}"
 
 
 class RegistrationError(Exception):
@@ -91,21 +95,24 @@ def _post_install(device: str, context: ssl.SSLContext, keys_url: str) -> str:
 
 
 def install_token(store: CredentialStore | None = None, register: bool = True,
-                  keys_url: str = KEYS_URL, post=_post_install) -> str:
-    """The stored token, registering one first when there is none."""
+                  keys_url: str = KEYS_URL, post=_post_install,
+                  targets: tuple[str, str] = (TOKEN_TARGET, DEVICE_TARGET)) -> str:
+    """The stored token, registering one first when there is none. targets: the Credential Manager
+    names for the token and the device id."""
     store = store or CredentialStore()
-    token = store.read(TOKEN_TARGET)
+    token_target, device_target = targets
+    token = store.read(token_target)
     if token and TOKEN_PATTERN.match(token):
         return token
     if not register:
         raise RegistrationError("This PC has no install token yet. Run: python -m remy_windows register")
-    device = store.read(DEVICE_TARGET)
+    device = store.read(device_target)
     if not device or not re.fullmatch(r"[0-9a-f]{32}", device):
         device = secrets.token_hex(16)
-        store.write(DEVICE_TARGET, device)
+        store.write(device_target, device)
     token = post(device, tls_context(), keys_url)
-    store.write(TOKEN_TARGET, token)
-    if store.read(TOKEN_TARGET) != token:
+    store.write(token_target, token)
+    if store.read(token_target) != token:
         raise RegistrationError("Credential Manager didn't keep the token.")
     return token
 

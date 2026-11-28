@@ -309,7 +309,8 @@ class ToolBox:
             act()
         return run
 
-    async def _decide(self, decision: policy.Decision, ask: Asker, call: Call) -> tuple[Result | None, bool]:
+    async def _decide(self, decision: policy.Decision, ask: Asker, call: Call,
+                      window: policy.WindowInfo | None = None) -> tuple[Result | None, bool]:
         """(a result that ends the call, whether the person was asked). For another device's request, a
         step only a yes on this PC approves (policy.ONLY_HERE) is refused here, and so is a question
         longer than the brain relays whole (REMOTE_PROMPT_MAX)."""
@@ -323,7 +324,7 @@ class ToolBox:
             return failed(decision.reason), False
         if isinstance(decision, Ask):
             kind = decision.remote_kind or decision.kind if call.origin else decision.kind
-            app, host = await self.on_desktop(self.desktop.front_app)
+            app, host = await self.on_desktop(self.desktop.front_app, window.hwnd if window else None)
             return (None if await ask(Question(decision.question, kind, app, host)) else DECLINED), True
         return None, False
 
@@ -370,7 +371,7 @@ class ToolBox:
                 owner = await self.on_desktop(d.foreground) if selection is not None else None
                 decision = policy.mouse_decision(kind, element, context, window, item, d.open_handler, selection,
                                                  owner, button)
-                stop, _ = await self._decide(decision, ask, call)
+                stop, _ = await self._decide(decision, ask, call, window)
                 if stop:
                     return stop
             self._cursor(call, x, y, kind)
@@ -400,10 +401,10 @@ class ToolBox:
             end_window, end, _, end_item, _ = await self.on_desktop(self._mouse_target, *points[-1], True)
             end_folder = await self.on_desktop(d.shell_folder_at, *points[-1])
             owner = await self.on_desktop(d.foreground) if selection is not None else None
+            drop = policy.drop_decision(start, end_item, end_folder, end, end_window)
             decision = policy.stricter(
-                policy.mouse_decision("drag", element, context, window, None, d.open_handler, selection, owner),
-                policy.drop_decision(start, end_item, end_folder, end, end_window))
-            stop, _ = await self._decide(decision, ask, call)
+                policy.mouse_decision("drag", element, context, window, None, d.open_handler, selection, owner), drop)
+            stop, _ = await self._decide(decision, ask, call, end_window if decision is drop else window)
             if stop:
                 return stop
             self._cursor(call, *points[0], "move")
@@ -438,7 +439,7 @@ class ToolBox:
             typed = self._typed.get(window.hwnd) if terminal else None
             decision = (policy.type_decision(text, focus, window, typed, d.open_handler) if kind == "type"
                         else policy.keypress_decision(names, focus, window, context, typed, d.open_handler, selection))
-            stop, asked = await self._decide(decision, ask, call)
+            stop, asked = await self._decide(decision, ask, call, window)
             if stop:
                 return stop
             act = (lambda: d.type_text(text, lambda: call.stopped)) if kind == "type" else (lambda: d.press(names))
