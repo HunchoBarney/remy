@@ -143,6 +143,10 @@ enum CuaPolicy {
     static func consequentialPress(tool: String, args: [String: JSONValue], elementText: String?)
         -> (consequence: Consequence, label: String, coverage: String)? {
         let label = elementText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if tool == "drag" {
+            if let consequence = dropConsequence(label) { return (consequence, label, label) }
+            return label.isEmpty ? (.unnamed, label, "") : nil
+        }
         if pressTools.contains(tool) {
             if let consequence = Consequence.of(control: label) { return (consequence, label, label) }
             return label.isEmpty ? (.unnamed, label, "") : nil
@@ -159,6 +163,17 @@ enum CuaPolicy {
         let field = " " + normalize(label.lowercased()) + " "
         guard command || (modifiers.isEmpty && composeWords.contains { field.contains(" \($0) ") }) else { return nil }
         return (.send, command ? "\u{2318}Return" : "Return", "send")
+    }
+
+    /// What a drag does by where it lands, so it's judged as a press of its drop target (JARA-174 gap 5): onto a Trash or
+    /// bin it deletes, onto a Send, Pay or Delete it presses that, and onto an upload, attach or compose area it sends.
+    static func dropConsequence(_ target: String) -> Consequence? {
+        let words = " " + normalize(target.lowercased()) + " "
+        if words.contains(" trash ") || words.contains(" bin ") { return .delete }
+        if let consequence = Consequence.of(control: target) { return consequence }
+        let areas = ["upload", "attach", "drop file", "drop here", "drop a ", "drop your", "drag and drop", "drag file"]
+        if areas.contains(where: { words.contains(" \($0)") }) || (composeWords + ["compose"]).contains(where: { words.contains(" \($0) ") }) { return .send }
+        return nil
     }
 
     /// The keys a press_key or hotkey call presses: its key, its keys or chord, and its modifiers, with ⌘ and ⌃ under one name each.

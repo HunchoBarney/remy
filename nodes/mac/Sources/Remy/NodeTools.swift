@@ -77,6 +77,9 @@ final class NodeTools {
     /// app, so a type cua-driver won't deliver by element can go to the
     /// field's position instead.
     private var fields: [String: (pid: Int, window: Int, rect: CGRect, origin: CGPoint?, secure: Bool)] = [:]
+    /// Where those elements sit in their window's screenshot pixels, the space of a pixel drag, so a drag is judged by
+    /// what it drops on.
+    private var pixels: [String: CGRect] = [:]
     /// The cua-driver snapshots this run's own window reads returned. cua-driver accepts any live element
     /// token, whichever session read it, so a run that guesses or borrows another run's token could act
     /// in that run's window; a run may use only tokens from its own snapshots.
@@ -262,14 +265,9 @@ final class NodeTools {
         case .deny(let why): return .failed(why)
         case .askFirst(.unnamed):
             guard let shown = near?() ?? readConsequence(pid: pid, window: args["window_id"]?.integer, around: args["element_token"]?.string) else { break }
-            let place = ["x", "y", "element_token"].compactMap { args[$0].map { "\($0)" } }.joined(separator: ",")
-            return confirm(Consequence.unnamed.question(target: shown), step: [tool, pid.map(String.init) ?? "", args["window_id"]?.integer.map(String.init) ?? "",
-                                                                                 "unnamed", place].joined(separator: "|"), approval: approval)
+            return confirm(Consequence.unnamed.question(target: shown, dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: "unnamed"), approval: approval)
         case .askFirst(let consequence) where consequence != .unnamed:
-            let window = args["window_id"]?.integer.map(String.init) ?? ""
-            let typed = (args["text"] ?? args["value"])?.string ?? ""
-            return confirm(consequence.question(target: label ?? ""), step: [tool, pid.map(String.init) ?? "", window, label ?? "", typed].joined(separator: "|"),
-                           approval: approval)
+            return confirm(consequence.question(target: label ?? "", dropping: tool == "drag"), step: Self.pressStep(tool, args, pid: pid, label: label ?? ""), approval: approval)
         case .allow, .needsConfirm, .askFirst: break
         }
         if let shown = formSubmit(tool, args, pid: pid) {
@@ -285,6 +283,16 @@ final class NodeTools {
         guard typed.contains(where: \.isNewline) else { return nil }
         return check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null, "element_token": args["element_token"] ?? .null],
                      label: label, pid: pid, approval: approval)
+    }
+
+    /// The step a press's yes releases: the control, and where it is (its element token, pixel, menu path or drag points),
+    /// so his yes to one Send never presses another Send in the same window (JARA-174 gap 12).
+    static func pressStep(_ tool: String, _ args: [String: JSONValue], pid: Int32?, label: String) -> String {
+        let place: String = ["x", "y", "element_token", "path", "from_x", "from_y", "to_x", "to_y"].compactMap { args[$0].map { "\($0)" } }.joined(separator: ",")
+        let app: String = pid.map(String.init) ?? ""
+        let window: String = args["window_id"]?.integer.map(String.init) ?? ""
+        let typed: String = (args["text"] ?? args["value"])?.string ?? ""
+        return [tool, app, window, label, place, typed].joined(separator: "|")
     }
 
     /// Asks before a step only the person can approve, such as a send or a
@@ -304,6 +312,7 @@ final class NodeTools {
         next.snapshotApps.merge(snapshotApps) { mine, _ in mine }
         next.labels.merge(labels) { mine, _ in mine }
         next.fields.merge(fields) { mine, _ in mine }
+        next.pixels.merge(pixels) { mine, _ in mine }
         next.workingPID = next.workingPID ?? workingPID
     }
 
@@ -533,9 +542,11 @@ final class NodeTools {
                 return nil
             }
             guard let from = path.first, let to = path.last, path.count >= 2 else { return .failed("A drag needs two points.") }
-            if let stop = check("drag", ["window_id": .number(Double(shot.windowID))], label: elementLabel(atPixel: from.0, from.1), pid: shot.pid, approval: approval) { return stop }
-            return try await cuaCall("drag", window.merging([
-                "from_x": .number(from.0), "from_y": .number(from.1), "to_x": .number(to.0), "to_y": .number(to.1)]) { $1 })
+            let points: [String: JSONValue] = ["from_x": .number(from.0), "from_y": .number(from.1), "to_x": .number(to.0), "to_y": .number(to.1)]
+            let drop = hitElement(atPixel: to.0, to.1)
+            if let stop = check("drag", points.merging(["window_id": .number(Double(shot.windowID))]) { $1 }, label: drop.flatMap(Self.pressLabel), pid: shot.pid,
+                                approval: approval, near: { drop.flatMap(Self.nearby) }) { return stop }
+            return try await cuaCall("drag", window.merging(points) { $1 })
         default:
             return .failed("Unknown computer action \(kind).")
         }
@@ -833,6 +844,18 @@ final class NodeTools {
         return Self.nearby(element)
     }
 
+    /// What a pixel drag drops on, from this run's reads of its window: the smallest labelled element whose screenshot
+    /// frame holds the drop point. cua-driver drags by pixel only, so no element token names it.
+    func dropLabel(_ args: [String: JSONValue], pid: Int32?) -> String? {
+        guard let pid, let x = args["to_x"]?.double, let y = args["to_y"]?.double else { return nil }
+        let window = args["window_id"]?.integer
+        let under = pixels.filter { token, rect in
+            guard let field = fields[token], Int32(exactly: field.pid) == pid, window == nil || field.window == window, labels[token] != nil else { return false }
+            return rect.contains(CGPoint(x: x, y: y))
+        }
+        return under.min { ($0.value.width * $0.value.height, $0.key) < ($1.value.width * $1.value.height, $1.key) }.flatMap { labels[$0.key] }
+    }
+
     /// The label a run_steps step's own selector gives its press, only when it names a Send, Pay or Delete: the model
     /// wrote it, so it can add a question but never stand in for what the screen says.
     static func selectorLabel(_ tool: String, _ args: [String: JSONValue]) -> String? {
@@ -916,7 +939,7 @@ final class NodeTools {
                 if Self.isPasswordManager([pid].compactMap { $0 } + Self.checks(targets).flatMap(apps(of:))) { return .failed(Self.passwordManagerRefusal) }
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] }
                     ?? (name == "invoke_menu" ? stepArgs["path"]?.array?.last?.string : nil)
-                    ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : Self.selectorLabel(name, stepArgs))
+                    ?? (name == "drag" ? dropLabel(stepArgs, pid: pid) : Self.focusTools.contains(name) ? focusedLabel(in: pid) : Self.selectorLabel(name, stepArgs))
                 if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
                 let keys = CuaPolicy.keyNames(stepArgs)
                 let sends = CuaPolicy.typingTools.contains(name) || !keys.isDisjoint(with: ["return", "enter", "kp_enter", "cmd"])
@@ -1141,9 +1164,14 @@ final class NodeTools {
                 let secure = DriveCandidates.isSecure(role: element["role"]?.string ?? "", label: label ?? "")
                 fields[token] = (pid, window, CGRect(x: x, y: y, width: w, height: h), origin, secure)
             }
+            if let frame = element["screenshot_frame"], let x = frame["x"]?.double, let y = frame["y"]?.double,
+               let w = (frame["w"] ?? frame["width"])?.double, let h = (frame["h"] ?? frame["height"])?.double {
+                pixels[token] = CGRect(x: x, y: y, width: w, height: h)
+            }
         }
         if labels.count > 5000 { labels.removeAll() }
         if fields.count > 5000 { fields.removeAll() }
+        if pixels.count > 5000 { pixels.removeAll() }
     }
 
     /// Types where a field sits when cua-driver won't type into it by element
