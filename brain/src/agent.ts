@@ -50,11 +50,13 @@ export type Status =
   | { state: "acting"; device: string; app?: string; step: string };
 
 /** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and cursor colour slot. */
-export type RunStatus = Status & { id: string; started_at: number; label?: string; slot?: number; stuck?: string };
+export type RunStatus = Status & { id: string; started_at: number; device_id?: string; label?: string; slot?: number; stuck?: string };
 
 /** The brain's side of one connected device. */
 export interface NodeLink {
   device: string;
+  /** The install's token SHA-256, the device's id in the home's device list; unset for a connection the Worker didn't route. */
+  id?: string;
   /** What the device is (src/devices.ts); a node that didn't say is a Mac. */
   kind?: Kind;
   /** The short word for it in steps and notes ("PC"), and the prefix its tools carry while it isn't the requester's device. */
@@ -123,6 +125,8 @@ export class Turn {
   /** The node's key for the approved question, sent with it as `approval`. Nodes before KAR-246 read only `approved`. */
   approval?: string;
   actions: string[] = [];
+  /** The id of the device each of `actions` ran on, by its index there, for the ones a device ran. */
+  readonly ranOn = new Map<number, string>();
   /** Ids of the facts remembered this turn, so forgetting one later also deletes this exchange. */
   remembered: number[] = [];
   /** Facts forgotten this turn, so the conversation history drops what mentioned them. */
@@ -213,8 +217,14 @@ export class Turn {
     } else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
-    this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
+    this.did(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`, this.node);
     return result;
+  }
+
+  /** Records an action a device ran, and which device it was. */
+  private did(line: string, node: NodeLink): void {
+    if (node.id) this.ranOn.set(this.actions.length, node.id);
+    this.actions.push(line);
   }
 
   /**
@@ -225,11 +235,11 @@ export class Turn {
   private async callOn(node: NodeLink, tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
     const where = `${step} on the ${node.label ?? node.device}`;
     if (tool === "open_url" && !/^https?:\/\//i.test(String(args.url ?? ""))) {
-      this.actions.push(`${where}: refused, not a web address`);
+      this.did(`${where}: refused, not a web address`, node);
       return { ok: false, error: `Only http and https addresses can be opened on the ${node.label ?? node.device} from another device.` };
     }
     if (gated(tool, args)) {
-      this.actions.push(`${where}: refused, it needs a yes there`);
+      this.did(`${where}: refused, it needs a yes there`, node);
       return { ok: false, error: `A step on the ${node.label ?? node.device} that needs his yes can't be approved from another device yet, so it didn't go ahead. Tell him to do it on the ${node.label ?? node.device} itself.` };
     }
     node.status({ state: "acting", device: node.device, step: where });
@@ -240,7 +250,7 @@ export class Turn {
       ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
       : result;
     const said = answered.ok ? (answered.text ?? "done").slice(0, 160) : `failed (${answered.error})`;
-    this.actions.push(`${where}: ${this.private ? masked(said) : said}`);
+    this.did(`${where}: ${this.private ? masked(said) : said}`, node);
     return answered;
   }
 
