@@ -258,15 +258,15 @@ def _element(element) -> Element:
 
 
 def element_at(x: float, y: float) -> Element:
-    """The control under the point, what a click there presses: the hit element, or for text, an image
-    or an unnamed part inside a button, link or menu item, that control. In a browser the hit element
+    """The control under the point, what a click there presses: the hit element, or for any part inside
+    a named button, link, list item or menu item (text, an image, a details-view cell), that control. In a browser the hit element
     is the page's own element, with its accessible name. Element() (no type) when it can't be read."""
     from pywinauto.uia_element_info import UIAElementInfo
 
     px, py = to_physical(x, y)
     try:
         element = UIAElementInfo.from_point(px, py)
-        if element.control_type in ("Text", "Image", "Group", "Custom") or not (element.name or "").strip():
+        if element.control_type not in _LABELLED_PARENTS or not (element.name or "").strip():
             parent = element.parent
             for _ in range(2):
                 if parent is None:
