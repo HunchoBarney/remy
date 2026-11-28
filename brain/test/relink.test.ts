@@ -119,6 +119,21 @@ test("a re-link code works only with the key that asked for it, once, from a new
   assert.equal(deps.devices.key(await sha256(token(5))), null, "a refused re-link registers no key");
 });
 
+test("re-linking an additional Mac preserves the original invite binding", async () => {
+  const { deps, redeem, age } = brain();
+  const sam = await deps.accounts.invite({});
+  assert.equal((await redeem(token(1), sam.code)).status, 200);
+  const linked = await sha256(token(2));
+  deps.accounts.join(linked, sam.account.id, "mac");
+  age(linked);
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(linked, mac.header);
+  assert.ok("code" in issued);
+  assert.equal((await redeem(token(3), issued.code, mac)).status, 200);
+  assert.equal((await redeem(token(1), sam.code)).status, 200);
+  assert.equal(deps.accounts.home(await sha256(token(3))), sam.account.id);
+});
+
 test("re-link codes: none for an install that isn't signed in, and each request counts against the redeem limit", async () => {
   const { deps, redeem, age } = brain();
   assert.deepEqual(await deps.accounts.relinkCode(await sha256(token(1)), "k"), { error: "no_account" });

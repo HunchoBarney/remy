@@ -271,7 +271,7 @@ export class Accounts {
     this.sql.exec("DELETE FROM homes WHERE install = ?", old);
     this.sql.exec("INSERT INTO homes (install, home, at, kind, name) VALUES (?, ?, ?, ?, ?)", install, home, now, device.kind, device.name);
     if (home !== OWNER) {
-      this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ?", install, home);
+      this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ? AND code_install = ?", install, home, old);
       this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
     }
     this.sql.exec("UPDATE relinks SET moved_to = ?, at = ? WHERE install = ?", install, now, old);
