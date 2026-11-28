@@ -7,7 +7,7 @@ import { DeviceKeys } from "../src/device-keys.ts";
 import { api, type ApiDeps } from "../src/api.ts";
 import { type InstallAdmin, OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
-import { type JoinAsk, LINKS_PER_HOUR, linkCode, Links } from "../src/links.ts";
+import { type JoinAsk, LINK_ALPHABET, LINKS_PER_HOUR, linkCode, Links } from "../src/links.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -114,6 +114,48 @@ test("device link: a Deny binds nothing, an expired code is used up, a new code 
   assert.deepEqual(await links.mint(mac), { error: "rate_limited" });
 });
 
+test("device link: a wrong code counts toward the invite path's limit on wrong codes", async () => {
+  const { accounts, links, redeem } = brain();
+  const mac = await sha256(install(1));
+  accounts.bind(mac, OWNER);
+  const minted = await links.mint(mac);
+  assert.ok(!("error" in minted));
+  const wrong = [...minted.code].map((char) => LINK_ALPHABET[(LINK_ALPHABET.indexOf(char) + 1) % LINK_ALPHABET.length]).join("");
+  for (let n = 0; n < 10; n++) assert.equal((await redeem(install(2), { code: wrong })).status, 400, "a wrong code is an invalid code");
+  assert.equal((await redeem(install(2), { code: minted.code })).status, 429, "and past the limit even the right one waits an hour");
+  assert.equal(accounts.home(await sha256(install(2))), null);
+});
+
+test("device link: an install in another home can't claim a code or be allowed in after claiming one, and a code from a device that left the home does nothing", async () => {
+  const { accounts, links, asked, redeem } = brain();
+  const mac = await sha256(install(1));
+  accounts.bind(mac, OWNER);
+  const other = "acct_0123456789abcdef0123";
+  accounts.bind(await sha256(install(3)), other);
+  const first = await links.mint(mac);
+  assert.ok(!("error" in first));
+  assert.equal((await redeem(install(3), { code: first.code })).status, 409, "bound to another home");
+
+  const late = await sha256(install(4));
+  assert.equal((await redeem(install(4), { code: first.code })).status, 202);
+  accounts.bind(late, other);
+  assert.equal(links.decide(asked[0].link, mac, true), null, "it signed in to another home before the Allow");
+  assert.equal(accounts.home(late), other, "and stays there");
+  assert.deepEqual(links.asks(mac), [], "nothing is left to ask");
+
+  const second = await links.mint(mac);
+  assert.ok(!("error" in second));
+  assert.equal((await redeem(install(5), { code: second.code })).status, 202);
+  accounts.unbind(mac);
+  assert.equal(links.decide(asked[1].link, mac, true), null, "a device that left can't allow a join");
+  assert.equal(accounts.home(await sha256(install(5))), null);
+  accounts.bind(mac, OWNER);
+  const third = await links.mint(mac);
+  assert.ok(!("error" in third));
+  accounts.unbind(mac);
+  assert.equal((await redeem(install(6), { code: third.code })).status, 410, "nor its code be claimed");
+});
+
 test("a link's page shows its code and opens Remy, and anything that isn't a code is not found", async () => {
   const page = await worker.fetch(new Request("https://brain.test/link/k7q2xp"), {} as never);
   assert.equal(page.status, 200);
@@ -186,6 +228,21 @@ test("D-1: with APPROVAL_KEYS off, no endorsement is offered or taken", async ()
   const decided = await dir.linkDecide(link, mac, true, { nonce, signature: await macKey.sign(endorseMessage(nonce, mac, pc, pcKey.keySha)) });
   assert.equal(decided?.endorsed, false);
   assert.equal(approvals.trusted(pc, OWNER), null);
+});
+
+test("device.remove at the Directory takes out only a device in the sender's own home", async () => {
+  const revoked: string[] = [];
+  const { dir, accounts } = directory({ KEYS_ADMIN: { revoke: async ({ tokenHash }: { tokenHash: string }) => { revoked.push(tokenHash); return { ok: true }; } } });
+  const mine = await sha256(install(1));
+  const theirs = await sha256(install(2));
+  accounts.bind(mine, OWNER);
+  accounts.bind(theirs, "acct_0123456789abcdef0123");
+  assert.equal(await dir.deviceRemove(OWNER, theirs), "not_found");
+  assert.equal(accounts.home(theirs), "acct_0123456789abcdef0123", "another home's device stays");
+  assert.deepEqual(revoked, [], "and isn't revoked");
+  assert.equal(await dir.deviceRemove(OWNER, mine), "removed");
+  assert.equal(accounts.home(mine), null);
+  assert.deepEqual(revoked, [mine]);
 });
 
 type Socket = { sent: any[]; closed: number[]; serializeAttachment(value: unknown): void; deserializeAttachment(): any; send(message: string): void; close(code: number): void };

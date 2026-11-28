@@ -80,7 +80,7 @@ export class Links {
   /**
    * The minting device's Allow or Deny for join `link`: only that device, only while the join is claimed, undecided and
    * not expired, and only while it's still in the home. An allowed install is bound to the home beside its other devices,
-   * pinned to the kind it said. Null when there's nothing to decide.
+   * pinned to the kind it said. Null when there's nothing to decide, or the install was bound to another home since it claimed the code.
    */
   decide(link: string, by: string, allowed: boolean, now = Date.now()): { install: string; home: string; kind?: Kind; name: string } | null {
     const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, kind, name FROM link_codes WHERE code = ?", link).toArray()[0];
@@ -88,6 +88,11 @@ export class Links {
     const home = row.home as string;
     if (this.accounts.home(by) !== home) return null;
     const install = row.claimed_by as string;
+    const bound = this.accounts.home(install);
+    if (bound && bound !== home && !bound.startsWith("install:")) {
+      this.sql.exec("UPDATE link_codes SET decided = 'denied' WHERE code = ?", link);
+      return null;
+    }
     this.sql.exec("UPDATE link_codes SET decided = ? WHERE code = ?", allowed ? "allowed" : "denied", link);
     console.log(JSON.stringify({ event: allowed ? "device_linked" : "link_denied", by: by.slice(0, 12), install: install.slice(0, 12) }));
     const kind = (row.kind as Kind | null) ?? undefined;
