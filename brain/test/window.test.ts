@@ -2603,6 +2603,27 @@ test("JARA-139-07: a home's Composio and Supermemory calls are charged to its da
   assert.deepEqual(spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls, { composio: 3000, supermemory: 1 });
 });
 
+test("paid-service calls reserved before expiry cannot run after billing goes local-only", async (t) => {
+  const tester = "acct_" + "6".repeat(20);
+  const spend = new Spend(memorySql(), [tester]);
+  let now = NOW;
+  spend.syncBilling({
+    version: 1, account: tester, revision: 1, plan: "remy", interval: "month", state: "paid",
+    trial_end: null, paid_through: new Date(NOW + 1).toISOString(), cancel_at_period_end: true, grant: "member", as_of: null,
+  }, now);
+  const DIRECTORY = { idFromName: (name: string) => name, get: () => ({
+    callsTake: async (account: string, service: Service, count: number) => spend.take(account, service, count, DEFAULT_CAPS, now),
+  }) };
+  const { instance } = home({ ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_TEST_ACCOUNTS: tester, DIRECTORY });
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  const hosted = (["composio", "supermemory"] as const).map((service) => (instance as any).metered(service, tester) as typeof globalThis.fetch);
+  for (const call of hosted) await call("https://service.example.test");
+  assert.equal(fetch.mock.callCount(), 2);
+  now++;
+  for (const call of hosted) await assert.rejects(call("https://service.example.test"), /Your plan ended/);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
 test("JARA-139-12: model calls checked at once can't all pass under the cap: each holds 5 cents until its reply settles it", async () => {
   const shared = directory();
   const tester = "acct_" + "9".repeat(20);

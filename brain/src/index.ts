@@ -984,10 +984,12 @@ export class Home extends DurableObject<Env> {
 
   /**
    * `fetch` for one of the home's paid services, which takes one of its metered calls first (src/spend.ts) and
-   * refuses once the home's or the beta's day is used up. Calls are taken from the Directory CALL_BLOCK at a time.
+   * refuses once the home's or the beta's day is used up. Billing accounts check entitlement on each call;
+   * the rest take CALL_BLOCK at a time from the Directory.
    * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
    */
   private metered(service: Service, home: string): typeof fetch {
+    const block = billingAccounts(this.env).includes(home) ? 1 : CALL_BLOCK;
     return async (input, init) => {
       if (init?.method === "DELETE") return fetch(input, init);
       for (;;) {
@@ -1004,7 +1006,7 @@ export class Home extends DurableObject<Env> {
         let refill = this.refills.get(service);
         if (!refill) {
           const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-          refill = directory.callsTake(home, service, CALL_BLOCK).then(({ granted, refused }) => {
+          refill = directory.callsTake(home, service, block).then(({ granted, refused }) => {
             this.allowances.set(service, { day, left: granted });
             return refused as CallRefusal | undefined;
           }).finally(() => this.refills.delete(service));
@@ -1013,7 +1015,8 @@ export class Home extends DurableObject<Env> {
         const refused = await refill;
         if (refused && !this.allowances.get(service)?.left) {
           console.error(JSON.stringify({ event: "calls_refused", service, reason: refused }));
-          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : refused === "plan_monthly_limit" || refused === "trial_ended" ? limitReply({ code: refused })! : CALLS_REFUSED.home);
+          const message = refused === "beta_service_limit" ? CALLS_REFUSED.service : refused === "beta_daily_limit" ? CALLS_REFUSED.home : limitReply({ code: refused });
+          throw new Refusal(message ?? CALLS_REFUSED.home);
         }
       }
     };
