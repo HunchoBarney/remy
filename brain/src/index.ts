@@ -1726,19 +1726,17 @@ export class Home extends DurableObject<Env> {
 
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
-    const { conn, kind, registered } = attached(ws);
+    const { conn, kind, registered, node } = attached(ws);
     for (const [id, call] of this.calls) {
       if (call.conn !== conn) continue;
       this.calls.delete(id);
       call.resolve({ ok: false, error: `The ${KIND[kind ?? "mac"].label} disconnected.` });
     }
     for (const run of this.runs.values()) {
-      if (run.from !== conn) continue;
-      if (registered !== "ios") run.turn.abort.abort();
-      else {
+      if (registered === "ios" && node !== undefined && run.node === node) {
         clearTimeout(run.alone);
         run.alone = setTimeout(() => { if (!this.ctx.getWebSockets().some((other) => attached(other).node === run.node)) run.turn.abort.abort(); }, this.alone);
-      }
+      } else if (run.from === conn) run.turn.abort.abort();
     }
   }
 

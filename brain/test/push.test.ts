@@ -329,6 +329,29 @@ test("an iPhone's run with no socket of its install open for the cap is stopped;
   }
 });
 
+test("an iPhone's run is stopped once its phone has left, come back and left again for the cap", async () => {
+  let phone: Socket;
+  let aborted: boolean | undefined;
+  const setup = await home(async () => {
+    if (aborted === undefined) {
+      const run = [...(setup.instance as any).runs.values()][0];
+      (setup.instance as any).alone = 20;
+      await setup.close(phone);
+      const again = await setup.connect("phone-2", IOS, "phone-1".padEnd(64, "0"));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.equal(run.turn.abort.signal.aborted, false, "its phone was back when the first cap ran out");
+      await setup.close(again);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      aborted = run.turn.abort.signal.aborted;
+    }
+    return [say("Done.")];
+  });
+  phone = await setup.connect("phone-1", IOS);
+  await setup.tell(phone, { type: "request", id: "r1", text: "turn on dark mode" });
+  await setup.settled();
+  assert.equal(aborted, true);
+});
+
 test("the topic is APNS_TOPIC's and the host is the registration's env; nothing else picks either", async () => {
   const key = await apnsKey();
   const urls: string[] = [];
