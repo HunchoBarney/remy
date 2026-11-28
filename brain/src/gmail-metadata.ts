@@ -34,9 +34,12 @@ export function gmailHeaders(message: unknown): Map<string, string> {
   return headers;
 }
 
-export const bulkHeaders = (headers: Map<string, string>) =>
-  headers.has("list-unsubscribe") || headers.has("list-id") || headers.has("auto-submitted")
-  || /^(bulk|list)(?:\s|;|$)/i.test(headers.get("precedence")?.trim() ?? "");
+export function bulkHeaders(headers: Map<string, string>): boolean {
+  const auto = headers.get("auto-submitted");
+  return headers.has("list-unsubscribe") || headers.has("list-id")
+    || (auto !== undefined && !/^no\s*(?:;|$)/i.test(auto.trim()))
+    || /^(bulk|list)(?:\s|;|$)/i.test(headers.get("precedence")?.trim() ?? "");
+}
 
 export function marketingAddress(address: string, promotions = false): boolean {
   const [local, domain = ""] = address.toLowerCase().split("@");
