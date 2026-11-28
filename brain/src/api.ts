@@ -1,5 +1,6 @@
 import type { Accounts } from "./accounts.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
+import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
 import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
 
@@ -18,6 +19,8 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** Puts an account on a paid plan (src/plans.ts), or back on the beta's caps with null; false when there's no such account. */
+  setPlan?(id: string, plan: Plan | null): boolean;
   /** The request log for the dashboard (src/requests.ts): the rollup here, each home's own rows on demand, and spend per day. */
   requests?: {
     stats: RequestStats;
@@ -311,6 +314,14 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     deps.requests?.stats.forget(id);
     return json({ id, revoked: true, installs: installs.length - failed, failed });
+  }
+  const plan = /^\/admin\/accounts\/([^/]+)\/plan$/.exec(pathname);
+  if (method === "POST" && plan && deps.setPlan) {
+    const body = await readJSON(request, JSON_BYTES);
+    if (body instanceof Response) return body;
+    if (body.plan !== null && !isPlan(body.plan)) return error(400, "invalid");
+    if (!deps.setPlan(plan[1], body.plan)) return error(404, "not_found");
+    return json({ id: plan[1], plan: body.plan });
   }
   if (method === "GET" && pathname === "/admin/installs") {
     const home = new URL(request.url).searchParams.get("home") ?? undefined;
