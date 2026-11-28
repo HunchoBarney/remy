@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
-import { holdCents, keysClient, replyCents } from "../src/keys.ts";
+import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
 import { type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
@@ -1982,6 +1982,27 @@ test("JARA-139-12: a model call let through settles its hold exactly once: its c
   refuse = "beta_daily_limit";
   await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
   assert.equal(charged.length, 2);
+});
+
+test("JARA-139-12: a retried or thrown model call settles its hold once, and a retried answer counts its tokens once", async () => {
+  const usage = { input_tokens: 1000, output_tokens: 1000, total_tokens: 2000, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const charged: number[] = [];
+  const budget = { check: async () => undefined, charge: (cents: number) => { charged.push(cents); } };
+  const stats: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
+  let replies: (() => Response)[] = [];
+  const KEYS = { fetch: async () => replies.shift()!() };
+  const client = keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", stats, undefined, budget);
+  const busy = () => Response.json({ error: { message: "busy" } }, { status: 503, headers: { "retry-after": "1" } });
+  replies = [busy, () => Response.json({ id: "r1", object: "response", status: "completed", output: [], usage })];
+  await client.responses.create({ model: "gpt-6.2-sol", input: "hi" });
+  assert.equal(charged.length, 1);
+  assert.ok(charged[0] > 0);
+  assert.equal(stats.usage.length, 1);
+  assert.equal(stats.usage[0].ms, stats.ms);
+  replies = [busy, () => { throw new TypeError("network"); }];
+  await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
+  assert.deepEqual(charged.slice(1), [0]);
+  assert.equal(stats.usage.length, 1);
 });
 
 test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {
