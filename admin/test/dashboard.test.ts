@@ -357,3 +357,24 @@ test("the brain client reads the request log's shapes: names joined in, steps on
   assert.deepEqual(funnel?.people[0], { id: account, name: "Maya", invited: now - 10 * 86_400_000, installed: now - 9 * 86_400_000, firstRequest: now - 9 * 86_400_000, day2: true, day7: false });
 });
 
+
+test("binding a device to the owner's home needs Touch ID for that full install and kind, and the brain gets the kind", async () => {
+  const { deps, store, log } = setup();
+  const install = "ab".repeat(32);
+  const bound: [string, string | undefined][] = [];
+  const withBind = { ...deps, source: { ...deps.source, bindOwner: async (to: string, kind?: string) => { bound.push([to, kind]); } } };
+  const bind = async (body: Record<string, unknown>) => (await handle(await post(`/api/installs/${install}/owner`, {}, JSON.stringify(body)), withBind)).status;
+  assert.equal(await bind({ install, kind: "windows" }), 403, "no Touch ID yet");
+  await store.allow("install.owner", `owner/${install.slice(0, 12)}`, "s1", undefined, { install, kind: "windows" });
+  assert.equal(await bind({ install, kind: "mac" }), 403, "the kind changed after Touch ID");
+  await store.allow("install.owner", `owner/${install.slice(0, 12)}`, "s1", undefined, { install, kind: "windows" });
+  assert.equal(await bind({ install, kind: "windows" }), 200);
+  assert.deepEqual(bound, [[install, "windows"]]);
+  assert.ok(!JSON.stringify(log).includes(install), "the audit keeps only the 12-character prefix");
+
+  const calls: string[] = [];
+  const brain = { fetch: async (url: string, init: RequestInit) => (calls.push(`${init.method} ${new URL(url).pathname}${new URL(url).search}`), Response.json({ bound: true })) } as unknown as Fetcher;
+  await brainSource(brain).bindOwner(install, "windows");
+  await brainSource(brain).bindOwner(install);
+  assert.deepEqual(calls, [`POST /admin/installs/${install}/owner?kind=windows`, `POST /admin/installs/${install}/owner`]);
+});

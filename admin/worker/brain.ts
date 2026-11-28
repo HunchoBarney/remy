@@ -152,6 +152,10 @@ export function brainSource(brain: Fetcher): Source {
       if (matches.length !== 1) throw new SourceError(404, "not_found");
       await action(call("POST", `/admin/installs/${matches[0].install}/revoke`, {}));
     },
+    async bindOwner(install, kind) {
+      await action(call("POST", `/admin/installs/${install}/owner${kind ? `?kind=${kind}` : ""}`, {}));
+    },
+
     async ownerCode() {
       const { code, expires } = await action(call<{ code: string; expires: number }>("POST", "/admin/owner-code", {}));
       return { code, expires, account: { id: OWNER } };

@@ -223,3 +223,6 @@ export interface System {
 }
 
 export type Plan = "standard" | "pro" | "max";
+
+/** What a device registers as with the brain (docs/node-protocol.md). */
+export type DeviceKind = "mac" | "windows" | "ios" | "tv";

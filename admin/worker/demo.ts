@@ -245,6 +245,7 @@ export function demoSource(): Source {
       if (!person || at < 0) throw new SourceError(404, "not_found");
       person.installs.splice(at, 1);
     },
+    bindOwner: async () => {},
     ownerCode: async () => ({ code: code(random), expires: Date.now() + 15 * 60_000, account: { id: "owner" } }),
 
     async requests(filter) {

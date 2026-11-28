@@ -9,6 +9,7 @@ const ACTIONS: Record<string, string> = {
   "account.revoke": "Revoke and delete",
   "install.revoke": "Sign out a Mac",
   "owner.code": "Add a Mac to your home",
+  "install.owner": "Add a device to your home",
   "passkey.verify": "Touch ID",
   "feedback.read": "Mark feedback read",
   "crashes.seen": "Saw crash reports",

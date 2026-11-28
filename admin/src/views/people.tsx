@@ -2,7 +2,7 @@ import { Desktop } from "@phosphor-icons/react";
 import { clsx } from "clsx";
 import { useState } from "react";
 import { toast } from "sonner";
-import type { Funnel, Issued, Overview, Person, Plan } from "../../shared/types.ts";
+import type { DeviceKind, Funnel, Issued, Overview, Person, Plan } from "../../shared/types.ts";
 import { CodeReveal, Confirm, Sheet } from "../components/dialog.tsx";
 import { Button, Card, Dot, Empty, Loading, Meter, Pill } from "../components/ui.tsx";
 import { ApiError, describe, post, useResource } from "../lib/api.ts";
@@ -12,6 +12,8 @@ import { go, useRoute } from "../lib/route.ts";
 const JOURNEY = [["installed", "Installed"], ["onboarded", "Set up"], ["firstRequest", "First request"], ["day2", "Back day 2"], ["day7", "Back day 7"]] as const;
 const PLANS: [Plan | null, string][] = [[null, "Beta"], ["standard", "Standard"], ["pro", "Pro"], ["max", "Max"]];
 const EXTRA = [100, 200, 500];
+const KINDS: [DeviceKind | null, string][] = [[null, "Pin on first connect"], ["mac", "Mac"], ["windows", "PC"], ["ios", "iPhone"], ["tv", "TV"]];
+const INSTALL = /^[0-9a-f]{64}$/;
 
 /** Five dots: installed, set up, first request, back on day 2, back on day 7. Hollow where it hasn't happened, faint where it's too soon to tell. */
 function JourneyDots({ journey }: { journey?: Funnel["people"][number] }) {
@@ -101,6 +103,8 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
   const [confirm, setConfirm] = useState<"revoke" | { short: string }>();
   const [busy, setBusy] = useState(false);
   const [issued, setIssued] = useState<Issued>();
+  const [bind, setBind] = useState("");
+  const [kind, setKind] = useState<DeviceKind | null>(null);
   const close = (next: boolean) => {
     setOpen(next);
     if (!next) setTimeout(onClose, 150);
@@ -187,6 +191,38 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
             </li>
           )) : <li className="px-4 py-3 text-[13px] text-faint">None signed in</li>}
         </ul>
+        {person.owner && (
+          <form className="px-6 pt-5" onSubmit={(event) => {
+            event.preventDefault();
+            void run(async () => {
+              await post(`/api/installs/${bind}/owner`, { install: bind, ...(kind ? { kind } : {}) });
+              setBind("");
+              return "Added to your home";
+            });
+          }}>
+            <h3 className="pb-2 text-[12px] font-medium text-muted">Add a device by its install</h3>
+            <div className="flex gap-2">
+              <input
+                value={bind}
+                maxLength={64}
+                spellCheck={false}
+                onChange={(event) => setBind(event.target.value.trim().toLowerCase())}
+                placeholder="Install SHA-256"
+                aria-label="Install SHA-256"
+                className="h-9 min-w-0 flex-1 rounded-[10px] border border-line bg-bg px-3 font-mono text-[12px] outline-none transition-[border-color,box-shadow] focus:border-ok focus:shadow-[0_0_0_3px_color-mix(in_oklab,var(--color-ok)_18%,transparent)]"
+              />
+              <Button type="submit" disabled={busy || !INSTALL.test(bind)}>Add</Button>
+            </div>
+            <div className="mt-2 flex w-fit rounded-full bg-sunk p-0.5" role="radiogroup" aria-label="Device kind">
+              {KINDS.map(([value, label]) => (
+                <button key={label} type="button" role="radio" aria-checked={kind === value} onClick={() => setKind(value)}
+                  className={clsx("h-7 rounded-full px-3 text-[12px] font-medium transition-colors duration-150", kind === value ? "bg-raised text-fg shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-line" : "text-muted hover:text-fg")}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </form>
+        )}
         <div className="mt-5 flex justify-end gap-2 border-t border-line px-6 py-4">
           <Button className="mr-auto" onClick={() => go("requests", { home: person.id, outcome: "all" })}>Requests</Button>
           {person.owner ? (

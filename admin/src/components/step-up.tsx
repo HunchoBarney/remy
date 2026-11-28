@@ -9,7 +9,7 @@ type Options = { register: boolean; label: string; options: Parameters<typeof st
 const REGISTERED = "remy-admin-passkey";
 const ACTIONS: Record<string, string> = {
   "invite.issue": "Issue an invite", "invite.reissue": "Make a new code", "account.revoke": "Revoke and delete data",
-  "install.revoke": "Sign out a Mac", "owner.code": "Add a Mac to your home", "home.allowance": "Give extra allowance today", "account.plan": "Change plan",
+  "install.revoke": "Sign out a Mac", "owner.code": "Add a Mac to your home", "install.owner": "Add a device to your home", "home.allowance": "Give extra allowance today", "account.plan": "Change plan",
 };
 
 /**
