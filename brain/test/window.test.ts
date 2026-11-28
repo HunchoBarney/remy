@@ -1910,3 +1910,23 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
     globalThis.fetch = original;
   }
 });
+
+test("JARA-139-12: a model call let through settles its hold exactly once: its cost when it answered, 0 when it failed, nothing when refused", async () => {
+  const charged: number[] = [];
+  let refuse: string | undefined;
+  let fail = false;
+  const budget = { check: async () => refuse, charge: (cents: number) => { charged.push(cents); } };
+  const KEYS = { fetch: async () => fail
+    ? Response.json({ error: { message: "bad" } }, { status: 400 })
+    : Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1000, output_tokens: 1000, total_tokens: 2000 } }) };
+  const client = keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, undefined, budget);
+  await client.responses.create({ model: "gpt-6.2-sol", input: "hi" });
+  assert.equal(charged.length, 1);
+  assert.ok(charged[0] > 0);
+  fail = true;
+  await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
+  assert.deepEqual(charged.slice(1), [0]);
+  refuse = "beta_daily_limit";
+  await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
+  assert.equal(charged.length, 2);
+});
