@@ -62,6 +62,9 @@ export function limitReply(error: unknown): string | undefined {
     case "plan_monthly_limit": return "I've paused Remy until your plan renews. You can add more this month in Settings.";
     case "plan_big_job": return "That's a bigger job, and those are paused until your plan renews. You can add more this month in Settings.";
     case "trial_ended": return "Your trial has ended. Choose a plan in Settings to keep going.";
+    case "billing_plan_required": return "Choose a plan in Settings to use Remy's voice and AI.";
+    case "billing_plan_ended": return "Your plan ended. Choose a plan to keep using Remy's voice and AI.";
+    case "billing_status_unavailable": return "Remy couldn't check your plan. Try again in a moment.";
     default: return undefined;
   }
 }
@@ -171,7 +174,9 @@ function retryAfter(code: string, now: number): number {
 }
 
 const refusal = (code: string) => Response.json({ error: { code, message: limitReply({ code }) } },
-  code === "trial_ended" ? { status: 403 } : { status: 429, headers: { "retry-after": String(retryAfter(code, Date.now())) } });
+  code === "billing_status_unavailable" ? { status: 503 } :
+    ["trial_ended", "billing_plan_required", "billing_plan_ended"].includes(code) ? { status: 403 } :
+    { status: 429, headers: { "retry-after": String(retryAfter(code, Date.now())) } });
 
 /** One model call's tokens, from the reply's `usage`: cached and cache_write are parts of input. */
 export interface CallTokens { input: number; cached: number; cache_write: number; output: number }

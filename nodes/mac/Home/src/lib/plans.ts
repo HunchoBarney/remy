@@ -1,4 +1,4 @@
-import type { PlanId, PlanUsage } from "@/bridge/types"
+import type { BillingStatus, PlanId, PlanUsage } from "@/bridge/types"
 
 type Plan = { id: PlanId; name: string; price: number; liveMinutes: number; agents: number; size?: number }
 
@@ -9,6 +9,7 @@ export const PLANS: Plan[] = [
   { id: "pro", name: "Remy Pro", price: 100, liveMinutes: 700, agents: 6, size: 4 },
   { id: "max", name: "Remy Max", price: 200, liveMinutes: 1200, agents: 8, size: 8 },
 ]
+export const REMY_ANNUAL_PRICE = 300
 
 /** More for this month once a plan is used up: bought again as often as needed, never automatic. Pending. */
 export const TOP_UP = { price: 10, budgetCents: 500, liveMinutes: 30 }
@@ -41,6 +42,13 @@ export function resetsAt(month: string) {
 
 /** The renewal day as the brain means it, a UTC date, so Pacific evenings don't read a day early. */
 export const renewsOn = (at: number) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(at)
+
+export function accessUntil(billing: BillingStatus | null) {
+  if (!billing?.cancel_at_period_end || billing.state === "free") return null
+  const end = billing.state === "trial" ? billing.trial_end : billing.paid_through
+  const at = end ? Date.parse(end) : NaN
+  return Number.isFinite(at) ? renewsOn(at) : null
+}
 
 /** Whole days left in a trial, counting a part day as one. */
 export function daysLeft(endsAt: number, now: number) {

@@ -1,6 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -44,6 +44,7 @@ export interface RemyState {
   tv: { found: Tv[]; scanning: boolean; pairing: { host: string; name?: string; brand?: TvBrand; state: TvPairState; length?: number; message?: string } | null }
   /** This home's plan this month; null for a beta tester or the owner, who have no plan. */
   usage: PlanUsage | null
+  billing: BillingStatus | null
   /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
   planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
@@ -88,6 +89,7 @@ const initial: RemyState = {
   settings: null,
   tv: { found: [], scanning: false, pairing: null },
   usage: null,
+  billing: null,
   planEvent: null,
   features: [],
   errors: {},
@@ -105,10 +107,20 @@ const LOAD_MS = 3_000
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
 
+function billingUrl(action: BillingAction, url: string): boolean {
+  try {
+    const target = new URL(url)
+    if (target.protocol !== "https:" || target.port || target.username || target.password) return false
+    if (action === "site") return target.pathname === "/billing" && !target.search && /^#[A-Za-z0-9_-]{43}$/.test(target.hash)
+    return target.hostname === (action === "checkout" ? "checkout.stripe.com" : "billing.stripe.com")
+  } catch { return false }
+}
+
 export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private billingPending = new Map<string, BillingAction>()
   private firstHistory?: string
   private search?: { id: string; query: string }
   private browsing?: string
@@ -167,10 +179,12 @@ export class RemyClient {
     const id = message.id ?? nextId()
     if (target) {
       this.pending.set(id, target)
+      if (message.type === "billing.open") this.billingPending.set(id, message.action)
       const { [target]: _cleared, ...errors } = this.state.errors
       this.set({ errors })
       if (target !== "composer") {
         setTimeout(() => {
+          this.billingPending.delete(id)
           if (!this.pending.delete(id)) return
           this.set({ errors: { ...this.state.errors, [target]: "Remy didn't answer. Try again in a moment." } })
         }, ANSWER_MS)
@@ -266,8 +280,17 @@ export class RemyClient {
   private receive(message: Inbound) {
     const s = this.state
     switch (message.type) {
-      case "connection":
-        return this.set({ connection: message.state })
+      case "connection": {
+        if (message.state === "online") return this.set({ connection: message.state })
+        const errors = { ...s.errors }
+        for (const id of this.billingPending.keys()) {
+          const target = this.pending.get(id)
+          if (target) errors[target] = "Remy lost its connection. Try again when it reconnects."
+          this.pending.delete(id)
+        }
+        this.billingPending.clear()
+        return this.set({ connection: message.state, errors, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+      }
       case "voice":
         return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
       case "history": {
@@ -326,7 +349,9 @@ export class RemyClient {
         if (message.id) this.pending.delete(message.id)
         return this.set({ suggestions: list(message.suggestions, s.suggestions), suggestionsUsed: message.used ?? 0 })
       case "features":
-        return this.set({ features: list(message.types, s.features) })
+        this.set({ features: list(message.types, s.features) })
+        if (this.state.features.includes("billing.test")) this.loadUsage()
+        return
       case "feed.detail":
         if (message.id) this.pending.delete(message.id)
         if (!message.item) return
@@ -357,12 +382,30 @@ export class RemyClient {
         const found = s.tv.found.find((t) => t.host === host)
         return this.set({ tv: { ...s.tv, pairing: { host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
       }
-      case "usage":
+      case "usage": {
         if (message.id) this.pending.delete(message.id)
-        return this.set({ usage: message.usage ? { ...message.usage, live: message.live ?? message.usage.live } : null })
+        if (message.billing && s.billing && message.billing.revision < s.billing.revision) return
+        const billing = message.billing === undefined ? s.billing : message.billing
+        if (s.features.includes("billing.test") && message.billing === undefined && message.usage && message.usage.plan !== s.usage?.plan) return
+        const usage = message.usage ? { ...message.usage, live: message.live ?? message.usage.live } : null
+        return this.set({ usage, billing, ...(!usage || usage.plan !== s.usage?.plan || billing?.state !== s.billing?.state ? { planEvent: null } : {}) })
+      }
+      case "billing.url": {
+        const target = this.pending.get(message.id)
+        const action = this.billingPending.get(message.id)
+        if (!target || !action) return
+        this.pending.delete(message.id)
+        this.billingPending.delete(message.id)
+        if (!s.features.includes("billing.test") || (action === "site" && !s.features.includes("billing.site")) ||
+            action !== message.action || !billingUrl(action, message.url)) {
+          return this.set({ errors: { ...s.errors, [target]: "Couldn't open test billing. Try again." } })
+        }
+        this.send({ type: "open", target: message.url })
+        return this.set({ sent: { ...s.sent, [target]: Date.now() } })
+      }
       case "usage.notice":
       case "usage.paused": {
-        if (!message.usage) return
+        if (!message.usage || (s.features.includes("billing.test") && (s.billing?.state === "past_due" || message.usage.plan !== s.usage?.plan))) return
         const kind = message.type === "usage.paused" ? "paused" : "notice"
         const repeat = kind === "paused" && s.planEvent?.kind === "paused" && s.planEvent.resets_at === message.resets_at
         this.set({ usage: { ...message.usage, live: message.live ?? message.usage.live }, planEvent: repeat ? s.planEvent : { kind, resets_at: message.resets_at, at: Date.now() } })
@@ -409,6 +452,7 @@ export class RemyClient {
       case "error": {
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)
+        this.billingPending.delete(message.id)
         return this.set({ errors: { ...s.errors, [target]: message.error || "That didn't work. Try again in a moment." }, loadingHistory: false, catalog: target === "catalog" && s.catalog ? { ...s.catalog, loading: false } : s.catalog, tv: target === "tv" ? { ...s.tv, scanning: false, pairing: null } : s.tv })
       }
     }

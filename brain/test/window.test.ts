@@ -818,6 +818,34 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
   }
 });
 
+test("opening billing requires a keyed Mac on the staging allowlist even when device keys are optional", async () => {
+  const opened: string[] = [];
+  const url = "https://billing.stripe.com/p/session/fixture";
+  const { say, sent, ws } = home({
+    ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_TEST_ACCOUNTS: TESTER,
+    KEYS_URL: "https://keys.example.test", KEYS: { fetch: async () => Response.json({}) },
+    DIRECTORY: { idFromName: () => "", get: () => ({
+      home: async () => TESTER,
+      openBilling: async (install: string) => { opened.push(install); return { url }; },
+    }) },
+  });
+  const install = "jv1_" + "a".repeat(43);
+  const portal = { type: "billing.open", id: "portal", action: "portal" };
+  ws.serializeAttachment({ home: TESTER, install, kind: "mac" });
+  await say(portal);
+  assert.equal(sent.pop()?.error, "device_key_required");
+  for (const attachment of [{ home: PAID_PRO, kind: "mac" }, { home: TESTER, kind: "ios" }]) {
+    ws.serializeAttachment({ ...attachment, install, keyed: true });
+    await say(portal);
+    assert.equal(sent.pop()?.type, "error");
+  }
+  assert.deepEqual(opened, []);
+  ws.serializeAttachment({ home: TESTER, install, kind: "mac", keyed: true });
+  await say(portal);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(sent.pop(), { type: "billing.url", id: "portal", action: "portal", url });
+});
+
 test("feed.send sends one reply once however fast Send is tapped, and a send the app calls unsuccessful is failed, not hidden", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const executed: any[] = [];
@@ -2601,6 +2629,27 @@ test("JARA-139-07: a home's Composio and Supermemory calls are charged to its da
   spend.charge(tester, DEFAULT_CAPS.home);
   assert.deepEqual(spend.take(tester, "supermemory", 1, DEFAULT_CAPS), { granted: 0, refused: "beta_daily_limit" });
   assert.deepEqual(spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls, { composio: 3000, supermemory: 1 });
+});
+
+test("paid-service calls reserved before expiry cannot run after billing goes local-only", async (t) => {
+  const tester = "acct_" + "6".repeat(20);
+  const spend = new Spend(memorySql(), [tester]);
+  let now = NOW;
+  spend.syncBilling({
+    version: 1, account: tester, revision: 1, plan: "remy", interval: "month", state: "paid",
+    trial_end: null, paid_through: new Date(NOW + 1).toISOString(), cancel_at_period_end: true, grant: "member", as_of: null,
+  }, now);
+  const DIRECTORY = { idFromName: (name: string) => name, get: () => ({
+    callsTake: async (account: string, service: Service, count: number) => spend.take(account, service, count, DEFAULT_CAPS, now),
+  }) };
+  const { instance } = home({ ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_TEST_ACCOUNTS: tester, DIRECTORY });
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  const hosted = (["composio", "supermemory"] as const).map((service) => (instance as any).metered(service, tester) as typeof globalThis.fetch);
+  for (const call of hosted) await call("https://service.example.test");
+  assert.equal(fetch.mock.callCount(), 2);
+  now++;
+  for (const call of hosted) await assert.rejects(call("https://service.example.test"), /Your plan ended/);
+  assert.equal(fetch.mock.callCount(), 2);
 });
 
 test("JARA-139-12: model calls checked at once can't all pass under the cap: each holds 5 cents until its reply settles it", async () => {
