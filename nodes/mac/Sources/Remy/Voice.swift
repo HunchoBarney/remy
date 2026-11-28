@@ -255,6 +255,7 @@ final class Voice {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
+            record(turns.heard(delta))
             if var flight = inFlight, now - flight.at < Self.trailing {
                 flight.text += delta.text
                 inFlight = flight
@@ -266,7 +267,6 @@ final class Voice {
                     self.onRequest?(flight.id, flight.text.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
             } else {
-                record(turns.heard(delta))
                 heard += delta.text
                 ambient = true
                 if let session, Self.dismisses(heard) {
