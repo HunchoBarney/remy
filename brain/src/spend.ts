@@ -181,7 +181,9 @@ export class Spend {
     const used = this.planUsage(home, now);
     const refused = this.refusal(home, caps, now, used);
     if (refused) return { refused };
-    const light = used !== undefined && landed(used);
+    const light = used ? landed(used) : this.billingMode && this.sql.exec(
+      "SELECT 1 FROM billing_accounts WHERE account = ? AND json_extract(snapshot, '$.state') = 'past_due'", home,
+    ).toArray().length > 0;
     if (light && handoff) return { refused: "plan_big_job" };
     const tier = fast ? this.speedTier(home, now, used) : undefined;
     const held = hold * tierMultiplier(tier, now);

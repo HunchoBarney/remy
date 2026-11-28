@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
-import { billingAction, billingEnabled, billingSession, type BillingSnapshot, fetchBilling } from "../src/billing.ts";
+import { BILLING_FRESH_MS, billingAction, billingEnabled, billingSession, type BillingSnapshot, fetchBilling } from "../src/billing.ts";
 import { PLANS } from "../src/plans.ts";
 import { DEFAULT_CAPS, Spend } from "../src/spend.ts";
 import { memorySql } from "./sqlite.ts";
@@ -86,6 +86,17 @@ test("failed payment forces soft landing below 100%; recovery preserves usage an
   assert.deepEqual(spend.planUsage(ACCT, START + 4)?.budget, { cents: 100, limit: PLANS.pro.monthCents });
   spend.syncBilling(free(4), START + 3 * DAY);
   assert.equal(spend.planUsage(ACCT, START + 3 * DAY), undefined);
+});
+
+test("a missed refresh cannot restore big jobs or the standard model during payment grace", () => {
+  const spend = new Spend(memorySql(), true);
+  spend.syncBilling(billed({ state: "past_due" }), START);
+  const stale = START + BILLING_FRESH_MS;
+  assert.equal(spend.planUsage(ACCT, stale), undefined);
+  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { handoff: true }, stale), { refused: "plan_big_job" });
+  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { fast: true }, stale), { held: 0, light: true });
+  spend.syncBilling(free(2), stale);
+  assert.deepEqual(spend.admit(ACCT, DEFAULT_CAPS, 0, { fast: true }, stale), { held: 0 });
 });
 
 test("binding validates the account, retries only transient failures with one key, and refuses foreign redirects", async () => {
