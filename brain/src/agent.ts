@@ -172,6 +172,8 @@ export class Turn {
 
   /** The other device he named, whose tools the agent sees with their prefix. */
   others: NodeLink[] = [];
+  /** The screens tool, offered only when his own words ask to see, resize or close a screen (src/screens.ts). */
+  screens?: Tool;
   /** The node's error from the last screenshot or screen action that failed, until a screenshot works again. */
   screenFailed?: string;
   /** The screen can't be used this turn, so the agent is built without the computer tool or cua-driver's tools. */
@@ -625,7 +627,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough, ...elsewhere],
+    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...(turn.screens ? [turn.screens] : []), ...passthrough, ...elsewhere],
   });
 }
 
