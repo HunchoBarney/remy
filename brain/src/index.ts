@@ -1602,9 +1602,10 @@ export class Home extends DurableObject<Env> {
           this.dropped(other);
           other.close(4003, "removed");
         }
+        for (const run of this.runs.values()) if (run.node === message.device) run.turn.abort.abort();
         const { [message.device]: _removed, ...kept } = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
         await this.ctx.storage.put(NODES_SEEN, kept);
-        await this.ctx.storage.delete(toolsKey(message.device));
+        await this.ctx.storage.delete([toolsKey(message.device), pushKey(message.device)]);
         console.log(JSON.stringify({ event: "device_removed_by", by: node.slice(0, 12), install: message.device.slice(0, 12) }));
         await this.pushDevices(undefined, ws);
         const devices = await this.deviceList(home).catch(() => []);

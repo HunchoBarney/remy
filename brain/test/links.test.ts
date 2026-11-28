@@ -373,8 +373,9 @@ test("devices.link mints a code with its page and app link; the minting device a
   assert.deepEqual(last(pc, "devices.join.cleared"), { type: "devices.join.cleared", id: "a2", join: "j1", outcome: "expired" }, "nothing to decide for another device");
 });
 
-test("device.remove takes another device out and closes it; a device can't remove itself", async () => {
-  const { tell, connect, calls } = home();
+test("device.remove takes another device out and closes it, and its push registration goes; a device can't remove itself", async () => {
+  const { tell, connect, calls, stored } = home();
+  stored.set(`push:${PC}`, { token: "t", env: "sandbox" });
   const mac = await connect(MAC, { kind: "mac", name: "Mac" });
   const pc = await connect(PC, { kind: "windows", name: "PC" });
   await tell(mac, { type: "device.remove", id: "r0", device: MAC });
@@ -382,6 +383,7 @@ test("device.remove takes another device out and closes it; a device can't remov
   await tell(mac, { type: "device.remove", id: "r1", device: PC });
   assert.deepEqual(calls.at(-1), ["remove", PC]);
   assert.deepEqual(pc.closed, [4003]);
+  assert.equal(stored.has(`push:${PC}`), false, "a removed iPhone gets no more pushes");
   assert.deepEqual(last(mac, "devices"), { type: "devices", id: "r1", devices: [{ id: MAC, kind: "mac", name: "Mac", linked_at: 1, online: true, this: true }] });
   await tell(mac, { type: "device.remove", id: "r2", device: PC });
   assert.deepEqual(last(mac, "error"), { type: "error", id: "r2", error: "not_found" });
