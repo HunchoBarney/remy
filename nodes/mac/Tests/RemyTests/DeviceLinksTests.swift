@@ -310,6 +310,20 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertEqual(onboarding.codeError, Account.RedeemError.usedUp.message(link: true))
     }
 
+    func testFinalRedeemPicksUpAnAllowJustBeforeExpiry() async {
+        let onboarding = Onboarding(defaults: UserDefaults(suiteName: "remy.devices.final-redeem.\(UUID().uuidString)")!)
+        onboarding.steps = [.signIn, .hello]
+        onboarding.code = "K7Q-2XP"
+        var tries = 0
+        await onboarding.redeem(using: { _ in
+            tries += 1
+            return tries == 1 ? .waiting(until: Date().addingTimeInterval(1), fingerprint: nil) : .signedIn
+        })
+        XCTAssertEqual(tries, 2)
+        XCTAssertEqual(onboarding.step, .hello)
+        XCTAssertNil(onboarding.codeError)
+    }
+
     func testTheDevicesStepShowsOnlyWhenTheBrainCanLinkDevices() {
         let onboarding = Onboarding(check: { _ in true }, prompts: { _ in false }, defaults: UserDefaults(suiteName: "remy.devices.gate.\(UUID().uuidString)")!)
         onboarding.steps = [.apps, .devices, .hello]

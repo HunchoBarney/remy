@@ -551,8 +551,6 @@ final class Onboarding {
                         waitingForAllow = true
                         waitingFingerprint = fingerprint
                         try? await Task.sleep(for: min(pollEvery, .seconds(remaining)))
-                        guard !Task.isCancelled else { return }
-                        guard until > Date() else { throw .usedUp }
                     }
                 }
             } catch {
