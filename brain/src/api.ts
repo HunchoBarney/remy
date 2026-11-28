@@ -1,5 +1,5 @@
-import { type Accounts, USES_PER_CODE } from "./accounts.ts";
-import { bearer, INSTALL_TOKEN, sha256 } from "./homes.ts";
+import type { Accounts } from "./accounts.ts";
+import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 
 /** Largest bodies each route reads. */
@@ -17,6 +17,41 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** Signs out a removed account's home and deletes its apps, memory and storage. */
+  wipe?(home: string): Promise<void>;
+  /**
+   * Whether the owner may re-issue an account's code (ADMIN_REISSUE = "on"). A reissue hands the account's home to
+   * whoever redeems the new code, so it stays off until admin calls leave the public URL (KAR-269).
+   */
+  reissue?: boolean;
+  /**
+   * Whether the admin command may put a Mac in the owner's home, by owner code or by hash (ADMIN_OWNER_GRANT = "on").
+   * Off by default, so ADMIN_TOKEN alone can't grant the owner's home: turning it on needs the Cloudflare account.
+   */
+  ownerGrant?: boolean;
+  /** jarvis-keys' InstallAdmin, which admits installs; without it (local runs) nothing is admitted there. */
+  admission?: InstallAdmin;
+}
+
+const HASH = /^[0-9a-f]{64}$/;
+/** InstallAdmin calls the backfill keeps in flight at once: jarvis-keys' RPC drops some when every install is sent together. */
+const ADMIT_AT_ONCE = 4;
+
+/** Sets an install's tier at jarvis-keys; false when it refused or couldn't be reached. */
+async function setTier(admission: InstallAdmin | undefined, install: InstallRef, tier: InstallTier): Promise<boolean> {
+  if (!admission) return true;
+  try {
+    return (await admission.setTier(install, tier)).ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Revokes installs at jarvis-keys by their hashes; how many it couldn't. One jarvis-keys never had counts as revoked. */
+async function revokeAll(admission: InstallAdmin | undefined, installs: string[]): Promise<number> {
+  if (!admission) return 0;
+  const results = await Promise.all(installs.map((tokenHash) => admission.revoke({ tokenHash }).then((state) => state.ok || state.error === "unknown_install", () => false)));
+  return results.filter((ok) => !ok).length;
 }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -64,6 +99,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   if (status === 401 || status === 403) return error(401, "unknown_install");
   if (status !== 200) return error(503, "unavailable");
   const install = await sha256(token);
+  if ((route === "POST /v1/feedback" || route === "POST /v1/crash-reports") && !deps.accounts.account(install)) return error(403, "no_account");
   switch (route) {
     case "GET /v1/account": {
       const account = deps.accounts.account(install);
@@ -73,7 +109,17 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
-      return "account" in redeemed ? json(redeemed) : error(redeemed.status, redeemed.error);
+      if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
+      const [admitted, ...demoted] = await Promise.all([
+        setTier(deps.admission, token, tierFor(redeemed.account.id)),
+        ...deps.accounts.strays(redeemed.account.id).map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")),
+      ]);
+      if (demoted.includes(false)) console.error(JSON.stringify({ event: "demote_failed", installs: demoted.filter((ok) => !ok).length }));
+      if (!admitted) {
+        console.error(JSON.stringify({ event: "admit_failed" }));
+        return error(503, "unavailable");
+      }
+      return json({ account: redeemed.account });
     }
     case "POST /v1/feedback": {
       const body = await readJSON(request, JSON_BYTES);
@@ -90,6 +136,43 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   }
 }
 
+/**
+ * The backfill: puts every install the brain knows at its tier in jarvis-keys, so turning anonymous access off
+ * there leaves no admitted Mac behind. A bound install gets its home's tier (the owner's developer, an account's
+ * member); one that signed in to an account and was moved off it, or sits in a pre-account install home, gets none;
+ * one of a revoked account is revoked. Each is read back. Safe to run again; `dry` only reads.
+ */
+async function admit(deps: ApiDeps, dry: boolean) {
+  const admission = deps.admission;
+  if (!admission) return { error: "no_keys_admin" };
+  const wanted = new Map<string, InstallTier | "revoked">();
+  for (const row of deps.accounts.installs()) wanted.set(row.install, tierFor(row.home));
+  for (const account of deps.accounts.list()) {
+    for (const install of deps.accounts.strays(account.id)) wanted.set(install, account.revoked ? "revoked" : "none");
+  }
+  const entries = [...wanted];
+  const rows: { install: string; want: InstallTier | "revoked"; ok: boolean }[] = [];
+  let next = 0;
+  const one = async ([install, want]: [string, InstallTier | "revoked"]) => {
+    const tokenHash = install;
+    try {
+      if (!dry) await (want === "revoked" ? admission.revoke({ tokenHash }) : admission.setTier({ tokenHash }, want));
+      const state = await admission.getInstall({ tokenHash });
+      const ok = state.ok && (want === "revoked" ? state.revoked : state.tier === want && !state.revoked);
+      return { install: install.slice(0, 12), want, ...(state.ok ? { tier: state.tier, revoked: state.revoked } : { error: state.error }), ok };
+    } catch {
+      return { install: install.slice(0, 12), want, error: "unreachable", ok: false };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(ADMIT_AT_ONCE, entries.length) }, async () => {
+    while (next < entries.length) {
+      const at = next++;
+      rows[at] = await one(entries[at]);
+    }
+  }));
+  return { dry, total: rows.length, ok: rows.filter((row) => row.ok).length, installs: rows };
+}
+
 async function admin(request: Request, pathname: string, method: string, deps: ApiDeps): Promise<Response> {
   if (!deps.adminToken) return new Response("Not found\n", { status: 404 });
   if ((await sha256(bearer(request))) !== (await sha256(deps.adminToken))) return error(401, "unauthorized");
@@ -97,20 +180,84 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && pathname === "/admin/invites") {
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
-    const { name, uses = USES_PER_CODE } = body;
-    if ((name !== undefined && (typeof name !== "string" || name.length > 60)) || !Number.isInteger(uses) || (uses as number) < 1 || (uses as number) > 20) {
+    const { name } = body;
+    if (name !== undefined && (typeof name !== "string" || name.length > 60)) {
       return error(400, "invalid");
     }
-    return json(await deps.accounts.invite({ name: name as string | undefined, uses: uses as number }), 201);
+    return json(await deps.accounts.invite({ name: name as string | undefined }), 201);
   }
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
+  const reissue = /^\/admin\/accounts\/([^/]+)\/code$/.exec(pathname);
+  if (method === "POST" && reissue) {
+    if (!deps.reissue) return error(403, "reissue_off");
+    if (!reissue[1].startsWith("acct_")) return error(404, "not_found");
+    const holders = deps.accounts.installs(reissue[1]).map((row) => row.install);
+    const demoted = await Promise.all(holders.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")));
+    if (demoted.includes(false)) return error(502, "keys_unavailable");
+    const issued = await deps.accounts.reissue(reissue[1]);
+    if (!issued) return error(404, "not_found");
+    for (const install of holders) deps.accounts.unbind(install);
+    if (holders.length) await deps.signOut?.(issued.account.id);
+    return json({ ...issued, signedOut: holders.length }, 201);
+  }
   if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {
-    if (!deps.accounts.revoke(revoke[1])) return error(404, "not_found");
-    await deps.signOut?.(revoke[1]);
-    return json({ id: revoke[1], revoked: true });
+    const id = revoke[1];
+    if (!deps.accounts.revoke(id)) return error(404, "not_found");
+    const installs = deps.accounts.strays(id);
+    const failed = await revokeAll(deps.admission, installs);
+    try {
+      await (deps.wipe ?? deps.signOut)?.(id);
+    } catch {
+      return error(502, "wipe_failed");
+    }
+    return json({ id, revoked: true, installs: installs.length - failed, failed });
   }
+  if (method === "GET" && pathname === "/admin/installs") {
+    const home = new URL(request.url).searchParams.get("home") ?? undefined;
+    return json({ installs: deps.accounts.installs(home) });
+  }
+  const unbind = /^\/admin\/installs\/([^/]+)\/revoke$/.exec(pathname);
+  if (method === "POST" && unbind) {
+    const install = unbind[1];
+    if (!HASH.test(install)) return error(400, "invalid");
+    if (!deps.accounts.home(install)) return error(404, "not_found");
+    if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
+    const home = deps.accounts.unbind(install)!;
+    await deps.signOut?.(home);
+    return json({ install, home, revoked: true });
+  }
+  const owned = /^\/admin\/installs\/([^/]+)\/owner$/.exec(pathname);
+  if (method === "POST" && (owned || pathname === "/admin/owner-code") && !deps.ownerGrant) return error(403, "owner_grant_off");
+  if (method === "POST" && owned) {
+    const install = owned[1];
+    if (!HASH.test(install)) return error(400, "invalid");
+    const bound = deps.accounts.home(install);
+    if (bound && bound !== OWNER && !bound.startsWith("install:")) return error(409, "already_bound");
+    if (deps.admission) {
+      let state: InstallState;
+      try {
+        state = await deps.admission.getInstall({ tokenHash: install });
+      } catch {
+        return error(502, "keys_unavailable");
+      }
+      if (!state.ok) return error(404, "unknown_install");
+      if (state.revoked) return error(410, "revoked");
+    }
+    if (!(await setTier(deps.admission, { tokenHash: install }, "developer"))) return error(502, "keys_unavailable");
+    const current = deps.accounts.home(install);
+    if (current !== bound) {
+      if (!(await setTier(deps.admission, { tokenHash: install }, tierFor(current)))) console.error(JSON.stringify({ event: "restore_tier_failed", install: install.slice(0, 12) }));
+      return error(409, "already_bound");
+    }
+    if (bound !== OWNER) deps.accounts.unbind(install);
+    deps.accounts.bind(install, OWNER);
+    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
+    return json({ install, home: OWNER, tier: "developer" });
+  }
+  if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
+  if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));
   if (method === "GET" && pathname === "/admin/feedback") return json({ feedback: deps.inbox.feedbackList(limit) });
   if (method === "GET" && pathname === "/admin/crashes") return json({ crashes: deps.inbox.crashList(limit) });
   const crash = /^\/admin\/crashes\/([^/]+)$/.exec(pathname);

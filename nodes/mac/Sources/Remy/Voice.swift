@@ -258,6 +258,7 @@ final class Voice {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
+            record(turns.heard(delta))
             if var flight = inFlight, now - flight.at < Self.trailing, Addressed.belongs(delta, to: flight.offsetMs) {
                 flight.heard.append(delta)
                 inFlight = flight
@@ -270,7 +271,6 @@ final class Voice {
                     self.onRequest?(flight.id, split.request, split.aside)
                 }
             } else {
-                record(turns.heard(delta))
                 heard.append(delta)
                 ambient = true
                 if let session, Self.dismisses(heard.map(\.text).joined()) {

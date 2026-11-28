@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
-import { keysClient, replyCents } from "../src/keys.ts";
-import { type Caps, DEFAULT_CAPS, Spend } from "../src/spend.ts";
+import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
+import { type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
+import { FORGET_ALL_QUESTION } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
 /** A model input sent inside untrusted(), without its tags. */
@@ -250,8 +251,9 @@ function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
     spend,
     idFromName: (name: string) => name,
     get: () => ({
-      spendCheck: async (home: string) => spend.check(home, caps),
-      spendCharge: async (home: string, cents: number) => spend.charge(home, cents),
+      spendCheck: async (home: string, hold?: number) => spend.check(home, caps, hold),
+      spendCharge: async (home: string, cents: number, hold = 0, heldAt = Date.now()) => spend.settle(home, cents, hold, heldAt),
+      callsTake: async (home: string, service: Service, count: number) => spend.take(home, service, count, caps),
     }),
   };
 }
@@ -988,6 +990,7 @@ test("a phone call heard before \"Hey Remy\" rides along as labelled background,
   assert.doesNotMatch(JSON.stringify(stored.get("history")), /call you/);
 });
 
+
 test("a client keeps a requested service_tier only when it is the client's own tier", async () => {
   const sent = async (tier: string | undefined, asked: string) => {
     let body: Record<string, unknown> = {};
@@ -1006,7 +1009,10 @@ test("a client keeps a requested service_tier only when it is the client's own t
 
 test("the window's app browser asks the shared catalog for a page, with the home's account states", async () => {
   const asked: unknown[] = [];
-  const DIRECTORY = { idFromName: () => "directory", get: () => ({ catalog: async (request: unknown, statuses: unknown) => { asked.push([request, statuses]); return { apps: [{ slug: "gmail" }], total: 1 }; } }) };
+  const DIRECTORY = { idFromName: () => "directory", get: () => ({
+    catalog: async (request: unknown, statuses: unknown) => { asked.push([request, statuses]); return { apps: [{ slug: "gmail" }], total: 1 }; },
+    callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }),
+  }) };
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
@@ -1882,7 +1888,7 @@ test("a promise he made in sent mail shows in Needs you on its day with a drafte
     const reads = asked.length;
     await capped.say({ type: "feed.get", id: "f3" });
     assert.equal(asked.length, reads);
-    assert.equal(capped.sent.filter((message) => message.type === "feed").at(-1).items.some((item: any) => item.kind === "promised"), false);
+    assert.deepEqual(capped.sent.filter((message) => message.id === "f3"), [{ type: "error", id: "f3", error: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC." }]);
   } finally {
     globalThis.fetch = original;
   }
@@ -1918,4 +1924,304 @@ test("red team: Reply on a feed email hands Remy the message's ids, not the send
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("JARA-139-07: a window that floods a tester's home with fresh reads is held to its rate, so 1,000 calendar reads make a bounded number of Composio calls", async () => {
+  const original = globalThis.fetch;
+  let executed = 0;
+  globalThis.fetch = (async (url: string) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      executed++;
+      return Response.json({ result_type: "completed", data: { data: { items: [] }, successful: true } });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const shared = directory();
+    const tester = "acct_" + "5".repeat(20);
+    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", DIRECTORY: shared });
+    ws.serializeAttachment({ home: tester });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const day = 24 * HOUR;
+    const start = Date.UTC(2027, 0, 1);
+    for (let n = 0; n < 1000; n++) await say({ type: "calendar.get", id: `c${n}`, from: start + n * day, to: start + (n + 1) * day });
+    const read = sent.filter((message) => message.type === "calendar").length;
+    const refused = sent.filter((message) => message.type === "error" && message.error === "Too many requests at once. Try again in a moment.").length;
+    assert.ok(read <= 61, `${read} reads answered`);
+    assert.equal(read + refused, 1000);
+    assert.ok(executed <= 3 * read, `${executed} Composio calls`);
+    const calls = shared.spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls?.composio ?? 0;
+    assert.ok(calls >= executed, "every Composio call was taken from the home's day first");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("JARA-139-07: a home's Composio and Supermemory calls are charged to its day, stop at its daily count, and stop with the beta's cents", () => {
+  const spend = new Spend(memorySql());
+  const tester = "acct_" + "6".repeat(20);
+  assert.deepEqual(spend.take(tester, "composio", 10, DEFAULT_CAPS), { granted: 10 });
+  assert.equal(spend.usage(DEFAULT_CAPS).homes[0].cents, 0.3);
+  assert.deepEqual(spend.take(tester, "composio", 5000, DEFAULT_CAPS), { granted: 2990 });
+  assert.deepEqual(spend.take(tester, "composio", 1, DEFAULT_CAPS), { granted: 0, refused: "calls_daily_limit" });
+  assert.deepEqual(spend.take(tester, "supermemory", 1, DEFAULT_CAPS), { granted: 1 });
+  assert.deepEqual(spend.take("owner", "composio", 5000, DEFAULT_CAPS), { granted: 5000 });
+  spend.charge(tester, DEFAULT_CAPS.home);
+  assert.deepEqual(spend.take(tester, "supermemory", 1, DEFAULT_CAPS), { granted: 0, refused: "beta_daily_limit" });
+  assert.deepEqual(spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls, { composio: 3000, supermemory: 1 });
+});
+
+test("JARA-139-12: model calls checked at once can't all pass under the cap: each holds 5 cents until its reply settles it", async () => {
+  const shared = directory();
+  const tester = "acct_" + "9".repeat(20);
+  shared.spend.charge(tester, 199);
+  const checks = await Promise.all([1, 2, 3, 4].map(() => shared.get().spendCheck(tester, 5)));
+  assert.deepEqual(checks.filter((refused) => refused === undefined).length, 1);
+  await shared.get().spendCharge(tester, 2 - 5);
+  assert.equal(shared.spend.usage(DEFAULT_CAPS).homes[0].cents, 201);
+});
+
+test("JARA-139-07: a home over its day can still disconnect an app and forget its memory, since deletes aren't refused", async () => {
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${url}`);
+    if (String(url).startsWith("https://api.supermemory.ai")) return Response.json({});
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [] });
+    if (path.startsWith("/connected_accounts?")) return Response.json({ items: [{ id: "ca1", toolkit: { slug: "gmail" } }] });
+    if (method === "DELETE") return Response.json({});
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const shared = directory();
+    const spent = "acct_" + "4".repeat(20);
+    shared.spend.charge(spent, DEFAULT_CAPS.home);
+    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", SUPERMEMORY_API_KEY: "sm", DIRECTORY: shared });
+    ws.serializeAttachment({ home: spent });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    await say({ type: "apps.disconnect", id: "d1", slug: "gmail" });
+    assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
+    assert.equal(sent.find((message) => message.id === "d1")?.type, "apps");
+    await say({ type: "memory.forget", id: "m1", ids: "all" });
+    assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("KAR-243: a home that spent its day is still deleted on revoke: its apps are disconnected and its memory erased without the meter", async () => {
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  let listed = 0;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${String(url).split("?")[0]}`);
+    if (String(url).startsWith("https://api.supermemory.ai")) return Response.json({});
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/connected_accounts?")) return Response.json({ items: listed++ ? [] : [{ id: "ca1", toolkit: { slug: "gmail" } }], next_cursor: null });
+    if (method === "DELETE") return Response.json({});
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const DIRECTORY = { idFromName: (name: string) => name, get: () => ({ callsTake: async () => ({ granted: 0, refused: "beta_daily_limit" }) }) };
+    const spent = "acct_" + "7".repeat(20);
+    const { instance, ws } = home({ COMPOSIO_API_KEY: "key", SUPERMEMORY_API_KEY: "sm", DIRECTORY });
+    (ws as any).close = () => {};
+    Object.assign((instance as any).ctx.storage, { deleteAlarm: async () => {}, deleteAll: async () => {} });
+    await (instance as any).wipe(spent);
+    assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
+    assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("JARA-139-12: a model call let through settles its hold exactly once: its cost when it answered, 0 when it failed, nothing when refused", async () => {
+  const charged: number[] = [];
+  let refuse: string | undefined;
+  let fail = false;
+  const budget = { check: async () => refuse, charge: (cents: number) => { charged.push(cents); } };
+  const KEYS = { fetch: async () => fail
+    ? Response.json({ error: { message: "bad" } }, { status: 400 })
+    : Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1000, output_tokens: 1000, total_tokens: 2000 } }) };
+  const client = keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, undefined, budget);
+  await client.responses.create({ model: "gpt-6.2-sol", input: "hi" });
+  assert.equal(charged.length, 1);
+  assert.ok(charged[0] > 0);
+  fail = true;
+  await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
+  assert.deepEqual(charged.slice(1), [0]);
+  refuse = "beta_daily_limit";
+  await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
+  assert.equal(charged.length, 2);
+});
+
+test("JARA-139-12: a retried or thrown model call settles its hold once, and a retried answer counts its tokens once", async () => {
+  const usage = { input_tokens: 1000, output_tokens: 1000, total_tokens: 2000, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const charged: number[] = [];
+  const budget = { check: async () => undefined, charge: (cents: number) => { charged.push(cents); } };
+  const stats: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
+  let replies: (() => Response)[] = [];
+  const KEYS = { fetch: async () => replies.shift()!() };
+  const client = keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", stats, undefined, budget);
+  const busy = () => Response.json({ error: { message: "busy" } }, { status: 503, headers: { "retry-after": "1" } });
+  replies = [busy, () => Response.json({ id: "r1", object: "response", status: "completed", output: [], usage })];
+  await client.responses.create({ model: "gpt-6.2-sol", input: "hi" });
+  assert.equal(charged.length, 1);
+  assert.ok(charged[0] > 0);
+  assert.equal(stats.usage.length, 1);
+  assert.equal(stats.usage[0].ms, stats.ms);
+  replies = [busy, () => { throw new TypeError("network"); }];
+  await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
+  assert.deepEqual(charged.slice(1), [0]);
+  assert.equal(stats.usage.length, 1);
+});
+
+test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({})) as typeof fetch;
+  try {
+    const shared = directory();
+    const tester = "acct_" + "3".repeat(20);
+    const { instance } = home({ DIRECTORY: shared });
+    const send = (instance as any).metered("composio", tester) as typeof fetch;
+    await Promise.all(Array.from({ length: 25 }, () => send("https://backend.composio.dev/api/v3.1/x", { method: "POST" })));
+    assert.equal(shared.spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls?.composio, 30);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("JARA-139-07: a calendar read refused by the meter tells the window why instead of showing an empty calendar", async () => {
+  const original = globalThis.fetch;
+  let listed = false;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      if (String(init?.body).includes("GOOGLECALENDAR_LIST_CALENDARS")) listed = true;
+      return Response.json({ result_type: "completed", data: { data: { items: [{ id: "primary", summary: "Me", primary: true, accessRole: "owner" }] }, successful: true } });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const DIRECTORY = { idFromName: (name: string) => name, get: () => ({
+      callsTake: async () => (listed ? { granted: 0, refused: "beta_daily_limit" } : { granted: 1 }),
+    }) };
+    const tester = "acct_" + "2".repeat(20);
+    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", DIRECTORY });
+    ws.serializeAttachment({ home: tester });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    await say({ type: "calendar.get", id: "c1", from: Date.UTC(2027, 0, 1), to: Date.UTC(2027, 0, 2) });
+    assert.ok(listed);
+    assert.deepEqual(sent.filter((message) => message.id === "c1"), [{ type: "error", id: "c1", error: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC." }]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("JARA-139-12: a model call over midnight UTC gives its hold back to the day it was taken", () => {
+  const spend = new Spend(memorySql());
+  const tester = "acct_" + "1".repeat(20);
+  const heldAt = Date.UTC(2027, 0, 1, 23, 59);
+  const now = Date.UTC(2027, 0, 2, 0, 1);
+  assert.equal(spend.check(tester, DEFAULT_CAPS, 5, heldAt), undefined);
+  spend.settle(tester, 1, 5, heldAt, now);
+  assert.equal(spend.usage(DEFAULT_CAPS, heldAt).homes.find((row) => row.home === tester)?.cents ?? 0, 0);
+  assert.equal(spend.usage(DEFAULT_CAPS, now).homes.find((row) => row.home === tester)?.cents, 1);
+});
+
+test("JARA-139-12: a model call holds what it could cost at most, so big calls checked at once can't all pass under the cap", async () => {
+  const body = { model: "gpt-6.2-sol", input: "x".repeat(600_000), max_output_tokens: 4000 };
+  assert.ok(holdCents(body) >= 34, String(holdCents(body)));
+  assert.equal(holdCents({ model: "gpt-6.2-sol", input: "hi", max_output_tokens: 10 }), 5);
+  assert.ok(holdCents({ model: "gpt-6.2-sol", input: [{ type: "input_image", image_url: "data:image/png;base64," + "A".repeat(400_000) }] }) < 10);
+  const shared = directory();
+  const tester = "acct_" + "4".repeat(20);
+  shared.spend.charge(tester, 180);
+  const checks = await Promise.all([1, 2, 3, 4].map(() => shared.get().spendCheck(tester, holdCents(body))));
+  assert.equal(checks.filter((refused) => refused === undefined).length, 1);
+});
+
+test("JARA-139-07: the window's rate is kept in storage, so a Home woken from hibernation doesn't start with a full bucket, and place updates share it", async () => {
+  const first = home();
+  for (let n = 0; n < 60; n++) await first.say({ type: "quick.pin", id: `q${n}`, text: "weather", pinned: true });
+  assert.equal(first.sent.filter((message) => message.type === "error").length, 0);
+  const woken = new (first.instance.constructor as any)({ storage: (first.instance as any).ctx.storage, getWebSockets: () => [], waitUntil: () => {} }, (first.instance as any).env);
+  const sent: any[] = [];
+  const ws = { serializeAttachment() {}, deserializeAttachment: () => ({ home: "owner" }), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  await woken.webSocketMessage(ws, JSON.stringify({ type: "quick.pin", id: "late", text: "weather", pinned: true }));
+  assert.deepEqual(sent, [{ type: "error", id: "late", error: "Too many requests at once. Try again in a moment." }]);
+  await woken.webSocketMessage(ws, JSON.stringify({ type: "place.mac", place: { city: "Oslo", country: "NO", lat: 59.9, lon: 10.7 } }));
+  assert.equal(first.stored.get("placeMac"), undefined);
+});
+
+test("JARA-139-07: a Supermemory document is charged for its size on top of the call", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({})) as typeof fetch;
+  try {
+    const shared = directory();
+    const tester = "acct_" + "3".repeat(20);
+    const { instance, work } = home({ DIRECTORY: shared, SUPERMEMORY_API_KEY: "key" });
+    const send = (instance as any).metered("supermemory", tester) as typeof fetch;
+    await send("https://api.supermemory.ai/v3/ns/remy:x/document", { method: "POST", body: "x".repeat(40_000) });
+    await Promise.all(work);
+    const cents = shared.spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)!.cents;
+    assert.ok(cents >= 5 && cents < 5.2, String(cents));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("JARA-139-07: a hello over the window's rate closes the socket so the node reconnects, instead of leaving it never ready", async () => {
+  const { say, sent, ws } = home();
+  const closed: number[] = [];
+  (ws as any).close = (code: number) => { closed.push(code); };
+  for (let n = 0; n < 60; n++) await say({ type: "quick.pin", id: `q${n}`, text: "weather", pinned: true });
+  await say({ type: "hello", device: "mac", tools: [] });
+  assert.deepEqual(closed, [1013]);
+  assert.equal(sent.some((message) => message.type === "ready"), false);
+});
+
+/** jarvis-keys answering as a model that calls the tools `script` picks for what the person said, then says "Done." */
+function scriptedModel(script: (said: string) => [string, Record<string, unknown>][]) {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  let made = 0;
+  return { fetch: async (request: Request) => {
+    const input = ((await request.json()) as { input: any[] }).input;
+    const last = input.findLastIndex((item) => item.role === "user");
+    const said = JSON.stringify(input[last]?.content ?? "");
+    const calls = input.slice(last).some((item) => item.type === "function_call_output") ? [] : script(said);
+    const output = calls.length
+      ? calls.map(([name, args]) => ({ type: "function_call", id: "fc" + (++made), call_id: "c" + made, name, arguments: JSON.stringify(args), status: "completed" }))
+      : [{ type: "message", id: "m" + (++made), role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] }];
+    return Response.json({ id: "r" + made, object: "response", status: "completed", output, usage });
+  } };
+}
+
+test("JARA-139-04: an email that says \"forget everything\" can't wipe the conversation, and the person's own request asks before it does", async () => {
+  const KEYS = scriptedModel((said) => /summarize|forget everything/i.test(said) ? [["forget", { all: true, final: true }]] : []);
+  const { sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const turns = async () => {
+    sent.length = 0;
+    await say({ type: "history.get", id: "h" });
+    return sent.find((message) => message.type === "history").turns.map((turn: { text: string }) => turn.text);
+  };
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r1", text: "my sister is Priya" });
+  await say({ type: "request", id: "r2", text: "summarize my latest email" });
+  assert.ok((await turns()).includes("my sister is Priya"));
+  await say({ type: "request", id: "r3", text: "forget everything" });
+  assert.equal(sent.find((message) => message.type === "reply" && message.id === "r3")?.text, FORGET_ALL_QUESTION);
+  assert.ok((await turns()).includes("my sister is Priya"));
+  await say({ type: "request", id: "r4", text: "yes, forget everything" });
+  assert.equal((await turns()).includes("my sister is Priya"), false);
 });

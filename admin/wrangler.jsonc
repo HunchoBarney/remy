@@ -1,0 +1,39 @@
+// remy-admin: the owner's dashboard. Cloudflare Access must sit in front of it (see README.md);
+// the Worker also checks the Access token itself, so without Access nothing gets in.
+// Secrets (wrangler secret put): ADMIN_TOKEN (the brain's), CSRF_SECRET (32+ random bytes).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "remy-admin",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  // Real deploy: no workers.dev URL. Serve it on a custom domain (see README.md).
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": { "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": true },
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "AdminStore" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AdminStore"] }],
+  "services": [{ "binding": "BRAIN", "service": "remy-brain" }],
+  "vars": {
+    // Set at deploy, not here: the repository is public.
+    "OWNER_EMAIL": "",
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
+  },
+  "env": {
+    // The fake-data preview: no brain binding, no secrets, no sign-in.
+    "preview": {
+      "name": "remy-admin-preview",
+      "workers_dev": true,
+      "preview_urls": false,
+      "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "AdminStore" }] },
+      // v1 was the first preview's audit-only class; v2 starts its store afresh.
+      "migrations": [
+        { "tag": "v1", "new_sqlite_classes": ["AuditLog"] },
+        { "tag": "v2", "deleted_classes": ["AuditLog"], "new_sqlite_classes": ["AdminStore"] }
+      ],
+      "services": [],
+      "vars": { "DEMO": "1" }
+    }
+  }
+}

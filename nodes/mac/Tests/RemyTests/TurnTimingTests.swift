@@ -77,6 +77,28 @@ struct TurnTimingTests {
         #expect(none5 == nil)
     }
 
+    /// Live's input transcript can trail Remy's first words: those words are still the turn's question,
+    /// and a request's trailing transcript still moves the end of the person's speech.
+    @Test func aTranscriptThatTrailsRemysAnswerStaysInItsTurn() throws {
+        var log = TurnLog()
+        log.spoke(delta("It's ten past nine.", 1500, 2600), at: 12.4)
+        let none7 = log.heard(delta("What time is it?", 300, 900))
+        #expect(none7 == nil)
+        let firstRow = log.heard(delta("Thanks.", 8000, 8400))
+        let first = try #require(firstRow)
+        #expect(first["speech_audio_ms"] as? Int == 600)
+
+        _ = log.heard(delta("Open", 9000, 9300))
+        log.spoke(delta("On it.", 9900, 10300), at: 20)
+        _ = log.delegated("d1", at: 20.1)
+        let none8 = log.heard(delta(" Safari.", 9300, 9700))
+        #expect(none8 == nil)
+        log.replied("d1", brain: [], at: 21)
+        let secondRow = log.end()
+        let second = try #require(secondRow)
+        #expect(second["speech_audio_ms"] as? Int == 200)
+    }
+
     /// A request the brain is still working on stays one turn while the person keeps talking,
     /// and a second delegation starts the next turn.
     @Test func speechWhileTheBrainWorksStaysInTheTurnAndANewDelegationStartsTheNext() throws {
