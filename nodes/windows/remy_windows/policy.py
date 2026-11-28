@@ -44,6 +44,9 @@ class Ask:
     # What the brain is told the step is (asking.kind): "send", "delete", "other" or "pay". A question that
     # doesn't say counts as "pay", which the brain keeps refused.
     kind: str = "pay"
+    # The kind for another device's request, when it differs: account and permission presses are "pay"
+    # there, so the brain keeps them refused until the requester's biometric yes exists.
+    remote_kind: str = ""
 
 
 Decision = Allow | Deny | Ask
@@ -89,7 +92,7 @@ def never_reason(*texts: str | None) -> str | None:
 CONSEQUENCE_PHRASES: list[tuple[str, list[str]]] = [
     ("pay", ["send payment", "send money", "transfer", "pay now", "buy now", "purchase now", "place order",
              "place your order", "confirm purchase", "checkout", "check out", "purchase", "subscribe", "donate", "pay"]),
-    ("account", ["sign out", "log out", "sign in", "log in", "change password", "remove device"]),
+    ("account", ["sign out", "log out", "sign in", "log in", "change password", "remove device", "account settings"]),
     ("restart", ["update now", "upgrade now", "restart now", "install and restart", "restart", "shut down",
                  "update and restart", "update and shut down"]),
     ("send", ["reply all", "send", "reply", "post", "share", "forward", "submit"]),
@@ -113,6 +116,31 @@ def brain_kind(consequence: str) -> str:
     """The brain's kind for a consequence: sends and deletes as themselves, money as "pay", and the
     rest (account, restart, call, permission) as "other"."""
     return consequence if consequence in ("send", "delete", "pay") else "other"
+
+
+def consequence_ask(kind: str, label: str) -> Ask:
+    return Ask(question(kind, label), kind=brain_kind(kind),
+               remote_kind="pay" if kind in ("account", "permission") else "")
+
+
+def page_host(text: str | None) -> str | None:
+    """The host a browser's address bar shows, lowercase and in punycode; None when it can't be read."""
+    raw = (text or "").strip()
+    if not raw or any(c.isspace() for c in raw):
+        return None
+    scheme = re.match(r"([a-zA-Z][a-zA-Z0-9+.-]*):", raw)
+    if scheme and scheme.group(1).lower() not in ("http", "https") and not re.match(r"[^:]+:\d+(/|$)", raw):
+        return None
+    try:
+        host = urlsplit(raw if scheme and raw[scheme.end():].startswith("//") else "https://" + raw).hostname
+    except ValueError:
+        return None
+    if not host:
+        return None
+    try:
+        return host.rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
 
 
 def question(kind: str, target: str) -> str:
@@ -538,7 +566,7 @@ def or_unnamed(decision: Decision, name: str, control_type: str, window: WindowI
     if isinstance(decision, Deny) or not unnamed(name, control_type, window):
         return decision
     if isinstance(decision, Ask):
-        return Ask(decision.question, runs="unnamed", kind=decision.kind)
+        return Ask(decision.question, runs="unnamed", kind=decision.kind, remote_kind=decision.remote_kind)
     return Ask(unnamed_question(name), runs="unnamed", kind="pay")
 
 
@@ -602,13 +630,17 @@ def _system_roots() -> tuple[str, ...]:
 
 
 SYSTEM_ROOTS = _system_roots()
+# Folders whose contents run on their own: the Start menu (Startup is in it), PowerShell's profile folders
+# (a profile runs in every new PowerShell) and WindowsApps (app execution aliases).
+RUNS_FROM_MARKS = ("\\microsoft\\windows\\start menu\\", "\\documents\\powershell\\",
+                   "\\documents\\windowspowershell\\", "\\windowsapps\\")
 
 
 def runs_from_here(path: str) -> bool:
     """A folder whose contents Windows runs or trusts: any Start menu folder (Startup is in it, for the
     user and for everyone), and Windows (Task Scheduler's tasks are in it) and Program Files."""
     path = path.strip().replace("/", "\\").lower().rstrip("\\") + "\\"
-    return "\\microsoft\\windows\\start menu\\" in path or path.startswith(SYSTEM_ROOTS)
+    return any(mark in path for mark in RUNS_FROM_MARKS) or path.startswith(SYSTEM_ROOTS)
 
 
 def drop_decision(start_paths: str | None, end_paths: str | None, end_folder: str | None, end: Element,
@@ -626,6 +658,9 @@ def drop_decision(start_paths: str | None, end_paths: str | None, end_folder: st
             runs_from_here(path) for path in end_paths.split("|") if path.strip())):
         return Ask(DROP_QUESTION.format(what="this", target=target), runs="program", kind="other")
     if end_paths is None and end_folder is not None and (not end_folder.strip() or runs_from_here(end_folder)):
+        return Ask(DROP_QUESTION.format(what="this", target=target), runs="program", kind="other")
+    if end.control_type == "TreeItem" and window is not None and (
+            window.process.lower() == "explorer.exe" or window.class_name == "#32770"):
         return Ask(DROP_QUESTION.format(what="this", target=target), runs="program", kind="other")
     return or_unnamed(press_decision(end.name), end.name, end.control_type, window)
 
@@ -702,12 +737,12 @@ def press_decision(label: str, context: str = "") -> Decision:
         return Ask(PASTE_QUESTION, kind="other")
     kind = consequence_of(label)
     if kind:
-        return Ask(question(kind, label), kind=brain_kind(kind))
+        return consequence_ask(kind, label)
     if normalize(label) in GENERIC_CONFIRM and context:
         if reason := never_reason(context):
             return Deny(reason)
         if kind := consequence_of(context):
-            return Ask(question(kind, label), kind=brain_kind(kind))
+            return consequence_ask(kind, label)
     return ALLOW
 
 

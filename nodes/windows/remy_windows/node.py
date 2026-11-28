@@ -76,6 +76,14 @@ def asking_kind(question: str) -> str:
     return kind if kind in ASKING_KINDS else "pay"
 
 
+def asking_fields(question: str) -> dict[str, str]:
+    """What an asking says about its step: kind, the front app, and the page host when there is one."""
+    fields = {"kind": asking_kind(question), "app": str(getattr(question, "app", "") or "")}
+    if host := getattr(question, "host", None):
+        fields["host"] = str(host)
+    return fields
+
+
 def plain_prompt(text: str, limit: int = CONFIRM_PROMPT_MAX) -> str:
     """Text the brain relays (a prompt, a device name) as one line of plain text: no control or format
     characters (so no bidi overrides or zero-width characters), at most limit characters."""
@@ -242,7 +250,7 @@ class Node:
             call = Call(id=str(message.get("id")), tool=str(message.get("tool")),
                         args=strip_reserved(args) if isinstance(args, dict) else {},
                         run=message.get("run"), label=message.get("label"), slot=message.get("slot"),
-                        origin=origin.strip()[:30] or "other device" if isinstance(origin, str) else None)
+                        origin=plain_prompt(origin, DEVICE_NAME_MAX) or "other device" if isinstance(origin, str) else None)
             if call.origin:
                 if idle := self._remote_idle.pop(call.run_key, None):
                     idle.cancel()
@@ -366,7 +374,7 @@ class Node:
         answered: asyncio.Future[bool] = loop.create_future()
         if call.origin:
             self.approvals[call.id] = answered
-            await self._send({"type": "asking", "id": call.id, "prompt": str(question), "kind": asking_kind(question)})
+            await self._send({"type": "asking", "id": call.id, "prompt": str(question), **asking_fields(question)})
             log.info("call %s asking the requesting device", call.tool)
             try:
                 return await asyncio.wait_for(answered, PROMPT_TIMEOUT_S)
@@ -378,7 +386,7 @@ class Node:
         def answer(yes: bool) -> None:
             loop.call_soon_threadsafe(lambda: answered.done() or answered.set_result(yes))
 
-        await self._send({"type": "asking", "id": call.id, "kind": asking_kind(question)})
+        await self._send({"type": "asking", "id": call.id, **asking_fields(question)})
         log.info("call %s asking", call.tool)
         self.surface.ask(call.id, question, call.label or "Remy", call.slot or 0, answer)
         try:

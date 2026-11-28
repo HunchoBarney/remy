@@ -24,6 +24,8 @@ dwmapi = ctypes.WinDLL("dwmapi")
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.WindowFromPoint.restype = wintypes.HWND
 user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowExW.restype = wintypes.HWND
 user32.GetAncestor.restype = wintypes.HWND
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
@@ -140,6 +142,49 @@ def process_name(pid: int) -> str:
         return os.path.basename(buffer.value)
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _app_id(pid: int) -> str:
+    """A packaged app's AppUserModelID, "" for a desktop app or when it can't be read."""
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.UINT(256)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        return buffer.value if kernel32.GetApplicationUserModelId(handle, ctypes.byref(size), buffer) == 0 else ""
+    except (AttributeError, OSError):
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def front_app() -> tuple[str, str | None]:
+    """The front app for an asking: a packaged app's AppUserModelID, else its program's file name (for a
+    packaged app in ApplicationFrameHost, the app inside it); and, when it's a browser, the host its
+    address bar shows (see policy.page_host), else None. Nothing is guessed."""
+    from .policy import BROWSERS, page_host
+
+    hwnd = foreground_hwnd()
+    pid = _pid(hwnd) if hwnd else 0
+    process = process_name(pid) if pid else ""
+    if process.lower() == "applicationframehost.exe":
+        child = user32.FindWindowExW(hwnd, None, "Windows.UI.Core.CoreWindow", None)
+        if child:
+            pid, process = _pid(child), process_name(_pid(child)) or process
+    app = (_app_id(pid) if pid else "") or process
+    if process.lower() not in BROWSERS:
+        return app, None
+    try:
+        from pywinauto.uia_defines import get_elem_interface
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        for element in UIAElementInfo(hwnd).descendants(control_type="Edit"):
+            if element.class_name == "OmniboxViewViews" or element.automation_id in ("urlbar-input", "addressEditBox"):
+                return app, page_host(str(get_elem_interface(element.element, "Value").CurrentValue))
+    except Exception:
+        return app, None
+    return app, None
 
 
 def window_info(hwnd: int | None) -> WindowInfo | None:

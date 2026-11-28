@@ -519,7 +519,7 @@ def test_every_question_carries_the_kind_the_brain_is_told(decision, kind):
 
 
 @pytest.mark.parametrize("origin", [None, "Mac"])
-@pytest.mark.parametrize("label,kind", [("Send", "send"), ("Delete", "delete"), ("Buy now", "pay"), ("Sign out", "other")])
+@pytest.mark.parametrize("label,kind", [("Send", "send"), ("Delete", "delete"), ("Buy now", "pay"), ("Paste", "other")])
 def test_every_asking_sets_a_kind(origin, label, kind):
     async def body():
         desktop = FakeDesktop()
@@ -531,12 +531,119 @@ def test_every_asking_sets_a_kind(origin, label, kind):
     run(body())
 
 
+# ---- Z-02: account and permission presses are "pay" when another device asks ----
+
+ACCOUNT_AND_PERMISSION = ["Install", "Open anyway", "Grant", "Change password", "Sign out", "Account settings"]
+
+
+@pytest.mark.parametrize("label", ACCOUNT_AND_PERMISSION)
+def test_z02_a_local_account_or_permission_press_is_other(label):
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = label
+        async with session("yes", desktop) as (brain, _, surface, _):
+            call_id = await brain.call("computer", {"action": CLICK}, run="r1")
+            asking = await brain.asking(call_id)
+            assert asking["kind"] == "other" and surface.asked
+    run(body())
+
+
+@pytest.mark.parametrize("label", ACCOUNT_AND_PERMISSION)
+def test_z02_a_remote_account_or_permission_press_is_pay(label):
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = label
+        async with session("yes", desktop) as (brain, _, surface, _):
+            call_id = await brain.call("computer", {"action": CLICK}, run="r1", origin="Mac")
+            asking = await brain.asking(call_id)
+            assert asking["kind"] == "pay" and label in asking["prompt"] and surface.asked == []
+    run(body())
+
+
+def test_z02_other_remote_presses_keep_their_kind():
+    assert policy.press_decision("Paste").remote_kind == "" and policy.press_decision("Send").remote_kind == ""
+    assert policy.press_decision("Grant").remote_kind == "pay"
+
+
+# ---- remy#173: app and host on every asking ----
+
+@pytest.mark.parametrize("origin", [None, "Mac"])
+def test_an_asking_names_the_front_app_and_leaves_out_host_outside_a_browser(origin):
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = "Send"
+        async with session("yes", desktop) as (brain, _, _, _):
+            call_id = await brain.call("computer", {"action": CLICK}, run="r1", origin=origin)
+            asking = await brain.asking(call_id)
+            assert asking["app"] == "Notepad.exe" and "host" not in asking
+    run(body())
+
+
+@pytest.mark.parametrize("origin", [None, "Mac"])
+def test_an_asking_in_a_browser_carries_the_page_host(origin):
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = "Place order"
+        desktop.front = WindowInfo(pid=9, process="chrome.exe", class_name="Chrome_WidgetWin_1", title="Shop", hwnd=1)
+        desktop.host = "xn--bcher-kva.de"
+        async with session("yes", desktop) as (brain, _, _, _):
+            call_id = await brain.call("computer", {"action": CLICK}, run="r1", origin=origin)
+            asking = await brain.asking(call_id)
+            assert asking["app"] == "chrome.exe" and asking["host"] == "xn--bcher-kva.de"
+    run(body())
+
+
+@pytest.mark.parametrize("text,host", [
+    ("Example.COM/path", "example.com"), ("https://b\u00fccher.de/x", "xn--bcher-kva.de"),
+    ("http://Shop.Example.com.:8443/a", "shop.example.com"), ("localhost:8080", "localhost"),
+    ("about:blank", None), ("chrome://settings", None), ("file:///C:/x.txt", None), ("search words here", None),
+    ("", None), (None, None),
+])
+def test_the_page_host_is_lowercase_punycode_or_left_out(text, host):
+    assert policy.page_host(text) == host
+
+
+# ---- Z-01, Z-04: drops onto the nav pane, more folders Windows runs things from ----
+
+@pytest.mark.parametrize("window", [EXPLORER, SAVE_AS])
+def test_z01_a_drop_onto_a_nav_pane_folder_asks(window):
+    decision = policy.drop_decision(None, None, None, Element("Startup", "TreeItem"), window)
+    assert isinstance(decision, Ask) and decision.runs == "program" and "Startup" in decision.question
+
+
+def test_z01_a_tree_item_outside_the_shell_is_judged_as_a_press():
+    assert policy.drop_decision(None, None, None, Element("Chapter 1", "TreeItem"), NOTEPAD) == Allow()
+
+
+@pytest.mark.parametrize("folder", [
+    "C:\\Users\\k\\Documents\\PowerShell", "C:\\Users\\k\\Documents\\WindowsPowerShell\\Modules",
+    "C:\\Users\\k\\AppData\\Local\\Microsoft\\WindowsApps",
+])
+def test_z04_powershell_profiles_and_windowsapps_run_things(folder):
+    assert policy.runs_from_here(folder)
+    assert isinstance(policy.drop_decision(None, None, folder, Element("Items View", "List"), EXPLORER), Ask)
+
+
+def test_z04_an_ordinary_documents_folder_does_not():
+    assert not policy.runs_from_here("C:\\Users\\k\\Documents\\Notes")
+
+
 def test_a_question_without_a_kind_is_told_as_pay():
     from remy_windows.node import asking_kind
     from remy_windows.tools import Question
 
     assert asking_kind("Press it?") == "pay" and asking_kind(Question("x", "send")) == "send"
     assert asking_kind(Question("x", "transfer")) == "pay" and Ask("x").kind == "pay"
+
+
+def test_z03_the_working_from_name_is_cleaned_like_the_prompt():
+    async def body():
+        desktop = FakeDesktop()
+        async with session("yes", desktop) as (brain, _, surface, _):
+            await brain.run_call("computer", {"action": {"type": "screenshot"}}, run="r1",
+                                 origin="Mac\u202e\u200b\nlap" + "x" * 50)
+            assert ("show", "r1", "Mac lap" + "x" * 23) in surface.remote
+    run(body())
 
 
 def test_y03_the_device_name_is_cleaned_like_the_prompt():

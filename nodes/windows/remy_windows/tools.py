@@ -144,10 +144,12 @@ class Question(str):
     """A question's text, carrying the kind the brain is told the step is (policy.Ask.kind)."""
 
     kind: str
+    app: str
+    host: str | None
 
-    def __new__(cls, text: str, kind: str) -> "Question":
+    def __new__(cls, text: str, kind: str, app: str = "", host: str | None = None) -> "Question":
         question = super().__new__(cls, text)
-        question.kind = kind
+        question.kind, question.app, question.host = kind, app, host
         return question
 
 
@@ -320,7 +322,9 @@ class ToolBox:
         if isinstance(decision, Deny):
             return failed(decision.reason), False
         if isinstance(decision, Ask):
-            return (None if await ask(Question(decision.question, decision.kind)) else DECLINED), True
+            kind = decision.remote_kind or decision.kind if call.origin else decision.kind
+            app, host = await self.on_desktop(self.desktop.front_app)
+            return (None if await ask(Question(decision.question, kind, app, host)) else DECLINED), True
         return None, False
 
     def _point(self, action: dict[str, Any], key_x: str = "x", key_y: str = "y") -> tuple[float, float]:

@@ -81,7 +81,7 @@ def test_asking_then_yes_runs_the_step():
         async with session("yes", desktop) as (brain, _, surface, _):
             call_id = await brain.call("computer", {"action": {"type": "click", "x": 10, "y": 10}}, run="r1")
             asking = await brain.asking(call_id)
-            assert asking == {"type": "asking", "id": call_id, "kind": "send"}
+            assert asking == {"type": "asking", "id": call_id, "kind": "send", "app": "Notepad.exe"}
             assert "Send" in surface.asked[0][1]
             result = await brain.result(call_id)
             assert result["ok"] is True
