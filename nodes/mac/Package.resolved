@@ -1,6 +1,15 @@
 {
-  "originHash" : "d795ed5f37db752aea33c5bf6462b4235d1f1b7b20880da8a9c0ce39dee1241e",
+  "originHash" : "5641eda937abb634cf93046eef1620837f05ddc063c648091a65cf95c3400933",
   "pins" : [
+    {
+      "identity" : "permissionflow",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jaywcjlove/PermissionFlow",
+      "state" : {
+        "revision" : "65434c9ae04dba97cf52c1dffbe3e4e62b547c82",
+        "version" : "2.11.4"
+      }
+    },
     {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",

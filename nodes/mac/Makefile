@@ -44,6 +44,7 @@ app: build home
 	cp "$(VENDOR)/Vosk/libvosk.dylib" "$(APP)/Contents/Resources/Vosk/libvosk.dylib"
 	ditto "$(VENDOR)/Vosk/model" "$(APP)/Contents/Resources/Vosk/model"
 	ditto Home/dist "$(APP)/Contents/Resources/Home"
+	ditto .build/release/PermissionFlow_PermissionFlow.bundle "$(APP)/Contents/Resources/PermissionFlow_PermissionFlow.bundle"
 	cp "$(VENDOR)/cua-driver" "$(APP)/Contents/Resources/cua-driver"
 	cp scripts/remove-remy.sh "$(APP)/Contents/Resources/remove-remy.sh"
 	cp ThirdParty/Cua/LICENSE.md ThirdParty/Cua/THIRD_PARTY_NOTICES.md "$(APP)/Contents/Resources/ThirdParty/CuaDriver/"

@@ -13,6 +13,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
         if CommandLine.arguments.contains("--remove-remy") { Uninstaller.runFromCommandLine() }
         if CommandLine.arguments.contains("--release-check") { ReleaseCheck.run() }
+        if CommandLine.arguments.contains("--screen-recording-granted") { exit(CGPreflightScreenCaptureAccess() ? 0 : 1) }
         #if DEBUG
         if CommandLine.arguments.contains("--tool") { Harness.run(CommandLine.arguments) }
         if CommandLine.arguments.contains("--home-shots") { HomeHarness.run(CommandLine.arguments) }
@@ -29,7 +30,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let tools = NodeTools()
     private let tvPairing = TVPairing()
-    private lazy var onboarding = Onboarding(tv: tvPairing)
+    private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
     /// Sign-in reopens at most once a launch, so closing it doesn't loop.
     private var askedToSignIn = false
     private let feedback = FeedbackWindow()
