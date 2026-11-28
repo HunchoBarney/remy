@@ -56,20 +56,29 @@ export class Accounts {
     } catch (error) {
       if (!/duplicate column/i.test(String(error))) throw error;
     }
-    try {
-      sql.exec("ALTER TABLE homes ADD COLUMN kind TEXT");
-    } catch (error) {
-      if (!/duplicate column/i.test(String(error))) throw error;
+    for (const column of ["kind", "name"]) {
+      try {
+        sql.exec(`ALTER TABLE homes ADD COLUMN ${column} TEXT`);
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error))) throw error;
+      }
     }
   }
 
   /**
    * The kind of device an install was registered as: the one bind-owner named, or else what its first hello said, which
-   * every later hello must match. Null when it isn't bound.
+   * every later hello must match. Null when it isn't bound. A hello of that kind also keeps the device's `name` for the dashboard.
    */
-  kind(install: string, said: string): string | null {
+  kind(install: string, said: string, name?: string): string | null {
     this.sql.exec("UPDATE homes SET kind = ? WHERE install = ? AND kind IS NULL", said, install);
+    if (name) this.sql.exec("UPDATE homes SET name = ? WHERE install = ? AND kind = ?", name, install, said);
     return (this.sql.exec("SELECT kind FROM homes WHERE install = ?", install).toArray()[0]?.kind as string | null | undefined) ?? null;
+  }
+
+  /** What a bound install's last hello said it is, for the dashboard: its kind and the device's own name. */
+  device(install: string): { kind: string | null; name: string | null } {
+    const found = this.sql.exec("SELECT kind, name FROM homes WHERE install = ?", install).toArray()[0];
+    return { kind: (found?.kind as string | null | undefined) ?? null, name: (found?.name as string | null | undefined) ?? null };
   }
 
   /** Registers the kind of device a bound install is. */

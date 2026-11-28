@@ -285,9 +285,9 @@ export class Directory extends DurableObject<Env> {
     return this.accounts.home(install);
   }
 
-  /** The kind of device an install was registered as (src/accounts.ts), or null when it isn't bound. */
-  kindOf(install: string, said: Kind): string | null {
-    return this.accounts.kind(install, said);
+  /** The kind of device an install was registered as (src/accounts.ts), or null when it isn't bound; a hello of that kind keeps its name. */
+  kindOf(install: string, said: Kind, name?: string): string | null {
+    return this.accounts.kind(install, said, name);
   }
 
   /** Checks an install's device proof (src/device-keys.ts). A connect never registers a key. */
@@ -841,7 +841,7 @@ export class Home extends DurableObject<Env> {
         const before = attached(ws);
         if (before.install && before.node) {
           const node = before.node;
-          const registered = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).kindOf(node, device.kind).catch(() => undefined);
+          const registered = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).kindOf(node, device.kind, device.name).catch(() => undefined);
           if (registered !== device.kind) {
             console.warn(JSON.stringify({ event: "wrong_device", install: node.slice(0, 12), said: device.kind, registered: registered ?? null }));
             ws.send(JSON.stringify({ type: "error", error: "wrong_device" }));

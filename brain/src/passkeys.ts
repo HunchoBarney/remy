@@ -4,8 +4,16 @@ import type { Sql } from "./memory.ts";
  * The owner's dashboard passkeys (WebAuthn, ES256), which root the approval keys in his home (D-1): the dashboard lists a
  * device's pending key with its fingerprint, he taps Trust, and his passkey's user-verified assertion over
  * `remy-approval-root-v1\n<install>\n<key_sha256>\n<nonce>` trusts it. A credential is added only over the BrainAdmin
- * binding while ADMIN_OWNER_GRANT is on.
+ * binding while ADMIN_OWNER_GRANT is on, and only with a user-verified WebAuthn registration over a challenge the brain
+ * issued (A-2), so the dashboard can't hand the brain a bare key.
  */
+
+/** How long the dashboard has to finish a passkey registration. */
+export const REGISTER_MS = 2 * 60 * 1000;
+/** Live registration challenges at once; past that a new one is refused. */
+const LIVE_CHALLENGES = 8;
+/** The transports WebAuthn names, which the dashboard passes back in allowCredentials. */
+const TRANSPORTS = new Set(["usb", "nfc", "ble", "smart-card", "hybrid", "internal"]);
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const bytes = (b64url: unknown): Uint8Array<ArrayBuffer> | null => {
@@ -45,30 +53,120 @@ function raw(der: Uint8Array): Uint8Array<ArrayBuffer> | null {
 }
 
 export interface Assertion { credential: unknown; authenticator_data: unknown; client_data_json: unknown; signature: unknown }
+/** A webauthn.create as the dashboard sends it: the response's credential id, SPKI, authenticator data and client data, and the RP id and origin. */
+export interface Registration { nonce: unknown; credential: unknown; key: unknown; authenticator_data: unknown; client_data_json: unknown; rp: unknown; origin: unknown; transports?: unknown }
+
+/** The COSE_Key that starts at `at` and where it ends: a CBOR map of integer labels to integers or byte strings, which is all an EC2 key holds. */
+function coseKey(data: Uint8Array, at: number): { key: Map<number, number | Uint8Array>; end: number } | null {
+  const head = () => {
+    if (at >= data.length) return null;
+    const major = data[at] >> 5;
+    const info = data[at++] & 31;
+    if (info < 24) return { major, value: info };
+    const size = ({ 24: 1, 25: 2, 26: 4 } as Record<number, number>)[info];
+    if (!size || at + size > data.length) return null;
+    let value = 0;
+    for (let n = 0; n < size; n++) value = value * 256 + data[at++];
+    return { major, value };
+  };
+  const int = (item: { major: number; value: number } | null) => (item?.major === 0 ? item.value : item?.major === 1 ? -1 - item.value : null);
+  const map = head();
+  if (map?.major !== 5 || map.value > 16) return null;
+  const key = new Map<number, number | Uint8Array>();
+  for (let n = 0; n < map.value; n++) {
+    const label = int(head());
+    const item = head();
+    if (label === null || !item) return null;
+    if (item.major === 2) {
+      if (at + item.value > data.length) return null;
+      key.set(label, data.subarray(at, at + item.value));
+      at += item.value;
+      continue;
+    }
+    const value = int(item);
+    if (value === null) return null;
+    key.set(label, value);
+  }
+  return { key, end: at };
+}
+
+const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, n) => byte === b[n]);
 
 export class OwnerPasskeys {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS owner_passkeys (credential TEXT PRIMARY KEY, key TEXT NOT NULL, rp TEXT NOT NULL, origin TEXT NOT NULL, count INTEGER NOT NULL, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS passkey_challenges (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
+    try {
+      sql.exec("ALTER TABLE owner_passkeys ADD COLUMN transports TEXT NOT NULL DEFAULT '[]'");
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
   }
 
-  /** Adds the owner's passkey: its credential id, its P-256 SPKI (from the dashboard's registration), the RP id and the dashboard's origin. */
-  async add(sent: { credential: unknown; key: unknown; rp: unknown; origin: unknown }, now = Date.now()): Promise<boolean> {
-    const { credential, key, rp, origin } = sent;
+  /** A new registration challenge, which is also its nonce; null while LIVE_CHALLENGES are live. */
+  challenge(now = Date.now()): { nonce: string; expires: number } | null {
+    this.sql.exec("DELETE FROM passkey_challenges WHERE expires < ?", now);
+    if (Number(this.sql.exec("SELECT COUNT(*) AS n FROM passkey_challenges").toArray()[0]?.n ?? 0) >= LIVE_CHALLENGES) return null;
+    const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    this.sql.exec("INSERT INTO passkey_challenges (nonce, expires) VALUES (?, ?)", nonce, now + REGISTER_MS);
+    return { nonce, expires: now + REGISTER_MS };
+  }
+
+  /**
+   * Adds the owner's passkey from a webauthn.create over a live challenge from `challenge` (spent by any attempt): from the
+   * dashboard's https origin, on the RP id or a domain above it, for that RP id, with the user present and verified, and
+   * attested credential data whose id and ES256 P-256 key are the ones sent. False otherwise.
+   */
+  async add(sent: Registration, now = Date.now()): Promise<boolean> {
+    const { nonce, credential, key, rp, origin } = sent;
+    const live = typeof nonce === "string" ? this.sql.exec("SELECT expires FROM passkey_challenges WHERE nonce = ?", nonce).toArray()[0] : undefined;
+    if (live) this.sql.exec("DELETE FROM passkey_challenges WHERE nonce = ?", nonce as string);
+    if (!live || Number(live.expires) < now) return false;
+    const id = bytes(credential);
     const spki = bytes(key);
-    if (!bytes(credential) || !spki || typeof rp !== "string" || !rp || typeof origin !== "string" || !/^https:\/\/[^/]+$/.test(origin)) return false;
+    const data = bytes(sent.authenticator_data);
+    const client = bytes(sent.client_data_json);
+    if (!id || !spki || !data || !client || typeof rp !== "string" || !rp || typeof origin !== "string") return false;
+    let host: string;
     try {
-      await crypto.subtle.importKey("spki", spki, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+      const url = new URL(origin);
+      if (url.protocol !== "https:" || url.origin !== origin) return false;
+      host = url.hostname;
     } catch {
       return false;
     }
-    this.sql.exec("INSERT OR REPLACE INTO owner_passkeys (credential, key, rp, origin, count, at) VALUES (?, ?, ?, ?, 0, ?)", credential as string, key as string, rp, origin, now);
+    if (host !== rp && !host.endsWith(`.${rp}`)) return false;
+    let parsed: { type?: unknown; challenge?: unknown; origin?: unknown; crossOrigin?: unknown };
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(client));
+    } catch {
+      return false;
+    }
+    if (parsed.type !== "webauthn.create" || parsed.challenge !== nonce || parsed.origin !== origin || parsed.crossOrigin === true) return false;
+    if (data.length < 55 || !same(data.subarray(0, 32), await digest(utf8(rp)))) return false;
+    if ((data[32] & 0x45) !== 0x45) return false;
+    const idLength = (data[53] << 8) | data[54];
+    if (!same(data.subarray(55, 55 + idLength), id)) return false;
+    const cose = coseKey(data, 55 + idLength);
+    if (!cose || (!(data[32] & 0x80) && cose.end !== data.length)) return false;
+    const [kty, alg, crv, x, y] = [1, 3, -1, -2, -3].map((label) => cose.key.get(label));
+    if (kty !== 2 || alg !== -7 || crv !== 1 || !(x instanceof Uint8Array) || x.length !== 32 || !(y instanceof Uint8Array) || y.length !== 32) return false;
+    try {
+      const imported = await crypto.subtle.importKey("spki", spki, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+      if (!same(new Uint8Array(await crypto.subtle.exportKey("raw", imported) as ArrayBuffer), new Uint8Array([4, ...x, ...y]))) return false;
+    } catch {
+      return false;
+    }
+    const transports = Array.isArray(sent.transports) ? [...new Set(sent.transports.filter((item): item is string => TRANSPORTS.has(item as string)))] : [];
+    this.sql.exec("INSERT OR REPLACE INTO owner_passkeys (credential, key, rp, origin, count, at, transports) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      credential as string, key as string, rp, origin, new DataView(data.buffer).getUint32(33), now, JSON.stringify(transports));
     console.log(JSON.stringify({ event: "owner_passkey_added" }));
     return true;
   }
 
-  list(): { credential: string; rp: string; origin: string; at: number }[] {
-    return this.sql.exec("SELECT credential, rp, origin, at FROM owner_passkeys ORDER BY at DESC").toArray()
-      .map((row) => ({ credential: String(row.credential), rp: String(row.rp), origin: String(row.origin), at: Number(row.at) }));
+  list(): { credential: string; rp: string; origin: string; transports: string[]; at: number }[] {
+    return this.sql.exec("SELECT credential, rp, origin, transports, at FROM owner_passkeys ORDER BY at DESC").toArray()
+      .map((row) => ({ credential: String(row.credential), rp: String(row.rp), origin: String(row.origin), transports: JSON.parse(String(row.transports)) as string[], at: Number(row.at) }));
   }
 
   remove(credential: string): boolean {
