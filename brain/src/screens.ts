@@ -36,8 +36,6 @@ export interface Session {
   id: string;
   source: Party;
   viewer: Party;
-  /** The install that asked. */
-  requester: string;
   size: Size;
   corner?: Corner;
   state: "joining" | "live";

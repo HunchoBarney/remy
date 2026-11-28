@@ -1727,6 +1727,7 @@ export class Home extends DurableObject<Env> {
         const viewerWs = of(ends.viewer);
         const to = viewerWs && attached(viewerWs);
         if (to && (!to.node || !to.share?.view || to.keyed !== true)) return refused("viewer_cannot_view", `His ${KIND[ends.viewer].label} can't show screens yet.`);
+        if (!to && (ends.viewer !== "tv" || me.kind !== "mac" || !mine.tv)) return refused("viewer_offline", `His ${KIND[ends.viewer].label} isn't connected to Remy right now.`);
         const pairs = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[from.node] ?? {};
         const paired = to?.node ? (pairs[to.node] ? [to.node] : []) : Object.keys(pairs).filter((node) => pairs[node].kind === ends.viewer);
         if (paired.length !== 1) {
@@ -1745,7 +1746,7 @@ export class Home extends DurableObject<Env> {
         await this.ctx.storage.put(SCREEN_DAY, { ...day, starts: day.starts + 1 } satisfies Day);
         const started = Date.now();
         const session: Session = {
-          id: crypto.randomUUID(), requester: mine.node, size: size ?? "full", state: "joining", started, expires: started + SESSION_MS, signals: 0, turn: [], timers: [],
+          id: crypto.randomUUID(), size: size ?? "full", state: "joining", started, expires: started + SESSION_MS, signals: 0, turn: [], timers: [],
           source: { node: from.node, conn: from.conn, kind: ends.source, name: from.name ?? KIND[ends.source].label, key: sourceKey },
           viewer: { node: viewerNode, conn: to?.conn, kind: ends.viewer, name: pairs[viewerNode].name, key: viewerKey },
         };
@@ -1756,10 +1757,6 @@ export class Home extends DurableObject<Env> {
         if (to) {
           await this.screenBegin(session);
           return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
-        }
-        if (ends.viewer !== "tv" || me.kind !== "mac" || !mine.tv) {
-          this.screenEnd(session, "viewer_offline");
-          return `His ${KIND[ends.viewer].label} isn't connected to Remy right now.`;
         }
         session.launcher = mine.conn;
         session.timers.push(setTimeout(() => { if (session.state === "joining") this.screenEnd(session, "viewer_missing"); }, JOIN_MS));
