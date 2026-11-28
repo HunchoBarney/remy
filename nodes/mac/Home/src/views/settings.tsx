@@ -54,7 +54,7 @@ const linkErrors: Record<DeviceLinkError, string> = {
 function Devices({ devices }: { devices: Device[] }) {
   const client = useClient()
   const { deviceCode, errors, settings } = useRemyState()
-  const tv = settings.tv
+  const tv = settings?.tv
   const setUpTv = () => {
     if (!tv?.on) client.send({ type: "tv.settings", on: true }, "settings")
     openDetail(tvSetup)
