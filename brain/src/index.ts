@@ -191,6 +191,8 @@ export function limitKey(ip: string): string {
 
 /** How often a connected install is checked with jarvis-keys again, so a revocation there closes its socket. */
 const RECHECK_MS = 5 * 60 * 1000;
+/** How long a usage read waits for jarvis-keys' Live minutes before going on without them. */
+const LIVE_MS = 2000;
 
 /** jarvis-keys' answer for an install token: 200, or the status it refused it with. */
 const installStatus = (env: Env) => async (token: string): Promise<number> => {
@@ -278,11 +280,12 @@ export class Directory extends DurableObject<Env> {
 
   /**
    * A paid home's request ended: counts it when it was a big job (analytics only), and returns its month so far, with
-   * whether the month's one usage notice is due now.
+   * whether the month's one usage notice is due now: once the larger of its budget's percent and `livePercent`, the share
+   * of its Live minutes used, reaches NOTICE_PERCENT.
    */
-  planFinished(home: string, task: boolean): { usage: PlanUsage; notice: boolean } | undefined {
+  planFinished(home: string, task: boolean, livePercent = 0): { usage: PlanUsage; notice: boolean } | undefined {
     const usage = this.spend.finished(home, task);
-    return usage && { usage, notice: usage.percent >= NOTICE_PERCENT && this.spend.notice(home) };
+    return usage && { usage, notice: Math.max(usage.percent, livePercent) >= NOTICE_PERCENT && this.spend.notice(home) };
   }
 
   /** A paid home's month so far against its plan, for the owner's dashboard; undefined on the beta's caps. */
@@ -526,12 +529,35 @@ export class Home extends DurableObject<Env> {
     return isPlan(plan) ? plan : null;
   }
   /**
-   * A paid home's request ended (src/spend.ts): tells its windows `usage.notice` the first time in a month its usage
-   * reaches NOTICE_PERCENT, and `usage.paused` after each request once the month's budget is used up, when tasks pause
-   * until the plan renews or is upgraded. Both carry the month so far and `resets_at`, the next UTC month's start.
+   * The install's Live minutes this period, from jarvis-keys: only when they're metered and capped, and undefined when
+   * jarvis-keys doesn't answer within LIVE_MS.
    */
-  private async planned(home: string, task: boolean): Promise<void> {
-    const ended = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planFinished(home, task).catch((error) => {
+  private async live(install: string | undefined): Promise<{ seconds: number; limit: number } | undefined> {
+    if (!install) return undefined;
+    try {
+      const reply = await keysFetch(this.env)(new Request(`${this.env.KEYS_URL}/v1/usage`, { headers: { authorization: `Bearer ${install}` }, signal: AbortSignal.timeout(LIVE_MS) }));
+      if (!reply.ok) {
+        await reply.body?.cancel();
+        console.error(JSON.stringify({ event: "live_usage_failed", error: `status_${reply.status}` }));
+        return undefined;
+      }
+      const { metering, liveSeconds: seconds, liveSecondsLimit: limit } = (await reply.json()) as { metering?: unknown; liveSeconds?: unknown; liveSecondsLimit?: unknown };
+      return metering === true && typeof limit === "number" && limit > 0 && typeof seconds === "number" && Number.isFinite(seconds) ? { seconds, limit } : undefined;
+    } catch (error) {
+      console.error(JSON.stringify({ event: "live_usage_failed", error: error instanceof Error ? error.name : "error" }));
+      return undefined;
+    }
+  }
+
+  /**
+   * A paid home's request ended (src/spend.ts): tells its windows `usage.notice` the first time in a month its budget or
+   * the requesting install's Live minutes reach NOTICE_PERCENT, and `usage.paused` after each request once the month's
+   * budget is used up, when tasks pause until the plan renews or is upgraded (Live has its own refusal). Both carry the
+   * month so far, `live` when jarvis-keys meters and caps the install, and `resets_at`, the next UTC month's start.
+   */
+  private async planned(home: string, task: boolean, install: string | undefined): Promise<void> {
+    const live = await this.live(install);
+    const ended = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planFinished(home, task, live ? (100 * live.seconds) / live.limit : 0).catch((error) => {
       console.error(JSON.stringify({ event: "plan_count_failed", error: error instanceof Error ? error.name : "error" }));
       return undefined;
     });
@@ -540,7 +566,7 @@ export class Home extends DurableObject<Env> {
     const type = usage.budget.cents >= usage.budget.limit ? "usage.paused" : ended.notice ? "usage.notice" : undefined;
     if (!type) return;
     const [year, month] = usage.month.split("-").map(Number);
-    const event = JSON.stringify({ type, usage, resets_at: Date.UTC(year, month, 1) });
+    const event = JSON.stringify({ type, usage, ...(live ? { live } : {}), resets_at: Date.UTC(year, month, 1) });
     for (const ws of this.ctx.getWebSockets()) ws.send(event);
   }
 
@@ -870,7 +896,7 @@ export class Home extends DurableObject<Env> {
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
   private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
-    const { home, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    const { home, install, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     switch (message.type) {
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });
@@ -1047,8 +1073,11 @@ export class Home extends DurableObject<Env> {
       case "quick.remove":
         this.quick.remove(String(message.text ?? ""));
         return send({ type: "quick", id: message.id, items: this.quick.items() });
-      case "usage.get":
-        return send({ type: "usage", id: message.id, usage: (await this.plan(home)) ? (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planUsage(home!)) ?? null : null });
+      case "usage.get": {
+        const usage = (await this.plan(home)) ? (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planUsage(home!)) ?? null : null;
+        const live = usage ? await this.live(install) : undefined;
+        return send({ type: "usage", id: message.id, usage, ...(live ? { live } : {}) });
+      }
       case "place.set": {
         const set = checkedPlace(message.place, "set");
         if (!set) return send({ type: "error", id: message.id, error: "That place is missing its city or coordinates." });
@@ -1081,12 +1110,12 @@ export class Home extends DurableObject<Env> {
         const name = app?.name ?? "The app";
         const actions = [`${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed" : "failed"}`];
         const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : "That didn't work.", actions });
-        if (await this.plan(home)) await this.planned(home!, false);
         const history = await this.history();
         history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : `failed (${untrusted(app?.name ?? "app", result.text.slice(0, 160))})`}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
         await this.schedule();
         send({ type: "turn", turn });
+        if (await this.plan(home)) await this.planned(home!, false, install);
         return this.approved(ws, home, timeZone, actions, action);
       }
       case "memory.list":
@@ -1825,7 +1854,6 @@ export class Home extends DurableObject<Env> {
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
     if (this.runs.get(id) === run) this.runs.delete(id);
-    if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (handoff || turn.actions.length >= TASK_STEPS));
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;
@@ -1874,6 +1902,7 @@ export class Home extends DurableObject<Env> {
       : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
     if (changes.length) link.finish(changes);
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
+    if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (handoff || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return { state, deleted };
