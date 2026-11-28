@@ -2,6 +2,7 @@
 build/
 .swiftpm/
 scripts/release/dmg/node_modules/
+scripts/release/wrangler/node_modules/
 Home/node_modules/
 Home/dist/
 .wrangler/
