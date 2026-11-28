@@ -129,6 +129,36 @@ struct TVPairingTests {
         #expect(await until(pairing) { _ in released.withLock { $0 } })
     }
 
+    @Test func tryingAgainKeepsTheTVAndSaysHowItWentEachTime() async {
+        let defaults = UserDefaults(suiteName: "tv-retry-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "tv.enabled")
+        let tv = living
+        let paired = OSAllocatedUnfairLock(initialState: [TVFound]())
+        let pairing = TVPairing(find: { _ in [tv] }, probe: { _ in nil }, pair: { tv, _, _ in paired.withLock { $0.append(tv) }; throw TVError.allowPrompt })
+        var heard: [TVPairing.State] = []
+        pairing.onChange = { heard.append($0) }
+        let failed = TVPairing.State.failed(tv, TVError.allowPrompt.errorDescription!)
+        _ = await pairing.handle("tv.scan", [:], defaults: defaults)
+        #expect(await until(pairing) { $0 == failed })
+        _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)
+        #expect(await until(pairing) { _ in heard.filter { $0 == failed }.count == 2 })
+        #expect(paired.withLock { $0 } == [tv, tv])
+    }
+
+    @Test func aPairForTheTVAlreadyPairingHearsWhereItIs() async {
+        let defaults = UserDefaults(suiteName: "tv-again-\(UUID().uuidString)")!
+        defaults.set(true, forKey: "tv.enabled")
+        let tv = living
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in }, every: .milliseconds(10))
+        pairing.pick(tv)
+        #expect(await until(pairing) { $0 == .needsDebugging(tv) })
+        var heard: [TVPairing.State] = []
+        pairing.onChange = { heard.append($0) }
+        _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)
+        #expect(heard == [.needsDebugging(tv)])
+        pairing.cancel()
+    }
+
     @Test func turningTVOffStopsSetupAndClosesTheConnection() async {
         let defaults = UserDefaults(suiteName: "tv-off-\(UUID().uuidString)")!
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in }, every: .milliseconds(10))

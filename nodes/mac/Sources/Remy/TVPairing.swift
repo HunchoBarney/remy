@@ -108,13 +108,15 @@ final class TVPairing {
         state = .idle
     }
 
-    /// Ends the scan or pairing under way, and any wait for a code.
+    /// Ends the scan or pairing under way, and any wait for a code. A failure is cleared, so failing the same way again
+    /// is heard again.
     private func stop() {
         task?.cancel()
         task = nil
         attempt += 1
         waitingCode?.resume(returning: nil)
         waitingCode = nil
+        if case .failed = state { state = .idle }
     }
 
     /// The TV being paired, or nil.
@@ -221,7 +223,10 @@ extension TVPairing {
             case "tv.scan": start()
             case "tv.pair":
                 let host = (message["host"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-                if let tv = current, tv.host == host { if case .failed = state {} else { return false } }
+                if let tv = current, tv.host == host {
+                    if case .failed = state { pick(tv) } else { onChange?(state) }
+                    return false
+                }
                 if let tv = listed.first(where: { $0.host == host }) { pick(tv) } else { pick(address: host) }
             default: enter(code: message["code"] as? String ?? "")
             }
