@@ -395,14 +395,15 @@ export class Home extends DurableObject<Env> {
     return this.turns.get(id);
   }
 
-  private directory() {
-    return this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+  /** Tells the Directory about a request in the background; nothing it throws, even before its promise, can fail the request. */
+  private tell(call: (directory: ReturnType<Env["DIRECTORY"]["get"]>) => Promise<unknown>): void {
+    this.ctx.waitUntil(Promise.resolve().then(() => call(this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")))).catch(() => {}));
   }
 
   /** Keeps one request's row here and counts it in the Directory. */
   private recordTurn(home: string | undefined, row: TurnRow): void {
     this.turns.add(row);
-    if (home) this.ctx.waitUntil(this.directory().requestRecorded(home, { ...row, steps: row.steps.length }).catch(() => {}));
+    if (home) this.tell((directory) => directory.requestRecorded(home, { ...row, steps: row.steps.length }));
   }
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
@@ -497,8 +498,8 @@ export class Home extends DurableObject<Env> {
         {
           const home = (ws.deserializeAttachment() as Attachment).home;
           if (home) {
-            this.ctx.waitUntil(this.directory().milestone(home, "installed").catch(() => {}));
-            if (message.onboarded === true) this.ctx.waitUntil(this.directory().milestone(home, "onboarded").catch(() => {}));
+            this.tell((directory) => directory.milestone(home, "installed"));
+            if (message.onboarded === true) this.tell((directory) => directory.milestone(home, "onboarded"));
           }
         }
         ws.send(JSON.stringify({ type: "ready" }));
@@ -1429,12 +1430,12 @@ export class Home extends DurableObject<Env> {
     };
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-    if (attachment.home) this.ctx.waitUntil(this.directory().runStarted(attachment.home, id).catch(() => {}));
+    if (attachment.home) this.tell((directory) => directory.runStarted(attachment.home!, id));
     let workingIn: string | undefined;
     turn.working = (app) => {
       if (app === workingIn || !attachment.home) return;
       workingIn = app;
-      this.ctx.waitUntil(this.directory().runWorking(id, app).catch(() => {}));
+      this.tell((directory) => directory.runWorking(id, app));
     };
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
     const memory = this.memoryFor(attachment.home);
