@@ -628,7 +628,7 @@ export class Home extends DurableObject<Env> {
     const type = ended.landing ? "usage.paused" : ended.notice ? "usage.notice" : undefined;
     if (!type) return;
     const [year, month] = usage.month.split("-").map(Number);
-    const event = JSON.stringify({ type, usage, ...(live ? { live } : {}), ...(ended.landing ? { landing: "light" } : {}), resets_at: usage.ends ?? Date.UTC(year, month, 1) });
+    const event = JSON.stringify({ type, usage, ...(live ? { live } : {}), ...(ended.landing ? { landing: "light" } : {}), resets_at: usage.ends_at ?? Date.UTC(year, month, 1) });
     for (const ws of this.ctx.getWebSockets()) ws.send(event);
   }
 

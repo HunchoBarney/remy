@@ -29,8 +29,8 @@ export interface PlanUsage {
   budget: { cents: number; limit: number };
   /** "Add more this month" top-ups counted in the limit (src/plans.ts TOPUP). */
   topups: number;
-  /** When a plan with days, the trial, ends, in epoch ms. */
-  ends?: number;
+  /** When a plan with days, the trial, ends, in epoch ms; `ends_at` is the name the Home reads. */
+  ends_at?: number;
   today: { cents: number; guard: number };
   /** What faster processing added over Standard today, against the day's speed allowance. */
   speed: { cents: number; allowance: number };
@@ -158,7 +158,7 @@ export class Spend {
     if (home === OWNER) return undefined;
     const day = utcDay(now);
     if (used) {
-      if (used.ends !== undefined && now >= used.ends) return "trial_ended";
+      if (used.ends_at !== undefined && now >= used.ends_at) return "trial_ended";
       return used.budget.cents >= (used.budget.limit * CEILING_PERCENT) / 100 ? "plan_monthly_limit" : undefined;
     }
     const all = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE day = ? AND home != ? AND home NOT IN (SELECT account FROM plans)", day, OWNER).toArray()[0]?.cents ?? 0);
@@ -237,7 +237,7 @@ export class Spend {
     const today = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
     const speed = Number(this.sql.exec("SELECT cents FROM speed WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
     return {
-      plan, name: PLAN_NAMES[plan], month, budget: { cents: round(cents), limit }, topups, ...(ends ? { ends } : {}),
+      plan, name: PLAN_NAMES[plan], month, budget: { cents: round(cents), limit }, topups, ...(ends ? { ends_at: ends } : {}),
       today: { cents: round(today), guard: limits.dayCents }, speed: { cents: round(speed), allowance: limits.speedCents }, tasks,
       percent: ends !== undefined && now >= ends ? 100 : Math.min(100, Math.max(0, Math.round(limit > 0 ? (100 * cents) / limit : 100))),
     };

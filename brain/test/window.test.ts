@@ -1921,7 +1921,7 @@ test("a trial's budget spans its days from when it began, top-ups bought during 
   spend.charge(PAID_STANDARD, PLANS.trial.monthCents / 2, began);
   spend.charge(PAID_STANDARD, PLANS.trial.monthCents / 2, began + 3 * DAY);
   const usage = spend.planUsage(PAID_STANDARD, began + 3 * DAY)!;
-  assert.deepEqual([usage.name, usage.budget, usage.ends, usage.percent], ["Remy trial", { cents: PLANS.trial.monthCents, limit: PLANS.trial.monthCents }, ends, 100], "across the new month");
+  assert.deepEqual([usage.name, usage.budget, usage.ends_at, usage.percent], ["Remy trial", { cents: PLANS.trial.monthCents, limit: PLANS.trial.monthCents }, ends, 100], "across the new month");
   assert.deepEqual(spend.admit(PAID_STANDARD, caps, 5, {}, began + 3 * DAY), { held: 5, light: true });
   spend.topup(PAID_STANDARD, "buy-1", began + 3 * DAY);
   assert.equal(spend.planUsage(PAID_STANDARD, began + 3 * DAY)!.budget.limit, PLANS.trial.monthCents + TOPUP.budgetCents);
