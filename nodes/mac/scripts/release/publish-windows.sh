@@ -42,8 +42,9 @@ sys.exit(0 if key(sys.argv[2]) > key(live) else "publish-windows: %s is not newe
 esac
 
 "$here/r2.sh" put "$EXE" "windows/$name" application/vnd.microsoft.portable-executable
-curl -fsSL "$REMY_UPDATES_BASE/windows/$name" -o "$work/served.exe"
-echo "$SHA256  $work/served.exe" | shasum -a 256 -c --status - || fail "$REMY_UPDATES_BASE/windows/$name doesn't serve the installer's bytes"
+url="$download_base/windows/$name"
+curl -fsSL "$url" -o "$work/served.exe"
+echo "$SHA256  $work/served.exe" | shasum -a 256 -c --status - || fail "$url doesn't serve the installer's bytes"
 
 tools="$root/build/vendor/Sparkle"
 "$here/fetch-sparkle-tools.sh" "$tools" >/dev/null
@@ -52,7 +53,6 @@ tools="$root/build/vendor/Sparkle"
 "$tools/bin/generate_keys" --account "$account" -x "$work/key/ed25519" >/dev/null
 signature="$("$tools/bin/sign_update" --ed-key-file "$work/key/ed25519" -p "$EXE")"
 "$tools/bin/sign_update" --ed-key-file "$work/key/ed25519" --verify "$EXE" "$signature"
-url="$download_base/windows/$name"
 size="$(stat -f %z "$EXE")"
 printf 'remy-windows-update\n%s\n%s\n%s\n%s' "$version" "$url" "$SHA256" "$size" > "$work/manifest"
 manifest_signature="$("$tools/bin/sign_update" --ed-key-file "$work/key/ed25519" -p "$work/manifest")"
