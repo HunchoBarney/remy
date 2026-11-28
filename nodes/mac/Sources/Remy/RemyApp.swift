@@ -76,6 +76,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onConnected = { [weak self] up in
             self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
             self?.home.connected(up)
+            if !up { self?.deviceJoins.disconnected() }
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
             if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
             if up, let place = self?.place.cached { self?.reportPlace(place) }

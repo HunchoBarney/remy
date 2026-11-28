@@ -243,6 +243,29 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertNil(joins.current)
     }
 
+    func testReconnectCanReplayUnacknowledgedButNotClearedJoins() throws {
+        let joins = DeviceJoins()
+        joins.presents = false
+        var failures: [() -> Void] = []
+        joins.send = { _, failed in failures.append(failed) }
+        let device = ["fingerprint": "EDRC-YZAU-6KT4-OQPD"]
+        let cleared: [String: Any] = ["type": "devices.join", "join": "cleared", "device": device, "expires_at": 4_102_444_800_000.0]
+        let unacknowledged: [String: Any] = ["type": "devices.join", "join": "unacknowledged", "device": device, "expires_at": 4_102_444_800_000.0]
+        joins.fromBrain(cleared)
+        joins.answer(join: "cleared", allow: false)
+        joins.fromBrain(["type": "devices.join.cleared", "join": "cleared", "outcome": "denied"])
+        joins.fromBrain(unacknowledged)
+        joins.answer(join: "unacknowledged", allow: false)
+        joins.disconnected()
+        let lateFailure = try XCTUnwrap(failures.dropFirst().first)
+        lateFailure()
+        XCTAssertNil(joins.current, "a stale send callback does not answer for the brain")
+        joins.fromBrain(cleared)
+        joins.fromBrain(unacknowledged)
+        XCTAssertEqual(joins.joins.map(\.id), ["unacknowledged"])
+        XCTAssertEqual(failures.count, 2, "replay asks again without automatically resending either decision")
+    }
+
     func testClosingThePromptDeniesOnlyTheDisplayedJoin() throws {
         let joins = DeviceJoins()
         joins.presents = false

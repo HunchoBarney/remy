@@ -68,6 +68,11 @@ final class DeviceJoins {
         update()
     }
 
+    func disconnected() {
+        for join in sending.values { answered[join.id] = nil }
+        sending.removeAll()
+    }
+
     /// A brain message. Returns true when it was about a join, which nothing else needs.
     @discardableResult
     func fromBrain(_ message: [String: Any]) -> Bool {
