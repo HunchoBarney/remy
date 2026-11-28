@@ -80,12 +80,12 @@ actor TVLink: TVShell {
         return "the Fire TV at \(address)" + (model.map { " (\($0))" } ?? "")
     }
 
-    /// Pairs with the TV a person picked: connects as setup does, telling `prompted` when the TV shows its Allow
-    /// prompt, then remembers its Bonjour name and its name to show.
+    /// Pairs with the TV he picked in setup, which is his yes to replacing a TV pinned at that address: connects as
+    /// setup does, telling `prompted` when the TV shows its Allow prompt, then remembers its Bonjour name and name.
     func pair(_ tv: TVFound, promptWait: Duration, prompted: @escaping @Sendable () -> Void) async throws {
         self.prompted = prompted
         defer { self.prompted = nil }
-        _ = try await setup(host: tv.host, promptWait: promptWait)
+        _ = try await setup(host: tv.host, promptWait: promptWait, replacing: true)
         defaults.set(tv.name, forKey: "tv.name")
         if let service = tv.service { defaults.set(service, forKey: "tv.service") }
     }
