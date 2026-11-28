@@ -7,13 +7,25 @@
 //   invite [name] [--uses N]   a new invite code (shown once), good on N installs (default 5); one Mac at a time
 //   accounts                   every account, its installs, whether a Mac is signed in and whether it's revoked
 //   usage                      today's spend (UTC): every tester together against the beta's cap, the owner, each home
-//   revoke <account id>        turn a code off and sign out its Macs
+//   revoke <account id>        turn a code off, revoke its Macs at jarvis-keys and delete its apps, memory and history
+//   installs [home]            every signed-in install (its token's SHA-256) and its home: owner, an account, or all
+//   revoke-install <sha256>    unbind one install, the owner's included, revoke it at jarvis-keys and close its socket;
+//                              a unique prefix of the hash will do
+//   owner-code                 a one-time code (15 minutes) that signs one Mac in to the owner's home
+//   bind-owner <sha256>        put one install (its token's full SHA-256) in the owner's home as a developer, without a code
+//                              (owner-code and bind-owner answer 403 unless the brain has ADMIN_OWNER_GRANT=on)
+//   admit [--dry]              the backfill: give every known install its tier at jarvis-keys and read it back
 //   feedback [--limit N]       the newest feedback
 //   crashes [--limit N]        the newest crash and hang reports
 //   crash <id>                 one report with its MetricKit payload, as JSON
 const BRAIN = process.env.REMY_BRAIN_URL ?? "https://remy-brain.gokayakusa.workers.dev";
 const token = process.env.REMY_ADMIN_TOKEN;
 const [command, ...rest] = process.argv.slice(2);
+const has = (name) => {
+  const at = rest.indexOf(`--${name}`);
+  if (at !== -1) rest.splice(at, 1);
+  return at !== -1;
+};
 // Text from testers never reaches the terminal with its control characters (ESC, OSC and the rest), so it can't
 // rewrite the screen, set the clipboard or plant links.
 const safe = (value) => String(value ?? "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
@@ -64,6 +76,40 @@ switch (command) {
   case "revoke":
     console.log(await call("POST", `/admin/accounts/${encodeURIComponent(rest[0] ?? "")}/revoke`));
     break;
+  case "installs":
+    for (const row of (await call("GET", `/admin/installs${rest[0] ? `?home=${encodeURIComponent(rest[0])}` : ""}`)).installs) {
+      console.log([row.install, row.home, new Date(row.at).toISOString().slice(0, 10)].join("\t"));
+    }
+    break;
+  case "revoke-install": {
+    const prefix = (rest[0] ?? "").toLowerCase();
+    const matches = prefix.length >= 8 ? (await call("GET", "/admin/installs")).installs.filter((row) => row.install.startsWith(prefix)) : [];
+    if (matches.length !== 1) {
+      console.error(matches.length ? "That prefix matches more than one install." : "No signed-in install starts with that (give at least 8 characters).");
+      process.exit(1);
+    }
+    console.log(await call("POST", `/admin/installs/${matches[0].install}/revoke`));
+    break;
+  }
+  case "bind-owner":
+    console.log(await call("POST", `/admin/installs/${encodeURIComponent((rest[0] ?? "").toLowerCase())}/owner`));
+    break;
+  case "owner-code": {
+    const { code, expires } = await call("POST", "/admin/owner-code");
+    console.log(`${code}  (signs one Mac in to the owner's home; good until ${new Date(expires).toISOString()})`);
+    break;
+  }
+  case "admit": {
+    const report = await call("POST", `/admin/admit${has("dry") ? "?dry=1" : ""}`);
+    if (report.error) {
+      console.error(report.error);
+      process.exit(1);
+    }
+    for (const row of report.installs) console.log([row.ok ? "ok" : "FAIL", row.install, `want ${row.want}`, row.error ?? `tier ${row.tier ?? "unset"}${row.revoked ? ", revoked" : ""}`].join("\t"));
+    console.log(`${report.dry ? "dry run: " : ""}${report.ok} of ${report.total} installs at their tier`);
+    if (report.ok !== report.total) process.exitCode = 1;
+    break;
+  }
   case "feedback":
     for (const row of (await call("GET", `/admin/feedback?limit=${limit}`)).feedback) {
       console.log(`${safe(row.day)}  ${safe(row.app.version ?? "?")} (${safe(row.app.build ?? "?")})  ${safe(row.os)}  requests: ${safe(row.requests.join(", ")) || "-"}\n  ${safe(row.text).replace(/\n/g, "\n  ")}${row.gaze ? `\n  gaze: ${JSON.stringify(row.gaze)}` : ""}\n`);
@@ -78,6 +124,6 @@ switch (command) {
     console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
     break;
   default:
-    console.error("Usage: admin.mjs invite [name] [--uses N] | accounts | usage | revoke <id> | feedback [--limit N] | crashes [--limit N] | crash <id>");
+    console.error("Usage: admin.mjs invite [name] [--uses N] | accounts | usage | revoke <id> | installs [home] | revoke-install <sha256> | owner-code | bind-owner <sha256> | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
     process.exit(2);
 }

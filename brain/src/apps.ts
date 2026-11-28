@@ -401,6 +401,28 @@ export class ComposioApps implements Apps {
     }
   }
 
+  /**
+   * Deletes every Composio account this home has, for a home being removed: lists by the home's user id and deletes
+   * until the list comes back empty. Throws when the list names another user's account (the filter was ignored) or
+   * still holds one it already deleted, so the removal fails and can be run again.
+   */
+  async disconnectAll(): Promise<void> {
+    const deleted = new Set<string>();
+    for (;;) {
+      const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
+      if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", await failure(listed));
+      const items = ((await listed.json()) as { items?: { id: string; user_id?: string }[] }).items ?? [];
+      if (!items.length) return;
+      for (const item of items) {
+        if (item.user_id !== undefined && item.user_id !== this.user) throw new ComposioError(502, "/connected_accounts", "listed another user's account");
+        if (deleted.has(item.id)) throw new ComposioError(502, "/connected_accounts", "an account is still listed after its delete");
+        const gone = await this.request("DELETE", `/connected_accounts/${encodeURIComponent(item.id)}`);
+        if (!gone.ok && gone.status !== 404) throw new ComposioError(gone.status, "/connected_accounts", await failure(gone));
+        deleted.add(item.id);
+      }
+    }
+  }
+
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
   async execute(tool: string, args: Record<string, unknown>): Promise<unknown> {
     const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args });
