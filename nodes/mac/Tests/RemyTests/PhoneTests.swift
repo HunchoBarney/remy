@@ -87,6 +87,60 @@ struct PhoneTests {
                 == PhoneSafety.question(action: "tap", label: "Place order", point: nil, size: FakePhone.size, screen: at942, app: nil))
     }
 
+    // MARK: sending what's typed (KAR-251, JARA-140 PH-01)
+
+    @Test func returnOrSendAfterTypingAsksEvenOnceThePlaceholderIsGone() async {
+        let fake = FakePhone(["chat": .init(lines: ["Sam", "See you at 6", "iMessage@200,1180"], typed: "draft"),
+                              "draft": .init(lines: ["Sam", "See you at 6", "hi@200,1180"], returned: "sent")], start: "chat")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_type", ["text": "hi"]).ok)
+        #expect(await driver.call("phone_type", ["text": "", "submit": true]).consent == "Press Return to send what's typed on your iPhone?")
+        #expect(await driver.call("phone_tap", ["x": 560, "y": 1180]).consent == "Tap what looks like Send on your iPhone?")
+        #expect(fake.log == ["type hi"])
+        #expect(await driver.call("phone_type", ["text": "", "submit": true], yes: true).ok)
+        #expect(fake.log == ["type hi", "keys return"])
+    }
+
+    @Test func aSlackPlaceholderAsksBeforeReturnAndTheYesDoesNotTypeTwice() async {
+        let fake = FakePhone(["chat": .init(lines: ["# general", "Message #general@250,1180"], typed: "draft"),
+                              "draft": .init(lines: ["# general", "hi@200,1180"], returned: "sent"),
+                              "sent": .init(lines: ["# general", "hi"])], start: "chat")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_type", ["text": "hi", "submit": true], yes: true).ok)
+        #expect(driver.questions == ["Press Return to send what's typed on your iPhone?"])
+        #expect(fake.log == ["type hi", "keys return"])
+        let slack = FakePhone.texts(["Message #general@250,1180"])
+        #expect(PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: slack, app: "Slack") != nil)
+    }
+
+    @Test func aMessageNamingABankAsksInsteadOfBeingRefused() async {
+        let fake = FakePhone(["chat": .init(lines: ["Sam", "Chase@300,700", "iMessage@200,1180"], returned: "chat")], start: "chat")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_type", ["text": "which bank?", "submit": true]).consent == "Press Return to send what's typed on your iPhone?")
+    }
+
+    @Test func afterAYesTheSameTextTypedAgainIsTyped() async {
+        let fake = FakePhone(["chat": .init(lines: ["# general", "Message #general@250,1180"], returned: "chat")], start: "chat")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_type", ["text": "hi", "submit": true], yes: true).ok)
+        #expect(await driver.call("phone_type", ["text": "hi"]).ok)
+        #expect(fake.log == ["type hi", "keys return", "type hi"])
+    }
+
+    @Test func typedTextAtTheBottomIsAMessageAndASearchAtTheTopIsNot() {
+        let chat = FakePhone.texts(["Sam", "Online"])
+        #expect(PhoneSafety.drafting("hi", before: chat, after: chat + FakePhone.texts(["hi@200,1180"]), size: FakePhone.size))
+        #expect(PhoneSafety.drafting("hi", before: chat, after: chat, size: FakePhone.size))
+        let maps = FakePhone.texts(["Search Maps"])
+        #expect(!PhoneSafety.drafting("SFO", before: maps, after: FakePhone.texts(["SFO", "San Francisco International Airport"]), size: FakePhone.size))
+    }
+
+    @Test func anIconBesideTextHasNoLabelSoAPlainScreenStillAsks() {
+        let photo = FakePhone.texts(["Photo from Sam@300,600", "Delete@300,1000"])
+        #expect(PhoneScreen.label(at: CGPoint(x: 300, y: 640), in: photo) == nil)
+        #expect(PhoneSafety.question(action: "tap", label: nil, point: CGPoint(x: 300, y: 640), size: FakePhone.size, screen: photo, app: "Photos") != nil)
+    }
+
     // MARK: blocked apps
 
     @Test func moneyAppsAreBlockedUntilHeAllowsOne() async {
@@ -97,6 +151,9 @@ struct PhoneTests {
         for app in ["Lyft", "DoorDash", "Settings", "Authenticator", "Uber Eats"] { #expect(settings.blockedApp(app) == nil, "\(app)") }
         #expect(PhoneSettings(enabled: true, allowed: ["Chase"]).blockedApp("Chase") == nil)
         #expect(PhoneSettings(enabled: true, allowed: ["Chase"]).blockedApp("Venmo") != nil)
+        let title = FakePhone.texts(["Bank of America Checking@300,160"])
+        #expect(PhoneSettings(enabled: true, allowed: ["Bank of America"]).blockedScreen(title, size: FakePhone.size) == nil)
+        #expect(PhoneSettings(enabled: true).blockedScreen(title, size: FakePhone.size) != nil)
         #expect(PhoneSettings(enabled: true, blocked: ["Tinder"]).blockedApp("Tinder") != nil)
 
         let fake = phone(["Venmo", "Lyft"], taps: ["Venmo": "next"])
@@ -114,6 +171,43 @@ struct PhoneTests {
         #expect(await driver.call("phone_tap", ["x": 150, "y": 430]).error?.hasPrefix("Refused: Venmo is blocked") == true)
         #expect(fake.log.isEmpty)
         #expect(await driver.call("phone_tap", ["x": 450, "y": 430]).ok)
+    }
+
+    @Test func spotlightReturnCannotOpenABlockedAppAndItsScreenIsRefused() async {
+        let fake = FakePhone(["spotlight": .init(lines: ["Search"], returned: "venmo"),
+                              "spotlight:venm": .init(lines: ["Venmo"]),
+                              "venmo": .init(lines: ["Venmo balance $1,234", "Pay or Request"])], start: "home")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_go", ["to": "spotlight"]).ok)
+        #expect(await driver.call("phone_type", ["text": "Venmo", "submit": true]).error?.hasPrefix("Refused: Return here could open Venmo") == true)
+        #expect(await driver.call("phone_type", ["text": "Venm", "submit": true]).error?.hasPrefix("Refused: Return here could open Venmo") == true)
+        #expect(!fake.log.contains("keys return"))
+
+        fake.current = "venmo"
+        let opened = PhoneDriver(fake)
+        #expect(await opened.call("phone_read").error?.hasPrefix("Refused: his iPhone looks like it's showing Venmo") == true)
+        #expect(await opened.call("phone_scroll").error?.hasPrefix("Refused") == true)
+        #expect(await opened.call("phone_go", ["to": "home"]).ok)
+    }
+
+    @Test func aSpotlightResultsIconBesideABlockedAppIsNotTapped() async {
+        let fake = FakePhone(["spotlight:venmo": .init(lines: ["Venmo@300,340"])], start: "home")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_go", ["to": "spotlight"]).ok)
+        #expect(await driver.call("phone_type", ["text": "Venmo"]).ok)
+        #expect(await driver.call("phone_tap", ["x": 200, "y": 340]).error?.contains("Spotlight") == true)
+        #expect(!fake.log.contains { $0.hasPrefix("tap") })
+    }
+
+    @Test func theAppSwitcherAndTheDockCannotOpenABlockedApp() async {
+        let fake = FakePhone(["switcher": .init(lines: ["Venmo@150,300", "Lyft@450,300"]), "home": .init(lines: ["Lyft@150,500", "Maps@450,500"])], start: "home")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_go", ["to": "app_switcher"]).ok)
+        #expect(await driver.call("phone_tap", ["x": 450, "y": 700]).error?.contains("App Switcher") == true)
+        #expect(await driver.call("phone_go", ["to": "home"]).ok)
+        #expect(await driver.call("phone_tap", ["x": 300, "y": 1200]).error?.contains("Home Screen") == true)
+        #expect(await driver.call("phone_tap", ["x": 150, "y": 430]).ok)
+        #expect(fake.log.filter { $0.hasPrefix("tap") } == ["tap (150,430)"])
     }
 
     // MARK: passwords, Face ID, camera, microphone, prompts
