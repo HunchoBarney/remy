@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+/* Open Runde (OFL 1.1), the type on Remy's site. */
+@font-face { font-family: "Open Runde"; src: url("/fonts/open-runde/open-runde-regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Open Runde"; src: url("/fonts/open-runde/open-runde-medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Open Runde"; src: url("/fonts/open-runde/open-runde-semibold.woff2") format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Open Runde"; src: url("/fonts/open-runde/open-runde-bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
+/* Remy's site palette: Apple's off-white and ink in light, true black in dark. */
+@theme {
+  --color-bg: #fbfbfd;
+  --color-raised: #ffffff;
+  --color-sunk: #f3f3f6;
+  --color-fg: #1d1d1f;
+  --color-muted: #5f5f66;
+  --color-faint: #8e8e95;
+  --color-line: #e6e6eb;
+  --color-ok: #2f7bff;
+  --color-stop: #b9b9c2;
+  --color-bad: #e85262;
+  --color-spend: #9b5cff;
+  --color-good: #24a865;
+  --font-sans: "Open Runde", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #000000;
+    --color-raised: #111114;
+    --color-sunk: #0a0a0c;
+    --color-fg: #f5f5f7;
+    --color-muted: #a1a1a8;
+    --color-faint: #6e6e76;
+    --color-line: #24242a;
+    --color-stop: #4a4a52;
+  }
+}
+
+:root {
+  color-scheme: light dark;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 1;
+}
+
+::selection { background: color-mix(in oklab, var(--color-ok) 25%, transparent); }
+
+:focus-visible { outline: 2px solid var(--color-ok); outline-offset: 2px; border-radius: 6px; }
+
+/* The detail card grows out of the row that opened it; Reduce Motion makes it a fade. */
+.card-pop[data-state="open"] { animation: pop-in 260ms var(--ease-out-quint); }
+.card-pop[data-state="closed"] { animation: pop-out 140ms ease-in forwards; }
+.scrim[data-state="open"] { animation: fade-in 200ms ease-out; }
+.scrim[data-state="closed"] { animation: fade-out 140ms ease-in forwards; }
+@keyframes pop-in { from { opacity: 0; transform: translate(-50%, -50%) scale(0.96); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+@keyframes pop-out { from { opacity: 1; transform: translate(-50%, -50%) scale(1); } to { opacity: 0; transform: translate(-50%, -50%) scale(0.98); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes fade-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .card-pop[data-state="open"] { animation: fade-in 160ms ease-out; }
+  .card-pop[data-state="closed"] { animation: fade-out 120ms ease-in forwards; }
+}
+
+.recharts-wrapper *:focus { outline: none; }
