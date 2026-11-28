@@ -240,12 +240,15 @@ final class NodeTools {
         switch CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true) {
         case .deny(let why): return .failed(why)
         case .askFirst(let consequence) where consequence != .unnamed:
-            return confirm(consequence.question(target: label ?? ""), step: "\(tool)|\(pid.map(String.init) ?? "")|\(label ?? "")", approval: approval)
+            let window = args["window_id"]?.integer.map(String.init) ?? ""
+            let typed = (args["text"] ?? args["value"])?.string ?? ""
+            return confirm(consequence.question(target: label ?? ""), step: [tool, pid.map(String.init) ?? "", window, label ?? "", typed].joined(separator: "|"),
+                           approval: approval)
         case .allow, .needsConfirm, .askFirst: break
         }
         let typed = CuaPolicy.typingTools.contains(tool) ? (args["text"] ?? args["value"])?.string ?? "" : ""
         guard typed.contains(where: \.isNewline) else { return nil }
-        return check("press_key", ["key": .string("return")], label: label, pid: pid, approval: approval)
+        return check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null], label: label, pid: pid, approval: approval)
     }
 
     /// Asks before a step only the person can approve, such as a send or a
@@ -280,6 +283,17 @@ final class NodeTools {
             if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
             for pid in pids { try claim(pid) }
         }
+    }
+
+    /// Typing and keys land in the focused element, so they're checked against what the app says has focus, never a name the model gave.
+    static let focusTools: Set<String> = CuaPolicy.typingTools.union(["press_key", "hotkey"])
+
+    static let ownWindowRefusal = "Refused: Remy never reads or presses its own windows. Its questions are for the person to answer."
+
+    /// Whether a call acts in Remy's own windows (the Buddy's Approve, Home's composer): a run that could press them could answer its own question.
+    func touchesRemy(_ args: [String: JSONValue]) -> Bool {
+        let own = ProcessInfo.processInfo.processIdentifier
+        return apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
     }
 
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
@@ -366,7 +380,7 @@ final class NodeTools {
         case "click", "double_click":
             let label = elementLabel(atPixel: x, y)
             let tool = kind == "double_click" ? "double_click" : "click"
-            if let stop = check(tool, [:], label: label, pid: shot.pid, approval: approval) { return stop }
+            if let stop = check(tool, ["window_id": .number(Double(shot.windowID))], label: label, pid: shot.pid, approval: approval) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
@@ -374,7 +388,8 @@ final class NodeTools {
         case "type":
             let text = action["text"]?.string ?? ""
             if focusedIsSecure(in: shot.pid) { return .failed("Refused: I never type passwords.") }
-            if let stop = check("type_text", ["text": .string(text)], label: focusedLabel(in: shot.pid), pid: shot.pid, approval: approval) { return stop }
+            if let stop = check("type_text", ["text": .string(text), "window_id": .number(Double(shot.windowID))], label: focusedLabel(in: shot.pid),
+                                pid: shot.pid, approval: approval) { return stop }
             for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index > 0 { _ = try await cuaCall("press_key", window.merging(["key": .string("return")]) { $1 }) }
                 if !line.isEmpty { _ = try await cuaCall("type_text", window.merging(["text": .string(String(line))]) { $1 }) }
@@ -382,7 +397,7 @@ final class NodeTools {
             return NodeResult(text: "Typed \(text.count) characters.")
         case "keypress":
             let keys = (action["keys"]?.array ?? []).compactMap(\.string).map(Self.keyName)
-            if let stop = check(keys.count > 1 ? "hotkey" : "press_key", ["keys": .array(keys.map { .string($0) })],
+            if let stop = check(keys.count > 1 ? "hotkey" : "press_key", ["keys": .array(keys.map { .string($0) }), "window_id": .number(Double(shot.windowID))],
                                 label: focusedLabel(in: shot.pid), pid: shot.pid, approval: approval) { return stop }
             let modifierNames: Set<String> = ["cmd", "shift", "option", "ctrl", "fn"]
             guard let key = keys.last(where: { !modifierNames.contains($0) }) else { return .failed("No key to press.") }
@@ -406,7 +421,7 @@ final class NodeTools {
                 return nil
             }
             guard let from = path.first, let to = path.last, path.count >= 2 else { return .failed("A drag needs two points.") }
-            if let stop = check("drag", [:], label: elementLabel(atPixel: from.0, from.1), pid: shot.pid, approval: approval) { return stop }
+            if let stop = check("drag", ["window_id": .number(Double(shot.windowID))], label: elementLabel(atPixel: from.0, from.1), pid: shot.pid, approval: approval) { return stop }
             return try await cuaCall("drag", window.merging([
                 "from_x": .number(from.0), "from_y": .number(from.1), "to_x": .number(to.0), "to_y": .number(to.1)]) { $1 })
         default:
@@ -652,13 +667,14 @@ final class NodeTools {
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
                 if let foreign = foreignToken(stepArgs) { return foreign }
                 let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
-                let label = stepArgs["element_token"]?.string.flatMap { labels[$0] } ?? stepArgs["name"]?.string ?? stepArgs["label"]?.string
-                    ?? (CuaPolicy.typingTools.contains(name) ? focusedLabel(in: pid) : nil)
-                if CuaPolicy.typingTools.contains(name) {
-                    if focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
-                    if acted && label == nil {
-                        return .failed("An earlier step may move focus, so I can't check where this typing lands. Name its field, or type in its own call.")
-                    }
+                if touchesRemy(stepArgs) { return .failed(Self.ownWindowRefusal) }
+                let label = stepArgs["element_token"]?.string.flatMap { labels[$0] }
+                    ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : stepArgs["name"]?.string ?? stepArgs["label"]?.string)
+                if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
+                let keys = CuaPolicy.keyNames(stepArgs)
+                let sends = CuaPolicy.typingTools.contains(name) || !keys.isDisjoint(with: ["return", "enter", "kp_enter", "cmd"])
+                if Self.focusTools.contains(name), sends, acted, stepArgs["element_token"] == nil {
+                    return .failed("An earlier step may move focus, so I can't check where this lands. Give it the field's element_token, or run it in its own call.")
                 }
                 acted = true
                 guard let stop = check(name, stepArgs, label: label, pid: pid, approval: approval) else { continue }
@@ -670,6 +686,7 @@ final class NodeTools {
         }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
+        if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool), touchesRemy(args) { return .failed(Self.ownWindowRefusal) }
         if !CuaPolicy.observationTools.contains(tool) { try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args) }
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
@@ -679,7 +696,7 @@ final class NodeTools {
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
             let token = args["element_token"]?.string
             let label = token.flatMap { labels[$0] } ?? (tool == "invoke_menu" ? args["path"]?.array?.last?.string : nil)
-                ?? (CuaPolicy.typingTools.contains(tool) ? focusedLabel(in: pid) : nil)
+                ?? (Self.focusTools.contains(tool) ? focusedLabel(in: pid) : nil)
             if let stop = check(tool, args, label: label, pid: pid, approval: approval) { return stop }
         }
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }

@@ -38,21 +38,21 @@ final class LocalConsentTests: XCTestCase {
 
     func testAYesLastsThirtySeconds() {
         let consent = LocalConsent()
-        var now = Date(timeIntervalSince1970: 1_000)
+        var now = ContinuousClock.now
         consent.now = { now }
         let key = consent.ask(send, step: step)
-        now += 10
+        now += .seconds(10)
         consent.heard("yes", run: "yes-run")
-        now += 31
+        now += .seconds(31)
         XCTAssertFalse(consent.approves(key, question: send, step: step, run: "yes-run"))
     }
 
     func testAQuestionPastTheBrainsLifetimeCantBeApproved() {
         let consent = LocalConsent()
-        var now = Date(timeIntervalSince1970: 1_000)
+        var now = ContinuousClock.now
         consent.now = { now }
         let key = consent.ask(send, step: step)
-        now += LocalConsent.questionLifetime + 1
+        now += LocalConsent.questionLifetime + .seconds(1)
         consent.heard("yes", run: "yes-run")
         XCTAssertFalse(consent.approves(key, question: send, step: step, run: "yes-run"))
     }
@@ -77,16 +77,41 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertFalse(LocalConsent.shared.approves(key, question: send, step: step, run: "yes-run"))
     }
 
-    func testAYesGoesToTheNewestQuestionOnly() {
+    func testAYesWhileTwoQuestionsAreOpenApprovesNeither() {
         let consent = LocalConsent()
-        var now = Date(timeIntervalSince1970: 1_000)
-        consent.now = { now }
-        let older = consent.ask(send, step: step)
-        now += 1
-        let newer = consent.ask(send, step: "click|42|Send again")
+        let first = consent.ask(send, step: step)
+        let second = consent.ask(send, step: "click|42|Send again")
         consent.tapped(run: "home-1")
-        XCTAssertFalse(consent.approves(older, question: send, step: step, run: "home-1"))
-        XCTAssertTrue(consent.approves(newer, question: send, step: "click|42|Send again", run: "home-1"))
+        XCTAssertFalse(consent.approves(first, question: send, step: step, run: "home-1"))
+        XCTAssertFalse(consent.approves(second, question: send, step: "click|42|Send again", run: "home-1"))
+        let again = consent.ask(send, step: step)
+        consent.heard("yes", run: "yes-run")
+        XCTAssertTrue(consent.approves(again, question: send, step: step, run: "yes-run"), "asked again alone, his yes counts")
+    }
+
+    func testAFullerTranscriptOfTheSameYesKeepsIt() {
+        let consent = LocalConsent()
+        let key = consent.ask(send, step: step)
+        consent.heard("yes", run: "yes-run")
+        consent.heard("yes, send it to Sam", run: "yes-run")
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "yes-run"))
+    }
+
+    func testTheYesGrammarMatchesTheBrainsOpeners() {
+        for yes in ["yes", "Yes, send it", "send it, thanks", "pay it", "please do", "delete it", "okay go ahead", "yeah", "sure", "run it", "approve"] {
+            XCTAssertTrue(LocalConsent.isYes(yes), yes)
+        }
+        for no in ["no", "not yet", "wait", "yes but send it to Dad instead", "don't send it", "what's the weather", "send it later", "stop"] {
+            XCTAssertFalse(LocalConsent.isYes(no), no)
+        }
+    }
+
+    func testRemysOwnWindowsAreOffLimits() {
+        let tools = NodeTools(consent: LocalConsent())
+        let own = Double(ProcessInfo.processInfo.processIdentifier)
+        XCTAssertTrue(tools.touchesRemy(["pid": .number(own)]), "the Buddy's Approve sits in Remy's own process")
+        XCTAssertFalse(tools.touchesRemy(["pid": .number(1)]))
+        XCTAssertEqual(NodeTools.focusTools, ["type_text", "set_value", "browser_type", "press_key", "hotkey"])
     }
 
     func testKeyboardAndMenuSendsAsk() {

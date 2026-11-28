@@ -148,18 +148,24 @@ enum CuaPolicy {
             return label.isEmpty ? (.unnamed, label, "") : nil
         }
         guard tool == "press_key" || tool == "hotkey" else { return nil }
-        let raw = [args["key"]?.string].compactMap { $0 } + (args["keys"]?.array ?? []).compactMap(\.string)
-            + (args["modifiers"]?.array ?? []).compactMap(\.string)
-        let keys = raw.flatMap { $0.lowercased().split(whereSeparator: { $0 == "+" || $0 == " " }).map(String.init) }
-        let command = !Set(keys).isDisjoint(with: ["cmd", "command", "meta"])
+        let keys = keyNames(args)
+        let command = keys.contains("cmd")
         if command, Set(keys).isSuperset(of: ["shift", "d"]) { return (.send, "\u{2318}\u{21E7}D", "send") }
         if command, !Set(keys).isDisjoint(with: ["delete", "backspace", "forward_delete", "forwarddelete"]) { return (.delete, "\u{2318}Delete", "delete") }
         let returns: Set<String> = ["return", "enter", "kp_enter"]
         guard keys.contains(where: returns.contains) else { return nil }
-        let modifiers = Set(keys).subtracting(returns)
+        let modifiers = keys.subtracting(returns)
         let field = " " + normalize(label.lowercased()) + " "
         guard command || (modifiers.isEmpty && composeWords.contains { field.contains(" \($0) ") }) else { return nil }
         return (.send, command ? "\u{2318}Return" : "Return", "send")
+    }
+
+    /// The keys a press_key or hotkey call presses: its key, its keys or chord, and its modifiers, with ⌘ and ⌃ under one name each.
+    static func keyNames(_ args: [String: JSONValue]) -> Set<String> {
+        let raw = [args["key"]?.string].compactMap { $0 } + (args["keys"]?.array ?? []).compactMap(\.string)
+            + (args["modifiers"]?.array ?? []).compactMap(\.string)
+        return Set(raw.flatMap { $0.lowercased().split(whereSeparator: { $0 == "+" || $0 == " " }).map(String.init) }
+            .map { ["command", "meta", "super"].contains($0) ? "cmd" : ["control", "ctl"].contains($0) ? "ctrl" : $0 })
     }
 
     /// Typing tools never touch a password box: Remy doesn't type,
