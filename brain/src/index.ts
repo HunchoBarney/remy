@@ -1881,6 +1881,7 @@ export class Home extends DurableObject<Env> {
     } finally {
       link.close();
       for (const other of away) other.close();
+      if (!run.replaced) for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id }));
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
     if (this.runs.get(id) === run) this.runs.delete(id);
