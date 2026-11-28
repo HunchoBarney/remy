@@ -39,7 +39,7 @@ import { type Device, deviceNote, deviceOf, KIND, type Kind, prefixed, target, w
 import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAILY_MINUTES, type Day, dayRefusal, iceServers, JOIN_MS, type Pairings, revokeTurn, type ScreenOps,
-  screenEnds, screensMode, screensTool, type Session, SESSION_MS, SIGNALS_PER_SESSION, thisDay, VIEWERS_PER_SOURCE } from "./screens.ts";
+  REVOKE_RETRY_MS, screenEnds, screensMode, screensTool, type Session, SESSION_MS, SIGNALS_PER_SESSION, thisDay, VIEWERS_PER_SOURCE } from "./screens.ts";
 
 setTracingDisabled(true);
 
@@ -255,7 +255,7 @@ const SCREEN_DAY = "screenDay";
 /** Each live session's start, end and TURN usernames, so one a restart lost from memory is still revoked and counted at the next screen message. */
 const SCREEN_TURN = "screenTurn";
 /** A session as storage keeps it. */
-interface ScreenRecord { started: number; expires: number; turn: string[] }
+interface ScreenRecord { started: number; expires: number; turn: string[]; ended?: boolean }
 /** A device as screen setup names it: the first 16 hex characters of its install's SHA-256. */
 const deviceId = (node: string) => node.slice(0, 16);
 /** How long a usage read waits for jarvis-keys' Live minutes before going on without them. */
@@ -437,7 +437,7 @@ export class Directory extends DurableObject<Env> {
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
-      signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
+      signOut: async (home) => { await this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(); },
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install),
       setPlan: (id, plan) => {
@@ -518,6 +518,8 @@ export class Home extends DurableObject<Env> {
   private readonly screenSessions = new Map<string, Session>();
   /** Screen messages are handled one at a time, so an offer is relayed before the candidates sent after it. */
   private screenQueue: Promise<void> = Promise.resolve();
+  /** Ended sessions whose credentials are being revoked, which a sweep waits for. */
+  private readonly screenReleases = new Map<string, Promise<boolean>>();
   /** Set once its storage is being deleted, so a request still ending can't write a row back. */
   private wiped = false;
   private memory?: { home: string; store: Memory };
@@ -779,13 +781,22 @@ export class Home extends DurableObject<Env> {
     return allowed;
   }
 
-  /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
-  async signOut(): Promise<void> {
+  /**
+   * Its account was revoked: close its nodes, which then reconnect to the sign-in step. Screens end first, persisted ones
+   * included, so devices hear it; false when a TURN credential couldn't be revoked yet, which the alarm retries.
+   */
+  async signOut(): Promise<boolean> {
+    for (const session of [...this.screenSessions.values()]) this.screenEnd(session, "signed_out");
+    const released = await this.screenSweep();
+    if (!released) await this.schedule();
     for (const ws of this.ctx.getWebSockets()) this.shut(ws, 4003, "signed out");
+    return released;
   }
 
-  /** An install's device key was reset: its sockets close at once, so none stays marked as keyed without a key. */
+  /** An install's device key was reset: its screens end and its sockets close at once, so none stays marked as keyed without a key. */
   async reverify(node: string): Promise<void> {
+    for (const session of [...this.screenSessions.values()]) if (session.source.node === node || session.viewer.node === node) this.screenEnd(session, "reverified");
+    if (!(await this.screenSweep())) await this.schedule();
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
       this.dropped(ws);
@@ -800,7 +811,7 @@ export class Home extends DurableObject<Env> {
    */
   async wipe(home: string): Promise<void> {
     this.wiped = true;
-    await this.signOut();
+    if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll();
     this.memory = undefined;
@@ -846,6 +857,7 @@ export class Home extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    await this.screenSweep();
     const at = (await this.ctx.storage.get<number>("historyAt")) ?? 0;
     if (Date.now() - at >= HISTORY_TTL_MS) await this.ctx.storage.delete(["history", "historyAt"]);
     const check = await this.ctx.storage.get<number>("checkAt");
@@ -875,7 +887,9 @@ export class Home extends DurableObject<Env> {
     }
     await this.ctx.storage.put("checkAt", check ?? Number.MAX_SAFE_INTEGER);
     const expires = this.turns.prune(now);
-    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity);
+    const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
+    const revoke = Object.keys(held).some((session) => !this.screenSessions.has(session)) ? now + REVOKE_RETRY_MS : Infinity;
+    const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, expires ?? Infinity, revoke);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -1030,7 +1044,6 @@ export class Home extends DurableObject<Env> {
       case "screen.answer":
       case "screen.signal":
       case "screen.state":
-      case "screen.stop":
       {
         if (!(await this.allow("window"))) break;
         const asked = message;
@@ -1039,6 +1052,9 @@ export class Home extends DurableObject<Env> {
         });
         break;
       }
+      case "screen.stop":
+        if (this.screensMode() !== "off") this.screenStop(ws, message);
+        break;
       case "history.get":
       case "history.delete":
       case "apps.list":
@@ -1812,6 +1828,8 @@ export class Home extends DurableObject<Env> {
           source: { node: from.node, conn: from.conn, kind: ends.source, name: from.name ?? KIND[ends.source].label, key: sourceKey },
           viewer: { node: viewerNode, conn: to?.conn, kind: ends.viewer, name: pairs[viewerNode].name, key: viewerKey },
         };
+        const still = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[from.node]?.[viewerNode];
+        if (still?.key !== viewerKey || still.at !== pairs[viewerNode].at) return refused("unpaired", `His ${KIND[ends.viewer].label} was unpaired from his ${KIND[ends.source].label}.`);
         this.screenSessions.set(session.id, session);
         await this.screenKeep(session);
         session.timers.push(setTimeout(() => this.screenEnd(session, "expired"), SESSION_MS));
@@ -1863,7 +1881,7 @@ export class Home extends DurableObject<Env> {
    */
   private screenAsk(session: Session, requester: Device): Promise<boolean> {
     const source = this.socketOf(session.source.conn);
-    if (!source) {
+    if (!source || !this.screenSessions.has(session.id)) {
       this.screenEnd(session, "disconnected");
       return Promise.resolve(false);
     }
@@ -1910,12 +1928,9 @@ export class Home extends DurableObject<Env> {
     session.answer?.(false);
     for (const timer of session.timers) clearTimeout(timer);
     const minutes = (Date.now() - session.started) / 60_000;
-    this.ctx.waitUntil((async () => {
-      const day = thisDay(await this.ctx.storage.get<Day>(SCREEN_DAY));
-      await this.ctx.storage.put(SCREEN_DAY, { ...day, minutes: day.minutes + minutes } satisfies Day);
-    })());
-    for (const user of session.turn) this.ctx.waitUntil(revokeTurn(this.env, user));
-    this.ctx.waitUntil(this.screenForget([session.id]));
+    const release = this.screenRelease(session.id, session.turn, minutes);
+    this.screenReleases.set(session.id, release);
+    this.ctx.waitUntil(release.finally(() => this.screenReleases.delete(session.id)));
     for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify({ type: "screen.ended", session: session.id, reason }));
     console.log(JSON.stringify({ event: "screen_ended", session: session.id.slice(0, 8), reason, minutes: Math.round(minutes * 10) / 10 }));
   }
@@ -1923,31 +1938,45 @@ export class Home extends DurableObject<Env> {
   /** Keeps a session's record in storage. */
   private async screenKeep(session: Session): Promise<void> {
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
+    if (!this.screenSessions.has(session.id)) return;
     await this.ctx.storage.put(SCREEN_TURN, { ...held, [session.id]: { started: session.started, expires: session.expires, turn: session.turn } satisfies ScreenRecord });
   }
 
-  /** Drops sessions' records from storage. */
-  private async screenForget(sessions: string[]): Promise<void> {
+  /**
+   * An ended session's minutes are counted (when given) and its TURN credentials revoked. Its record goes only once every
+   * revoke succeeded; otherwise it stays, marked ended with the usernames left, for the next sweep to retry. True when none are left.
+   */
+  private async screenRelease(id: string, turn: string[], minutes?: number): Promise<boolean> {
+    if (minutes !== undefined) {
+      const day = thisDay(await this.ctx.storage.get<Day>(SCREEN_DAY));
+      await this.ctx.storage.put(SCREEN_DAY, { ...day, minutes: day.minutes + minutes } satisfies Day);
+    }
+    const failed: string[] = [];
+    for (const user of turn) if (!(await revokeTurn(this.env, user))) failed.push(user);
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
-    for (const session of sessions) delete held[session];
+    if (failed.length) held[id] = { ...(held[id] ?? { started: Date.now(), expires: Date.now() }), turn: failed, ended: true };
+    else delete held[id];
     await this.ctx.storage.put(SCREEN_TURN, held);
+    return !failed.length;
   }
 
-  /** Sessions a restart lost from memory: their TURN credentials are revoked and every device hears they ended. */
-  private async screenSweep(): Promise<void> {
+  /**
+   * Sessions storage holds that memory doesn't: one a restart lost is counted and announced as ended, and every one has
+   * its TURN credentials revoked, retrying earlier failures. Waits for releases already running. True when nothing is left to revoke.
+   */
+  private async screenSweep(): Promise<boolean> {
+    await Promise.allSettled([...this.screenReleases.values()]);
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
     const lost = Object.keys(held).filter((session) => !this.screenSessions.has(session));
-    if (!lost.length) return;
+    if (!lost.length) return true;
     const now = Date.now();
-    const minutes = lost.reduce((sum, session) => sum + Math.max(0, Math.min(now, held[session].expires) - held[session].started) / 60_000, 0);
-    const day = thisDay(await this.ctx.storage.get<Day>(SCREEN_DAY));
-    await this.ctx.storage.put(SCREEN_DAY, { ...day, minutes: day.minutes + minutes } satisfies Day);
-    for (const session of lost) {
-      for (const user of held[session].turn) this.ctx.waitUntil(revokeTurn(this.env, user));
+    for (const session of lost.filter((session) => !held[session].ended)) {
       for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify({ type: "screen.ended", session, reason: "lost" }));
     }
-    console.log(JSON.stringify({ event: "screen_swept", sessions: lost.length }));
-    await this.screenForget(lost);
+    const results = await Promise.all(lost.map((session) => this.screenRelease(session, held[session].turn,
+      held[session].ended ? undefined : Math.max(0, Math.min(now, held[session].expires) - held[session].started) / 60_000)));
+    console.log(JSON.stringify({ event: "screen_swept", sessions: lost.length, left: results.filter((done) => !done).length }));
+    return results.every(Boolean);
   }
 
   /** A screen message from a node (docs/node-protocol.md, Screens). */
@@ -1965,7 +1994,7 @@ export class Home extends DurableObject<Env> {
     };
     switch (message.type) {
       case "screen.devices.get": {
-        if (!me.node) return send({ type: "error", id, error: "unknown_device" });
+        if (!me.node || me.keyed !== true) return send({ type: "error", id, error: "device_key_required" });
         const pairs = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[me.node] ?? {};
         const online = new Set(this.ctx.getWebSockets().map((other) => attached(other).node));
         const devices = await Promise.all(Object.entries(seen).filter(([node]) => node !== me.node).map(async ([node, device]) => ({
@@ -2042,14 +2071,16 @@ export class Home extends DurableObject<Env> {
         console.log(JSON.stringify({ event: "screen_state", session: session.id.slice(0, 8), state: /^[a-z_]{1,16}$/.test(String(message.state)) ? message.state : "other" }));
         return;
       }
-      case "screen.stop": {
-        const member = (session: Session) => me.conn !== undefined && (session.source.conn === me.conn || session.viewer.conn === me.conn || session.launcher === me.conn);
-        const sessions = typeof message.session === "string" ? [this.screenSessions.get(message.session)].filter((session): session is Session => session !== undefined && (member(session) || me.keyed === true))
-          : [...this.screenSessions.values()].filter((session) => me.conn && (session.source.conn === me.conn || session.viewer.conn === me.conn || session.launcher === me.conn));
-        for (const session of sessions) this.screenEnd(session, "stopped");
-        return;
-      }
     }
+  }
+
+  /** Stop from a session member, or from a keyed socket naming the session. It skips the rate bucket and the screen queue, so it always lands. */
+  private screenStop(ws: WebSocket, message: ScreenMessage & { type: "screen.stop" }): void {
+    const me = attached(ws);
+    const member = (session: Session) => me.conn !== undefined && (session.source.conn === me.conn || session.viewer.conn === me.conn || session.launcher === me.conn);
+    const sessions = typeof message.session === "string" ? [this.screenSessions.get(message.session)].filter((session): session is Session => session !== undefined && (member(session) || me.keyed === true))
+      : [...this.screenSessions.values()].filter(member);
+    for (const session of sessions) this.screenEnd(session, "stopped");
   }
 
   /** The brain closes a socket: what it held ends now, since webSocketClose may never fire for a close the server made. */

@@ -16,6 +16,8 @@ export const screensMode = (value: string | undefined, environment: string | und
 /** The longest a session lasts, and how long a TV the Mac launched has to join it. */
 export const SESSION_MS = 4 * 60 * 60 * 1000;
 export const JOIN_MS = 30_000;
+/** How soon the alarm retries TURN revocations Cloudflare didn't confirm. */
+export const REVOKE_RETRY_MS = 60_000;
 /** How long the sending device has to say yes (a tap, or a voice yes under its own rules) before nothing is shown. */
 export const ASK_MS = 60_000;
 /** Setup messages one session may relay (offer, answer, ICE candidates, a renegotiation or two). */
@@ -178,13 +180,15 @@ export async function iceServers(env: TurnEnv, ttl: number, fetcher: typeof fetc
   }
 }
 
-/** Revokes a session's TURN credential before its TTL runs out. */
-export async function revokeTurn(env: TurnEnv, username: string, fetcher: typeof fetch = fetch): Promise<void> {
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN || !TURN_USER.test(username)) return;
+/** Revokes a session's TURN credential before its TTL runs out; false when Cloudflare didn't confirm it, so it's tried again. */
+export async function revokeTurn(env: TurnEnv, username: string, fetcher: typeof fetch = fetch): Promise<boolean> {
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN || !TURN_USER.test(username)) return true;
   const response = await fetcher(TURN_API + encodeURIComponent(env.TURN_KEY_ID) + "/credentials/" + username + "/revoke", {
     method: "POST", headers: { authorization: `Bearer ${env.TURN_KEY_API_TOKEN}` },
   }).catch(() => undefined);
-  if (!response || (response.status !== 204 && !response.ok)) console.error(JSON.stringify({ event: "turn_revoke_failed", user: username.slice(0, 8), status: response?.status ?? null }));
+  if (response && (response.ok || response.status === 404)) return true;
+  console.error(JSON.stringify({ event: "turn_revoke_failed", user: username.slice(0, 8), status: response?.status ?? null }));
+  return false;
 }
 
 /** What the screens tool does in the home; each answer is what the agent tells him. */
