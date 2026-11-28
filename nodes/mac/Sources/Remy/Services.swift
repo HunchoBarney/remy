@@ -3,8 +3,8 @@ import Foundation
 /// Where Remy's cloud lives: the brain (the agent, one per home) and the
 /// jarvis-keys Worker, which mints Live voice sessions with its OpenAI key.
 enum Services {
-    static let brain = URL(string: "https://remy-brain.gokayakusa.workers.dev")!
-    static let keys = URL(string: "https://jarvis-keys.gokayakusa.workers.dev")!
+    static let brain = URL(string: "https://remy-brain-qa.gokayakusa.workers.dev")!
+    static let keys = URL(string: "https://jarvis-keys-qa.gokayakusa.workers.dev")!
 
     @MainActor private static var registering: Task<String, Error>?
 

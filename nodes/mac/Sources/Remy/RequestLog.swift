@@ -23,7 +23,7 @@ final class RequestLog: @unchecked Sendable {
     /// The ids of the latest requests, newest last, for Send Feedback.
     private let recent = Mutex<[String]>([])
 
-    init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy")) {
+    init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy Demo")) {
         file = directory.appending(path: "requests.jsonl")
     }
 

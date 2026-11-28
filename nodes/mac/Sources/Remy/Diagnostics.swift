@@ -8,7 +8,7 @@ import OSLog
 /// launch's logs and the request log so a tester can read it, then send it.
 final class Diagnostics: NSObject, MXMetricManagerSubscriber {
     static let directory = FileManager.default.homeDirectoryForCurrentUser
-        .appending(path: "Library/Application Support/Remy/Diagnostics", directoryHint: .isDirectory)
+        .appending(path: "Library/Application Support/Remy Demo/Diagnostics", directoryHint: .isDirectory)
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "diagnostics")
     private let keep = 20
     let uploader = CrashReportUploader.endpoint(info: Bundle.main.infoDictionary).map {
@@ -55,7 +55,7 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
         do {
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
             try report().write(to: folder.appending(path: "report.txt"), atomically: true, encoding: .utf8)
-            let logs = manager.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy")
+            let logs = manager.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy Demo")
             for name in ["requests.jsonl", "requests.1.jsonl"] where manager.fileExists(atPath: logs.appending(path: name).path) {
                 try manager.copyItem(at: logs.appending(path: name), to: folder.appending(path: name))
             }

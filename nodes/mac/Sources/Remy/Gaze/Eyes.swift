@@ -53,7 +53,7 @@ final class Eyes {
     private var answered: [String: GazeReply] = [:]
 
     init(defaults: UserDefaults = .standard,
-         file: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Remy/gaze-calibration.json")) {
+         file: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Remy Demo/gaze-calibration.json")) {
         self.defaults = defaults
         self.file = file
         #if DEBUG

@@ -14,8 +14,8 @@ import Security
 /// access list is any app: a rebuilt Remy (new cdhash) never raises a
 /// Keychain prompt, at the cost of any app being able to read them.
 enum Keychain {
-    static let service = "com.karanvirkang.remy.secrets"
-    static let toolService = "com.karanvirkang.remy.node"
+    static let service = "com.karanvirkang.remy.demo.secrets"
+    static let toolService = "com.karanvirkang.remy.demo.node"
     private static let tool = URL(fileURLWithPath: "/usr/bin/security")
 
     /// The Team ID Remy is signed with, if any. A self-signed or ad-hoc build has none.

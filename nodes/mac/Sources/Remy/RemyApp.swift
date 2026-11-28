@@ -65,7 +65,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
-        LegacyDefaults.migrateOnce()
         diagnostics.start()
         OpenAtLogin.turnOnOnce()
         buildMenu()

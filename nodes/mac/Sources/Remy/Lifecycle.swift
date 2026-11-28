@@ -109,7 +109,7 @@ enum Uninstaller {
             try FileManager.default.copyItem(at: script, to: staged)
             let cleanup = Process()
             cleanup.executableURL = URL(fileURLWithPath: "/bin/bash")
-            cleanup.arguments = [staged.path, "--yes", "--bundle-id", Bundle.main.bundleIdentifier ?? LegacyDefaults.bundleID,
+            cleanup.arguments = [staged.path, "--yes", "--bundle-id", Bundle.main.bundleIdentifier ?? "com.karanvirkang.remy.demo",
                                  "--after-quit", String(ProcessInfo.processInfo.processIdentifier)]
             cleanup.standardOutput = FileHandle.nullDevice
             cleanup.standardError = FileHandle.nullDevice

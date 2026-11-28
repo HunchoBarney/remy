@@ -1,20 +1,20 @@
 .DEFAULT_GOAL := app
 
-APP = build/Remy.app
+APP = build/RemyDemo.app
 VENDOR = build/vendor
 VERSION := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
 BUILD := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist)
-DMG = build/Remy-$(VERSION).dmg
-DSYM = build/Remy-$(VERSION)-$(BUILD).dSYM
+DMG = build/RemyDemo-$(VERSION)-KAR-337.dmg
+DSYM = build/RemyDemo-$(VERSION)-$(BUILD).dSYM
 # Where the old Remy lived. Same path, bundle id and signature, so the
 # permissions the owner already gave Remy carry over.
-INSTALL_APP = $(HOME)/remy-local/Remy.app
+INSTALL_APP = $(HOME)/Applications/RemyDemo.app
 # HARDENED_RUNTIME=1 signs with the hardened runtime and the entitlements in
 # scripts/release/entitlements (RELEASE.md). make dmg always does.
 HARDENED_RUNTIME ?= 0
 export HARDENED_RUNTIME
 
-.PHONY: vendor build home app dmg publish-update install run clean
+.PHONY: vendor build home app dmg install run clean
 
 vendor:
 	python3 -I ThirdParty/WebRTC/fetch.py "$(VENDOR)/WebRTC"
@@ -35,8 +35,8 @@ home:
 app: build home
 	rm -rf "$(APP)"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle"
-	cp .build/release/Remy "$(APP)/Contents/MacOS/Remy"
-	install_name_tool -add_rpath @executable_path/../Frameworks "$(APP)/Contents/MacOS/Remy"
+	cp .build/release/Remy "$(APP)/Contents/MacOS/RemyDemo"
+	install_name_tool -add_rpath @executable_path/../Frameworks "$(APP)/Contents/MacOS/RemyDemo"
 	cp Info.plist "$(APP)/Contents/Info.plist"
 	ditto "$(VENDOR)/WebRTC/LiveKitWebRTC.xcframework/macos-arm64_x86_64/LiveKitWebRTC.framework" "$(APP)/Contents/Frameworks/LiveKitWebRTC.framework"
 	ditto .build/release/Sparkle.framework "$(APP)/Contents/Frameworks/Sparkle.framework"
@@ -58,17 +58,12 @@ app: build home
 # no-op until Remy has a Developer ID). RELEASE.md has the whole release.
 dmg: HARDENED_RUNTIME = 1
 dmg: app
-	scripts/release/make-dmg.sh "$(APP)" "$(DMG)"
+	DMG_TITLE="Remy Demo (QA)" scripts/release/make-dmg.sh "$(APP)" "$(DMG)"
 	scripts/release/notarize.sh "$(DMG)"
-
-# Owner only: signs the DMG and appcast with the Keychain's EdDSA key and
-# publishes both to R2 (scripts/release/publish-update.sh).
-publish-update:
-	scripts/release/publish-update.sh "$(DMG)"
 
 # Replaces ~/remy-local/Remy.app. It doesn't launch it.
 install: app
-	@! pgrep -f "$(INSTALL_APP)/Contents/MacOS/" >/dev/null || (echo "Quit Remy first" >&2; exit 1)
+	@! pgrep -f "$(INSTALL_APP)/Contents/MacOS/" >/dev/null || (echo "Quit Remy Demo first" >&2; exit 1)
 	mkdir -p "$(dir $(INSTALL_APP))"
 	rm -rf "$(INSTALL_APP)"
 	ditto "$(APP)" "$(INSTALL_APP)"

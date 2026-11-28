@@ -19,9 +19,9 @@
 # brain, not on this Mac, and "forget everything" there is separate.
 set -euo pipefail
 
-BUNDLE_ID="com.karanvirkang.remy"
+BUNDLE_ID="com.karanvirkang.remy.demo"
 # The security-tool items (Keychain.swift); the app deletes its SecItem ones.
-KEYCHAIN_SERVICE="com.karanvirkang.remy.node"
+KEYCHAIN_SERVICE="com.karanvirkang.remy.demo.node"
 
 home="$HOME"
 app=""
@@ -44,21 +44,23 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$after_quit" ] && [ -z "$app" ]; then
-    for candidate in "/Applications/Remy.app" "$home/Applications/Remy.app" "$home/remy-local/Remy.app"; do
-        if [ -x "$candidate/Contents/MacOS/Remy" ]; then app="$candidate"; break; fi
+    for candidate in "/Applications/RemyDemo.app" "$home/Applications/RemyDemo.app"; do
+        if [ -x "$candidate/Contents/MacOS/RemyDemo" ]; then app="$candidate"; break; fi
     done
 fi
-if [ -n "$bundle_id" ]; then
-    BUNDLE_ID="$bundle_id"
-elif [ -n "$app" ] && [ -f "$app/Contents/Info.plist" ]; then
-    BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
+if [ -n "$bundle_id" ] && [ "$bundle_id" != "$BUNDLE_ID" ]; then
+    echo "remove-remy: this can only remove Remy Demo" >&2
+    exit 2
+fi
+if [ -n "$app" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" != "$BUNDLE_ID" ]; then
+    echo "remove-remy: $app is not Remy Demo" >&2
+    exit 2
 fi
 
 library="$home/Library"
 data_paths=(
-    "$library/Logs/Remy"
-    "$library/Application Support/Remy"
-    "$library/Application Support/Jarvis"
+    "$library/Logs/Remy Demo"
+    "$library/Application Support/Remy Demo"
     "$library/Caches/$BUNDLE_ID"
     "$library/HTTPStorages/$BUNDLE_ID"
     "$library/HTTPStorages/$BUNDLE_ID.binarycookies"
@@ -90,9 +92,9 @@ else
         for _ in $(seq 60); do pid_alive "$running" || break; sleep 0.5; done
         if pid_alive "$running"; then kill -TERM "$running" 2>/dev/null || true; sleep 2; fi
     fi
-    if [ -n "$app" ] && [ -x "$app/Contents/MacOS/Remy" ]; then
+    if [ -n "$app" ] && [ -x "$app/Contents/MacOS/RemyDemo" ]; then
         # Login item, Keychain items and the move to the Trash.
-        "$app/Contents/MacOS/Remy" --remove-remy || echo "remove-remy: the app could not finish its part (see above)" >&2
+        "$app/Contents/MacOS/RemyDemo" --remove-remy || echo "remove-remy: the app could not finish its part (see above)" >&2
     else
         echo "Remy's app wasn't found, so Open at Login can't be switched off from here."
         echo "If it's still listed, remove it in System Settings → General → Login Items."

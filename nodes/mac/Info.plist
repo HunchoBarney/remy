@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.karanvirkang.remy</string>
+    <string>com.karanvirkang.remy.demo</string>
     <key>CFBundleName</key>
-    <string>Remy</string>
+    <string>Remy Demo</string>
     <key>CFBundleDisplayName</key>
-    <string>Remy</string>
+    <string>Remy Demo</string>
     <key>CFBundleExecutable</key>
-    <string>Remy</string>
+    <string>RemyDemo</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -50,24 +50,5 @@
         <string>_amzn-wplay._tcp</string>
         <string>_androidtvremote2._tcp</string>
     </array>
-    <!-- Sparkle 2 auto-update (RELEASE.md). SUPublicEDKey is the public half of the key
-         scripts/release/sparkle-keys.sh keeps in the owner's login Keychain; without it Remy never
-         starts the updater. Updates and the appcast itself must carry that key's EdDSA signature.
-         SUFeedURL is baked into every build, so it stays on remy-updates.pages.dev for good (a custom
-         domain is added to that Pages project, never swapped in here); it matches REMY_UPDATES_BASE
-         in scripts/release/config.sh. -->
-    <key>SUFeedURL</key>
-    <string>https://remy-updates.pages.dev/appcast.xml</string>
-    <key>SUPublicEDKey</key>
-    <string>lR5OqyY0xLVNpR4nAruWVCJq4ENYiGIDrFOajBR+bg0=</string>
-    <key>SUEnableAutomaticChecks</key>
-    <true/>
-    <key>SUVerifyUpdateBeforeExtraction</key>
-    <true/>
-    <key>SURequireSignedFeed</key>
-    <true/>
-    <!-- MetricKit crash and hang reports (CrashReportUploader) go to the brain, scrubbed of messages and home folders. -->
-    <key>RemyCrashReportsURL</key>
-    <string>https://remy-brain.gokayakusa.workers.dev/v1/crash-reports</string>
 </dict>
 </plist>
