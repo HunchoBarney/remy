@@ -50,10 +50,15 @@ const linkErrors: Record<DeviceLinkError, string> = {
   unavailable: "Codes aren't available right now. Try again later.",
 }
 
-/** The devices in this home, and a code to add one: the iPhone scans it, a PC or another Mac types it. The TV sets up in Labs. */
+/** The devices in this home, and a code to add one: the iPhone scans it, a PC or another Mac types it. The TV, where this home has TV control, sets up here or in Labs. */
 function Devices({ devices }: { devices: Device[] }) {
   const client = useClient()
-  const { deviceCode, errors } = useRemyState()
+  const { deviceCode, errors, settings } = useRemyState()
+  const tv = settings.tv
+  const setUpTv = () => {
+    if (!tv?.on) client.send({ type: "tv.settings", on: true }, "settings")
+    openDetail(tvSetup)
+  }
   const [adding, setAdding] = useState(false)
   const [joined, setJoined] = useState(devices.length)
   useEffect(() => { if (adding) client.linkDevice() }, [adding, client])
@@ -77,6 +82,12 @@ function Devices({ devices }: { devices: Device[] }) {
           </Row>
         )
       })}
+      {tv && (
+        <Row label={tv.tv?.name ?? "TV"} hint={!tv.tv ? "Not set up" : tv.on ? "Remy can control it" : "TV control is off"}>
+          <span className="-order-1 grid size-6 place-items-center text-muted-foreground"><Tv className="size-[18px]" strokeWidth={1.6} aria-hidden /></span>
+          <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={setUpTv}>{tv.tv ? "Change…" : "Set up…"}</Button>
+        </Row>
+      )}
       {adding ? (
         <div className="flex items-start gap-4 px-3.5 py-3">
           {deviceCode && "code" in deviceCode ? (
