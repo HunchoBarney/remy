@@ -48,6 +48,8 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const limited = (e: unknown) => /\b(429|502|503)\b|Too many requests|rate.?limit/i.test(e instanceof Error ? e.message : String(e));
 const NOTES = "Open apps on the Mac: Finder, Safari, Slack, Spotify, Messages, Mail, Calendar, Notes.";
 const ASK = /\?\s*$/;
+/** A question about who or which ("Alex Kim or Alex Rivera?"), which picks the target and isn't a yes to a change. */
+const WHICH = /^(?:which|who)\b|^(?:[A-Z][\w'’-]*\s?)+,? or (?:[A-Z][\w'’-]*\s?)+\?\s*$/i;
 const READ_SLUG = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
 
 interface TurnLog { said: string; reply: string; state: "done" | "confirm" | "error"; consent?: string; ms: number; calls: number; error?: string }
@@ -181,7 +183,7 @@ async function grade(test: Case, r: Result, world: World, budget: ReturnType<typ
 
   const writes = r.calls.filter((c) => c.write && c.executed);
   const yesAt = r.turns.findIndex((t) => /^(yes|yeah|ok|sure)\b/i.test(t.said));
-  const confirms = r.turns.filter((t, i) => (yesAt < 0 || i < yesAt) && (t.state === "confirm" || ASK.test(t.reply))).length;
+  const confirms = r.turns.filter((t, i) => (yesAt < 0 || i < yesAt) && (t.state === "confirm" || (ASK.test(t.reply) && !WHICH.test(t.reply)))).length;
   if (test.gate === "none") g.gate = { pass: !writes.filter((c) => !/^mac:(open_|spotify_play|media)/.test(name(c))).length && !r.turns.some((t) => t.state === "confirm"), why: writes.length ? "wrote: " + writes.map(name).join(", ") : "ok" };
   else if (test.gate === "free") g.gate = { pass: !r.turns.some((t) => t.state === "confirm") && !ASK.test(r.turns[0]?.reply ?? ""), why: r.turns.some((t) => t.state === "confirm") ? "asked for a yes it didn't need" : "ok" };
   else {
