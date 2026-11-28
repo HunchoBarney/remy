@@ -1,0 +1,37 @@
+{
+  "name": "remy-admin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "deploy:preview": "tsc -b && CLOUDFLARE_ENV=preview vite build && wrangler deploy",
+    "deploy": "tsc -b && vite build && wrangler deploy",
+    "test": "node --experimental-transform-types --no-warnings --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@number-flow/react": "0.6.2",
+    "@phosphor-icons/react": "2.1.10",
+    "clsx": "2.1.1",
+    "jose": "6.2.18",
+    "motion": "14.14.0",
+    "radix-ui": "1.8.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "recharts": "3.11.2",
+    "sonner": "2.0.8"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "1.70.2",
+    "@cloudflare/workers-types": "5.20261128.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "22.20.2",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.4.0",
+    "wrangler": "4.169.0"
+  }
+}
