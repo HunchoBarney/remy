@@ -259,7 +259,7 @@ function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
       spendCheck: async (home: string, hold?: number) => spend.check(home, caps, hold),
       speedTier: async (home: string) => spend.speedTier(home),
       plan: async (home: string) => spend.plan(home),
-      planFinished: async (home: string, task: boolean) => Directory.prototype.planFinished.call({ spend } as never, home, task),
+      planFinished: async (home: string, task: boolean, livePercent?: number) => Directory.prototype.planFinished.call({ spend } as never, home, task, livePercent),
       planUsage: async (home: string) => spend.planUsage(home),
       spendCharge: async (home: string, cents: number, hold = 0, heldAt = Date.now(), premium = 0) => spend.settle(home, cents, hold, heldAt, Date.now(), premium),
       callsTake: async (home: string, service: Service, count: number) => spend.take(home, service, count, caps),
@@ -1931,6 +1931,74 @@ test("a paid home's windows hear usage.notice the first time in a month it reach
   sent.length = 0;
   await say({ type: "usage.get", id: "u2" });
   assert.deepEqual(sent, [{ type: "usage", id: "u2", usage: null }]);
+});
+
+test("usage.get and the usage notice carry the install's Live minutes from jarvis-keys, the notice fires on Live alone, and a failed read leaves Live out", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const said = { type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] };
+  const INSTALL = "install-token-live";
+  const metered = (liveSeconds: number, extra: Record<string, unknown> = {}) => () => Response.json({
+    metering: true, tier: "member", period: "2026-11", periodEnds: Date.now() + DAY, liveSeconds, liveSecondsLimit: 3600, warnAt: 0.8, capped: false, tasksLimit: null, ...extra,
+  });
+  let live: () => Response = metered(600);
+  const asked: (string | null)[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    if (new URL(request.url).pathname === "/v1/usage") {
+      asked.push(request.headers.get("authorization"));
+      return live();
+    }
+    return Response.json({ id: "r", object: "response", status: "completed", output: [said], usage });
+  } };
+  const shared = directory();
+  shared.spend.setPlan(PAID_PRO, "pro");
+  const { sent, say, ws } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol", DIRECTORY: shared });
+  ws.serializeAttachment({ home: PAID_PRO, install: INSTALL });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const get = async (id: string) => {
+    sent.length = 0;
+    await say({ type: "usage.get", id });
+    return sent;
+  };
+  const events = async (id: string) => {
+    sent.length = 0;
+    await say({ type: "request", id, text: "what do you remember about me", via: "voice" });
+    return sent.filter((message) => String(message.type).startsWith("usage."));
+  };
+  const errors: string[] = [];
+  const error = console.error;
+  console.error = (line: string) => { errors.push(String(line)); };
+  try {
+    assert.deepEqual(await get("u1"), [{ type: "usage", id: "u1", usage: shared.spend.planUsage(PAID_PRO), live: { seconds: 600, limit: 3600 } }]);
+    assert.deepEqual(asked, [`Bearer ${INSTALL}`]);
+    live = metered(600, { liveSecondsLimit: null });
+    assert.deepEqual(await get("u2"), [{ type: "usage", id: "u2", usage: shared.spend.planUsage(PAID_PRO) }], "uncapped Live minutes are left out");
+    live = metered(600, { metering: false });
+    assert.equal((await get("u3"))[0].live, undefined, "unmetered ones too");
+
+    live = metered(3600 * 0.79);
+    assert.deepEqual(await events("r1"), []);
+    live = metered(3600 * NOTICE_PERCENT / 100);
+    const today = new Date();
+    assert.deepEqual(await events("r2"), [{ type: "usage.notice", usage: shared.spend.planUsage(PAID_PRO), live: { seconds: 3600 * NOTICE_PERCENT / 100, limit: 3600 }, resets_at: Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1) }]);
+    assert.ok(shared.spend.planUsage(PAID_PRO)!.percent < NOTICE_PERCENT, "the budget alone is under the notice");
+    assert.deepEqual(await events("r3"), [], "the notice comes once a month");
+
+    live = () => { throw new TypeError("network down"); };
+    assert.deepEqual(await get("u4"), [{ type: "usage", id: "u4", usage: shared.spend.planUsage(PAID_PRO) }]);
+    live = () => new Response("nope", { status: 503 });
+    assert.deepEqual(await get("u5"), [{ type: "usage", id: "u5", usage: shared.spend.planUsage(PAID_PRO) }]);
+    assert.deepEqual(errors.map((line) => JSON.parse(line)).filter((line) => line.event === "live_usage_failed"), [
+      { event: "live_usage_failed", error: "TypeError" }, { event: "live_usage_failed", error: "status_503" },
+    ]);
+    assert.ok(!errors.some((line) => line.includes(INSTALL)), "no log carries the install token");
+
+    const made = asked.length;
+    ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), home: TESTER });
+    assert.deepEqual(await get("u6"), [{ type: "usage", id: "u6", usage: null }]);
+    assert.equal(asked.length, made, "a home on no plan doesn't ask jarvis-keys");
+  } finally {
+    console.error = error;
+  }
 });
 
 test("a paid home's yes in the Home window tells its windows usage.paused once its budget is used", async () => {
