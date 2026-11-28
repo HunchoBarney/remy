@@ -283,3 +283,78 @@ test("admin plan changes and admission backfill cannot grant a pending replaceme
   assert.equal((await redeem(token(2), issued.code, mac)).status, 200);
   assert.ok(calls.includes(`tier ${fresh.slice(0, 6)} member pro`));
 });
+
+test("an ordinary redeem waiting on a code lookup cannot admit a replacement that became pending", async () => {
+  const { deps, redeem, calls, age, allowRevoke } = brain();
+  const sam = await deps.accounts.invite({});
+  assert.equal((await redeem(token(1), sam.code)).status, 200);
+  const old = await sha256(token(1));
+  const fresh = await sha256(token(2));
+  age(old);
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(old, mac.header);
+  assert.ok("code" in issued);
+
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { entered = resolve; });
+  const resume = new Promise<void>((resolve) => { release = resolve; });
+  const lookup = deps.accounts.relinking.bind(deps.accounts);
+  deps.accounts.relinking = async (code) => {
+    if (code === sam.code) {
+      entered();
+      await resume;
+    }
+    return lookup(code);
+  };
+  calls.length = 0;
+  const ordinary = redeem(token(2), sam.code);
+  await waiting;
+  allowRevoke(false);
+  try {
+    assert.equal((await redeem(token(2), issued.code, mac)).status, 503);
+    assert.ok(deps.accounts.pendingRelink(fresh));
+  } finally {
+    release();
+  }
+  assert.equal((await ordinary).status, 503);
+  assert.deepEqual(calls, [`revoke ${old.slice(0, 6)}`]);
+  allowRevoke(true);
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 200);
+  assert.deepEqual(calls, [`revoke ${old.slice(0, 6)}`, `revoke ${old.slice(0, 6)}`, `tier ${fresh.slice(0, 6)} member`]);
+});
+
+test("initial re-link cannot claim a replacement while its owner grant is in flight", async () => {
+  const { deps, redeem, age } = brain();
+  const sam = await deps.accounts.invite({});
+  assert.equal((await redeem(token(1), sam.code)).status, 200);
+  const old = await sha256(token(1));
+  const fresh = await sha256(token(2));
+  age(old);
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(old, mac.header);
+  assert.ok("code" in issued);
+  deps.ownerGrant = true;
+  const admission = deps.admission!;
+  const set = admission.setTier;
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { entered = resolve; });
+  const resume = new Promise<void>((resolve) => { release = resolve; });
+  admission.setTier = async (...args) => {
+    entered();
+    await resume;
+    return set(...args);
+  };
+  const grant = admin(new Request(`https://brain/admin/installs/${fresh}/owner`, { method: "POST" }), deps, "binding");
+  await waiting;
+  try {
+    assert.equal((await redeem(token(2), issued.code, mac)).status, 410);
+    assert.equal(deps.accounts.home(old), sam.account.id);
+    assert.equal(deps.devices.key(fresh), null);
+  } finally {
+    release();
+  }
+  assert.equal((await grant).status, 200);
+  assert.equal(deps.accounts.home(fresh), OWNER);
+});

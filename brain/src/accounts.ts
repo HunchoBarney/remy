@@ -23,7 +23,8 @@ const RELINK_MIN_AGE_MS = 24 * HOUR;
 
 export interface Account { id: string; name?: string }
 interface Relinking { hash: string; install: string; home: string; key: string; expires: number; movedTo: string | null; finished: boolean }
-export type Redeemed = { account: Account } | { status: 400 | 401 | 409 | 410 | 429; error: "invalid" | "device_proof_invalid" | "already_bound" | "used_up" | "rate_limited" };
+export type RelinkRefusal = { status: 410; error: "used_up" } | { status: 503; error: "unavailable" };
+export type Redeemed = { account: Account } | RelinkRefusal | { status: 400 | 401 | 409 | 410 | 429; error: "invalid" | "device_proof_invalid" | "already_bound" | "used_up" | "rate_limited" };
 
 /** The 8 characters of an invite code, however it was typed: any case, spaces, dashes, the REMY prefix, O for 0 and I or L for 1. */
 export function normalizeCode(code: string): string | null {
@@ -48,6 +49,8 @@ const shown = (plain: string) => `REMY-${plain.slice(0, 4)}-${plain.slice(4)}`;
  * an account's, whose id is the home's name.
  */
 export class Accounts {
+  private readonly ownerGrants = new Set<string>();
+
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS homes (install TEXT PRIMARY KEY, home TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT, code TEXT NOT NULL UNIQUE, uses INTEGER NOT NULL, revoked_at INTEGER, at INTEGER NOT NULL)");
@@ -187,6 +190,8 @@ export class Accounts {
   async redeem(install: string, code: string, now = Date.now(), claim: () => boolean = () => true): Promise<Redeemed> {
     const plain = normalizeCode(code);
     const hash = plain ? await sha256(plain) : undefined;
+    const blocked = this.relinkRefusal(install);
+    if (blocked) return blocked;
     const hour = Math.floor(now / HOUR);
     const tries = (key: string) => Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", key, hour).toArray()[0]?.count ?? 0);
     if (tries(install) >= TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
@@ -271,7 +276,8 @@ export class Accounts {
     const home = String(row.home);
     const device = this.sql.exec("SELECT at, kind, name FROM homes WHERE install = ? AND home = ?", old, home).toArray()[0];
     if (Number(row.expires) < now || device?.kind !== "mac" || Number(device.at) + RELINK_MIN_AGE_MS > now ||
-        this.account(old)?.id !== home || this.home(install)) return "used_up";
+        this.account(old)?.id !== home || this.home(install) || this.relinkRefusal(install) ||
+        this.ownerGrants.has(old) || this.ownerGrants.has(install)) return "used_up";
     if (!claim()) return "device_proof_invalid";
     this.sql.exec("DELETE FROM homes WHERE install = ?", old);
     this.sql.exec("INSERT INTO homes (install, home, at, kind, name) VALUES (?, ?, ?, ?, ?)", install, home, now, device.kind, device.name as string | null);
@@ -292,6 +298,21 @@ export class Accounts {
 
   pendingRelink(install: string): boolean {
     return this.sql.exec("SELECT 1 FROM relinks WHERE moved_to = ? AND finished_at IS NULL", install).toArray().length > 0;
+  }
+
+  relinkRefusal(install: string): RelinkRefusal | null {
+    if (this.movedAt(install) !== null) return { status: 410, error: "used_up" };
+    return this.pendingRelink(install) ? { status: 503, error: "unavailable" } : null;
+  }
+
+  async withOwnerGrant<T>(install: string, grant: () => Promise<T>): Promise<T | null> {
+    if (this.ownerGrants.has(install)) return null;
+    this.ownerGrants.add(install);
+    try {
+      return await grant();
+    } finally {
+      this.ownerGrants.delete(install);
+    }
   }
 
   finishRelink(install: string): boolean {
