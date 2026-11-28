@@ -59,6 +59,7 @@ final class DeviceLinks {
         renew = nil
         answerWait?.cancel()
         answerWait = nil
+        asked = nil
     }
 
     func mint() {

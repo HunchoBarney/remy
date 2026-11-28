@@ -73,6 +73,14 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertTrue(links.note?.contains("can't reach") == true)
     }
 
+    func testAReplyAfterTheStepEndsIsDropped() {
+        let (links, sent) = links { _ in nil }
+        links.mint()
+        links.stop()
+        XCTAssertTrue(links.fromBrain(["type": "devices.link", "id": sent()[0]["id"]!, "code": "K7Q2XP", "url": "https://brain.example/link/K7Q2XP"]))
+        XCTAssertNil(links.link, "a late code would schedule renewals after the step ends")
+    }
+
     func testOnlyTheNewestRequestCountsAndOnlyHttpsPagesBecomeCodes() {
         let (links, sent) = links { _ in nil }
         links.mint()
