@@ -7,7 +7,7 @@ import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
-import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
+import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
@@ -26,6 +26,7 @@ import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { errorClass, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
+import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
@@ -38,6 +39,8 @@ interface Env extends KeysEnv, BrainEnv {
   HOME: DurableObjectNamespace<Home>;
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
+  /** jarvis-keys' InstallAdmin entrypoint (service binding): admits installs on sign-in and revokes them on removal. */
+  KEYS_ADMIN?: InstallAdmin;
   /** Composio's project key; without it there are no cloud apps. */
   COMPOSIO_API_KEY?: string;
   /** Supermemory's key; without it memory is the home's SQLite facts alone. */
@@ -49,6 +52,10 @@ interface Env extends KeysEnv, BrainEnv {
   SIMPLE_EFFORT?: string;
   /** The owner's admin command's bearer token (scripts/admin.mjs); without it there are no admin routes. */
   ADMIN_TOKEN?: string;
+  /** "on" lets the admin command re-issue an account's code; off until admin calls leave the public URL (KAR-269). */
+  ADMIN_REISSUE?: string;
+  /** "on" lets the admin command put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
+  ADMIN_OWNER_GRANT?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
   GAZE?: string;
   /** The beta's daily allowances in cents (src/spend.ts): each tester's home, and every tester's home together. */
@@ -106,7 +113,8 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 /** `suggestions`: the window asked for this suggestion shape (`suggestions.get {shape: 2}`), so it gets `suggestion` pushes. */
 /** `runs`: the node runs several agent runs at once, each with its own cursor; without it a new request stops the one in progress. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
+/** `checked`: when jarvis-keys last admitted its install. */
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
@@ -154,6 +162,8 @@ const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
 /** The routes the Directory answers over HTTP (src/api.ts). */
 const DIRECTORY_ROUTES = /^\/(admin\/|v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+/** How often a connected install is checked with jarvis-keys again, so a revocation there closes its socket. */
+const RECHECK_MS = 5 * 60 * 1000;
 
 /** jarvis-keys' answer for an install token: 200, or the status it refused it with. */
 const installStatus = (env: Env) => async (token: string): Promise<number> => {
@@ -177,15 +187,10 @@ export default {
     if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
-    const found = await route(request, {
-      checkInstall: installStatus(env),
-      directory: { home: (install) => directory.home(install), bind: (install, name) => directory.bind(install, name) },
-      ownsNode: (token) => home(OWNER).ownsNode(token),
-    });
+    const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install) } });
     if ("refused" in found) return new Response(`${found.reason}\n`, { status: found.refused });
     const headers = new Headers(request.headers);
-    headers.delete(BILLING);
-    if (found.install) headers.set(BILLING, found.install);
+    headers.set(BILLING, found.install);
     headers.set(HOME, found.home);
     headers.delete(PLACE);
     const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
@@ -211,10 +216,6 @@ export class Directory extends DurableObject<Env> {
 
   home(install: string): string | null {
     return this.accounts.home(install);
-  }
-
-  bind(install: string, home: string): string {
-    return this.accounts.bind(install, home);
   }
 
   /** Whether a home may make another model call today; the refusal when it may not. */
@@ -251,7 +252,10 @@ export class Directory extends DurableObject<Env> {
       accounts: this.accounts,
       inbox: this.inbox,
       adminToken: this.env.ADMIN_TOKEN,
+      reissue: this.env.ADMIN_REISSUE === "on",
+      ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
       usage: () => this.spend.usage(caps(this.env)),
+      admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
       requests: {
         stats: this.requests,
@@ -259,6 +263,7 @@ export class Directory extends DurableObject<Env> {
         get: (home, id) => this.env.HOME.get(this.env.HOME.idFromName(home)).turn(id) as Promise<TurnRow | null>,
         spend: (since) => this.spend.history(since),
       },
+      wipe: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).wipe(home),
     })) ?? new Response("Not found\n", { status: 404 });
   }
 
@@ -303,6 +308,8 @@ export class Home extends DurableObject<Env> {
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
   private readonly turns = new TurnLog(this.ctx.storage.sql);
   private memory?: { home: string; store: Memory };
+  /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
+  private readonly memoryWrites = new Set<Promise<unknown>>();
   /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
   private deletions = 0;
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
@@ -312,9 +319,16 @@ export class Home extends DurableObject<Env> {
   private memoryFor(home: string | undefined): Memory {
     if (!this.env.SUPERMEMORY_API_KEY || !home) return this.facts;
     if (this.memory?.home !== home) {
-      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.ctx.waitUntil(work)) };
+      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)) };
     }
     return this.memory.store;
+  }
+
+  private deferMemory(work: Promise<unknown>): void {
+    this.memoryWrites.add(work);
+    const done = () => { this.memoryWrites.delete(work); };
+    work.then(done, done);
+    this.ctx.waitUntil(work);
   }
 
   /**
@@ -360,9 +374,10 @@ export class Home extends DurableObject<Env> {
     for (const old of this.ctx.getWebSockets()) old.close(4000, "replaced by a new connection");
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined, checked: Date.now() } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
+    if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
     const place = request.headers.get(PLACE);
     if (place) await this.ctx.storage.put("placeIp", { ...JSON.parse(place), source: "ip" });
     return new Response(null, { status: 101, webSocket: client });
@@ -411,10 +426,50 @@ export class Home extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "signed out");
   }
 
-  /** Whether `token` is this home's node token, from the pairing before installs had homes. */
-  async ownsNode(token: string): Promise<boolean> {
-    const hash = await this.ctx.storage.get<string>("nodeTokenHash");
-    return hash !== undefined && hash === (await sha256(token));
+  /**
+   * Its account was removed: signs it out and deletes everything it holds, its Composio accounts and Supermemory
+   * namespace first and then all of its storage (conversation, facts, feed, calendar, settings). Throws, with the
+   * storage kept, when Composio or Supermemory refuses, so the admin's revoke can be run again.
+   */
+  async wipe(home: string): Promise<void> {
+    await this.signOut();
+    for (const run of this.runs.values()) run.turn.abort.abort();
+    await (await this.apps(home))?.disconnectAll();
+    this.memory = undefined;
+    while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
+    if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    console.log(JSON.stringify({ event: "home_wiped" }));
+  }
+
+  /**
+   * Whether jarvis-keys still admits this connection's install and the Directory still binds it to this home, asked
+   * again once it was last asked RECHECK_MS ago, so an install revoked there or unbound here loses its cloud apps too. A refused one is closed and goes back to the sign-in step;
+   * an unreachable jarvis-keys keeps it. Every connection the Worker routes carries its install.
+   */
+  private async admitted(ws: WebSocket): Promise<boolean> {
+    const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    if (!attachment.install) return true;
+    if (attachment.checked === undefined) {
+      ws.serializeAttachment({ ...attachment, checked: Date.now() });
+      return true;
+    }
+    if (Date.now() - attachment.checked < RECHECK_MS) return true;
+    let status: number;
+    let bound: string | null = null;
+    try {
+      status = await installStatus(this.env)(attachment.install);
+      if (status === 200) bound = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).home(await sha256(attachment.install));
+    } catch {
+      return true;
+    }
+    if (status === 401 || status === 403 || (status === 200 && bound !== attachment.home)) {
+      ws.close(4003, "signed out");
+      return false;
+    }
+    if (status === 200) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment>), checked: Date.now() });
+    return true;
   }
 
   async alarm(): Promise<void> {
@@ -422,6 +477,7 @@ export class Home extends DurableObject<Env> {
     if (Date.now() - at >= HISTORY_TTL_MS) await this.ctx.storage.delete(["history", "historyAt"]);
     const check = await this.ctx.storage.get<number>("checkAt");
     if (check !== undefined && check <= Date.now()) {
+      for (const ws of this.ctx.getWebSockets()) await this.admitted(ws);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("check timed out"), { name: "TimeoutError" })), CHECK_TIMEOUT_MS); });
       await Promise.race([this.suggest(), late])
@@ -485,6 +541,7 @@ export class Home extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
+    if (message.type !== "result" && message.type !== "stop" && !(await this.admitted(ws))) return;
     switch (message.type) {
       case "hello":
         await this.ctx.storage.put(NODE_TOOLS, message.tools ?? []);
@@ -1508,8 +1565,9 @@ export class Home extends DurableObject<Env> {
       if (simple) reply = spoken(simple);
       else {
         turn.abort.signal.throwIfAborted();
-        const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
-        reply = spoken(String(result.finalOutput ?? "")) || "Done.";
+        const answer = await checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }),
+          [...history, ...(notes ? [system(notes)] : []), user(text)], windowCheck(client, this.env.MODEL, turn, goal(history, text), tier));
+        reply = spoken(answer) || "Done.";
       }
     } catch (error) {
       if (turn.consent) {

@@ -14,6 +14,8 @@ struct NodeResult: Sendable {
     var error: String?
     /// The app another run is working in, and that run, when this call didn't start because of it.
     var busy: (app: String, run: String)?
+    /// cua-driver's own verdict on a write ("confirmed" when it read the change back), so the brain knows which "done" needs a check.
+    var effect: String?
 
     static func failed(_ error: String) -> NodeResult { NodeResult(ok: false, error: error) }
 
@@ -24,6 +26,7 @@ struct NodeResult: Sendable {
         if let consent { out["consent"] = consent }
         if let error { out["error"] = error }
         if let busy { out["busy"] = ["app": busy.app, "run": busy.run] }
+        if let effect { out["effect"] = effect }
         return out
     }
 }
@@ -588,7 +591,7 @@ final class NodeTools {
     private func cuaCall(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let result = try await cua().callResult(tool, arguments: args)
         let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
-        return NodeResult(text: String(text.prefix(4000)))
+        return NodeResult(text: String(text.prefix(4000)), effect: result.structured["effect"]?.string)
     }
 
     // MARK: accessibility reads for the consent check
@@ -699,7 +702,7 @@ final class NodeTools {
         if let snapshot = read?["snapshot_id"]?.string, !text.contains(snapshot) {
             text = "Element tokens from this read are \(snapshot):<index>, like \(snapshot):1.\n" + text
         }
-        return NodeResult(text: String(text.prefix(20_000)))
+        return NodeResult(text: String(text.prefix(20_000)), effect: result.structured["effect"]?.string)
     }
 
     /// Desktop scope would take the person's own pointer, so it's refused.
