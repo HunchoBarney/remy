@@ -1,6 +1,7 @@
 import { type Bulk, fmt, REMY_BULK, SCAN_LIMITS, scanAll } from "./bulk.ts";
 import { type AppAction, unknownOutcome } from "./apps.ts";
 import { type Execute, person } from "./feed.ts";
+import { clutterCategories, gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
 import { listed } from "./runs.ts";
 
 /**
@@ -52,7 +53,6 @@ export interface Scan {
 const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
 const count = (value: unknown) => (Number.isFinite(Number(value)) && value !== null && value !== "" ? Number(value) : undefined);
 
-const ADDRESS = /[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/g;
 /** Mailboxes people own, as opposed to a company's domain. */
 const PERSONAL = new Set(("gmail.com googlemail.com icloud.com me.com mac.com outlook.com hotmail.com live.com msn.com yahoo.com ymail.com aol.com "
   + "proton.me protonmail.com pm.me hey.com fastmail.com gmx.com zoho.com").split(" "));
@@ -123,7 +123,7 @@ export async function scanInbox(run: Execute, options: { signal?: AbortSignal; p
   ]);
   options.signal?.throwIfAborted();
   const classifying = Date.now();
-  const known = new Set(sent.items.flatMap((message) => String(message.to ?? "").toLowerCase().match(ADDRESS) ?? []));
+  const known = new Set(sent.items.flatMap((message) => gmailAddresses(message.to)));
   const threads = new Set(sent.items.map((message) => String(message.threadId ?? "")).filter(Boolean));
   const scan: Scan = { ...(inbox ? { inbox } : {}), scanned: read.items.length, ...(read.stopped ? { stopped: read.stopped } : {}),
     kinds: empty(), people: 0, marked: 0, ms: 0, inboxPages: read.pages, inboxMs: read.ms, sentMs: sent.ms, classifyMs: 0 };
@@ -145,17 +145,15 @@ function fromPerson(message: Record<string, any>, labels: Set<string>, handle: s
 
 /** Puts one message in its kind's bucket, or counts it as left alone. */
 function sort(scan: Scan, message: Record<string, any>, id: string, known: Set<string>, threads: Set<string>, now: number): void {
-  const labels = new Set<string>(Array.isArray(message.labelIds) ? message.labelIds.map(String) : []);
+  const labels = gmailLabels(message);
   if (!labels.size) return;
   if (labels.has("STARRED") || labels.has("IMPORTANT")) { scan.marked++; return; }
   const from = person(message.sender);
   if (fromPerson(message, labels, from?.handle, known, threads)) { scan.people++; return; }
   const at = Date.parse(String(message.messageTimestamp ?? ""));
   const age = Number.isFinite(at) ? now - at : 0;
-  const kind: Kind | undefined = labels.has("CATEGORY_PROMOTIONS") ? "promotions" : labels.has("CATEGORY_SOCIAL") ? "social"
-    : labels.has("CATEGORY_FORUMS") ? "forums" : labels.has("CATEGORY_UPDATES") ? (age > UPDATES_AFTER ? "updates" : undefined)
-    : age > OLD_AFTER ? "old" : undefined;
-  if (!kind) return;
+  const kind = clutterCategories(labels)[0] ?? (age > OLD_AFTER ? "old" : undefined);
+  if (!kind || (kind === "updates" && age <= UPDATES_AFTER)) return;
   const bucket = scan.kinds[kind];
   bucket.ids.push(id);
   if (labels.has("UNREAD")) bucket.unread.push(id);
@@ -276,22 +274,7 @@ const publicHost = (url: URL) => {
  * sender's own domain, from its From header or else `domain` (JARA-139-03, 16). Undefined when there's neither.
  */
 export function unsubscribeOf(message: unknown, domain?: string): Pick<Unsubscribe, "domain" | "post" | "mailto"> | undefined {
-  const headers = new Map<string, string>();
-  const look = (value: unknown, depth: number) => {
-    if (!value || typeof value !== "object" || depth > 4) return;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item && typeof item === "object" && typeof (item as any).name === "string" && typeof (item as any).value === "string") headers.set((item as any).name.toLowerCase(), (item as any).value);
-        else look(item, depth + 1);
-      }
-      return;
-    }
-    for (const [key, inner] of Object.entries(value)) {
-      if (typeof inner === "string" && /^list[-_]unsubscribe([-_]post)?$/i.test(key)) headers.set(key.toLowerCase().replaceAll("_", "-"), inner);
-      else look(inner, depth + 1);
-    }
-  };
-  look(message, 0);
+  const headers = gmailHeaders(message);
   const from = headers.get("from") ?? "";
   const own = (from ? site(/<([^>]+)>/.exec(from)?.[1] ?? from) : "") || (domain ? site(`x@${domain}`) : "");
   if (!own) return undefined;

@@ -244,6 +244,22 @@ final class Onboarding {
             }
         }
 
+        /// How the step is saved between launches, so a relaunch comes back to it.
+        var key: String {
+            switch self {
+            case .signIn: "signIn"
+            case .permission(let permission): "permission.\(permission)"
+            case .apps: "apps"
+            case .devices: "devices"
+            case .hello: "hello"
+            }
+        }
+
+        init?(key: String) {
+            guard let step = ([.signIn, .apps, .devices, .hello] + Permission.allCases.map(Step.permission)).first(where: { $0.key == key }) else { return nil }
+            self = step
+        }
+
         /// The same, where the full names don't fit.
         var shortName: String {
             switch self {
@@ -255,6 +271,8 @@ final class Onboarding {
     }
 
     static let resumeKey = "onboarding.inProgress"
+    /// The step first run was on, kept until it finishes or the person closes it, so any relaunch lands back there.
+    static let stepKey = "onboarding.step"
     /// Set once first run is finished, or was never needed; the brain hears it on hello as onboarded.
     static let doneKey = "onboarding.done"
 
@@ -288,7 +306,9 @@ final class Onboarding {
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     @ObservationIgnored private var closeObserver: NSObjectProtocol?
     @ObservationIgnored private var start: (() -> Void)?
-    @ObservationIgnored private var relaunching = false
+    @ObservationIgnored private var terminateObserver: NSObjectProtocol?
+    /// Remy is quitting (its own relaunch, or macOS's Quit & Reopen), so first run picks up again at the next launch.
+    @ObservationIgnored private var quitting = false
 
     init(check: @escaping (Permission) -> Bool = { $0.granted }, prompts: @escaping (Permission) -> Bool = { $0.prompts },
          defaults: UserDefaults = .standard, tv: TVPairing? = nil) {
@@ -305,17 +325,21 @@ final class Onboarding {
     var shown: [Step] { devicesEnabled ? steps : steps.filter { $0 != .devices } }
 
     /// What this Mac still needs, in order. Hello follows any other step, and
-    /// a first run that relaunched for Screen Recording always ends with it.
-    static func plan(account: Account.Status, missing: [Permission], resuming: Bool) -> [Step] {
+    /// a first run that was cut short always ends with it. Sign-in and the
+    /// permissions are re-checked live, so a resumed run asks only for what's
+    /// still missing, then carries on from the step it was on.
+    static func plan(account: Account.Status, missing: [Permission], resuming: Bool, at saved: Step? = nil) -> [Step] {
         var steps: [Step] = account == .signedOut ? [.signIn] : []
         steps += missing.map(Step.permission)
-        if !steps.isEmpty || resuming { steps += [.apps, .devices, .hello] }
-        return steps
+        guard !steps.isEmpty || resuming else { return [] }
+        let rest: [Step] = [.apps, .devices, .hello]
+        return steps + rest[(saved.flatMap { rest.firstIndex(of: $0) } ?? 0)...]
     }
 
     static func steps(defaults: UserDefaults = .standard) async -> [Step] {
-        plan(account: await Account.status(), missing: Permission.allCases.filter(\.missing),
-             resuming: defaults.bool(forKey: resumeKey))
+        let saved = defaults.string(forKey: stepKey).flatMap(Step.init(key:))
+        return plan(account: await Account.status(), missing: Permission.allCases.filter(\.missing),
+                    resuming: saved != nil || defaults.bool(forKey: resumeKey), at: saved)
     }
 
     /// Shows the window. The start closure arms the voice and the brain link:
@@ -338,6 +362,9 @@ final class Onboarding {
         }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.cameBack() }
+        }
+        terminateObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.quitting = true }
         }
         poll = Task { [weak self] in
             while !Task.isCancelled {
@@ -397,6 +424,7 @@ final class Onboarding {
 
     func finish() {
         defaults.removeObject(forKey: Self.resumeKey)
+        defaults.removeObject(forKey: Self.stepKey)
         defaults.set(true, forKey: Self.doneKey)
         window?.close()
     }
@@ -410,6 +438,7 @@ final class Onboarding {
     // MARK: private
 
     private func entered() {
+        defaults.set(step.key, forKey: Self.stepKey)
         if [.apps, .devices, .hello].contains(step) { begin() }
         if step == .apps { apps.refresh() }
         if step == .devices { devices.start() }
@@ -447,23 +476,35 @@ final class Onboarding {
     private func cameBack() {
         if step == .apps { apps.cameBack() }
         guard askedScreen, step == .permission(.screenRecording), !check(.screenRecording) else { return }
-        relaunching = true
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
+        relaunch()
+    }
+
+    /// Opens Remy again once this process has gone, then quits. A second
+    /// copy launched while this one still runs is merged into it by macOS,
+    /// which left Remy closed instead of restarted.
+    func relaunch() {
+        quitting = true
+        let waiter = Process()
+        waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
+        waiter.arguments = ["-c", "while /bin/kill -0 \"$0\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$1\"",
+                            String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath]
+        guard (try? waiter.run()) != nil else { quitting = false; return }
+        NSApp.terminate(nil)
     }
 
     private func closed() {
         poll?.cancel()
         advancing?.cancel()
         left()
-        for observer in [activeObserver, closeObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
+        for observer in [activeObserver, closeObserver, terminateObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
         activeObserver = nil
         closeObserver = nil
+        terminateObserver = nil
         window = nil
-        if !relaunching { defaults.removeObject(forKey: Self.resumeKey) }
+        if !quitting {
+            defaults.removeObject(forKey: Self.resumeKey)
+            defaults.removeObject(forKey: Self.stepKey)
+        }
         begin()
     }
 }
