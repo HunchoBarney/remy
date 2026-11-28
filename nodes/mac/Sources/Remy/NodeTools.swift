@@ -734,11 +734,16 @@ final class NodeTools {
         var node: AXUIElement? = element
         for _ in 0..<6 {
             guard let current = node else { break }
-            if pressable.contains(attribute(current, kAXRoleAttribute) ?? "") { return label(of: current) ?? label(of: element) }
+            let role = attribute(current, kAXRoleAttribute) ?? ""
+            if textEntry.contains(role) { return label(of: current) }
+            if pressable.contains(role) { return label(of: current) ?? label(of: element) }
             node = parent(of: current)
         }
         return label(of: element)
     }
+
+    /// Fields a person types in: text a hit test finds inside one is what's typed there, never the field's name.
+    private static let textEntry: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
 
     /// Roles a press acts on, whose label is what the press does.
     private static let pressable: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem", "AXCheckBox", "AXRadioButton"]
