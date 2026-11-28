@@ -20,12 +20,21 @@ enum Permission: CaseIterable, Identifiable {
         }
     }
 
-    var why: String {
+    var headline: String {
         switch self {
-        case .microphone: "To hear “Hey Remy” and what you ask."
-        case .accessibility: "To click and type in your apps when you ask."
-        case .screenRecording: "To see the screen when a task needs it."
-        case .automation: "To change settings like dark mode when you ask."
+        case .microphone: "Let Remy hear you"
+        case .accessibility: "Let Remy use your apps"
+        case .screenRecording: "Let Remy see your screen"
+        case .automation: "Let Remy change settings"
+        }
+    }
+
+    var line: String {
+        switch self {
+        case .microphone: "It listens for “Hey Remy”, then for what you ask."
+        case .accessibility: "So it can click and type for you, when you ask."
+        case .screenRecording: "Only when a task needs it."
+        case .automation: "Things like dark mode and Do Not Disturb."
         }
     }
 
@@ -243,14 +252,10 @@ final class Onboarding {
         self.start = start
         index = 0
         defaults.set(true, forKey: Self.resumeKey)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 440),
-                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.title = "Set up Remy"
-        window.isMovableByWindowBackground = true
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: OnboardingView(model: self))
+        let window = Self.window()
+        let host = NSHostingView(rootView: OnboardingView(model: self))
+        host.sizingOptions = []
+        window.contentView = host
         window.center()
         self.window = window
         NSApp.activate()
@@ -268,6 +273,22 @@ final class Onboarding {
             }
         }
         entered()
+    }
+
+    /// The first-run window: titled with only a close button, so the brand
+    /// sits beside it in the title bar.
+    static func window() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: OnboardingView.size),
+                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = "Set up Remy"
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.setFrame(NSRect(origin: .zero, size: OnboardingView.size), display: false)
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        return window
     }
 
     // MARK: actions
@@ -361,27 +382,36 @@ final class Onboarding {
 }
 
 struct OnboardingView: View {
+    /// The whole window, title bar included: the brand sits in the title bar beside the close button.
+    static let size = CGSize(width: 520, height: 470)
+    static let titleBar: CGFloat = 32
+
     @Bindable var model: Onboarding
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var codeFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            RemyFace(size: 76, state: face, level: model.level)
+        VStack(alignment: .leading, spacing: 0) {
+            RemyBrand()
+                .frame(height: Self.titleBar)
+                .padding(.leading, 34)
             ZStack(alignment: .top) {
-                content
-                    .id(model.index)
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .opacity.combined(with: .offset(x: 28)),
-                        removal: .opacity.combined(with: .offset(x: -28))))
+                VStack(alignment: .leading, spacing: 0) {
+                    stage.frame(maxWidth: .infinity, minHeight: 200, maxHeight: 200)
+                    copy.padding(.top, 22)
+                }
+                .id(model.index)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .opacity.combined(with: .offset(x: 28)),
+                    removal: .opacity.combined(with: .offset(x: -28))))
             }
-            .frame(maxWidth: .infinity, minHeight: 130, alignment: .top)
-            .padding(.top, 28)
+            .frame(maxWidth: .infinity, alignment: .top)
             Spacer(minLength: 0)
             footer
         }
-        .frame(width: 480, height: 440)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(alignment: .top) { DitherBand().frame(height: 250) }
+        .ignoresSafeArea()
         .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0), value: model.index)
     }
 
@@ -390,52 +420,66 @@ struct OnboardingView: View {
         return model.heard ? .done : model.voice
     }
 
-    @ViewBuilder private var content: some View {
+    // MARK: stage
+
+    @ViewBuilder private var stage: some View {
         switch model.step {
         case .signIn:
-            VStack(spacing: 18) {
-                heading("Welcome to Remy", nil)
-                VStack(spacing: 8) {
-                    TextField("Invite code", text: $model.code)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 15, design: .monospaced))
-                        .multilineTextAlignment(.center)
-                        .frame(width: 240)
-                        .focused($codeFocused)
-                        .onSubmit { Task { await model.redeem() } }
-                        .onAppear { codeFocused = true }
-                    Text(model.codeError ?? " ")
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                        .opacity(model.codeError == nil ? 0 : 1)
-                }
+            DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: 340, y: 150), to: InviteTicket.target, leaves: true)) { frame in
+                InviteTicket(code: $model.code, focused: $codeFocused, press: frame.on) { Task { await model.redeem() } }
+                    .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.red) }
             }
         case .permission(let permission):
-            VStack(spacing: 18) {
-                heading(permission.title, permission.why)
-                status(model.granted.contains(permission) ? "Allowed" : waiting(permission), done: model.granted.contains(permission))
-            }
+            PermissionDemo(permission: permission, prompts: model.prompts(permission), granted: model.granted.contains(permission))
         case .hello:
-            VStack(spacing: 18) {
-                heading(model.heard ? "You're all set" : "Say “Hey Remy”", nil)
-                if !model.heard, case .error(let why) = model.voice {
-                    Text(why ?? "Remy can't hear you.").font(.callout).foregroundStyle(.secondary)
-                }
+            HelloStage(state: face, level: model.level, heard: model.heard)
+        }
+    }
+
+    // MARK: copy
+
+    private var copy: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(headline).font(.system(size: 22, weight: .semibold))
+            Text(line).font(.system(size: 13)).foregroundStyle(lineIsError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            if case .permission(let permission) = model.step {
+                status(model.granted.contains(permission) ? "Allowed" : waiting(permission), done: model.granted.contains(permission))
+                    .padding(.top, 8)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 32)
+    }
+
+    private var headline: String {
+        switch model.step {
+        case .signIn: "Welcome to Remy"
+        case .permission(let permission): permission.headline
+        case .hello: model.heard ? "You're all set" : "Say “Hey Remy”"
+        }
+    }
+
+    private var line: String {
+        switch model.step {
+        case .signIn: model.codeError ?? "Enter the code from your invite."
+        case .permission(let permission): permission.line
+        case .hello:
+            if model.heard { "Ask for anything, any time." }
+            else if case .error(let why) = model.voice { why ?? "Remy can't hear you." }
+            else { "Try it now." }
+        }
+    }
+
+    private var lineIsError: Bool {
+        switch model.step {
+        case .signIn: model.codeError != nil
+        case .hello: !model.heard && { if case .error = model.voice { true } else { false } }()
+        default: false
         }
     }
 
     private func waiting(_ permission: Permission) -> String {
         permission == .screenRecording && model.askedScreen ? "Remy restarts when you come back" : "Not allowed"
-    }
-
-    private func heading(_ title: String, _ line: String?) -> some View {
-        VStack(spacing: 6) {
-            Text(title).font(.system(size: 22, weight: .semibold))
-            if let line { Text(line).font(.body).foregroundStyle(.secondary) }
-        }
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 40)
     }
 
     private func status(_ text: String, done: Bool) -> some View {
@@ -450,6 +494,8 @@ struct OnboardingView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: done)
         .accessibilityElement(children: .combine)
     }
+
+    // MARK: footer
 
     private var footer: some View {
         HStack(spacing: 10) {
@@ -491,8 +537,8 @@ struct OnboardingView: View {
             }
         }
         .controlSize(.large)
-        .padding(.horizontal, 24)
-        .padding(.bottom, 22)
+        .padding(.horizontal, 32)
+        .padding(.bottom, 24)
     }
 
     private var dots: some View {
@@ -505,5 +551,127 @@ struct OnboardingView: View {
         }
         .accessibilityElement()
         .accessibilityLabel("Step \(model.index + 1) of \(model.steps.count)")
+    }
+}
+
+/// Sign-in: the invite as a ticket in the mark's colours, holding the real
+/// code field. The cursor shows where to type, then steps aside.
+private struct InviteTicket: View {
+    static let target = CGPoint(x: 64, y: 60)
+
+    @Binding var code: String
+    var focused: FocusState<Bool>.Binding
+    let press: Double
+    let submit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                ForEach([AgentColor.red, AgentColor.green, AgentColor.blue, AgentColor.pink], id: \.self) { $0 }
+            }
+            .frame(width: 6)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("INVITE CODE")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(1.2)
+                    .foregroundStyle(.secondary)
+                    .frame(height: 12)
+                TextField("REMY-XXXX-XXXX", text: $code)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15, design: .monospaced))
+                    .focused(focused)
+                    .onSubmit(submit)
+                    .onAppear { focused.wrappedValue = true }
+                    .padding(.horizontal, 10)
+                    .frame(width: 260, height: 32)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(focused.wrappedValue ? 0.9 : 0.25 + 0.5 * press), lineWidth: focused.wrappedValue ? 2 : 1))
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 28)
+            .padding(.vertical, 22)
+        }
+        .frame(width: 316, height: 98)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
+    }
+}
+
+/// A permission step: the prompt or Settings pane the user is about to see,
+/// with the cursor in the step's colour doing what they'll do. Once macOS
+/// says yes, the control turns on and the cursor leaves.
+private struct PermissionDemo: View {
+    let permission: Permission
+    let prompts: Bool
+    let granted: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let prompt = prompts && [.microphone, .automation].contains(permission)
+        let size = prompt ? PromptMock.size : SettingsMock.size
+        let target = prompt ? PromptMock.target : SettingsMock.target
+        DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: size.width + 50, y: size.height + 30), to: target)) { frame in
+            mock(prompt: prompt, on: granted ? 1 : frame.on, press: granted ? 0 : (1 - frame.press) / 0.14)
+                .overlay(alignment: .topLeading) {
+                    CursorLayer(frame: frame, color: color).opacity(granted ? 0 : 1)
+                }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.35, bounce: 0), value: granted)
+    }
+
+    @ViewBuilder private func mock(prompt: Bool, on: Double, press: Double) -> some View {
+        if prompt {
+            switch permission {
+            case .automation: PromptMock(title: "“Remy” wants access to control “System Events”.", detail: "So it can change settings when you ask.", press: press)
+            default: PromptMock(title: "“Remy” would like to access the microphone.", detail: "It listens for “Hey Remy”.", press: press)
+            }
+        } else {
+            switch permission {
+            case .microphone:
+                SettingsMock(pane: "Microphone", symbol: "mic.fill", tint: .orange, detail: "Allow the apps below to use the microphone.", row: "Remy", on: on)
+            case .accessibility:
+                SettingsMock(pane: "Accessibility", symbol: "accessibility", tint: .blue, detail: "Allow the apps below to control your computer.", row: "Remy", on: on)
+            case .screenRecording:
+                SettingsMock(pane: "Screen & System Audio Recording", symbol: "record.circle", tint: .red, detail: "Allow the apps below to record the screen.", row: "Remy", on: on)
+            case .automation:
+                SettingsMock(pane: "Automation", symbol: "gearshape.2.fill", tint: .gray, detail: "Allow Remy to control these apps.", row: "System Events", on: on)
+            }
+        }
+    }
+
+    private var color: Color {
+        switch permission {
+        case .microphone: AgentColor.green
+        case .accessibility: AgentColor.blue
+        case .screenRecording: AgentColor.pink
+        case .automation: AgentColor.red
+        }
+    }
+}
+
+/// The last step: Remy itself, listening, with the mark's four colours as
+/// its voice meter. The meter follows the voice level directly, unanimated.
+private struct HelloStage: View {
+    let state: RemyState
+    let level: Double
+    let heard: Bool
+
+    var body: some View {
+        VStack(spacing: 18) {
+            RemyFace(size: 76, state: state, level: level)
+            HStack(spacing: 5) {
+                ForEach(Array(zip([AgentColor.red, AgentColor.green, AgentColor.blue, AgentColor.pink], [0.7, 1, 0.85, 0.6]).enumerated()), id: \.offset) { _, bar in
+                    Capsule()
+                        .fill(bar.0)
+                        .frame(width: 6, height: heard ? 6 : 6 + 22 * min(max(level, 0), 1) * bar.1)
+                }
+            }
+            .frame(height: 28)
+        }
     }
 }

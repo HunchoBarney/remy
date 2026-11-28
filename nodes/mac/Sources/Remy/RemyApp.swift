@@ -18,7 +18,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--home-shots") { HomeHarness.run(CommandLine.arguments) }
         if CommandLine.arguments.contains("--gaze-shots") { GazeHarness.shots(CommandLine.arguments) }
         if CommandLine.arguments.contains("--gaze-check") { GazeHarness.check(CommandLine.arguments) }
-        if CommandLine.arguments.contains("--onboarding-shots") { OnboardingHarness.run(CommandLine.arguments) }
+        if CommandLine.arguments.contains("--onboarding-shots") || CommandLine.arguments.contains("--onboarding-film") { OnboardingHarness.run(CommandLine.arguments) }
         #endif
         let app = NSApplication.shared
         let delegate = RemyApp()
