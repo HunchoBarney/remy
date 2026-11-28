@@ -35,6 +35,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let nextEvent = NextEventItem()
     private let place = MacPlace()
     private let eyes = Eyes()
+    private let tvPairing = TVPairing()
+    /// Whether the brain offers TV control to this home, which shows it in Labs.
+    private var tvAllowed = false
     private var hotKey: HotKey?
     private let diagnostics = Diagnostics()
     private lazy var updates = Updates()
@@ -104,6 +107,25 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onFeatures = { [weak self] types in
             self?.eyes.allowed = types.contains("eyes")
             self?.eyes.buttons = types.contains("eyes.buttons")
+            self?.tvAllowed = types.contains("tv")
+            self?.home.settingsChanged()
+        }
+        home.tv = { [weak self] in self?.tvAllowed == true ? TVPairing.homeSettings() : nil }
+        home.tvRequest = { [weak self] type, message in
+            guard let self else { return }
+            Task {
+                guard await self.tvPairing.handle(type, message) else { return }
+                self.home.settingsChanged()
+                if type == "tv.settings" {
+                    self.brain.stop()
+                    self.brain.start()
+                }
+            }
+        }
+        tvPairing.onChange = { [weak self] state in
+            guard let self else { return }
+            if let message = TVPairing.homeMessage(state) { self.home.window.send(message) }
+            if case .connected = state { self.home.settingsChanged() }
         }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
         home.pause = { [weak self] on in

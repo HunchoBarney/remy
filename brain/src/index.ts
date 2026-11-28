@@ -21,6 +21,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { masked } from "./tools/phone.ts";
+import { tvAllowed } from "./tools/tv.ts";
 import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
@@ -50,6 +51,8 @@ interface Env extends KeysEnv, BrainEnv {
   ADMIN_TOKEN?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
   GAZE?: string;
+  /** TV control for testers: unset (owner only) or "testers". */
+  TV?: string;
   /** The beta's daily allowances in cents (src/spend.ts): each tester's home, and every tester's home together. */
   BETA_HOME_DAILY_CENTS?: string;
   BETA_DAILY_CENTS?: string;
@@ -451,7 +454,7 @@ export class Home extends DurableObject<Env> {
         await this.schedule();
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...gazeFeatures(owner, this.env.GAZE)] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : [])] }));
         const place = await homePlace(this.ctx.storage);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -1182,7 +1185,7 @@ export class Home extends DurableObject<Env> {
       tools: (await this.ctx.storage.get<NodeTool[]>(NODE_TOOLS)) ?? [],
       screen: attachment.screen ?? true,
       phone: attachment.phone === true && attachment.home === OWNER,
-      tv: attachment.tv === true && attachment.home === OWNER,
+      tv: attachment.tv === true && tvAllowed(attachment.home === OWNER, this.env.TV),
       call: async (tool, args) => {
         recent.push(`${tool} ${JSON.stringify(args)}`);
         if (recent.length > 3) recent.shift();

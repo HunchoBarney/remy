@@ -1,0 +1,122 @@
+import Foundation
+import os
+import Testing
+@testable import Remy
+
+@MainActor
+struct TVPairingTests {
+    private let living = TVFound(name: "Living Room TV", host: "192.168.1.246", service: "amzn.dmgr:AD5C")
+    private let bedroom = TVFound(name: "Bedroom Fire TV", host: "192.168.1.154")
+
+    /// Waits up to 2 s for `pairing` to reach a state `done` accepts.
+    private func until(_ pairing: TVPairing, _ done: (TVPairing.State) -> Bool) async -> Bool {
+        for _ in 0..<400 {
+            if done(pairing.state) { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return false
+    }
+
+    @Test func theOnlyTVIsPickedAndEachStepAdvancesOnItsOwn() async {
+        let probes = OSAllocatedUnfairLock(initialState: 0)
+        let tv = living
+        let pairing = TVPairing(find: { found in found(tv); return [tv] },
+                                probe: { _ in probes.withLock { $0 += 1; return $0 <= 2 ? .refused : nil } },
+                                pair: { _, prompted, _ in prompted(); try await Task.sleep(for: .milliseconds(50)) },
+                                every: .milliseconds(10))
+        var seen: [TVPairing.State] = []
+        pairing.onChange = { seen.append($0) }
+        pairing.start()
+        #expect(await until(pairing) { $0 == .connected(tv) })
+        #expect(seen.first == .searching([]))
+        #expect(seen.contains(.found([tv])) && seen.contains(.needsDebugging(tv)) && seen.contains(.waitingForAllow(tv)))
+        #expect(seen.firstIndex(of: .needsDebugging(tv))! < seen.firstIndex(of: .waitingForAllow(tv))!)
+    }
+
+    @Test func severalTVsWaitForAPickAndNoneSaysSo() async {
+        let (a, b) = (living, bedroom)
+        let paired = OSAllocatedUnfairLock(initialState: [String]())
+        let pairing = TVPairing(find: { _ in [b, a] }, probe: { _ in nil }, pair: { tv, _, _ in paired.withLock { $0.append(tv.host) } }, every: .milliseconds(10))
+        pairing.start()
+        #expect(await until(pairing) { $0 == .found([b, a]) })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(paired.withLock { $0 }.isEmpty)
+        pairing.pick(b)
+        #expect(await until(pairing) { $0 == .connected(b) })
+        #expect(paired.withLock { $0 } == ["192.168.1.154"])
+
+        let none = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
+        none.start()
+        #expect(await until(none) { $0 == .notFound })
+    }
+
+    @Test func aTypedAddressOffHisNetworkAndATVThatNeverAllowsFail() async {
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in throw TVError.allowPrompt })
+        pairing.pick(address: "8.8.8.8")
+        #expect(pairing.state == .failed(nil, "That isn't an address on this Wi-Fi."))
+        pairing.pick(address: " 192.168.1.20 ")
+        let tv = TVFound(name: "192.168.1.20", host: "192.168.1.20")
+        #expect(await until(pairing) { $0 == .failed(tv, TVError.allowPrompt.errorDescription!) })
+        let off = TVPairing(find: { _ in [] }, probe: { _ in .unreachable }, pair: { _, _, _ in })
+        off.pick(tv)
+        #expect(await until(off) { $0 == .failed(tv, TVError.off("192.168.1.20").errorDescription!) })
+    }
+
+    @Test func aCodeTheTVShowsIsAskedForAndTypedIn() async {
+        let tv = TVFound(name: "Bedroom Google TV", host: "192.168.1.80", brand: .googleTV)
+        let typed = OSAllocatedUnfairLock(initialState: "")
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, code in typed.withLock { $0 = "" }; let got = await code(6) ?? ""; typed.withLock { $0 = got } })
+        pairing.pick(tv)
+        #expect(await until(pairing) { $0 == .needsCode(tv, length: 6) })
+        #expect(TVPairing.homeMessage(pairing.state)?["length"] as? Int == 6 && TVPairing.homeMessage(pairing.state)?["brand"] as? String == "google_tv")
+        pairing.enter(code: " 3A9F1C ")
+        #expect(await until(pairing) { $0 == .connected(tv) })
+        #expect(typed.withLock { $0 } == "3A9F1C")
+    }
+
+    @Test func cancelStopsWaitingOnTheTV() async {
+        let tv = living
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in }, every: .milliseconds(10))
+        pairing.pick(tv)
+        #expect(await until(pairing) { $0 == .needsDebugging(tv) })
+        pairing.cancel()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(pairing.state == .idle)
+    }
+
+    @Test func homeTurnsTVOnAndHearsEachStep() async {
+        let defaults = UserDefaults(suiteName: "tv-pairing-\(UUID().uuidString)")!
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
+        #expect(await pairing.handle("tv.settings", ["on": true], defaults: defaults))
+        #expect(defaults.bool(forKey: "tv.enabled"))
+        #expect(TVPairing.homeSettings(defaults)["on"] as? Bool == true && TVPairing.homeSettings(defaults)["tv"] == nil)
+        defaults.set("192.168.1.246", forKey: "tv.host")
+        defaults.set("Living Room TV", forKey: "tv.name")
+        #expect((TVPairing.homeSettings(defaults)["tv"] as? [String: String]) == ["name": "Living Room TV", "host": "192.168.1.246"])
+        let forgot = OSAllocatedUnfairLock(initialState: false)
+        #expect(await pairing.handle("tv.forget", [:], defaults: defaults, forget: { forgot.withLock { $0 = true } }))
+        #expect(forgot.withLock { $0 })
+
+        #expect(TVPairing.homeMessage(.idle) == nil)
+        #expect(TVPairing.homeMessage(.searching([living]))?["done"] as? Bool == false)
+        #expect(TVPairing.homeMessage(.notFound)?["done"] as? Bool == true)
+        #expect(TVPairing.homeMessage(.needsDebugging(living))?["state"] as? String == "needs_debugging")
+        #expect(TVPairing.homeMessage(.waitingForAllow(living))?["state"] as? String == "waiting_for_allow")
+        let failed = TVPairing.homeMessage(.failed(living, "Nothing answers."))
+        #expect(failed?["state"] as? String == "failed" && failed?["message"] as? String == "Nothing answers." && failed?["host"] as? String == "192.168.1.246")
+    }
+
+    @Test func pairingTellsWhenTheTVShowsItsPromptAndRemembersItsName() async throws {
+        let name = "tv-pair-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: name)!
+        let link = TVLink(defaults: UserDefaults(suiteName: name)!, keys: MemoryTVKeys(), dial: { _ in FakeADBDevice(accepts: true) },
+                          discover: { _ in nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in "d8:e7:43:4a:81:31" })
+        let prompted = OSAllocatedUnfairLock(initialState: 0)
+        try await link.pair(living, promptWait: .seconds(1)) { prompted.withLock { $0 += 1 } }
+        #expect(prompted.withLock { $0 } == 1)
+        #expect(store.string(forKey: "tv.host") == "192.168.1.246" && store.string(forKey: "tv.name") == "Living Room TV")
+        #expect(store.string(forKey: "tv.service") == "amzn.dmgr:AD5C" && store.string(forKey: "tv.mac") == "d8:e7:43:4a:81:31")
+        await link.forget()
+        #expect(store.string(forKey: "tv.host") == nil && store.string(forKey: "tv.name") == nil && store.string(forKey: "tv.mac") == nil)
+    }
+}
