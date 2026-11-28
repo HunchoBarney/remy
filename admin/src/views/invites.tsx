@@ -5,19 +5,19 @@ import { toast } from "sonner";
 import type { Invite, Issued } from "../../shared/types.ts";
 import { CodeReveal, Confirm, Sheet } from "../components/dialog.tsx";
 import { Button, Card, Empty, Loading, Pill } from "../components/ui.tsx";
-import { describe, post, useResource } from "../lib/api.ts";
+import { ApiError, describe, post, useResource } from "../lib/api.ts";
 import { ago } from "../lib/format.ts";
 
 const STATUS = { unused: ["Unused", "blue"], redeemed: ["In use", "green"], revoked: ["Revoked", "red"] } as const;
 
 export function InvitesView() {
-  const { data, reload } = useResource<{ invites: Invite[] }>("/api/invites");
+  const { data, error, reload } = useResource<{ invites: Invite[] }>("/api/invites");
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [issued, setIssued] = useState<{ title: string; code: string }>();
   const [confirm, setConfirm] = useState<{ invite: Invite; verb: "reissue" | "revoke" }>();
   const [busy, setBusy] = useState(false);
-  if (!data) return <Loading />;
+  if (!data) return <Loading error={error} retry={reload} />;
   const unused = data.invites.filter((row) => row.status === "unused").length;
   const inUse = data.invites.filter((row) => row.status === "redeemed").length;
 
@@ -28,6 +28,7 @@ export function InvitesView() {
       reload();
     } catch (error) {
       toast.error(describe(error));
+      reload();
     } finally {
       setBusy(false);
     }
@@ -54,12 +55,8 @@ export function InvitesView() {
                 <Pill tone={tone}>{label}</Pill>
                 <span className="w-24 text-right text-muted">{ago(invite.issuedAt)}</span>
                 <span className="flex w-44 justify-end gap-2">
-                  {invite.status !== "revoked" && (
-                    <>
-                      <Button onClick={() => setConfirm({ invite, verb: "reissue" })}>New code</Button>
-                      <Button onClick={() => setConfirm({ invite, verb: "revoke" })} className="text-bad">Revoke</Button>
-                    </>
-                  )}
+                  {invite.status !== "revoked" && <Button onClick={() => setConfirm({ invite, verb: "reissue" })}>New code</Button>}
+                  <Button onClick={() => setConfirm({ invite, verb: "revoke" })} className="text-bad">{invite.status === "revoked" ? "Revoke again" : "Revoke"}</Button>
                 </span>
               </li>
             );
@@ -107,15 +104,16 @@ export function InvitesView() {
         open={confirm?.verb === "revoke"}
         onOpenChange={(next) => !next && setConfirm(undefined)}
         title={`Revoke ${confirm?.invite.name ?? "this invite"}?`}
-        body={confirm?.invite.status === "redeemed"
+        body={confirm?.invite.status !== "unused"
           ? "Signs out every Mac, turns the code off and deletes their home: connected apps, memory and history. This can't be undone."
           : "The code stops working."}
         action="Revoke"
         danger
         busy={busy}
         onConfirm={() => confirm && act(async () => {
-          await post(`/api/accounts/${confirm.invite.id}/revoke`);
+          const done = await post<{ installs: number; failed: number }>(`/api/accounts/${confirm.invite.id}/revoke`);
           setConfirm(undefined);
+          if (done.failed) throw new ApiError(502, "revoke_incomplete");
           toast.success("Revoked");
         })}
       />

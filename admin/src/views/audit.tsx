@@ -14,8 +14,8 @@ const ACTIONS: Record<string, string> = {
 const TONE = { ok: "green", refused: "red", failed: "red" } as const;
 
 export function AuditView() {
-  const { data } = useResource<{ entries: AuditEntry[] }>("/api/audit");
-  if (!data) return <Loading />;
+  const { data, error, reload } = useResource<{ entries: AuditEntry[] }>("/api/audit");
+  if (!data) return <Loading error={error} retry={reload} />;
   return (
     <Card title="Every action, newest first">
       <div className="mt-3 overflow-x-auto">

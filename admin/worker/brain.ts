@@ -131,7 +131,8 @@ export function brainSource(brain: Fetcher, token: string): Source {
     reissue: (account) => action(call<Issued>("POST", `/admin/accounts/${account}/code`, {})),
     async revoke(account) {
       const done = await action(call<{ installs?: number; failed?: number }>("POST", `/admin/accounts/${account}/revoke`, {}));
-      return { installs: done.installs ?? 0, failed: done.failed ?? 0 };
+      if (typeof done.installs !== "number" || typeof done.failed !== "number") throw new SourceError(502, "not_deleted");
+      return { installs: done.installs, failed: done.failed };
     },
     async revokeInstall(home, short) {
       const matches = ((await action(call<{ installs: BoundInstall[] }>("GET", `/admin/installs?home=${encodeURIComponent(home)}`))).installs)

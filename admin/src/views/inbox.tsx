@@ -36,8 +36,8 @@ function Note({ note }: { note: Feedback }) {
 }
 
 export function InboxView() {
-  const { data } = useResource<Inbox>("/api/inbox");
-  if (!data) return <Loading />;
+  const { data, error, reload } = useResource<Inbox>("/api/inbox");
+  if (!data) return <Loading error={error} retry={reload} />;
   const withGaze = data.feedback.filter((note) => note.gaze).length;
   return (
     <div className="grid items-start gap-3 lg:grid-cols-3">

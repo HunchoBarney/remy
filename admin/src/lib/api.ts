@@ -87,6 +87,9 @@ const MESSAGES: Record<string, string> = {
   revoked: "Already revoked",
   invalid: "Check the name",
   wipe_failed: "Data not fully deleted, revoke again",
+  revoke_incomplete: "Some Macs weren't signed out, revoke again",
+  not_deleted: "Revoked, but this brain can't delete data yet",
+  keys_unavailable: "Couldn't reach jarvis-keys, try again",
   unavailable: "Brain unavailable",
 };
 export const describe = (error: unknown) => (error instanceof ApiError ? (MESSAGES[error.code] ?? error.code) : "Something went wrong");

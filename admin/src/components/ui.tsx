@@ -1,6 +1,7 @@
 import NumberFlow from "@number-flow/react";
 import { clsx } from "clsx";
 import type { ButtonHTMLAttributes, ComponentProps, ReactNode } from "react";
+import { describe } from "../lib/api.ts";
 
 export function Card({ title, aside, children, className }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -78,7 +79,15 @@ export function Empty({ children }: { children: ReactNode }) {
   return <div className="px-5 py-10 text-center text-[13px] text-faint">{children}</div>;
 }
 
-export function Loading() {
+export function Loading({ error, retry }: { error?: unknown; retry?: () => void }) {
+  if (error) {
+    return (
+      <div className="flex h-40 flex-col items-center justify-center gap-3 rounded-[18px] bg-sunk text-[13px] text-muted" role="alert">
+        {describe(error)}
+        {retry && <Button onClick={retry}>Try again</Button>}
+      </div>
+    );
+  }
   return <div className="h-40 animate-pulse rounded-[18px] bg-sunk motion-reduce:animate-none" aria-label="Loading" />;
 }
 

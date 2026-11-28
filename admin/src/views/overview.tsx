@@ -26,9 +26,9 @@ function Tip({ active, payload, label, rows }: { active?: boolean; payload?: { d
 }
 
 export function OverviewView() {
-  const { data } = useResource<Overview>("/api/overview");
+  const { data, error, reload } = useResource<Overview>("/api/overview");
   const { data: people } = useResource<{ people: Person[] }>("/api/people");
-  if (!data) return <div className="grid gap-3"><Loading /><Loading /></div>;
+  if (!data) return error ? <Loading error={error} retry={reload} /> : <div className="grid gap-3"><Loading /><Loading /></div>;
   const today = data.days.at(-1)!;
   const week = data.days.slice(-7);
   const sum = (rows: typeof week, pick: (row: (typeof week)[number]) => number) => rows.reduce((total, row) => total + pick(row), 0);
@@ -91,23 +91,25 @@ export function OverviewView() {
       <div className="grid gap-3 lg:grid-cols-3">
         <Card title={<>Spend per day <span className="font-normal text-muted">· tester cap {dollars(data.caps.all, 0)}/day</span></>} aside={<Legend items={[["Testers", "var(--color-spend)"], ["You", "var(--color-faint)"]]} />} className="lg:col-span-2">
           <div className="h-64 px-2 pt-3 pb-2">
-            <ResponsiveContainer>
-              <ComposedChart data={data.days}>
-                <defs>
-                  <linearGradient id="spend" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--color-spend)" stopOpacity={0.25} />
-                    <stop offset="100%" stopColor="var(--color-spend)" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} stroke="var(--color-line)" />
-                <XAxis dataKey="day" tickFormatter={shortDay} tick={axis} axisLine={false} tickLine={false} interval="preserveStartEnd" minTickGap={24} />
-                <YAxis tick={axis} axisLine={false} tickLine={false} width={40} tickFormatter={(cents: number) => dollars(cents, 0)} domain={[0, (max: number) => Math.max(max * 1.25, 100)]} />
-                <Tooltip cursor={{ stroke: "var(--color-line)" }} content={<Tip rows={[["testerCents", "Testers", (v) => dollars(v)], ["ownerCents", "You", (v) => dollars(v)]]} />} />
-                <ReferenceLine y={data.caps.all} stroke="var(--color-bad)" strokeDasharray="4 4" strokeOpacity={0.6} ifOverflow="hidden" />
-                <Area dataKey="testerCents" type="monotone" stroke="var(--color-spend)" strokeWidth={2} fill="url(#spend)" isAnimationActive={!reduced} />
-                <Line dataKey="ownerCents" type="monotone" stroke="var(--color-faint)" strokeWidth={1.5} dot={false} isAnimationActive={!reduced} />
-              </ComposedChart>
-            </ResponsiveContainer>
+            {data.missing.includes("past spend") ? <Unreported /> : (
+              <ResponsiveContainer>
+                <ComposedChart data={data.days}>
+                  <defs>
+                    <linearGradient id="spend" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="var(--color-spend)" stopOpacity={0.25} />
+                      <stop offset="100%" stopColor="var(--color-spend)" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} stroke="var(--color-line)" />
+                  <XAxis dataKey="day" tickFormatter={shortDay} tick={axis} axisLine={false} tickLine={false} interval="preserveStartEnd" minTickGap={24} />
+                  <YAxis tick={axis} axisLine={false} tickLine={false} width={40} tickFormatter={(cents: number) => dollars(cents, 0)} domain={[0, (max: number) => Math.max(max * 1.25, 100)]} />
+                  <Tooltip cursor={{ stroke: "var(--color-line)" }} content={<Tip rows={[["testerCents", "Testers", (v) => dollars(v)], ["ownerCents", "You", (v) => dollars(v)]]} />} />
+                  <ReferenceLine y={data.caps.all} stroke="var(--color-bad)" strokeDasharray="4 4" strokeOpacity={0.6} ifOverflow="hidden" />
+                  <Area dataKey="testerCents" type="monotone" stroke="var(--color-spend)" strokeWidth={2} fill="url(#spend)" isAnimationActive={!reduced} />
+                  <Line dataKey="ownerCents" type="monotone" stroke="var(--color-faint)" strokeWidth={1.5} dot={false} isAnimationActive={!reduced} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </Card>
         <Card title="Spend today by tester" aside={`cap ${dollars(data.caps.home, 0)} each`}>
