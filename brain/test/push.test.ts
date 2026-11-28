@@ -146,9 +146,12 @@ test("with any APNs secret missing nothing is sent and push_skipped is logged", 
 });
 
 /** A phone whose own send_text tool asks for a yes, and which goes away (when `leaves`) as soon as it has asked. */
-async function asking(leaves: boolean) {
+async function asking(leaves: boolean, readPhone = false) {
   const prompt = "Text Sam “" + "running late, ".repeat(20) + "”?";
-  const setup = await home(() => [call("c1", "send_text", { to: "Sam", text: "running late" })]);
+  const setup = await home(() => {
+    if (readPhone) for (const run of (setup.instance as any).runs.values()) run.turn.private = true;
+    return [call("c1", "send_text", { to: "Sam", text: "running late" })];
+  });
   const phone = await setup.connect("phone-1", { ...IOS, tools: [{ name: "send_text", description: "Send a text.", input_schema: { type: "object", properties: {} } }] });
   await setup.tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
   phone.send = (message: string) => {
@@ -196,6 +199,28 @@ test("a confirm for an iPhone's request is pushed once its socket has closed, wi
   const open = await asking(false);
   assert.equal(open.pushes.length, 0, "an open socket shows the confirm itself");
   assert.equal(open.phone.sent.filter((message) => message.type === "confirm").length, 1);
+});
+
+test("a signed-out iPhone's run stops, and its token goes with it", async () => {
+  let phone: Socket;
+  let aborted: boolean | undefined;
+  const setup = await home(async () => {
+    if (aborted === undefined) {
+      const run = [...(setup.instance as any).runs.values()][0];
+      await setup.instance.signOut();
+      await setup.instance.webSocketClose(phone as never);
+      aborted = run.turn.abort.signal.aborted;
+    }
+    return [say("Your Mac is now in dark mode.")];
+  });
+  phone = await setup.connect("phone-1", IOS);
+  await setup.tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
+  await setup.tell(phone, { type: "request", id: "r1", text: "turn on dark mode" });
+  await setup.settled();
+  assert.deepEqual(phone.closed, [4003]);
+  assert.equal(aborted, true, "a sign-out isn't the app going to the background");
+  assert.equal(setup.stored.has("push:" + "phone-1".padEnd(64, "0")), false);
+  assert.equal(setup.pushes.length, 0);
 });
 
 test("a confirm for a Mac's request is never pushed", async () => {

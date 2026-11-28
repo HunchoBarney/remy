@@ -534,7 +534,15 @@ export class Home extends DurableObject<Env> {
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
   async signOut(): Promise<void> {
-    for (const ws of this.ctx.getWebSockets()) ws.close(4003, "signed out");
+    for (const ws of this.ctx.getWebSockets()) await this.signedOut(ws);
+  }
+
+  /** Signs one connection out (4003): its install's push token goes, and the runs it asked for stop, an iPhone's too. */
+  private async signedOut(ws: WebSocket): Promise<void> {
+    const { conn, node } = attached(ws);
+    for (const run of this.runs.values()) if (run.from === conn) run.turn.abort.abort();
+    if (node) await this.ctx.storage.delete(pushKey(node));
+    ws.close(4003, "signed out");
   }
 
   /**
@@ -578,12 +586,11 @@ export class Home extends DurableObject<Env> {
       return !fresh;
     }
     if (fresh && status !== 200) {
-      if (status === 401 || status === 403) ws.close(4003, "signed out");
+      if (status === 401 || status === 403) await this.signedOut(ws);
       return false;
     }
     if (status === 401 || status === 403 || (status === 200 && bound !== attachment.home)) {
-      if (attachment.node) await this.ctx.storage.delete(pushKey(attachment.node));
-      ws.close(4003, "signed out");
+      await this.signedOut(ws);
       return false;
     }
     if (status === 200) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment>), checked: Date.now() });
