@@ -28,7 +28,7 @@ struct InboxPage: View {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 FeedRow(item: item, unfolded: $unfolded, lead: index == 0 && item.foldsDraft)
                     .alignmentGuide(.listRowSeparatorLeading) { _ in 46 }
-                    .swipeActions(edge: .leading) {
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         if item.foldsDraft, let draft = item.draft {
                             Button("Send") { remy.send(item, text: draft) }.tint(.remyBlue)
                         } else {
