@@ -8,7 +8,7 @@ export function remoteYesHome(list: string | undefined, home: string | undefined
   const entry = entries[0];
   if (entry.length === 1) return true;
   const date = entry[1].trim();
-  if (entry.length !== 2 || !/^d{4}-d{2}-d{2}$/.test(date)) return false;
+  if (entry.length !== 2 || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) return false;
   const expiry = Date.parse(date + "T00:00:00Z");
   return Number.isFinite(expiry) && new Date(expiry).toISOString().slice(0, 10) === date && now < expiry;
 }
