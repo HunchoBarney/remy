@@ -238,6 +238,8 @@ export interface ApprovalKey {
   home: string;
   /** What the device itself shows, like K7Q2-MX4D, for the owner to compare before trusting it. */
   fingerprint: string;
+  /** The SHA-256 of its public key: what the owner's passkey signs over. */
+  keySha256: string;
   trusted: boolean;
   at: number;
   kind?: DeviceKind;

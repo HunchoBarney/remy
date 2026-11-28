@@ -85,8 +85,8 @@ async function approval(name: string, target: string, input: Record<string, unkn
     case "approvals.passkey.add": return "Add a passkey for trusting devices";
     case "approvals.passkey.remove": return "Remove a passkey for trusting devices";
     case "approvals.key.trust": {
-      const key = (await source.approvals().catch(() => null))?.keys.find((row) => row.home === "owner" && row.short === short && !row.trusted);
-      return key ? `Trust ${key.name ?? `device ${short}`}, key ${key.fingerprint}` : `Trust device ${short}`;
+      const key = (await source.approvals().catch(() => null))?.keys.find((row) => row.home === "owner" && row.short === short && !row.trusted && row.keySha256 === input.keySha256);
+      return key ? `Trust ${key.name ?? `device ${short}`}, key ${key.fingerprint}` : `Trust device ${short}, whose waiting key has changed`;
     }
     default: return "Add a Mac to your home";
   }

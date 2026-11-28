@@ -2,7 +2,7 @@ import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox
 import { funnelOf } from "./insights.ts";
 import { type Assertion, type Source, SourceError } from "./source.ts";
 
-interface BrainKey { install: string; home: string; fingerprint: string; at: number; kind?: DeviceKind | null; name?: string | null }
+interface BrainKey { install: string; home: string; fingerprint: string; keySha256: string; at: number; kind?: DeviceKind | null; name?: string | null }
 interface BrainPasskey { credential: string; transports?: string[]; at: number }
 /** An assertion in the brain's field names (brain/src/passkeys.ts). */
 const signedBy = ({ credential, authenticatorData, clientDataJson, signature }: Assertion) =>
@@ -172,7 +172,7 @@ export function brainSource(brain: Fetcher): Source {
       const [found, passkeys] = await Promise.all([optional(keys()), optional(call<{ passkeys: BrainPasskey[] }>("GET", "/admin/passkeys"))]);
       if (!found) return null;
       const row = (trusted: boolean) => (key: BrainKey): ApprovalKey => ({
-        short: key.install.slice(0, 12), home: key.home, fingerprint: key.fingerprint, trusted, at: key.at,
+        short: key.install.slice(0, 12), home: key.home, fingerprint: key.fingerprint, keySha256: key.keySha256, trusted, at: key.at,
         ...(key.kind ? { kind: key.kind } : {}), ...(key.name ? { name: key.name } : {}),
       });
       return {

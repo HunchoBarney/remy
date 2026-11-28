@@ -415,7 +415,7 @@ test("approval keys: the page sees prefixes, and the brain client trusts the one
   } as unknown as Fetcher;
   const source = brainSource(brain);
   const approvals = await source.approvals();
-  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "K7Q2-MX4D", trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
+  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "K7Q2-MX4D", keySha256: "k".repeat(64), trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
   assert.deepEqual(approvals?.passkeys, [{ credential: "cred1", transports: ["internal"], at: 2 }]);
   assert.ok(!JSON.stringify(approvals).includes(full));
   const signed = { nonce: "n1", keySha256: "k".repeat(64), credential: "cred1", authenticatorData: "ad", clientDataJson: "cd", signature: "sig" };
