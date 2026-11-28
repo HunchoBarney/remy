@@ -1,5 +1,7 @@
 import type { Accounts } from "./accounts.ts";
+import { type ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { type DeviceKeys, sentProof } from "./device-keys.ts";
+import { type OwnerPasskeys, rootChallenge, rootMessage } from "./passkeys.ts";
 import { KIND, type Kind } from "./devices.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
@@ -16,6 +18,10 @@ export interface ApiDeps {
   accounts: Accounts;
   /** Each install's device key and challenge (src/device-keys.ts). */
   devices: DeviceKeys;
+  /** Each install's approval key, and the nonces it signs (src/approval-keys.ts). */
+  approvals: ApprovalKeys;
+  /** The owner's dashboard passkeys, which trust approval keys in his home (src/passkeys.ts). */
+  passkeys?: OwnerPasskeys;
   /** Whether redeem refuses an install with no device key (DEVICE_KEYS = "required"). */
   deviceKeysRequired?: boolean;
   inbox: Inbox;
@@ -54,6 +60,20 @@ export interface ApiDeps {
 const HASH = /^[0-9a-f]{64}$/;
 /** InstallAdmin calls the backfill keeps in flight at once: jarvis-keys' RPC drops some when every install is sent together. */
 const ADMIT_AT_ONCE = 4;
+
+/** How long the dashboard has to get the owner's passkey assertion for a root trust. */
+const ROOT_MS = 2 * 60 * 1000;
+
+/**
+ * Holds the approval key a fresh redeem carries, signed over the same nonce as its device proof, and trusts it when the
+ * redeem is an invite's and the home has no trusted approval key yet: the single-use code is the invited home's root
+ * (D-1). The owner's home is rooted only by his passkey on the dashboard, so his key stays pending.
+ */
+async function rootApproval(deps: ApiDeps, install: string, home: string, nonce: string, sent: Record<string, unknown>): Promise<"trusted" | "pending" | "invalid"> {
+  const held = await deps.approvals.hold(install, home, nonce, { alg: sent.alg, key: sent.key, signature: sent.signature }, deps.devices.key(install));
+  if (!held) return "invalid";
+  return home !== OWNER && !deps.approvals.rooted(home) && deps.approvals.trust(install, held.keySha, "redeem") ? "trusted" : "pending";
+}
 
 /** Sets an install's tier, and a member's plan, at jarvis-keys; false when it refused or couldn't be reached. No plan is no plan there. */
 async function setTier(admission: InstallAdmin | undefined, install: InstallRef, tier: InstallTier, plan: Plan | null = null): Promise<boolean> {
@@ -142,8 +162,15 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       if (checked.unregistered && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
-      if (checked.unregistered && fresh && !deps.devices.register(install, checked.unregistered)) return error(401, "device_proof_invalid");
-      deps.devices.forget(deps.accounts.strays(redeemed.account.id));
+      const key = checked.unregistered;
+      const registered = key !== undefined && (fresh ? deps.devices.register(install, key) : deps.devices.key(install) === key);
+      if (key && !registered && deps.devices.key(install) !== null) return error(401, "device_proof_invalid");
+      const strays = deps.accounts.strays(redeemed.account.id);
+      deps.devices.forget(strays);
+      deps.approvals.forget(strays);
+      const approval = registered && body.approval_key && typeof body.approval_key === "object"
+        ? await rootApproval(deps, install, redeemed.account.id, (sentProof(request).proof ?? "").split(".")[0], body.approval_key as Record<string, unknown>)
+        : undefined;
       const grant = grantFor(deps, redeemed.account.id);
       const [admitted, ...demoted] = await Promise.all([
         setTier(deps.admission, token, grant.tier, grant.plan),
@@ -154,7 +181,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
         console.error(JSON.stringify({ event: "admit_failed" }));
         return error(503, "unavailable");
       }
-      return json({ account: redeemed.account, ...(checked.unregistered ? { device_key: fresh ? "registered" : "relink_required" } : {}) });
+      return json({ account: redeemed.account, ...(key ? { device_key: registered ? "registered" : "relink_required" } : {}), ...(approval ? { approval_key: approval } : {}) });
     }
     case "POST /v1/device/challenge": {
       const challenge = deps.devices.challenge(install);
@@ -336,6 +363,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (!issued) return error(404, "not_found");
     for (const install of holders) deps.accounts.unbind(install);
     deps.devices.forget(holders);
+    deps.approvals.forget(holders);
     if (holders.length) await deps.signOut?.(issued.account.id);
     return json({ ...issued, signedOut: holders.length }, 201);
   }
@@ -346,6 +374,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (!deps.accounts.revoke(id)) return error(404, "not_found");
     const installs = deps.accounts.strays(id);
     deps.devices.forget(installs);
+    deps.approvals.forget(installs);
     const failed = await revokeAll(deps.admission, installs);
     deps.inbox.forget(id);
     try {
@@ -373,10 +402,54 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const home = new URL(request.url).searchParams.get("home") ?? undefined;
     return json({ installs: deps.accounts.installs(home).map((row) => ({ ...row, deviceKey: deps.devices.key(row.install) !== null })) });
   }
+  if (method === "GET" && pathname === "/admin/approval-keys") {
+    const { trusted, pending } = deps.approvals.list(new URL(request.url).searchParams.get("home") ?? undefined);
+    const shown = (key: { install: string; home: string; alg: string; keySha: string; at: number }) =>
+      ({ install: key.install, home: key.home, alg: key.alg, keySha256: key.keySha, fingerprint: fingerprint(key.keySha), at: key.at });
+    return json({ trusted: trusted.map((key) => ({ ...shown(key), by: key.by })), pending: pending.map(shown) });
+  }
+  const approval = /^\/admin\/approval-keys\/([^/]+)\/(challenge|trust|remove)$/.exec(pathname);
+  if (method === "POST" && approval) {
+    const [, install, step] = approval;
+    if (!HASH.test(install)) return error(400, "invalid");
+    if (step === "remove") {
+      deps.approvals.forget([install]);
+      console.log(JSON.stringify({ event: "approval_key_removed", install: install.slice(0, 12) }));
+      return json({ install, removed: true });
+    }
+    if (!deps.ownerGrant) return error(403, "owner_grant_off");
+    if (deps.accounts.home(install) !== OWNER) return error(409, "not_owner_home");
+    const pending = deps.approvals.pending(install);
+    if (!pending || pending.home !== OWNER) return error(404, "no_pending_key");
+    if (step === "challenge") {
+      const issued = deps.approvals.nonce(install, "root", ROOT_MS);
+      if (!issued) return error(429, "rate_limited");
+      return json({ ...issued, keySha256: pending.keySha, fingerprint: fingerprint(pending.keySha), challenge: await rootChallenge(rootMessage(install, pending.keySha, issued.nonce)) });
+    }
+    const body = await readJSON(request, JSON_BYTES);
+    if (body instanceof Response) return body;
+    if (!deps.approvals.spend(install, "root", body.nonce)) return error(401, "nonce_invalid");
+    if (body.key_sha256 !== pending.keySha) return error(409, "key_changed");
+    const challenge = await rootChallenge(rootMessage(install, pending.keySha, body.nonce as string));
+    if (!deps.passkeys || !(await deps.passkeys.verify({ credential: body.credential, authenticator_data: body.authenticator_data, client_data_json: body.client_data_json, signature: body.signature }, challenge))) return error(401, "passkey_invalid");
+    if (!deps.approvals.trust(install, pending.keySha, "owner_passkey")) return error(404, "no_pending_key");
+    return json({ install, fingerprint: fingerprint(pending.keySha), trusted: true });
+  }
+  if (method === "GET" && pathname === "/admin/passkeys") return json({ passkeys: deps.passkeys?.list() ?? [] });
+  if (method === "POST" && pathname === "/admin/passkeys") {
+    if (!deps.ownerGrant) return error(403, "owner_grant_off");
+    const body = await readJSON(request, JSON_BYTES);
+    if (body instanceof Response) return body;
+    if (!deps.passkeys || !(await deps.passkeys.add({ credential: body.credential, key: body.key, rp: body.rp, origin: body.origin }))) return error(400, "invalid");
+    return json({ credential: body.credential, added: true }, 201);
+  }
+  const passkey = /^\/admin\/passkeys\/([A-Za-z0-9_-]+)\/remove$/.exec(pathname);
+  if (method === "POST" && passkey) return deps.passkeys?.remove(passkey[1]) ? json({ credential: passkey[1], removed: true }) : error(404, "not_found");
   const reset = /^\/admin\/installs\/([^/]+)\/device-key\/reset$/.exec(pathname);
   if (method === "POST" && reset) {
     if (!HASH.test(reset[1])) return error(400, "invalid");
     deps.devices.forget([reset[1]]);
+    deps.approvals.forget([reset[1]]);
     const home = deps.accounts.home(reset[1]);
     if (home) await Promise.resolve(deps.reverify?.(home, reset[1])).catch(() => console.error(JSON.stringify({ event: "reverify_failed" })));
     console.log(JSON.stringify({ event: "device_key_reset", install: reset[1].slice(0, 12) }));
@@ -390,6 +463,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
     const home = deps.accounts.unbind(install)!;
     deps.devices.forget([install]);
+    deps.approvals.forget([install]);
     await deps.signOut?.(home);
     return json({ install, home, revoked: true });
   }
@@ -423,6 +497,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);
+    deps.approvals.forget([install]);
     if (kind) deps.accounts.setKind(install, kind);
     const registered = deps.accounts.pinned(install) as Kind | null;
     console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(registered ? { kind: registered } : {}) }));
