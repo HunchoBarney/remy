@@ -1,0 +1,56 @@
+# Signs and publishes one Remy update (nodes/mac/RELEASE.md). The Sparkle
+# EdDSA private key exists only as the repository secret
+# SPARKLE_ED_PRIVATE_KEY, and only this workflow reads it. Run it by hand
+# from main after `make publish-update` has uploaded the DMG. It never runs
+# on a pull request or a push.
+name: Publish update
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha256:
+        description: The SHA-256 make publish-update printed
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-update
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Sign the DMG and the appcast
+        env:
+          SHA256: ${{ inputs.sha256 }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: nodes/mac/scripts/release/sign-update.sh "$SHA256" "$RUNNER_TEMP/signed"
+
+      - name: Publish the appcast
+        working-directory: nodes/mac
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 0ea011a6ea09b1ea386988909e026658
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          signed="$RUNNER_TEMP/signed"
+          scripts/release/r2.sh put "$signed/appcast.xml" appcast.xml "application/rss+xml; charset=utf-8" "public, max-age=300"
+          while read -r old; do
+            if [ -n "$old" ]; then scripts/release/r2.sh delete "$old" || true; fi
+          done < "$signed/pruned.txt"
+          for _ in 1 2 3 4 5 6; do
+            if curl -fsS https://remy-updates.pages.dev/appcast.xml | cmp -s - "$signed/appcast.xml"; then
+              echo "The live appcast is the one this run signed."; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::https://remy-updates.pages.dev/appcast.xml isn't the appcast this run signed"; exit 1
