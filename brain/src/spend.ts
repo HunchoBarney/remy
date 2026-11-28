@@ -92,7 +92,7 @@ export class Spend {
     sql.exec("CREATE TABLE IF NOT EXISTS tasks (home TEXT NOT NULL, month TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (home, month))");
     sql.exec("CREATE TABLE IF NOT EXISTS notices (home TEXT NOT NULL, month TEXT NOT NULL, PRIMARY KEY (home, month))");
     sql.exec("CREATE TABLE IF NOT EXISTS speed (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
-    sql.exec("CREATE TABLE IF NOT EXISTS topups (account TEXT NOT NULL, month TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account, id))");
+    sql.exec("CREATE TABLE IF NOT EXISTS topups (account TEXT NOT NULL, month TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, trial INTEGER NOT NULL, PRIMARY KEY (account, id))");
     sql.exec("CREATE TABLE IF NOT EXISTS trials (account TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   }
 
@@ -212,14 +212,16 @@ export class Spend {
   }
 
   /**
-   * Records one "Add more this month" for the account (src/plans.ts TOPUP), counted in this UTC month's limit and in
-   * a trial's while it runs. The same `id` never counts twice: `added` is false then, and `month` is the one it was
+   * Records one "Add more this month" for the account (src/plans.ts TOPUP), counted in a trial's limit when it's bought
+   * on one, else in this UTC month's, never both. The same `id` never counts twice: `added` is false then, and `month` is the one it was
    * first counted in.
    */
   topup(account: string, id: string, now = Date.now()): { month: string; added: boolean } {
     const had = this.sql.exec("SELECT month FROM topups WHERE account = ? AND id = ?", account, id).toArray()[0];
     if (had) return { month: String(had.month), added: false };
-    this.sql.exec("INSERT INTO topups (account, month, id, at) VALUES (?, ?, ?, ?)", account, utcMonth(now), id, now);
+    const row = this.planRow(account);
+    const trial = row && PLANS[row.plan].days ? 1 : 0;
+    this.sql.exec("INSERT INTO topups (account, month, id, at, trial) VALUES (?, ?, ?, ?, ?)", account, utcMonth(now), id, now, trial);
     return { month: utcMonth(now), added: true };
   }
 
@@ -237,8 +239,8 @@ export class Spend {
       ? this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day >= ?", home, utcDay(at))
       : this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day LIKE ?", home, `${month}-%`)).toArray()[0]?.cents ?? 0);
     const topups = Number((ends
-      ? this.sql.exec("SELECT COUNT(*) AS n FROM topups WHERE account = ? AND at >= ? AND at < ?", home, at, ends)
-      : this.sql.exec("SELECT COUNT(*) AS n FROM topups WHERE account = ? AND month = ?", home, month)).toArray()[0]?.n ?? 0);
+      ? this.sql.exec("SELECT COUNT(*) AS n FROM topups WHERE account = ? AND trial = 1 AND at >= ? AND at < ?", home, at, ends)
+      : this.sql.exec("SELECT COUNT(*) AS n FROM topups WHERE account = ? AND trial = 0 AND month = ?", home, month)).toArray()[0]?.n ?? 0);
     const limit = limits.monthCents + topups * TOPUP.budgetCents;
     const today = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
     const speed = Number(this.sql.exec("SELECT cents FROM speed WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);

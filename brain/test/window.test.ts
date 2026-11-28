@@ -1931,6 +1931,7 @@ test("a trial's budget spans its days from when it began, top-ups bought during 
   spend.setPlan(PAID_STANDARD, "standard", ends);
   assert.equal(spend.trialEnds(PAID_STANDARD), null);
   assert.equal(spend.check(PAID_STANDARD, caps, 0, ends), undefined);
+  assert.deepEqual(spend.planUsage(PAID_STANDARD, ends)!.budget.limit, PLANS.standard.monthCents, "the trial's top-up doesn't count again on the plan after it");
   for (const away of ["standard", null] as const) {
     spend.setPlan(PAID_STANDARD, away, ends + DAY);
     spend.setPlan(PAID_STANDARD, "trial", ends + 2 * DAY);
