@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -448,6 +448,8 @@ export class MockBrain implements Bridge {
     }, delay)
   }
 
+  private devices: Device[] = [{ id: "mac", kind: "mac", name: "Karanvir's MacBook Pro", online: true, this: true }]
+
   private later(fn: () => void, delay: number) {
     const timer = setTimeout(() => {
       this.timers.delete(timer)
@@ -527,7 +529,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review", "usage.get"] }, 0)
+        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review", "usage.get", "devices.link"] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -545,6 +547,21 @@ export class MockBrain implements Bridge {
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "History is unavailable while Remy is offline." }, 500)
         if (!message.before) return this.emit({ type: "history", id: message.id, turns: d.turns, more: d.older.length > 0 }, 380)
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
+      case "devices.list":
+        return this.emit({ type: "devices", id: message.id, devices: this.devices }, 200)
+      case "devices.link":
+        if (this.mode === "offline") return this.emit({ type: "devices.link", id: message.id, error: "unavailable" }, 300)
+        this.emit({ type: "devices.link", id: message.id, code: "K7Q2XP", url: "https://brain.remy.example/link/K7Q2XP", app_url: "remy://link?code=K7Q2XP", expires_at: clock() + 10 * MIN }, 320)
+        if (!this.devices.some((d) => d.kind === "ios")) {
+          this.later(() => {
+            this.devices = [...this.devices, { id: "phone", kind: "ios", name: "Karanvir's iPhone", online: true, linked_at: clock() }]
+            this.emit({ type: "devices", devices: this.devices }, 0)
+          }, 6000)
+        }
+        return
+      case "device.remove":
+        this.devices = this.devices.filter((d) => d.id !== message.device)
+        return this.emit({ type: "devices", id: message.id, devices: this.devices }, 220)
       case "apps.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Connected apps are unavailable while Remy is offline." }, 400)
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 300)

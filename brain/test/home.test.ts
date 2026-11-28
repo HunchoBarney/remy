@@ -185,6 +185,7 @@ test("a revoke whose Composio account outlives its delete answers 502 wipe_faile
   const { admin } = await import("../src/api.ts");
   const { Accounts } = await import("../src/accounts.ts");
   const { DeviceKeys } = await import("../src/device-keys.ts");
+  const { ApprovalKeys } = await import("../src/approval-keys.ts");
   const { Inbox } = await import("../src/inbox.ts");
   const asked: string[] = [];
   const realFetch = globalThis.fetch;
@@ -208,7 +209,7 @@ test("a revoke whose Composio account outlives its delete answers 502 wipe_faile
     const accounts = new Accounts(sql);
     const { account } = await accounts.invite({});
     const reply = await admin(new Request(`https://brain/admin/accounts/${account.id}/revoke`, { method: "POST" }),
-      { checkInstall: async () => 200, accounts, devices: new DeviceKeys(sql), inbox: new Inbox(sql), wipe: (name) => home.wipe(name) }, "binding");
+      { checkInstall: async () => 200, accounts, devices: new DeviceKeys(sql), approvals: new ApprovalKeys(sql), inbox: new Inbox(sql), wipe: (name) => home.wipe(name) }, "binding");
     assert.deepEqual([reply?.status, await reply?.json()], [502, { error: "wipe_failed" }]);
     assert.equal(erased, false);
     assert.ok(asked.includes("DELETE /api/v3.1/connected_accounts/ca_1"), asked.join(", "));

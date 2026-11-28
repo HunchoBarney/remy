@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react"
 import NumberFlow from "@number-flow/react"
-import { Check } from "lucide-react"
+import { Check, Laptop, Monitor, Smartphone, Tv } from "lucide-react"
 import { motion } from "motion/react"
+import { QRCodeSVG } from "qrcode.react"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -11,7 +12,7 @@ import { Switch } from "@/components/ui/switch"
 import { AppBrowser } from "@/components/app-browser"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
-import type { SuggestionKind } from "@/bridge/types"
+import type { Device, DeviceLinkError, SuggestionKind } from "@/bridge/types"
 import { InlineError } from "@/components/inline-error"
 import { morphId, openDetail } from "@/lib/detail"
 import { PLANS, TRIAL, daysLeft, isPaused, planName, planPercent, renewsOn, resetsAt } from "@/lib/plans"
@@ -41,6 +42,67 @@ function Row({ label, hint, morph, children }: { label: string; hint?: string; m
 }
 
 const tvSetup = { kind: "tv", id: "setup" } as const
+
+const deviceIcons = { mac: Laptop, windows: Monitor, ios: Smartphone, tv: Tv }
+const linkErrors: Record<DeviceLinkError, string> = {
+  rate_limited: "Too many codes for now. Try again in a few minutes.",
+  no_account: "Sign in first, then add your devices.",
+  unavailable: "Codes aren't available right now. Try again later.",
+}
+
+/** The devices in this home, and a code to add one: the iPhone scans it, a PC or another Mac types it. The TV sets up in Labs. */
+function Devices({ devices }: { devices: Device[] }) {
+  const client = useClient()
+  const { deviceCode, errors } = useRemyState()
+  const [adding, setAdding] = useState(false)
+  const [joined, setJoined] = useState(devices.length)
+  useEffect(() => { if (adding) client.linkDevice() }, [adding, client])
+  useEffect(() => {
+    if (!adding || !deviceCode || !("code" in deviceCode)) return
+    const renew = setTimeout(() => client.linkDevice(), Math.max(deviceCode.expires_at - clock() - 15_000, 5_000))
+    return () => clearTimeout(renew)
+  }, [adding, deviceCode, client])
+  useEffect(() => {
+    if (adding && devices.length > joined) setAdding(false)
+    setJoined(devices.length)
+  }, [adding, devices.length, joined])
+  return (
+    <Group title="Your devices">
+      {devices.map((d) => {
+        const Icon = d.kind ? deviceIcons[d.kind] : Monitor
+        return (
+          <Row key={d.id} label={d.name} hint={d.this ? "This Mac" : !d.kind ? "Setting up" : d.online ? "Online" : "Offline"}>
+            <span className="-order-1 grid size-6 place-items-center text-muted-foreground"><Icon className="size-[18px]" strokeWidth={1.6} aria-hidden /></span>
+            {!d.this && <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "device.remove", device: d.id }, "devices")}>Remove</Button>}
+          </Row>
+        )
+      })}
+      {adding ? (
+        <div className="flex items-start gap-4 px-3.5 py-3">
+          {deviceCode && "code" in deviceCode ? (
+            <>
+              <div className="shrink-0 rounded-lg bg-white p-1.5"><QRCodeSVG value={deviceCode.url} size={96} level="M" aria-label="Code for your iPhone" /></div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[13px] font-medium">Add a device</p>
+                <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">On an iPhone, point the camera at the code. On a PC or another Mac, open Remy and type this where it asks for a code.</p>
+                <p className="mt-2 font-mono text-[18px] font-semibold tracking-[0.12em] select-all">{deviceCode.code.slice(0, 3)}-{deviceCode.code.slice(3)}</p>
+                <p className="text-[11px] text-muted-foreground">Good for 10 minutes.</p>
+              </div>
+            </>
+          ) : (
+            <p className="flex-1 py-1 text-[12.5px] text-muted-foreground">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : errors.devices ?? <Skeleton className="h-4 w-40" />}</p>
+          )}
+          <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAdding(false)}>Done</Button>
+        </div>
+      ) : (
+        <div className="px-3.5 py-2.5">
+          <Button size="sm" variant="outline" className="rounded-full px-3" onClick={() => setAdding(true)}>Add a device…</Button>
+          <InlineError message={errors.devices} onDismiss={() => client.clearError("devices")} />
+        </div>
+      )}
+    </Group>
+  )
+}
 
 /** This month's plan: one percentage, of whichever limit is closest, and when it resets. Hidden for anyone without a plan. */
 function PlanGroup() {
@@ -80,7 +142,7 @@ const kinds: Record<SuggestionKind, string> = { brief: "Morning brief", nudge: "
 
 export function SettingsView() {
   const client = useClient()
-  const { settings, errors, apps, proactive, place, mutes, features } = useRemyState()
+  const { settings, errors, apps, devices, proactive, place, mutes, features } = useRemyState()
   useEffect(() => { client.send({ type: "feed.mutes" }) }, [client])
   const usageReady = features.includes("usage.get")
   useEffect(() => { client.loadUsage() }, [client, usageReady])
@@ -155,6 +217,8 @@ export function SettingsView() {
         </div>
       </Group>
       <AppBrowser open={adding} onOpenChange={setAdding} />
+
+      {devices && features.includes("devices.link") && <Devices devices={devices} />}
 
       {proactive && (
         <Group title="Proactive">

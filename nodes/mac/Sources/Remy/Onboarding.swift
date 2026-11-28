@@ -32,9 +32,9 @@ enum Permission: CaseIterable, Identifiable {
     var line: String {
         switch self {
         case .microphone: "It listens for “Hey Remy”, then for what you ask."
-        case .accessibility: "So it can click and type for you, when you ask."
-        case .screenRecording: "Only when a task needs it."
-        case .automation: "Things like dark mode and Do Not Disturb."
+        case .accessibility: "So it can click and type in your apps, only when you ask."
+        case .screenRecording: "So it can see what's on screen, only when a task needs it."
+        case .automation: "So it can change settings like dark mode and Do Not Disturb."
         }
     }
 
@@ -136,15 +136,23 @@ enum Account {
     enum RedeemError: Error {
         case invalid, usedUp, otherAccount, rateLimited, unreachable
 
-        var message: String {
+        /// A link code from another device reads differently when it's spent or wrong.
+        func message(link: Bool = false) -> String {
             switch self {
-            case .invalid: "That code doesn't work."
-            case .usedUp: "That code is already in use on too many Macs."
+            case .invalid: link ? "That code doesn't work. Check it on your other device." : "That code doesn't work."
+            case .usedUp: link ? "That code was used or ran out. Your other device shows a new one." : "That code is already in use on too many Macs."
             case .otherAccount: "This Mac is signed in to another account."
             case .rateLimited: "Too many tries. Wait a while and try again."
             case .unreachable: "Remy can't reach its home. Try again."
             }
         }
+    }
+
+    /// A code from Remy on another device (devices.link) rather than an
+    /// invite: six characters, read without case, spaces or dashes.
+    static func isLinkCode(_ code: String) -> Bool {
+        let plain = code.uppercased().filter { $0 != "-" && !$0.isWhitespace }
+        return plain.count == 6 && plain.allSatisfy { "23456789ABCDEFGHJKMNPQRSTVWXYZ".contains($0) }
     }
 
     /// Signed out only when the brain says so. A brain without accounts, or
@@ -195,7 +203,28 @@ final class Onboarding {
         case signIn
         case permission(Permission)
         case apps
+        case devices
         case hello
+
+        /// The step's name in the list along the top. Permissions share one.
+        var name: String {
+            switch self {
+            case .signIn: "Welcome"
+            case .permission: "Permissions"
+            case .apps: "Connect your apps"
+            case .devices: "Your devices"
+            case .hello: "Try it"
+            }
+        }
+
+        /// The same, where the full names don't fit.
+        var shortName: String {
+            switch self {
+            case .apps: "Apps"
+            case .devices: "Devices"
+            default: name
+            }
+        }
     }
 
     static let resumeKey = "onboarding.inProgress"
@@ -215,6 +244,13 @@ final class Onboarding {
     var level = 0.0
     /// The apps step's tiles, over the brain's apps bridge.
     let apps = AppConnections()
+    /// The devices step: link codes for a phone or computer, and the TV.
+    let devices = DeviceLinks()
+    let tv = TVPairing()
+    /// Whether the devices step offers the TV, from the brain's features or the TV setting.
+    var tvEnabled: Bool
+    /// Whether the brain can link devices (its features include devices.link). Without it the devices step is skipped and unnamed.
+    var devicesEnabled = false
 
     @ObservationIgnored private let check: (Permission) -> Bool
     @ObservationIgnored let prompts: (Permission) -> Bool
@@ -232,16 +268,20 @@ final class Onboarding {
         self.check = check
         self.prompts = prompts
         self.defaults = defaults
+        tvEnabled = TVSettings(defaults).enabled
     }
 
     var step: Step { steps.indices.contains(index) ? steps[index] : .hello }
+
+    /// The steps this run shows by name.
+    var shown: [Step] { devicesEnabled ? steps : steps.filter { $0 != .devices } }
 
     /// What this Mac still needs, in order. Hello follows any other step, and
     /// a first run that relaunched for Screen Recording always ends with it.
     static func plan(account: Account.Status, missing: [Permission], resuming: Bool) -> [Step] {
         var steps: [Step] = account == .signedOut ? [.signIn] : []
         steps += missing.map(Step.permission)
-        if !steps.isEmpty || resuming { steps += [.apps, .hello] }
+        if !steps.isEmpty || resuming { steps += [.apps, .devices, .hello] }
         return steps
     }
 
@@ -307,7 +347,7 @@ final class Onboarding {
             try await Account.redeem(code)
             advance()
         } catch {
-            codeError = error.message
+            codeError = error.message(link: Account.isLinkCode(code))
         }
     }
 
@@ -321,7 +361,9 @@ final class Onboarding {
         advancing?.cancel()
         advancing = nil
         guard index + 1 < steps.count else { return finish() }
+        left()
         index += 1
+        while step == .devices, !devicesEnabled, index + 1 < steps.count { index += 1 }
         entered()
     }
 
@@ -340,9 +382,17 @@ final class Onboarding {
     // MARK: private
 
     private func entered() {
-        if step == .apps || step == .hello { begin() }
+        if [.apps, .devices, .hello].contains(step) { begin() }
         if step == .apps { apps.refresh() }
+        if step == .devices { devices.start() }
         refresh()
+    }
+
+    /// Leaving the devices step stops its code renewal and any TV search.
+    private func left() {
+        guard step == .devices else { return }
+        devices.stop()
+        tv.cancel()
     }
 
     private func begin() {
@@ -380,6 +430,7 @@ final class Onboarding {
     private func closed() {
         poll?.cancel()
         advancing?.cancel()
+        left()
         for observer in [activeObserver, closeObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
         activeObserver = nil
         closeObserver = nil
@@ -400,12 +451,17 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            RemyBrand()
-                .frame(height: Self.titleBar)
-                .padding(.leading, 34)
+            HStack(spacing: 0) {
+                RemyBrand()
+                Spacer(minLength: 16)
+                if model.shown.count > 1 { names }
+            }
+            .frame(height: Self.titleBar)
+            .padding(.leading, 34)
+            .padding(.trailing, 16)
             ZStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 0) {
-                    stage.frame(maxWidth: .infinity, minHeight: model.step == .apps ? 240 : 200, maxHeight: model.step == .apps ? 240 : 200)
+                    stage.frame(maxWidth: .infinity, minHeight: tall ? 240 : 200, maxHeight: tall ? 240 : 200)
                     copy.padding(.top, 22)
                 }
                 .id(model.index)
@@ -422,6 +478,8 @@ struct OnboardingView: View {
         .ignoresSafeArea()
         .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0), value: model.index)
     }
+
+    private var tall: Bool { model.step == .apps || model.step == .devices }
 
     private var face: RemyState {
         guard model.step == .hello else { return .idle }
@@ -443,6 +501,11 @@ struct OnboardingView: View {
             DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: AppGrid.width + 30, y: 170), to: AppGrid.target, leaves: true)) { frame in
                 AppGrid(apps: model.apps, press: (1 - frame.press) / 0.14)
                     .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.blue) }
+            }
+        case .devices:
+            DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: DevicesStage.width + 30, y: 200), to: DevicesStage.target, leaves: true)) { frame in
+                DevicesStage(links: model.devices, tv: model.tv, tvEnabled: model.tvEnabled, press: (1 - frame.press) / 0.14)
+                    .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.green) }
             }
         case .hello:
             HelloStage(state: face, level: model.level, heard: model.heard)
@@ -469,19 +532,21 @@ struct OnboardingView: View {
         case .signIn: "Welcome to Remy"
         case .permission(let permission): permission.headline
         case .apps: "Connect your apps"
+        case .devices: "Add your devices"
         case .hello: model.heard ? "You're all set" : "Say “Hey Remy”"
         }
     }
 
     private var line: String {
         switch model.step {
-        case .signIn: model.codeError ?? "Enter the code from your invite."
+        case .signIn: model.codeError ?? "Enter the code from your invite, or from Remy on another device."
         case .permission(let permission): permission.line
         case .apps: model.apps.note ?? "Connect the apps you live in. Remy only touches them when you ask."
+        case .devices: "Use Remy on your other devices too. You can add them later in Home."
         case .hello:
             if model.heard { "Ask for anything, any time." }
             else if case .error(let why) = model.voice { why ?? "Remy can't hear you." }
-            else { "Try it now." }
+            else { "Try saying “Hey Remy, turn on dark mode.”" }
         }
     }
 
@@ -514,7 +579,6 @@ struct OnboardingView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            dots
             Spacer()
             switch model.step {
             case .signIn:
@@ -548,6 +612,15 @@ struct OnboardingView: View {
                 Button("Continue") { model.advance() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
+            case .devices:
+                if !model.devices.anyAdded(tv: model.tv) {
+                    Button("Not now") { model.advance() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Continue") { model.advance() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             case .hello:
                 if model.heard {
                     Button("Done") { model.finish() }
@@ -565,16 +638,29 @@ struct OnboardingView: View {
         .padding(.bottom, 24)
     }
 
-    private var dots: some View {
-        HStack(spacing: 5) {
-            ForEach(model.steps.indices, id: \.self) { index in
-                Capsule()
-                    .fill(index <= model.index ? Color.primary.opacity(0.7) : Color.primary.opacity(0.15))
-                    .frame(width: index == model.index ? 16 : 6, height: 6)
+    /// Every step by name, the current one highlighted, so the whole path shows from the first screen.
+    private var names: some View {
+        let sections = model.shown.reduce(into: [Onboarding.Step]()) { list, step in
+            if list.last?.name != step.name { list.append(step) }
+        }
+        let current = sections.firstIndex { $0.name == model.step.name } ?? 0
+        func row(short: Bool) -> some View {
+            HStack(spacing: 12) {
+                ForEach(Array(sections.enumerated()), id: \.offset) { offset, step in
+                    Text(short ? step.shortName : step.name)
+                        .font(.system(size: 11, weight: offset == current ? .semibold : .regular))
+                        .foregroundStyle(offset == current ? AnyShapeStyle(.primary) : offset < current ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
         }
+        return ViewThatFits(in: .horizontal) {
+            row(short: false)
+            row(short: true)
+        }
         .accessibilityElement()
-        .accessibilityLabel("Step \(model.index + 1) of \(model.steps.count)")
+        .accessibilityLabel("Step \(current + 1) of \(sections.count), \(sections[current].name)")
     }
 }
 

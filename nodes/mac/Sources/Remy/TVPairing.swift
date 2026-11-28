@@ -1,25 +1,27 @@
 import Foundation
 import Observation
 
-/// A TV found on the Wi-Fi: the name it shows, its address, its kind and its Bonjour name.
-struct TVFound: Identifiable, Hashable, Sendable {
-    /// The kinds of TV Remy can set up. Fire TV works today; the rest follow (KAR-287).
-    enum Brand: String, Sendable {
-        case fireTV = "fire_tv", roku, googleTV = "google_tv", samsung, lg, appleTV = "apple_tv"
-    }
-
-    let name: String
-    let host: String
-    var brand: Brand = .fireTV
-    var service: String? = nil
-    var id: String { host }
-}
+typealias TVFound = TVPairing.TVFound
 
 /// Setting up the TV with nothing to press but the TV's own prompt: it finds the Fire TVs on the Wi-Fi and takes the
 /// only one, waits while ADB debugging is off, waits for the TV's Allow prompt, and remembers the TV. Home's Labs card
 /// and the first run's Your devices step both show it.
 @MainActor @Observable
 final class TVPairing {
+    /// A TV found on the Wi-Fi: the name it shows, its address, its kind and its Bonjour name.
+    struct TVFound: Identifiable, Hashable, Sendable {
+        /// The kinds of TV Remy can set up. Fire TV works today; the rest follow (KAR-287).
+        enum Brand: String, Sendable {
+            case fireTV = "fire_tv", roku, googleTV = "google_tv", samsung, lg, appleTV = "apple_tv"
+        }
+
+        let name: String
+        let host: String
+        var brand: Brand = .fireTV
+        var service: String? = nil
+        var id: String { host }
+    }
+
     enum State: Equatable {
         case idle
         case searching([TVFound])
@@ -293,4 +295,9 @@ extension TVPairing {
         let key = state.replacing(#/[A-Z]/#) { "_" + $0.output.lowercased() }
         return Self.guide[tv.brand.rawValue]?[key] ?? []
     }
+
+    #if DEBUG
+    /// The harness's stills.
+    func show(_ state: State) { self.state = state }
+    #endif
 }

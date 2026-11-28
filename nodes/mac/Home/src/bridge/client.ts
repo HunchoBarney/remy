@@ -1,12 +1,16 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
 export interface RemyState {
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean }
   apps: ConnectedApp[]
+  /** This home's devices, pushed whenever one joins or is removed. */
+  devices: Device[] | null
+  /** The newest code for adding a device, or why there isn't one. */
+  deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
   partial: string[]
   place: Place | null
@@ -50,6 +54,8 @@ export interface RemyState {
 const initial: RemyState = {
   loaded: { history: false, memory: false, node: false, apps: false, feed: false, place: false },
   apps: [],
+  devices: null,
+  deviceCode: null,
   feed: [],
   partial: [],
   place: null,
@@ -104,6 +110,7 @@ export class RemyClient {
   private search?: { id: string; query: string }
   private browsing?: string
   private tvAsk?: string
+  private linking?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
@@ -120,12 +127,19 @@ export class RemyClient {
     this.firstHistory = this.send({ type: "history.get", limit: 20 })
     this.send({ type: "memory.list" })
     this.send({ type: "apps.list" })
+    this.send({ type: "devices.list" })
     this.refreshFeed()
     this.send({ type: "suggestions.get", shape: 2 })
     this.send({ type: "tasks.get" })
     const today = new Date(clock()); today.setHours(0, 0, 0, 0)
     this.loadCalendar(today.getTime(), today.getTime() + 3 * 86_400_000)
     setTimeout(() => this.set({ loaded: { ...this.state.loaded, history: true, memory: true, apps: true, feed: true, place: true } }), LOAD_MS)
+  }
+
+  /** Asks for a fresh code to add a device with; the answer replaces the last one. */
+  linkDevice() {
+    this.set({ deviceCode: null })
+    this.linking = this.send({ type: "devices.link" }, "devices")
   }
 
   refreshFeed() {
@@ -357,6 +371,13 @@ export class RemyClient {
       case "apps":
         if (message.id) this.pending.delete(message.id)
         return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: true } })
+      case "devices":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ devices: list(message.devices, s.devices ?? []) })
+      case "devices.link":
+        this.pending.delete(message.id)
+        if (message.id !== this.linking) return
+        return this.set({ deviceCode: message.code && message.url?.startsWith("https://") ? { code: message.code, url: message.url, expires_at: message.expires_at ?? Date.now() + 600_000 } : { error: message.error ?? "unavailable" } })
       case "apps.connect":
         this.pending.delete(message.id)
         if (message.url) this.send({ type: "open", target: message.url })
