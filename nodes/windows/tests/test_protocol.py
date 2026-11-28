@@ -43,7 +43,7 @@ def test_hello_shape():
         async with session() as (brain, node, surface, _):
             hello = brain.hellos[0]
             assert hello_problems(hello) == []
-            assert hello["device"] == {"kind": "windows", "name": "Karanvir's PC"}
+            assert hello["device"] == {"kind": "windows", "name": "Karanvir's PC", "remote": True}
             assert [t["name"] for t in hello["tools"]] == TOOL_NAMES
             assert hello["runs"] is True and hello["time_zone"] == "America/Los_Angeles"
             await brain.until(lambda: node.state == "connected")
@@ -162,6 +162,16 @@ def test_revoked_4003_stops_retrying_soon():
             await brain.until(lambda: node.state == "revoked")
             await asyncio.sleep(1)
             assert brain.connects == 1
+    run(body())
+
+
+def test_wrong_device_4400_is_fatal():
+    async def body():
+        async with session() as (brain, node, surface, _):
+            await brain.close(4400, "wrong_device")
+            await brain.until(lambda: node.state == "wrong_device")
+            await asyncio.sleep(1.5)
+            assert brain.connects == 1 and node._stopping
     run(body())
 
 

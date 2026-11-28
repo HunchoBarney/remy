@@ -376,6 +376,24 @@ def test_a_remote_step_is_declined_on_anything_but_yes_true(answer):
     assert run(body()).actions == []
 
 
+def test_the_brains_fail_closed_approval_declines_and_does_nothing_else():
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = "Send"
+        async with session("yes", desktop) as (brain, node, surface, _):
+            call_id = await brain.call("computer", CLICK, run="r1", origin="Mac")
+            await brain.asking(call_id)
+            await brain.send({"type": "approval", "id": call_id, "yes": False})
+            assert await brain.result(call_id) == {"type": "result", "id": call_id, "ok": False, "error": "declined"}
+            await asyncio.sleep(0.3)
+            assert len(brain.received) == len([m for m in brain.received if m.get("id") == call_id]) == 2
+            assert surface.asked == [] and node.approvals == {} and call_id not in node.calls
+            plain = await brain.run_call("list_windows", {}, run="r1", origin="Mac")
+            assert plain["ok"] and not brain.messages("asking", plain["id"])
+            return desktop
+    assert run(body()).actions == []
+
+
 def test_approval_counts_only_for_a_remote_call_held_in_asking():
     async def body():
         desktop = FakeDesktop()

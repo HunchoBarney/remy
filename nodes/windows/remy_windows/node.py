@@ -34,7 +34,7 @@ log = logging.getLogger("remy.node")
 
 PROMPT_TIMEOUT_S = 290
 REMOTE_IDLE_S = 30  # the "working from" indicator goes once a remote run has had no call for this long
-CLOSE_REPLACED, CLOSE_REVOKED = 4000, 4003
+CLOSE_REPLACED, CLOSE_REVOKED, CLOSE_WRONG_DEVICE = 4000, 4003, 4400
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -79,7 +79,7 @@ class Node:
         self._stopping = False
 
     def hello(self) -> dict[str, Any]:
-        return {"type": "hello", "device": {"kind": "windows", "name": self.name}, "tools": TOOLS,
+        return {"type": "hello", "device": {"kind": "windows", "name": self.name, "remote": True}, "tools": TOOLS,
                 "time_zone": self.time_zone, "runs": True}
 
     def _set_state(self, state: str, detail: str = "") -> None:
@@ -134,6 +134,10 @@ class Node:
             if code == CLOSE_REVOKED:
                 self._set_state("revoked")
                 return 600, delay
+            if code == CLOSE_WRONG_DEVICE:
+                self._stopping = True
+                self._set_state("wrong_device")
+                return 0, delay
             self._set_state("offline")
             return (max(delay, 2.0) if code == CLOSE_REPLACED else delay), min(delay * 2, 30)
         except (OSError, asyncio.TimeoutError, json.JSONDecodeError) as error:
