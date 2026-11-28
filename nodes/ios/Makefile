@@ -9,8 +9,9 @@ DERIVED = build/derived
 vendor:
 	python3 scripts/fetch-webrtc.py build/vendor/WebRTC
 
+# PUSH=1 adds APNs and the notification extension (push.yml), for a paid team.
 project: vendor
-	$(XCODEGEN) generate --quiet
+	REMY_PUSH_BUILD=$(if $(PUSH),true,false) $(XCODEGEN) generate --quiet
 
 # Compiles for a device with no signing, to check the code.
 build: project

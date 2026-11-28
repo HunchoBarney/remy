@@ -1,18 +1,27 @@
 import Foundation
 import Security
 
-/// Remy's own secrets on this device, readable after the first unlock so a
-/// notification's Approve or Siri can reach the brain while the phone is
-/// locked, and never synced or backed up to another device.
+/// Remy's own secrets on this device, readable after the first unlock so Siri
+/// and notifications can reach them while the phone is locked, and never
+/// synced or backed up to another device. `group` is the Keychain group the
+/// app shares with its notification extension (the push key only).
 public enum Keychain {
     static let service = "com.karanvirkang.remy.ios.secrets"
 
-    private static func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    /// The shared group from the app's Info.plist (RemyKeychainGroup), when push is built in.
+    public static var sharedGroup: String? {
+        (Bundle.main.object(forInfoDictionaryKey: "RemyKeychainGroup") as? String).flatMap { $0.isEmpty || $0.hasPrefix("$(") ? nil : $0 }
     }
 
-    public static func read(_ account: String) -> String? {
-        var query = query(account)
+    private static func query(_ account: String, _ group: String?) -> [String: Any] {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account]
+        if let group { query[kSecAttrAccessGroup as String] = group }
+        return query
+    }
+
+    public static func read(_ account: String, group: String? = nil) -> String? {
+        var query = query(account, group)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -22,19 +31,19 @@ public enum Keychain {
     }
 
     @discardableResult
-    public static func write(_ account: String, _ value: String) -> Bool {
+    public static func write(_ account: String, _ value: String, group: String? = nil) -> Bool {
         guard !value.isEmpty else { return false }
         let data = Data(value.utf8)
-        let status = SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let status = SecItemUpdate(query(account, group) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         guard status == errSecItemNotFound else { return status == errSecSuccess }
-        var item = query(account)
+        var item = query(account, group)
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         item[kSecAttrLabel as String] = "Remy"
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    public static func delete(_ account: String) {
-        SecItemDelete(query(account) as CFDictionary)
+    public static func delete(_ account: String, group: String? = nil) {
+        SecItemDelete(query(account, group) as CFDictionary)
     }
 }

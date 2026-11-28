@@ -1,6 +1,9 @@
 # The iPhone app's Xcode project. Generate it with `make project`; the
 # generated Remy.xcodeproj isn't committed.
 name: Remy
+include:
+  - path: push.yml
+    enable: ${REMY_PUSH_BUILD}
 options:
   bundleIdPrefix: com.karanvirkang
   deploymentTarget:
@@ -42,7 +45,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.karanvirkang.remy.ios
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) REMY_APP
         CODE_SIGN_ENTITLEMENTS: $(REMY_ENTITLEMENTS)
-        REMY_ENTITLEMENTS: ""
         TARGETED_DEVICE_FAMILY: "1"
     info:
       path: Remy/Info.plist

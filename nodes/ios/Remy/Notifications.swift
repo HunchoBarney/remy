@@ -2,17 +2,30 @@ import RemyKit
 import UIKit
 import UserNotifications
 
-/// Remy's notifications. They never carry what Remy wants to do or what it
-/// said, because the lock screen and Apple's servers would see it. A tap opens
-/// Remy, where the question shows as a card and his tap there is the yes.
-/// Until the Apple Developer account exists (KAR-255) the app posts them
-/// itself while it still runs; with push on, the brain sends the same ones.
+/// Remy's notifications. Locked, they say only "Remy needs your OK" (iOS
+/// shows previews once Face ID unlocks the phone). A question's Allow opens
+/// Remy after Face ID and answers it there, where a step on another device is
+/// signed with the approval key; there's no answer that runs in the
+/// background. Until the Apple Developer account exists (KAR-255) the app
+/// posts these itself while it still runs. With push, the brain seals the
+/// real text with this iPhone's push key and RemyNotify opens it, so Apple
+/// only ever sees the generic text.
 enum Notifications {
     static let confirmCategory = "REMY_CONFIRM"
     static let replyCategory = "REMY_REPLY"
+    static let allow = "REMY_ALLOW"
 
     static var pushEnabled: Bool { (Bundle.main.object(forInfoDictionaryKey: "RemyPush") as? String) == "YES" }
     static var pushEnvironment: String { (Bundle.main.object(forInfoDictionaryKey: "RemyPushEnv") as? String) ?? "sandbox" }
+
+    static func registerCategories() {
+        let allow = UNNotificationAction(identifier: allow, title: "Allow", options: [.foreground, .authenticationRequired])
+        let confirm = UNNotificationCategory(identifier: confirmCategory, actions: [allow], intentIdentifiers: [],
+                                             hiddenPreviewsBodyPlaceholder: "Remy needs your OK", options: [])
+        let reply = UNNotificationCategory(identifier: replyCategory, actions: [], intentIdentifiers: [],
+                                           hiddenPreviewsBodyPlaceholder: "Remy answered", options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([confirm, reply])
+    }
 
     @MainActor
     static func ask() async {
@@ -23,22 +36,18 @@ enum Notifications {
     static func post(_ confirm: Confirm) {
         let content = UNMutableNotificationContent()
         content.title = "Remy needs your yes"
-        content.body = switch confirm.kind {
-        case .send: "To send something"
-        case .delete: "To delete something"
-        case .pay: "To pay"
-        case .other: "To go ahead"
-        }
+        content.body = confirm.prompt
         content.categoryIdentifier = confirmCategory
         content.sound = .default
         content.interruptionLevel = .timeSensitive
+        content.userInfo = ["confirm": confirm.id]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "confirm-" + confirm.id, content: content, trigger: nil))
     }
 
-    static func post(replyTo id: String) {
+    static func post(reply text: String, id: String) {
         let content = UNMutableNotificationContent()
         content.title = "Remy"
-        content.body = "Answered"
+        content.body = String(text.prefix(180))
         content.categoryIdentifier = replyCategory
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "reply-" + id, content: content, trigger: nil))
     }
@@ -52,6 +61,7 @@ enum Notifications {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        Notifications.registerCategories()
         if Notifications.pushEnabled { application.registerForRemoteNotifications() }
         return true
     }
@@ -64,5 +74,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// In the app the question is already a card and the answer already on screen.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         []
+    }
+
+    /// Allow opens Remy (after Face ID) and answers yes there, once the
+    /// question is on screen; a plain tap just opens Remy to it.
+    @MainActor
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == Notifications.allow,
+              let id = response.notification.request.content.userInfo["confirm"] as? String else { return }
+        Remy.shared.allow(confirm: id)
     }
 }

@@ -4,5 +4,10 @@
 <dict>
 	<key>aps-environment</key>
 	<string>$(REMY_APS)</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.karanvirkang.remy.ios</string>
+		<string>$(AppIdentifierPrefix)com.karanvirkang.remy.ios.shared</string>
+	</array>
 </dict>
 </plist>

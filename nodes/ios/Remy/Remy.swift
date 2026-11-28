@@ -44,6 +44,8 @@ final class Remy {
     private let link: NodeLink
     private var waitingReplies: [String: CheckedContinuation<String, Never>] = [:]
     private var waitingNonces: [String: CheckedContinuation<String?, Never>] = [:]
+    /// A question he allowed from its notification, answered once it's on screen.
+    private var allowed: String?
     private var active = true
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var pushToken: String?
@@ -116,6 +118,7 @@ final class Remy {
             endBackground()
             link.start()
             if connection == .online { load() }
+            answerAllowed()
         } else {
             holdBriefly()
         }
@@ -154,6 +157,7 @@ final class Remy {
             load()
             if let pushToken { link.send(["type": "push.register", "token": pushToken, "env": Notifications.pushEnvironment]) }
         case .signedOut:
+            PushContent.forget()
             phase = .signedOut
             account = nil
             UserDefaults.standard.set(false, forKey: "signedIn")
@@ -221,6 +225,18 @@ final class Remy {
             return
         }
         sendAnswer(["type": "confirm.answer", "id": confirm.id, "yes": yes])
+    }
+
+    /// Allow on a question's notification: yes, as soon as the question is shown.
+    func allow(confirm id: String) {
+        allowed = id
+        answerAllowed()
+    }
+
+    private func answerAllowed() {
+        guard let id = allowed, let confirm, confirm.id == id, active else { return }
+        allowed = nil
+        answer(yes: true)
     }
 
     private func sendAnswer(_ answer: [String: Any]) {
@@ -337,7 +353,7 @@ final class Remy {
             guard let confirm = try? message.decode(Confirm.self) else { return }
             self.confirm = confirm
             answering = false
-            if !active { Notifications.post(confirm) }
+            if active { answerAllowed() } else { Notifications.post(confirm) }
         case "confirm.cleared":
             guard let id = message["id"]?.string else { return }
             Notifications.clear(confirm: id)
@@ -363,6 +379,9 @@ final class Remy {
                 UserDefaults.standard.set(false, forKey: "approvalKeyRegistered")
             }
             notice = message["error"]?.string
+        case "push.registered":
+            guard let key = message["key"]?.string else { return }
+            Task { if let install = try? await Services.installID() { PushContent.save(key: key, install: install) } }
         case "approval_key.registered":
             UserDefaults.standard.set(true, forKey: "approvalKeyRegistered")
         case "approval_key.challenge":
@@ -390,7 +409,7 @@ final class Remy {
         if !text.isEmpty, !quiet { lines.append(Line(id: id + ":remy", who: .remy, text: text)) }
         let waited = waitingReplies[id] != nil
         resolveReply(id, text)
-        if !active, !waited, !quiet, !privately, !text.isEmpty { Notifications.post(replyTo: id) }
+        if !active, !waited, !quiet, !privately, !text.isEmpty { Notifications.post(reply: text, id: id) }
     }
 
     private func resolveReply(_ id: String, _ text: String) {
