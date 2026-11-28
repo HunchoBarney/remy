@@ -103,6 +103,12 @@ export class Spend {
     this.sql.exec("INSERT INTO spend (home, day, cents) VALUES (?, ?, ?) ON CONFLICT (home, day) DO UPDATE SET cents = cents + excluded.cents", home, utcDay(now), cents);
   }
 
+  /** What each home spent per UTC day since `since`. */
+  history(since: number): { home: string; day: string; cents: number }[] {
+    return this.sql.exec("SELECT home, day, cents FROM spend WHERE day >= ?", utcDay(since)).toArray()
+      .map((row) => ({ home: row.home as string, day: row.day as string, cents: Number(row.cents) }));
+  }
+
   /** Today's counter for the owner: every tester together, his own home apart, and each home that spent, most first. */
   usage(caps: Caps, now = Date.now()): { day: string; caps: Caps; testers: number; owner: number; homes: { home: string; cents: number; calls?: Partial<Record<Service, number>> }[] } {
     const day = utcDay(now);
