@@ -1,7 +1,7 @@
 import type { Accounts } from "./accounts.ts";
 import { type ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { type DeviceKeys, sentProof } from "./device-keys.ts";
-import { type OwnerPasskeys, rootChallenge, rootMessage } from "./passkeys.ts";
+import { type OwnerPasskeys, removeMessage, rootChallenge, rootMessage } from "./passkeys.ts";
 import { KIND, type Kind } from "./devices.ts";
 import { type JoinAsk, linkCode, type Links } from "./links.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
@@ -60,6 +60,8 @@ export interface ApiDeps {
     get(home: string, id: string): Promise<TurnRow | null>;
     spend(since: number): { home: string; day: string; cents: number }[];
   };
+  /** Shows a security notice on every device connected to a home, such as the owner's when his passkeys change. */
+  notify?(home: string, text: string): Promise<void>;
   /** Signs out a removed account's home and deletes its apps, memory and storage. */
   wipe?(home: string): Promise<void>;
   /**
@@ -89,6 +91,15 @@ async function rootApproval(deps: ApiDeps, install: string, home: string, nonce:
   const held = await deps.approvals.hold(install, home, nonce, { alg: sent.alg, key: sent.key, signature: sent.signature }, deps.devices.key(install));
   if (!held) return "invalid";
   return home !== OWNER && !deps.approvals.rooted(home) && deps.approvals.trust(install, held.keySha, "redeem") ? "trusted" : "pending";
+}
+
+/** Tells the owner's devices his passkeys changed; a notice that can't be shown is logged, never a failed change. */
+async function notice(deps: ApiDeps, text: string): Promise<void> {
+  try {
+    await deps.notify?.(OWNER, text);
+  } catch {
+    console.error(JSON.stringify({ event: "passkey_notice_failed" }));
+  }
 }
 
 /** What an install should be at jarvis-keys: only a member carries its account's id and plan, with a trial's end. */
@@ -191,7 +202,8 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
       if ("refused" in checked) return error(401, checked.refused);
       const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
-      if (checked.unregistered && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
+      const key = checked.unregistered;
+      if (key && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
       const code = typeof body.code === "string" ? body.code : "";
       if (deps.links && linkCode(code)) {
         if (deps.accounts.limited(install)) return error(429, "rate_limited");
@@ -215,10 +227,11 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
           return json({ account: deps.accounts.account(install) ?? { id: claimed.home }, ...(deps.devices.key(install) ? { device_key: "registered" } : {}) });
         }
       }
-      const redeemed = await deps.accounts.redeem(install, code);
+      let claimed = false;
+      const claim = () => !key || !fresh || (claimed = deps.devices.register(install, key));
+      const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim);
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
-      const key = checked.unregistered;
-      const registered = key !== undefined && (fresh ? deps.devices.register(install, key) : deps.devices.key(install) === key);
+      const registered = claimed || (key !== undefined && deps.devices.key(install) === key);
       if (key && !registered && deps.devices.key(install) !== null) return error(401, "device_proof_invalid");
       const strays = deps.accounts.strays(redeemed.account.id);
       deps.devices.forget(strays);
@@ -496,7 +509,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "GET" && pathname === "/admin/approval-keys") {
     const { trusted, pending } = deps.approvals.list(new URL(request.url).searchParams.get("home") ?? undefined);
     const shown = (key: { install: string; home: string; alg: string; keySha: string; at: number }) =>
-      ({ install: key.install, home: key.home, alg: key.alg, keySha256: key.keySha, fingerprint: fingerprint(key.keySha), at: key.at });
+      ({ install: key.install, home: key.home, ...deps.accounts.device(key.install), alg: key.alg, keySha256: key.keySha, fingerprint: fingerprint(key.keySha), at: key.at });
     return json({ trusted: trusted.map((key) => ({ ...shown(key), by: key.by })), pending: pending.map(shown) });
   }
   const approval = /^\/admin\/approval-keys\/([^/]+)\/(challenge|trust|remove)$/.exec(pathname);
@@ -512,6 +525,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (deps.accounts.home(install) !== OWNER) return error(409, "not_owner_home");
     const pending = deps.approvals.pending(install);
     if (!pending || pending.home !== OWNER) return error(404, "no_pending_key");
+    if (!deps.passkeys?.list().length) return error(409, "no_passkey");
     if (step === "challenge") {
       const issued = deps.approvals.nonce(install, "root", ROOT_MS);
       if (!issued) return error(429, "rate_limited");
@@ -527,15 +541,39 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     return json({ install, fingerprint: fingerprint(pending.keySha), trusted: true });
   }
   if (method === "GET" && pathname === "/admin/passkeys") return json({ passkeys: deps.passkeys?.list() ?? [] });
+  if (method === "POST" && pathname === "/admin/passkeys/challenge") {
+    if (!deps.ownerGrant) return error(403, "owner_grant_off");
+    if (!deps.passkeys) return error(404, "not_found");
+    const issued = deps.passkeys.challenge("add");
+    return issued ? json({ ...issued, challenge: issued.nonce, endorse: deps.passkeys.any() }) : error(429, "rate_limited");
+  }
   if (method === "POST" && pathname === "/admin/passkeys") {
     if (!deps.ownerGrant) return error(403, "owner_grant_off");
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
-    if (!deps.passkeys || !(await deps.passkeys.add({ credential: body.credential, key: body.key, rp: body.rp, origin: body.origin }))) return error(400, "invalid");
+    const { nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion } = body;
+    if (!deps.passkeys) return error(404, "not_found");
+    if (deps.passkeys.any() && (typeof assertion !== "object" || assertion === null)) return error(401, "passkey_required");
+    if (!(await deps.passkeys.add({ nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion }))) return error(400, "invalid");
+    await notice(deps, "A passkey was added to your Remy dashboard. If that wasn't you, remove it there.");
     return json({ credential: body.credential, added: true }, 201);
   }
-  const passkey = /^\/admin\/passkeys\/([A-Za-z0-9_-]+)\/remove$/.exec(pathname);
-  if (method === "POST" && passkey) return deps.passkeys?.remove(passkey[1]) ? json({ credential: passkey[1], removed: true }) : error(404, "not_found");
+  const passkey = /^\/admin\/passkeys\/([A-Za-z0-9_-]+)\/(challenge|remove)$/.exec(pathname);
+  if (method === "POST" && passkey) {
+    const [, credential, step] = passkey;
+    if (!deps.passkeys?.has(credential)) return error(404, "not_found");
+    if (deps.passkeys.count() <= 1) return error(409, "last_passkey");
+    if (step === "challenge") {
+      const issued = deps.passkeys.challenge("remove");
+      return issued ? json({ ...issued, challenge: await rootChallenge(removeMessage(credential, issued.nonce)) }) : error(429, "rate_limited");
+    }
+    const body = await readJSON(request, JSON_BYTES);
+    if (body instanceof Response) return body;
+    const removed = await deps.passkeys.remove(credential, body.nonce, body.assertion);
+    if (removed !== "removed") return removed === "last" ? error(409, "last_passkey") : error(401, "passkey_invalid");
+    await notice(deps, "A passkey was removed from your Remy dashboard. If that wasn't you, check your passkeys there.");
+    return json({ credential, removed: true });
+  }
   const reset = /^\/admin\/installs\/([^/]+)\/device-key\/reset$/.exec(pathname);
   if (method === "POST" && reset) {
     if (!HASH.test(reset[1])) return error(400, "invalid");
