@@ -44,7 +44,7 @@ def tpm_key():
 
 def test_a_tpm_key_signs_what_the_brain_verifies(tpm_key):
     assert not tpm_key.present()
-    tpm_key.ensure()
+    tpm_key.renew()
     assert tpm_key.present()
     headers = tpm_key.headers("node", "tpm-nonce", INSTALL)
     point = unb64(headers["X-Remy-Device-Key"])
@@ -60,15 +60,16 @@ def test_a_tpm_key_signs_what_the_brain_verifies(tpm_key):
 
 
 def test_the_key_is_in_the_tpm_persisted_and_not_exportable(tpm_key):
-    tpm_key.ensure()
+    tpm_key.renew()
     provider = PlatformCrypto()
     assert provider.export_policy(tpm_key.name) == 0
     for blob in ("ECCPRIVATEBLOB", "PKCS8_PRIVATEKEY"):
         with pytest.raises(DeviceKeyError):
             provider.export(tpm_key.name, blob)
-    assert DeviceKey(provider, tpm_key.name).public_key() == tpm_key.public_key()
-    tpm_key.ensure()
-    assert DeviceKey(provider, tpm_key.name).public_key() == tpm_key.public_key()
+    first = tpm_key.public_key()
+    assert DeviceKey(provider, tpm_key.name).public_key() == first
+    tpm_key.renew()
+    assert tpm_key.public_key() != first
 
 
 def test_a_tpm_key_registers_at_redeem_and_proves_on_connect(tpm_key):
@@ -80,7 +81,7 @@ def test_a_tpm_key_registers_at_redeem_and_proves_on_connect(tpm_key):
 
 
 def test_a_deleted_key_is_lost(tpm_key):
-    tpm_key.ensure()
+    tpm_key.renew()
     tpm_key.forget()
     assert not tpm_key.present()
     with pytest.raises(KeyLost):

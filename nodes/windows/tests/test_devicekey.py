@@ -40,7 +40,7 @@ def test_signed_bytes_are_the_brains():
 
 def test_headers_are_the_wire_shapes():
     key = new_key()
-    key.ensure()
+    key.renew()
     headers = key.headers("node", "nonce123", INSTALL)
     public, proof = headers["X-Remy-Device-Key"], headers["X-Remy-Device-Proof"]
     assert "=" not in public and "=" not in proof
@@ -95,7 +95,7 @@ def test_redeem_retries_a_refused_proof_once_with_a_new_challenge():
 def test_redeem_with_another_key_registered_is_a_lost_key_after_one_retry():
     brain = DeviceBrain()
     other = new_key()
-    other.ensure()
+    other.renew()
     brain.keys[INSTALL] = other.public_key()
     with pytest.raises(KeyLost, match="Sign in to Remy again"):
         devicekey.redeem("https://brain", TOKEN, "GOOD-CODE", new_key(), brain.http)
@@ -109,16 +109,46 @@ def test_no_tpm_fails_clearly_with_no_software_fallback():
     assert brain.challenges == 0 and brain.redeems == [] and provider.keys == {}
 
 
-def test_ensure_keeps_a_working_key_and_replaces_a_dead_one():
-    provider = FakeProvider()
+def test_every_redeem_makes_a_fresh_key_so_a_planted_one_never_registers():
+    brain, provider = DeviceBrain(), FakeProvider()
     key = new_key(provider)
-    key.ensure()
-    first = key.public_key()
-    key.ensure()
-    assert key.public_key() == first and provider.created == 1
+    key.renew()
+    planted = key.public_key()
+    answer = devicekey.redeem("https://brain", TOKEN, "GOOD-CODE", key, brain.http)
+    assert answer["device_key"] == "registered"
+    assert brain.keys[INSTALL] == key.public_key() != planted
+    assert all(r["headers"]["X-Remy-Device-Key"] != planted for r in brain.redeems)
+    assert provider.created == 2
     provider.dead.add(key.name)
-    key.ensure()
-    assert key.public_key() != first and provider.created == 2
+    devicekey.redeem("https://brain", "jv1_" + "B" * 43, "GOOD-CODE", key, brain.http)
+    assert provider.created == 3 and key.name not in provider.dead
+
+
+def test_a_refused_token_at_challenge_is_signed_out():
+    key = new_key()
+    key.renew()
+    refuse = lambda *_: (401, {"error": "unknown_install"})  # noqa: E731
+    with pytest.raises(devicekey.SignedOut):
+        devicekey.node_headers("https://brain", TOKEN, key, refuse)
+    with pytest.raises(devicekey.SignedOut):
+        devicekey.redeem("https://brain", TOKEN, "GOOD-CODE", key, refuse)
+
+
+def test_a_revoked_token_at_challenge_shows_signed_out_and_stops_retrying():
+    async def body():
+        device, key, token = DeviceBrain(), new_key(), dev_token()
+        key.renew()
+        calls = []
+
+        def http(method, url, token_, body_, headers):
+            calls.append(url)
+            return 401, {"error": "unknown_install"}
+
+        async with node_session(key, device, token, http=http) as (brain, node, surface):
+            await brain.until(lambda: node.state == "revoked")
+            await asyncio.sleep(1.5)
+            assert len(calls) == 1 and brain.connects == 0 and "offline" not in surface.states
+    run(body())
 
 
 def test_connect_proof_needs_a_key_and_a_brain_that_does_device_keys():
@@ -127,7 +157,7 @@ def test_connect_proof_needs_a_key_and_a_brain_that_does_device_keys():
     assert devicekey.node_headers("https://brain", TOKEN, key, brain.http) == {}
     assert brain.challenges == 0 and provider.created == 0
     assert devicekey.node_headers("https://brain", TOKEN, new_key(FakeProvider(tpm=False)), brain.http) == {}
-    key.ensure()
+    key.renew()
     brain.has_routes = False
     assert devicekey.node_headers("https://brain", TOKEN, key, brain.http) == {}
     brain.has_routes = True
@@ -137,7 +167,7 @@ def test_connect_proof_needs_a_key_and_a_brain_that_does_device_keys():
 
 def test_a_refused_challenge_is_an_error_not_a_bare_connect():
     key = new_key()
-    key.ensure()
+    key.renew()
     for status, body in ((429, {"error": "rate_limited"}), (503, {"error": "unavailable"}), (200, {"nonce": "a.b"})):
         with pytest.raises(DeviceKeyError):
             devicekey.node_headers("https://brain", TOKEN, key, lambda *_: (status, body))
@@ -186,7 +216,7 @@ def test_relink_forgets_the_token_and_the_key():
 
     store, provider = Store(), FakeProvider()
     key = new_key(provider)
-    key.ensure()
+    key.renew()
     devicekey.relink(key, store)
     assert TOKEN_TARGET not in store.values and not key.present()
     devicekey.relink(new_key(FakeProvider(tpm=False)), Store())
@@ -230,13 +260,13 @@ class ProofBrain(FakeBrain):
 
 
 @contextlib.asynccontextmanager
-async def node_session(key: DeviceKey, device: DeviceBrain, token: str):
+async def node_session(key: DeviceKey, device: DeviceBrain, token: str, http=None):
     brain = ProofBrain(device)
     url = await brain.start()
     brain.tokens.add(token)
     surface = ScriptedSurface()
     node = Node(url, lambda: token, make_toolbox(surface), surface, "Karanvir's PC", "America/Los_Angeles",
-                device_key=key, http=device.http)
+                device_key=key, http=http or device.http)
     task = asyncio.create_task(node.run_forever())
     try:
         yield brain, node, surface
@@ -251,7 +281,7 @@ async def node_session(key: DeviceKey, device: DeviceBrain, token: str):
 def test_connect_carries_a_proof_and_never_registers():
     async def body():
         device, key, token = DeviceBrain(), new_key(), dev_token()
-        key.ensure()
+        key.renew()
         async with node_session(key, device, token) as (brain, node, _):
             await brain.wait_connected()
             assert device.proofs == [("node", True)] and device.keys == {}
@@ -289,7 +319,7 @@ def test_another_key_gets_one_retry_then_relink_required():
         device, token = DeviceBrain(), dev_token()
         devicekey.redeem("http://brain", token, "GOOD-CODE", new_key(), device.http)
         other = new_key()
-        other.ensure()
+        other.renew()
         async with node_session(other, device, token) as (brain, node, _):
             await brain.until(lambda: node.state == "relink_required")
             await asyncio.sleep(1.5)

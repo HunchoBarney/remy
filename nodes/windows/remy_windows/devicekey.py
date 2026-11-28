@@ -41,6 +41,7 @@ PROOF_HEADER = "X-Remy-Device-Proof"
 
 NO_TPM = ("This PC has no TPM 2.0 that Windows can use, so Remy can't secure its sign-in here. "
           "Turn on the TPM (often called PTT or fTPM) in the PC's firmware settings, then sign in again.")
+SIGNED_OUT = "This PC was signed out of Remy. Sign in again with a new code."
 LOST = ("This PC's Remy security key is gone (the TPM was cleared, or this is a new PC or Windows user). "
         "Sign in to Remy again with a new code.")
 RELINK = "relink_required"
@@ -56,6 +57,10 @@ class NoTpm(DeviceKeyError):
 
 class KeyLost(DeviceKeyError):
     pass
+
+
+class SignedOut(DeviceKeyError):
+    """The brain doesn't know this install token any more (revoked or unknown): the same as close 4003."""
 
 
 class Provider(Protocol):
@@ -88,15 +93,12 @@ class DeviceKey:
     def present(self) -> bool:
         return self.provider.exists(self.name)
 
-    def ensure(self) -> None:
-        """Before a redeem: keep a working key, or replace a dead one (a cleared TPM) with a new one."""
+    def renew(self) -> None:
+        """Before every redeem: delete any key by this name and create a new one, so the only key that can ever
+        register is one this sign-in made, never one planted under the name earlier (JARA-170 D-01)."""
+        self.provider.delete(self.name)
         if self.provider.exists(self.name):
-            try:
-                self.provider.sign_digest(self.name, hashlib.sha256(b"remy-device-check").digest())
-                return
-            except KeyLost:
-                log.warning("device key unusable; creating a new one")
-                self.provider.delete(self.name)
+            raise KeyLost(LOST)
         self.provider.create(self.name)
         log.info("device key created")
 
@@ -170,6 +172,8 @@ def challenge(base: str, token: str, http: Http = brain_request) -> str | None:
     status, body = http("POST", f"{base}/v1/device/challenge", token, None, {})
     if status == 404:
         return None
+    if status == 401:
+        raise SignedOut(SIGNED_OUT)
     if status == 429:
         raise DeviceKeyError("The brain is handing out too many challenges for this PC; trying again shortly.")
     nonce = body.get("nonce") if status == 200 else None
@@ -199,11 +203,11 @@ def node_headers(base: str, token: str, key: DeviceKey, http: Http = brain_reque
 
 
 def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_request) -> dict[str, Any]:
-    """POST /v1/account/redeem with the key's proof, creating the key first if this PC has none. Answers the
+    """POST /v1/account/redeem with the proof of a key made fresh for this redeem. Answers the
     brain's {account, device_key}; device_key is "registered" for a new install token, or "relink_required"
     when the token already had a home or an account (sign in again with a new token). Raises DeviceKeyError
-    with the brain's error, or NoTpm."""
-    key.ensure()
+    with the brain's error, SignedOut, or NoTpm."""
+    key.renew()
     install = sha256_hex(token)
     for attempt in range(2):
         nonce = challenge(base, token, http)

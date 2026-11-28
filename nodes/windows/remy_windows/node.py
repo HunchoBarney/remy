@@ -128,6 +128,10 @@ class Node:
             try:
                 headers.update(await asyncio.to_thread(devicekey.node_headers, devicekey.http_base(self.url), token,
                                                        self.device_key, self.http))
+            except devicekey.SignedOut:
+                log.info("brain refused the install token at challenge")
+                self._set_state("revoked")
+                return 600, delay
             except devicekey.DeviceKeyError as error:
                 log.info("device proof failed: %s", type(error).__name__)
                 self._set_state("offline")
