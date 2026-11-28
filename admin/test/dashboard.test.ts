@@ -4,7 +4,7 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { handle } from "../worker/app.ts";
 import { brainSource } from "../worker/brain.ts";
 import { demoSource } from "../worker/demo.ts";
-import { bodyHash } from "../worker/passkey.ts";
+import { bodyHash, sha256 } from "../worker/passkey.ts";
 import { accessIdentity, csrfToken } from "../worker/security.ts";
 import type { AuditEntry } from "../shared/types.ts";
 import type { Passkey, Pending, Store } from "../worker/store.ts";
@@ -14,6 +14,7 @@ const SECRET = "test-secret";
 
 function memoryStore(log: Omit<AuditEntry, "id" | "at">[]) {
   const keys: Passkey[] = [];
+  const used = new Set<string>();
   const challenges = new Map<string, Pending & { expires: number }>();
   const grants = new Map<string, { until: number; body: string }>();
   const marks = { read: new Set<string>(), seen: new Set<string>() };
@@ -25,6 +26,8 @@ function memoryStore(log: Omit<AuditEntry, "id" | "at">[]) {
     passkeys: async () => keys,
     addPasskey: async (passkey) => void keys.push(passkey),
     replacePasskeys: async (passkey) => void keys.splice(0, keys.length, passkey),
+    enrollUsed: async (hash) => used.has(hash),
+    useEnroll: async (hash) => void used.add(hash),
     setCounter: async () => {},
     putChallenge: async (session, pending, expires) => void challenges.set(session, { ...pending, expires }),
     takeChallenge: async (session, now) => {
@@ -150,12 +153,12 @@ test("the brain client sends the admin token, keeps hashes to a 12-character pre
       return new Response("Not found\n", { status: 404 });
     },
   } as unknown as Fetcher;
-  const source = brainSource(brain, "tok");
+  const source = brainSource(brain);
   const people = await source.people();
   assert.equal(people[1].installs[0].short, "a1b2c3d4e5f6");
   assert.ok(!JSON.stringify(people).includes(full));
   await source.revokeInstall("acct_" + "1".repeat(20), "a1b2c3d4e5f6");
-  assert.ok(calls.includes(`POST /admin/installs/${full}/revoke Bearer tok`));
+  assert.ok(calls.includes(`POST /admin/installs/${full}/revoke undefined`), "the binding is the authentication, so no token is sent");
   await assert.rejects(source.ownerCode(), { code: "not_on_brain_yet" });
   await assert.rejects(source.revoke("acct_" + "1".repeat(20)), { status: 502, code: "not_deleted" });
 });
@@ -220,6 +223,8 @@ test("a passkey registers only with the setup code; after that only an existing 
   }
   const first = (await (await options({ enroll: "setup-code-123" })).json()) as { register: boolean; options: { challenge: string; authenticatorSelection?: { userVerification?: string } } };
   assert.equal(first.register, true);
+  await store.useEnroll(await sha256("setup-code-123"));
+  assert.equal((await options({ enroll: "setup-code-123" })).status, 403, "a setup code registers once, even if the secret is never deleted");
   assert.equal(first.options.authenticatorSelection?.userVerification, "required");
   store.keys.push({ id: "cred1", publicKey: "AA", counter: 0, at: 1 });
   const next = (await (await handle(await post("/api/passkey/options", {}, body({ registered: false })), deps)).json()) as { register: boolean; options: { userVerification?: string; allowCredentials?: { id: string }[] } };
@@ -279,13 +284,13 @@ test("Touch ID approves one body: the card names the person and amount, and a gr
   const give = (cents: number) => post(`/api/homes/${tester.id}/allowance`, {}, JSON.stringify({ cents }));
   const refused = await handle(await give(100), deps);
   assert.equal(refused.status, 403);
-  assert.equal(((await refused.json()) as { label: string }).label, `Give ${tester.name} $1.00 more today`);
+  const card = async (body: Record<string, unknown>) => ((await (await handle(await post("/api/passkey/options", {}, JSON.stringify({ registered: false, ...body })), { ...deps, demo: true })).json()) as { label: string }).label;
+  assert.equal(await card({ action: "home.allowance", target: tester.id, body: { cents: 100 } }), `Give ${tester.name} $1.00 more today`);
   await store.allow("home.allowance", tester.id, "s1", undefined, { cents: 100 });
   assert.equal((await handle(await give(500), deps)).status, 403, "the body changed after Touch ID");
   await store.allow("home.allowance", tester.id, "s1", undefined, { cents: 100 });
   assert.equal((await handle(await give(100), deps)).status, 200);
-  const card = (await (await handle(await post("/api/passkey/options", {}, JSON.stringify({ action: "account.revoke", target: tester.id, registered: false })), { ...deps, demo: true })).json()) as { label: string };
-  assert.equal(card.label, `Revoke ${tester.name} and delete their data`);
+  assert.equal(await card({ action: "account.revoke", target: tester.id }), `Revoke ${tester.name} and delete their data`);
 });
 
 test("the brain client reads the request log's shapes: names joined in, steps only in the detail, words only from attached feedback, no run labels", async () => {
@@ -299,7 +304,7 @@ test("the brain client reads the request log's shapes: names joined in, steps on
     "/admin/funnel": { homes: [{ home: account, installed: now - 9 * 86_400_000, firstRequest: now - 9 * 86_400_000, day2: now - 8 * 86_400_000 }] },
   };
   const brain = { fetch: async (url: string) => Response.json(replies[new URL(url).pathname] ?? {}) } as unknown as Fetcher;
-  const source = brainSource(brain, "tok");
+  const source = brainSource(brain);
   assert.deepEqual((await source.live())?.map((run) => [run.person, run.app]), [["Maya", "Starting"], ["You", "Safari"]]);
   const detail = await source.request("r1");
   assert.equal(detail.person, "Maya");
