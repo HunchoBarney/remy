@@ -15,6 +15,7 @@
 //                              a unique prefix of the hash will do
 //   owner-code                 a one-time code (15 minutes) that signs one Mac in to the owner's home
 //   bind-owner <sha256>        put one install (its token's full SHA-256) in the owner's home as a developer, without a code
+//                              (owner-code and bind-owner answer 403 unless the brain has ADMIN_OWNER_GRANT=on)
 //   admit [--dry]              the backfill: give every known install its tier at jarvis-keys and read it back
 //   feedback [--limit N]       the newest feedback
 //   crashes [--limit N]        the newest crash and hang reports

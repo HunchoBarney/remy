@@ -52,6 +52,8 @@ interface Env extends KeysEnv, BrainEnv {
   ADMIN_TOKEN?: string;
   /** "on" lets the admin command re-issue an account's code; off until admin calls leave the public URL (KAR-269). */
   ADMIN_REISSUE?: string;
+  /** "on" lets the admin command put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
+  ADMIN_OWNER_GRANT?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
   GAZE?: string;
   /** The beta's daily allowances in cents (src/spend.ts): each tester's home, and every tester's home together. */
@@ -231,6 +233,7 @@ export class Directory extends DurableObject<Env> {
       inbox: this.inbox,
       adminToken: this.env.ADMIN_TOKEN,
       reissue: this.env.ADMIN_REISSUE === "on",
+      ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),

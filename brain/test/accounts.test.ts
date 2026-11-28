@@ -53,6 +53,7 @@ function brain(statuses: Record<string, number> = {}) {
     inbox: new Inbox(sql),
     adminToken: ADMIN,
     reissue: true,
+    ownerGrant: true,
     signOut: async (home) => { signedOut.push(home); },
     wipe: async (home) => { wiped.push(home); },
     admission: keys.admin,
@@ -519,6 +520,30 @@ test("bind-owner leaves the install where it was when jarvis-keys won't set it t
   keys.admin.setTier = real;
   assert.equal((await call("POST", `/admin/installs/${anonymous}/owner`, ADMIN)).status, 200);
   assert.equal(deps.accounts.home(anonymous), OWNER);
+});
+
+test("JARA-147-25: with ADMIN_OWNER_GRANT unset, the admin token alone can't put a Mac in the owner's home", async () => {
+  const { deps, call, connect } = brain();
+  deps.ownerGrant = false;
+  const mine = await sha256(install(1));
+  assert.deepEqual(await call("POST", "/admin/owner-code", ADMIN), { status: 403, body: { error: "owner_grant_off" } });
+  assert.deepEqual(await call("POST", `/admin/installs/${mine}/owner`, ADMIN), { status: 403, body: { error: "owner_grant_off" } });
+  assert.equal(deps.accounts.home(mine), null);
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.equal((await call("POST", `/admin/installs/${mine}/owner`, install(1))).status, 401);
+});
+
+test("JARA-147-25: a Mac that signs in to an account while bind-owner waits on jarvis-keys stays in that account", async () => {
+  const { deps, call, invite, keys } = brain();
+  const mac = await sha256(install(1));
+  const { code, account } = await invite();
+  const getInstall = keys.admin.getInstall;
+  keys.admin.getInstall = async (ref) => {
+    await call("POST", "/v1/account/redeem", install(1), { code });
+    return getInstall(ref);
+  };
+  assert.deepEqual(await call("POST", `/admin/installs/${mac}/owner`, ADMIN), { status: 409, body: { error: "already_bound" } });
+  assert.equal(deps.accounts.home(mac), account.id);
 });
 
 test("KAR-236: the backfill puts every known install at its tier, reads each back, changes nothing on a dry run, and can run again", async () => {
