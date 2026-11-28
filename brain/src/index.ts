@@ -2458,7 +2458,10 @@ export class Home extends DurableObject<Env> {
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
-    const mine = this.pendingNode === attached(ws).node;
+    let mine = this.pendingNode === attached(ws).node;
+    const cardOnly = () => affirmative(text) && this.waiting(ws)
+      && (this.pendingConfirm?.cloud || (this.pendingAction && this.pendingAction.tool !== REMY_MAC
+        && via !== "typed" && (via !== "voice" || !speechTrusted)));
     const { node: install, registered } = attached(ws);
     const held = [...this.runs.values()].filter((run) => (run.from === from || (registered === "ios" && install !== undefined && run.node === install)) && run.asking);
     if (held.length && (affirmative(text) || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {
@@ -2470,11 +2473,7 @@ export class Home extends DurableObject<Env> {
       }
       return void await this.say(ws, id, text, undefined, `Okay, I cancelled it on the ${where}.`);
     }
-    if (mine && this.pendingConfirm?.cloud && this.waiting(ws) && affirmative(text)) {
-      return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
-    }
-    if (mine && via === "voice" && !speechTrusted && affirmative(text) && this.waiting(ws)
-        && this.pendingAction && this.pendingAction.tool !== REMY_MAC) {
+    if (cardOnly()) {
       return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
     }
     if (mine && this.pendingContested && this.waiting(ws) && affirmative(text)) {
@@ -2494,6 +2493,11 @@ export class Home extends DurableObject<Env> {
     carried ??= mine && this.pending ? this.pendingRun : undefined;
     const tag = { label: carried?.label ?? runLabel(withoutDevice(text) || text, apps), slot: 0 };
     const link = await this.link(ws, id, started, concurrent ? tag : undefined);
+    if (cardOnly()) {
+      link.close();
+      return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
+    }
+    mine = this.pendingNode === attached(ws).node;
     if (!concurrent) for (const run of [...this.runs.values()]) if (run.from === from) this.replace(run, ws);
     const others = [...this.runs.values()];
     if (others.length >= limit) {

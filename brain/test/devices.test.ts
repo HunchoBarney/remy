@@ -371,7 +371,7 @@ test("V-04: a typed or spoken yes from an unkeyed socket approves nothing and sa
     const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, runs: true }, 1);
     pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed });
     Object.assign(instance as any, { pending: "Send the email to Sam?", pendingNode: pc.deserializeAttachment().node, pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } }, pendingConfirm: { id: "q1", at: Date.now() } });
-    await tell(pc, { type: "request", id: "r1", text: "yes" });
+    await tell(pc, { type: "request", id: "r1", text: "yes", via: "typed" });
     await settled();
     assert.deepEqual(pc.sent.filter((message) => message.type === "confirm.cleared").map((message) => message.outcome), [outcome], `DEVICE_KEYS=${keys}, keyed=${keyed}`);
     assert.match(outputs(bodies.at(-1)).get("y1")!, said);
@@ -557,21 +557,41 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
   }
 });
 
-test("spoken cloud yes needs final and quiet; a refused speech approval leaves the card available for a tap", async () => {
-  const { instance, tell, settled, connect } = home(() => [say("ok")]);
+test("cloud yes without explicit typed or final and quiet voice provenance leaves the card open", async () => {
+  const { instance, tell, settled, connect, bodies } = home(() => [say("ok")]);
   const mac = await connect("mac-1", { device: MAC }, 1);
   Object.assign(instance as any, {
     pending: "Send the email to Sam?", pendingNode: mac.deserializeAttachment().node,
     pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } },
     pendingConfirm: { id: "cloud-card", at: Date.now() },
   });
-  await tell(mac, { type: "request", id: "ambient", text: "yes", via: "voice", quiet: false, final: true });
+  for (const [id, provenance] of [
+    ["legacy", {}], ["ambient", { via: "voice", quiet: false, final: true }],
+    ["partial", { via: "voice", quiet: true, final: false }],
+  ] as const) {
+    await tell(mac, { type: "request", id, text: "yes", ...provenance });
+  }
   await settled();
+  assert.equal(bodies.length, 0, "no untrusted affirmative reached the model");
   await tell(mac, { type: "confirm.answer", id: "cloud-card", yes: true, source: "spoken", quiet: true, final: false });
   assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
   assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared" && message.id === "cloud-card"));
   await tell(mac, { type: "confirm.answer", id: "cloud-card", yes: true, source: "tap" });
   assert.equal(mac.sent.findLast((message) => message.type === "confirm.cleared")?.outcome, "yes");
+});
+
+test("a final quiet Mac-local voice yes keeps the existing cloud approval path", async () => {
+  const { instance, tell, settled, connect, bodies } = home((body) => outputs(body).has("y1") ? [say("ok")] : [call("y1", "confirm_pending", {})]);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  Object.assign(instance as any, {
+    pending: "Send the email to Sam?", pendingNode: mac.deserializeAttachment().node,
+    pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } },
+    pendingConfirm: { id: "cloud-card", at: Date.now() },
+  });
+  await tell(mac, { type: "request", id: "yes", text: "yes", via: "voice", quiet: true, final: true });
+  await settled();
+  assert.equal(mac.sent.findLast((message) => message.type === "confirm.cleared")?.outcome, "yes");
+  assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
 });
 
 test("remote allowance counts approvals over a rolling hour and permits one daily push", () => {

@@ -327,7 +327,7 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
     assert.equal(fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"), false);
 
     sent.length = 0;
-    await say({ type: "request", id: "r2", text: "yes" });
+    await say({ type: "request", id: "r2", text: "yes", via: "typed" });
     const archived = fake.executed.slice(reads);
     assert.deepEqual(archived.map((call) => [call.tool, call.args.messageIds, call.args.removeLabelIds]),
       [["GMAIL_BATCH_MODIFY_MESSAGES", ["p1", "p2", "p3", "s1", "u2", "f1"], ["INBOX", "UNREAD"]]]);
@@ -370,7 +370,7 @@ test("in a home: a run card Undo whose app times out keeps the undo, so Undo aga
   try {
     await say({ type: "hello", device: "mac", tools: [] });
     await say({ type: "request", id: "r1", text: "clean up my inbox" });
-    await say({ type: "request", id: "r2", text: "yes" });
+    await say({ type: "request", id: "r2", text: "yes", via: "typed" });
     failing = true;
     sent.length = 0;
     await say({ type: "run.review", id: "k1", run: "r2", keep: false });
@@ -394,14 +394,14 @@ test("in a home: a spoken undo asks first, and his yes puts back the newest clea
   try {
     await say({ type: "hello", device: "mac", tools: [] });
     await say({ type: "request", id: "r1", text: "clean up my inbox" });
-    await say({ type: "request", id: "r2", text: "yes" });
+    await say({ type: "request", id: "r2", text: "yes", via: "voice", final: true, quiet: true });
     const before = fake.executed.length;
     sent.length = 0;
     await say({ type: "request", id: "r3", text: "undo that" });
     assert.match(sent.find((message) => message.type === "confirm").prompt, /^Gmail: undo “Archived and marked read 6 emails”, putting 6 emails back as they were\. Should I go ahead\?$/);
     assert.equal(fake.executed.length, before);
     sent.length = 0;
-    await say({ type: "request", id: "r4", text: "yes" });
+    await say({ type: "request", id: "r4", text: "yes", via: "voice", final: true, quiet: true });
     assert.deepEqual(fake.executed.slice(before).map((call) => call.args.addLabelIds), [["INBOX"], ["UNREAD"]]);
     assert.equal(sent.find((message) => message.type === "activity").item.undone, true);
     sent.length = 0;
