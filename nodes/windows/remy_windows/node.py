@@ -144,6 +144,8 @@ class Node:
         self._wake: asyncio.Event | None = None
         self._replaced = 0
         self.confirms: dict[str, tuple[Any, asyncio.TimerHandle | None]] = {}  # open relayed confirms: action, expiry
+        self.asking_calls: set[str] = set()
+        self.on_brain: Callable[[dict[str, Any]], None] | None = None
 
     def hello(self) -> dict[str, Any]:
         return {"type": "hello", "device": {"kind": "windows", "name": self.name, "remote": True}, "tools": TOOLS,
@@ -152,8 +154,11 @@ class Node:
     def _set_state(self, state: str, detail: str = "") -> None:
         if state != self.state:
             log.info("state %s", state)
+        was = self.state
         self.state = state
         self.surface.set_state(state, detail)
+        if was == "connected" and state != "connected" and self.on_brain:
+            self.on_brain({"type": "offline"})
 
     # ------------------------------------------------------------ connection
 
@@ -303,7 +308,9 @@ class Node:
             self._cancel(str(message.get("id")))
         elif kind == "ended":
             self._end_run(str(message.get("id")))
-        # ready, status, activity, features, quick, place, weather and anything newer need nothing here.
+        if kind in ("reply", "status", "ended") and self.on_brain:
+            self.on_brain(message)
+        # ready, activity, features, quick, place, weather and anything newer need nothing here.
 
     # ------------------------------------------------------------ relayed confirms (the PC as requester)
 
@@ -422,13 +429,25 @@ class Node:
 
         await self._send({"type": "asking", "id": call.id, **asking_fields(question)})
         log.info("call %s asking", call.tool)
+        self.asking_calls.add(call.id)
         self.surface.ask(call.id, question, call.label or "Remy", call.slot or 0, answer)
+        if self.on_brain:
+            self.on_brain({"type": "asking", "id": call.id, "run": call.run})
         try:
             return await asyncio.wait_for(answered, PROMPT_TIMEOUT_S)
         except asyncio.TimeoutError:
             return False
         finally:
+            self.asking_calls.discard(call.id)
             self.surface.close_prompt(call.id)
+
+    def request(self, request_id: str, text: str) -> bool:
+        """A request the person spoke on this PC (asyncio thread). Its words
+        never relax consent. False when there's no brain to send it to."""
+        if self.ws is None or self.state != "connected":
+            return False
+        asyncio.ensure_future(self._send({"type": "request", "id": request_id, "text": text, "via": "voice"}))
+        return True
 
     # ------------------------------------------------------------ from the tray (any thread)
 
