@@ -9,6 +9,9 @@ const lines = ["/*"];
 for (const [name, value] of Object.entries(securityHeaders)) {
   lines.push(`  ${name}: ${value}`);
 }
+if (process.env.BILLING_PREVIEW_BUILD === "1") {
+  lines.push("  X-Robots-Tag: noindex, nofollow");
+}
 const pages = readdirSync("dist/client", { recursive: true })
   .filter((file) => file.endsWith(".html"))
   .map((file) => file.replaceAll("\\", "/"))

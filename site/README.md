@@ -31,26 +31,24 @@ Run from this folder with Node 22+ and pnpm through Corepack (`corepack pnpm …
 - `TURNSTILE_SECRET_KEY` is a Worker secret (`pnpm wrangler secret put TURNSTILE_SECRET_KEY`). Without it the Worker refuses invite requests. Never commit it.
 - Read the list: `pnpm wrangler d1 execute remy-waitlist --remote --command "SELECT email, created_at FROM waitlist ORDER BY created_at"`. Remove someone: `… --command "DELETE FROM waitlist WHERE email = 'x@example.com'"`.
 
-## Private billing preview (KAR-334)
+## Unlisted billing preview (KAR-334)
 
 The billing page is not part of the public waitlist or pricing flow. Both
 `/billing` and `/api/staging-billing` return 404 with the default config.
 Do not enable billing on `remy-website`, use its preview aliases, or attach a
 custom domain or zone route. This code does not provision or deploy a preview.
 
-Before enabling it, confirm a separate Worker name, its exact preview origin,
-and the Cloudflare Access tester policy with the Captain. Configure
-[Worker-level Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/#protect-one-worker)
-for **all traffic** on that separate Worker and allow only named testers. If
-the Worker needs to exist before the Access policy can be attached, provision
-it with both `workers_dev` and `preview_urls` off. Verify that signed-out
-requests cannot reach the page or API on any URL before sharing the preview.
+Use a versioned workers.dev preview on a separate Worker. No public page
+links to it. The preview is unlisted and marked noindex, not an access
+boundary. The staging brain allows only the owner's staging test account
+and the demo account to start a Stripe session. Knowing the URL is not
+enough; a session requires a fresh handoff from one of those accounts.
 
 Use a standalone, untracked config at the site root and pass its path as
 `CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH` for an isolated build. Do not inherit
 `wrangler.jsonc`. Copy only its compatibility settings, entry point and asset
-configuration. Use the assigned name, no custom routes, `workers_dev: false`
-and `preview_urls: true` only after Access is in place. Set
+configuration. Use the isolated name, no custom routes, `workers_dev: false`
+and `preview_urls: true`. Set
 `assets.run_worker_first` to `["/billing", "/api/staging-billing"]` and
 `observability.enabled` to `false`. Do not add waitlist D1, rate limit,
 Turnstile secrets, any production bindings, or remote local-dev bindings.
@@ -69,15 +67,16 @@ Add only these billing settings:
 }
 ```
 
-Build in a dedicated checkout: the Vite plugin uses the selected config to
-generate the artifact config. Inspect that artifact before any separately
-authorized upload to make sure it names the isolated Worker and has no routes
-or production resources. The default public build and config must stay
-unchanged by preview setup.
+Build in a dedicated checkout with `BILLING_PREVIEW_BUILD=1` so static
+responses also carry `X-Robots-Tag: noindex, nofollow`. The Vite plugin uses
+the selected config to generate the artifact config. Inspect it before
+`wrangler versions upload --preview-alias gate4` to make sure it names the
+isolated Worker and has no routes or production resources. Do not activate
+the version. Use the exact preview URL Wrangler returns for the staging
+brain's `BILLING_SITE_URL`, with `/billing` appended.
 
-Testers should sign into Access on the bare preview origin first, without a
-handoff. Then open a fresh `/billing#<base64url-token>` from authenticated Remy
-Home on the same preview origin. The handoff uses an unpadded base64url code
+Testers open a fresh `/billing#<base64url-token>` from authenticated Remy Home
+on the preview origin. The handoff uses an unpadded base64url code
 (22–128 characters); expiry and atomic single use belong to the staging
 brain. The browser removes the fragment before router hydration and drops the
 in-memory code when it starts one request. Do not paste or record a live link,
