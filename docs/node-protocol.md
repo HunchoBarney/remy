@@ -113,6 +113,22 @@ Not built yet. JARA-142 builds the brain side on top of #129, behind a flag. Unt
 - Keep the install token in the OS credential store.
 - Each node gets its own security review before it ships.
 
+## Push (iOS)
+
+The iPhone app (an install registered as `ios`, tool prefix `iphone`; a hello that says `ios` isn't enough) gets an APNs notification for what it would have missed while its socket was closed (src/push.ts).
+
+- **Register.** After hello the app sends `push.register {token, env: "sandbox" | "production"}`: its APNs device token in hex (64–200 characters) and the APNs environment that issued it. The brain answers `push.registered {env, key}`, where `key` is a fresh 256-bit AES-GCM key in base64url without padding, or `error {error: "bad_push_token"}`. Any other kind of device gets `error {error: "push_refused"}`. Once DEVICE_KEYS is `approvals` or `required`, a socket that hasn't proved its device key gets `error {error: "device_key_required"}`. The token is kept in the home under the install's SHA-256, never under anything the node says, and a new register replaces the old one and rotates the key. A revoked or unbound install loses its token and key, when its socket is signed out with 4003 and before any push to it: each push first asks jarvis-keys and the Directory, and pushes nothing while either can't answer.
+- **What's pushed.** Only for a request the iPhone made, and only while that install has no socket open: an open socket gets the message itself. Apple never sees what a push says:
+  - `aps` is `{alert: {title: "Remy", body: "Remy needs your OK"}, category: "REMY_CONFIRM", "mutable-content": 1, sound: "default"}` for a confirm, and body "Remy answered" with category `REMY_REPLY` for a reply.
+  - Beside it go the id in plain text (`confirm: id` with `expires_at`, or `request: id`) and `remy: {v: 1, iv, data}`: `iv` is 12 random bytes and `data` the AES-GCM ciphertext with its tag appended, both base64url, under the install's key, with the install's SHA-256 (UTF-8) as additional data. The plaintext is JSON `{title, body}`: "Remy needs your yes" and the prompt cut to 180 characters, or "Remy" and the reply cut to 180. The app's notification service extension opens it.
+  - `apns-collapse-id` is the id, and a confirm's `apns-expiration` is its expiry. A quiet or private reply, a stopped run's, and the reply that comes with a confirm aren't pushed.
+  - A confirm for a run that read his iPhone (a private run) seals only "A step needs your yes. Open Remy to see it.", since its prompt can hold codes and messages the lock screen would show.
+- **An iPhone's run outlives its socket.** A run the iPhone asked for keeps going when its socket closes (the app went to the background), so its reply can be pushed, for at most 10 minutes with none of the install's sockets open; then it's stopped. A bare `stop` (or a "no" for a question it holds) from any of the install's sockets stops it. A sign-out (4003) stops every run the install asked for, one whose socket is already gone too, and a run from any other device stops whenever its socket closes.
+- **Answering from a notification.** A tap usually opens a new socket. When a socket of the install the waiting confirm was put to says hello, and the confirm hasn't expired, it gets that same `confirm` again (same id, prompt, kind, app and expires_at), so the app can show the details. `confirm.answer {id, yes}` counts from any socket of the install the confirm went to, and from no other install or device. Before acting on it the brain asks jarvis-keys afresh: a revoked install is signed out (4003), and nothing is done while jarvis-keys can't answer.
+- An install gets at most 10 pushes a minute and 60 an hour; past that a push is skipped (`push_skipped {reason: "rate"}`). `push.register` counts against the window's rate limit.
+- APNs' 410, or 400 `BadDeviceToken`, drops the token. The brain logs `push_sent`, `push_failed {status, reason}` and `push_skipped {reason: "unconfigured"}`, never the token, either key or the alert.
+- A deployed Worker's fetch reaches APNs over HTTP/2 through Cloudflare's proxy. `wrangler dev` speaks only HTTP/1.1, so pushes fail locally.
+
 ## Close codes
 
 | Code | Meaning |
