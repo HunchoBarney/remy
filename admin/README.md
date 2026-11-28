@@ -17,11 +17,11 @@ The owner's dashboard. It shows analytics, people and their Macs, invites, the f
 
 ## Launch reservations
 
-Once the site's existing D1 database has the `launch_waitlist` table, add the following at the top level of the real admin Worker's Wrangler configuration using that database's name and ID. Do not add it to `env.preview`. No new Access policy, secret or Worker route is needed.
+After the site's reservation migration creates `launch_waitlist`, copy the database name and ID from the site's `RESERVATIONS_DB` binding (`remy-reservations`), not its beta-invite `WAITLIST_DB` binding (`remy-waitlist`). Add the following at the top level of the real admin Worker's Wrangler configuration, not under `env.preview`. No new Access policy, secret or Worker route is needed.
 
 ```jsonc
 "d1_databases": [
-  { "binding": "RESERVATIONS_DB", "database_name": "<site D1 database name>", "database_id": "<site D1 database ID>" }
+  { "binding": "RESERVATIONS_DB", "database_name": "remy-reservations", "database_id": "<site RESERVATIONS_DB database ID>" }
 ]
 ```
 
