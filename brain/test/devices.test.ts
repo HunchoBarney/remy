@@ -168,6 +168,18 @@ test("a request on the Mac that names the PC calls the PC alone; a result for it
   assert.match(JSON.stringify(bodies[0].input), /He named his PC \(Windows\): do this on the PC with its pc__ tools only/);
 });
 
+test("a run that acted on another device ends there too, so that device releases the run's cursor and app locks", async () => {
+  const { tell, settled, connect } = home((body) => (outputs(body).has("c1") ? [say("Chrome is open on your PC.")] : [call("c1", "pc__open_app", { name: "Chrome" })]));
+  const mac = await connect("mac-1", { device: "mac", runs: true }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, tools: PC_TOOLS, runs: true }, 2);
+  answering(pc, tell, () => ({ type: "result", ok: true, text: "Opened Chrome" }));
+  await tell(mac, { type: "request", id: "r1", text: "on my PC open Chrome" });
+  await settled();
+  assert.deepEqual(replies(mac).map((reply) => reply.id), ["r1"]);
+  assert.deepEqual(pc.sent.filter((message) => message.type === "ended"), [{ type: "ended", id: "r1" }]);
+  assert.deepEqual(mac.sent.filter((message) => message.type === "ended"), [], "the requester has its reply");
+});
+
 test("with two devices online and none named, the request acts on the device that sent it, and the prompt is today's", async () => {
   const { tell, settled, connect, bodies } = home((body) => (outputs(body).has("c1") ? [say("Opened.")] : [call("c1", "open", { app: "Safari" })]));
   const mac = await connect("mac-1", { runs: true }, 1);

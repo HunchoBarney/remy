@@ -54,7 +54,7 @@ A node opens a WebSocket to `GET /v1/node` with `Authorization: Bearer <jarvis-k
 - `reply` goes to the requester only.
 - Colour slots 0–7 are unique across the home, so two devices' cursors never clash. A call to a device that said `runs: true` carries `run`, `label` and `slot`. The tier's run limit is per home.
 - A request from a node without `runs` stops only the runs that node asked for. `stop` with no run stops every run the sender asked for or that acts on it. `stop {run}` stops that run from any device.
-- A replaced run sends `ended {id}` to the requester and to each device it acted on.
+- A replaced run sends `ended {id}` to the requester and to each device it acted on. A run that finishes, fails or is stopped sends `ended {id}` to each device it acted on, since only the requester gets its `reply`.
 
 ## Consent
 

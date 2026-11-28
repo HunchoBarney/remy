@@ -24,7 +24,7 @@ export async function get<T>(path: string): Promise<T> {
   return read<T>(await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } }));
 }
 
-export type StepUpFor = { action: string; target: string };
+export type StepUpFor = { action: string; target: string; body: unknown };
 type StepUp = (what: StepUpFor) => Promise<void>;
 let stepUp: StepUp = () => Promise.reject(new ApiError(401, "step_up"));
 /** The Touch ID sheet registers itself here; an action the server refuses for want of a grant waits on it, then runs again. */
@@ -39,7 +39,7 @@ export async function post<T>(path: string, body: unknown = {}): Promise<T> {
     return await send<T>(path, body);
   } catch (error) {
     if (!(error instanceof ApiError) || error.code !== "step_up") throw error;
-    await stepUp({ action: String(error.body.action ?? ""), target: String(error.body.target ?? "") });
+    await stepUp({ action: String(error.body.action ?? ""), target: String(error.body.target ?? ""), body });
     return send<T>(path, body);
   }
 }
@@ -84,7 +84,8 @@ const MESSAGES: Record<string, string> = {
   step_up: "Needs Touch ID",
   cancelled: "Cancelled",
   passkey: "Touch ID didn't verify",
-  passkey_exists: "A passkey is already set up",
+  enroll_required: "Enter the setup code",
+  reissue_off: "New codes are off until the brain's admin is private",
   allowance_max: "That's past today's most",
   audit_unavailable: "Audit log unavailable, nothing was done",
   revoked: "Already revoked",

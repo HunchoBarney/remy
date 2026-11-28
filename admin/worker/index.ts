@@ -19,6 +19,8 @@ interface Env {
   /** The Access application's audience tag. */
   ACCESS_AUD?: string;
   OWNER_EMAIL?: string;
+  /** A one-time secret that lets a passkey be registered; delete it once Touch ID is set up. */
+  PASSKEY_ENROLL?: string;
   /** "1" only in the preview: fake data, and no sign-in. Refused next to a brain binding. */
   DEMO?: string;
 }
@@ -40,16 +42,18 @@ export default {
         list: async (limit) => store.list(limit),
         passkeys: async () => store.passkeys(),
         addPasskey: async (passkey) => store.addPasskey(passkey),
+        replacePasskeys: async (passkey) => store.replacePasskeys(passkey),
         setCounter: async (id, counter) => store.setCounter(id, counter),
         putChallenge: async (session, pending, expires) => store.putChallenge(session, pending, expires),
         takeChallenge: async (session, now) => store.takeChallenge(session, now),
         marked: async (kind) => new Set(await store.marked(kind)),
         mark: async (kind, ids) => store.mark(kind, ids),
-        grant: async (session, action, target, until) => store.grant(session, action, target, until),
-        consumeGrant: async (session, action, target, now) => store.consumeGrant(session, action, target, now),
+        grant: async (session, action, target, body, until) => store.grant(session, action, target, body, until),
+        consumeGrant: async (session, action, target, body, now) => store.consumeGrant(session, action, target, body, now),
       },
       assets: (req) => env.ASSETS.fetch(req),
       demo,
+      ...(env.PASSKEY_ENROLL ? { enroll: env.PASSKEY_ENROLL } : {}),
     });
   },
 } satisfies ExportedHandler<Env>;
