@@ -58,6 +58,8 @@ enum ADBError: Error, Equatable {
     case tlsRequired
     /// The connection dropped or the device answered out of turn.
     case closed
+    /// The connection dropped after the device started the command, so it may have run and isn't retried.
+    case dropped
     case timedOut
 }
 
@@ -260,9 +262,9 @@ actor ADBSession {
         guard !broken else { throw ADBError.closed }
         let local = nextLocal
         nextLocal &+= 1
+        var remote: UInt32 = 0
         do {
             try await write(ADBMessage(command: ADBMessage.open, arg0: local, arg1: 0, payload: Data((service + "\0").utf8)))
-            var remote: UInt32 = 0
             var output = Data()
             while true {
                 let message = try await read(timeout: timeout)
@@ -282,6 +284,7 @@ actor ADBSession {
         } catch {
             broken = true
             transport.close()
+            if remote != 0, error as? ADBError == .closed { throw ADBError.dropped }
             throw error
         }
     }

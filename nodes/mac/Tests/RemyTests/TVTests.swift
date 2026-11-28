@@ -107,6 +107,8 @@ final class FakeADBDevice: ADBTransport, @unchecked Sendable {
     private var services: [String] = []
     /// Whether he picks "Always allow" when the prompt appears.
     let accepts: Bool
+    /// The connection drops right after the device starts the next command.
+    var dropAfterOpen = false
     let tls: Bool
     let answer: @Sendable (String) -> String
 
@@ -146,6 +148,10 @@ final class FakeADBDevice: ADBTransport, @unchecked Sendable {
                 let out = Data(answer(service).utf8)
                 let remote = UInt32(100 + services.count)
                 reply(ADBMessage.okay, remote, header.arg0)
+                if dropAfterOpen {
+                    isClosed = true
+                    return
+                }
                 var at = out.startIndex
                 while at < out.endIndex {
                     let end = min(at + 7, out.endIndex)
@@ -361,6 +367,37 @@ struct TVLinkTests {
         dials.withLock { $0.last?.close() }
         #expect(try await link.shell("two") == "ok")
         #expect(dials.withLock { $0.count } == 2)
+    }
+
+    @Test func aCommandTheTVStartedIsNotSentAgainWhenTheConnectionDrops() async throws {
+        let name = suite()
+        defaults(name).set("192.168.1.154", forKey: "tv.host")
+        let keys = MemoryTVKeys()
+        _ = keys.save(testKey)
+        let dials = OSAllocatedUnfairLock(initialState: [FakeADBDevice]())
+        let link = TVLink(defaults: defaults(name), keys: keys, dial: { _ in
+            let device = FakeADBDevice(trusting: [SecKeyCopyPublicKey(testKey.privateKey)!]) { _ in "ok" }
+            device.dropAfterOpen = dials.withLock { $0.isEmpty }
+            dials.withLock { $0.append(device) }
+            return device
+        }, discover: { _ in nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in nil })
+        await #expect(throws: TVError.lost) { _ = try await link.shell("input keyevent 85") }
+        #expect(dials.withLock { $0.flatMap(\.opened) } == ["shell:input keyevent 85"])
+    }
+
+    @Test func aRefusedOldAddressStillFindsTheTVByItsBonjourName() async throws {
+        let name = suite()
+        let store = defaults(name)
+        store.set("192.168.1.154", forKey: "tv.host")
+        store.set("amzn.dmgr:AD5C", forKey: "tv.service")
+        let keys = MemoryTVKeys()
+        _ = keys.save(testKey)
+        let link = TVLink(defaults: defaults(name), keys: keys, dial: { host in
+            guard host == "192.168.1.170" else { throw ADBError.refused }
+            return FakeADBDevice(trusting: [SecKeyCopyPublicKey(testKey.privateKey)!]) { _ in "ok" }
+        }, discover: { service in service == "amzn.dmgr:AD5C" ? ("192.168.1.170", "amzn.dmgr:AD5C") : nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in nil })
+        #expect(try await link.shell("echo") == "ok")
+        #expect(store.string(forKey: "tv.host") == "192.168.1.170")
     }
 
     @Test func wakeOnLANAndArpParsing() {
