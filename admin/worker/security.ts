@@ -65,8 +65,9 @@ export async function csrfRefusal(request: Request, secret: string, session: str
   return same(sent, await csrfToken(secret, session)) ? undefined : "csrf";
 }
 
-/** Headers on every reply: nothing cached, nothing framed, no referrer, scripts only from this origin. */
+/** Headers on every reply: HTTPS only, nothing cached, nothing framed, no referrer, scripts only from this origin. */
 export const SECURITY_HEADERS: Record<string, string> = {
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
   "cache-control": "no-store",
   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   "referrer-policy": "no-referrer",

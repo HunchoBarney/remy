@@ -10,6 +10,9 @@ export class AdminStore extends DurableObject<Record<string, never>> {
 
   constructor(ctx: DurableObjectState, env: Record<string, never>) {
     super(ctx, env);
+    for (const table of ["challenges", "grants"]) {
+      if (!this.sql.exec(`PRAGMA table_info(${table})`).toArray().some((column) => column.name === "action")) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    }
     this.sql.exec("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, outcome TEXT NOT NULL, detail TEXT)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, counter INTEGER NOT NULL, transports TEXT, at INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS challenges (session TEXT PRIMARY KEY, challenge TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, expires INTEGER NOT NULL)");
