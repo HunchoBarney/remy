@@ -17,6 +17,9 @@ enum CodeSurfaces {
 
     /// What Remy typed into each app since its last run key, by pid, so the question can show the command.
     static var typed: [Int32: String] = [:]
+    /// Apps where a step may have put text on the line that Remy didn't type (a paste from a menu, a key that completes
+    /// or recalls a line, a right-click), so until the next run key only the line as the app shows it counts.
+    static var unsure: Set<Int32> = []
 
     enum Kind: Equatable { case terminal, scriptEditor }
 
@@ -27,28 +30,57 @@ enum CodeSurfaces {
         return nil
     }
 
+    /// What Remy has typed on the line, nil when a step may have put other text there.
+    static func pending(in pid: Int32) -> String? { unsure.contains(pid) ? nil : typed[pid] ?? "" }
+
+    static func remember(_ pending: String?, in pid: Int32) {
+        typed[pid] = pending
+        if pending == nil { unsure.insert(pid) } else { unsure.remove(pid) }
+    }
+
     /// What a step sends to be run in an app of `kind`: the command, or nil
     /// when the step runs nothing there. `pending` is what Remy typed there
-    /// since the last run key; `screen` the focused text as the app shows
-    /// it (a terminal's last line), when it can be read. A run of unknown
-    /// text is "".
-    static func command(_ tool: String, _ args: [String: JSONValue], kind: Kind, pending: String, screen: String?, clipboard: () -> String?) -> String? {
+    /// since the last run key, nil when other text may be on the line;
+    /// `screen` the focused text as the app shows it (a terminal's last
+    /// line), when it can be read; `label` the control a click presses. A
+    /// run of unknown text is "".
+    static func command(_ tool: String, _ args: [String: JSONValue], kind: Kind, pending: String?, screen: String?, label: String? = nil,
+                        clipboard: () -> String?) -> String? {
         let keys = CuaPolicy.keyNames(args)
         switch kind {
         case .terminal:
             if let text = typedText(tool, args, keys: keys, clipboard: clipboard), let end = text.lastIndex(where: \.isNewline) {
-                return pending + text[..<end]
+                let runs = String(text[..<end])
+                guard let pending else { return screen.map { $0 + runs } ?? "" }
+                return line(pending: pending + runs, screen: screen.map { $0 + runs })
             }
             let returns: Set<String> = ["return", "enter", "kp_enter"]
             let control = keys.contains("ctrl") && !keys.isDisjoint(with: ["m", "j"])
             guard (["press_key", "hotkey"].contains(tool) && !keys.isDisjoint(with: returns)) || control else { return nil }
+            guard let pending else { return screen?.trimmingCharacters(in: .whitespaces) ?? "" }
             return line(pending: pending, screen: screen)
         case .scriptEditor:
             let command = keys.contains("cmd") && !keys.isDisjoint(with: ["r", "return", "enter"])
             let menu = tool == "invoke_menu" && args["path"]?.array?.last?.string?.lowercased().hasPrefix("run") == true
-            guard command || menu else { return nil }
-            return screen ?? pending
+            let button = ["click", "double_click"].contains(tool) && label?.lowercased().trimmingCharacters(in: .whitespaces).hasPrefix("run") == true
+            guard command || menu || button else { return nil }
+            return screen ?? pending ?? ""
         }
+    }
+
+    /// What Remy has typed on the line once a step has run: what follows a typed
+    /// newline, nothing after a run key, or nil when the step may have put text
+    /// there that Remy can't follow. A left click, a scroll, moving the
+    /// pointer or a step that doesn't touch the line leaves it as it was.
+    static func pending(after tool: String, _ args: [String: JSONValue], ran: Bool, pending: String?, clipboard: () -> String?) -> String? {
+        if tool != "set_value", let text = typedText(tool, args, keys: CuaPolicy.keyNames(args), clipboard: clipboard) {
+            if let end = text.lastIndex(where: \.isNewline) { return String(text[text.index(after: end)...]) }
+            return pending.map { $0 + text }
+        }
+        if ran { return "" }
+        let still: Set<String> = ["click", "double_click", "scroll", "move_cursor", "run_steps", "clipboard_read", "clipboard_write", "set_window_frame",
+                                  "launch_app", "list_apps", "list_windows", "get_window_state"]
+        return still.contains(tool) && !["right", "middle"].contains(args["button"]?.string ?? "left") ? pending : nil
     }
 
     /// The text a step puts into the app: typing, or a paste of the clipboard.
@@ -65,15 +97,30 @@ enum CodeSurfaces {
         return !mine.isEmpty && screen.hasSuffix(mine) ? mine : screen
     }
 
-    /// Whether the person's own words named `command`, word for word in order.
+    /// Whether the person's own words named `command`: its words exactly and
+    /// in order, so a `;`, a pipe, a `$(…)` or a backtick he didn't say
+    /// never matches, and with no doubt or question around them ("don't run
+    /// …", "what does … do?"). A command over several lines is never named.
     static func named(_ command: String, in words: String?) -> Bool {
-        let command = CuaPolicy.normalize(command.lowercased())
-        guard let words, !command.isEmpty else { return false }
-        return (" " + CuaPolicy.normalize(words.lowercased()) + " ").contains(" \(command) ")
+        guard let words, !command.contains(where: \.isNewline), !(words.contains("?") && !command.contains("?")) else { return false }
+        let wanted = command.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        let said = words.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !wanted.isEmpty, wanted.count <= said.count else { return false }
+        func plain(_ word: String) -> String {
+            var word = Substring(word)
+            while let last = word.last, ",.!:;\"'\u{201D}\u{2019}".contains(last) { word = word.dropLast() }
+            while let first = word.first, "\"'\u{201C}\u{2018}".contains(first) { word = word.dropFirst() }
+            return String(word)
+        }
+        return (0...said.count - wanted.count).contains { start in
+            let span = start..<start + wanted.count
+            guard said[span].map(plain) == wanted else { return false }
+            return !Consequence.hasNegation((said[..<start] + said[span.upperBound...]).joined(separator: " "))
+        }
     }
 
     static func question(_ command: String, kind: Kind, app: String) -> String {
-        let shown = command.count > 200 ? String(command.prefix(200)) + "\u{2026}" : command
+        let shown = command.count > 200 ? String(command.prefix(120)) + "\u{2026}" + String(command.suffix(79)) : command
         switch (kind, shown.isEmpty) {
         case (.terminal, false): return "Run this in \(app): \u{201C}\(shown)\u{201D}? Say \u{201C}yes, run it\u{201D}, or \u{201C}not yet\u{201D}."
         case (.terminal, true): return "Press Return in \(app)? I can't read the command it would run. Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."

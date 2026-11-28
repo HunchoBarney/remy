@@ -244,17 +244,15 @@ final class NodeTools {
         let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
         if let pid, let app = NSRunningApplication(processIdentifier: pid), let kind = CodeSurfaces.kind(of: app.bundleIdentifier) {
-            let pending = CodeSurfaces.typed[pid] ?? ""
+            let pending = CodeSurfaces.pending(in: pid)
             let clipboard = { NSPasteboard.general.string(forType: .string) }
-            if let command = CodeSurfaces.command(tool, args, kind: kind, pending: pending, screen: codeText(in: pid, kind: kind), clipboard: clipboard) {
-                if !CodeSurfaces.named(command, in: consent.said(run?.id)),
-                   let stop = confirm(CodeSurfaces.question(command, kind: kind, app: app.localizedName ?? "that app"), step: "\(tool)|\(pid)|code", approval: approval) {
-                    return stop
-                }
-                CodeSurfaces.typed[pid] = nil
-                return nil
+            let command = CodeSurfaces.command(tool, args, kind: kind, pending: pending, screen: codeText(in: pid, kind: kind), label: label, clipboard: clipboard)
+            if let command, !CodeSurfaces.named(command, in: consent.said(run?.id)) {
+                let step = [tool, String(pid), args["window_id"]?.integer.map(String.init) ?? "", "code", command].joined(separator: "|")
+                if let stop = confirm(CodeSurfaces.question(command, kind: kind, app: app.localizedName ?? "that app"), step: step, approval: approval) { return stop }
             }
-            if let text = CodeSurfaces.typedText(tool, args, keys: CuaPolicy.keyNames(args), clipboard: clipboard) { CodeSurfaces.typed[pid] = pending + text }
+            CodeSurfaces.remember(CodeSurfaces.pending(after: tool, args, ran: command != nil, pending: pending, clipboard: clipboard), in: pid)
+            if command != nil { return nil }
         }
         switch decision {
         case .deny(let why): return .failed(why)
@@ -322,8 +320,32 @@ final class NodeTools {
     /// its `wait_for`, `expect` and `observe` checks: a run that could press them could answer its own question.
     func touchesRemy(_ args: [String: JSONValue]) -> Bool {
         let own = ProcessInfo.processInfo.processIdentifier
-        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
-        return checks.contains { apps(of: $0).contains(own) } || apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
+        return Self.checks(args).contains { apps(of: $0).contains(own) } || apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
+    }
+
+    /// A call's `wait_for`, `expect` and `observe` checks, which read their own targets.
+    static func checks(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
+        [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
+    }
+
+    /// The app a step acts in, the way cua-driver finds it: its pid, its element token's app, its window's owner or the
+    /// apps its name matches, from the step and then the batch, else the app Remy is working in. Among apps a name
+    /// matches, a code surface comes first, so its check isn't skipped.
+    private func target(_ calls: [String: JSONValue]...) -> Int32? {
+        for args in calls {
+            let pids = apps(of: args)
+            if let pid = pids.first(where: { CodeSurfaces.kind(of: NSRunningApplication(processIdentifier: $0)?.bundleIdentifier) != nil }) ?? pids.first {
+                return pid
+            }
+        }
+        return workingPID
+    }
+
+    /// Refuses a call whose pid and element token are in different apps, so the check can't read one app while the key lands in the other.
+    private func tokenMismatch(_ args: [String: JSONValue]) -> NodeResult? {
+        guard args["pid"] != nil, let token = args["element_token"], let owner = apps(of: ["element_token": token]).first,
+              !apps(of: ["pid": args["pid"] ?? .null]).contains(owner) else { return nil }
+        return .failed("That pid and element_token are in different apps. Give the token's own pid, or leave pid out.")
     }
 
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
@@ -351,7 +373,7 @@ final class NodeTools {
     /// windows: screenshots and screen actions go to its top window.
     private var workingPID: Int32?
     /// The clipboard text this run read, so an address that would carry it off the Mac asks first.
-    private var copied: String?
+    private var copied: [String] = []
 
     /// Password managers: Remy never reads, screenshots or types in them, whoever asks.
     static let passwordManagers: Set<String> = [
@@ -432,7 +454,8 @@ final class NodeTools {
         case "click", "double_click":
             let label = elementLabel(atPixel: x, y)
             let tool = kind == "double_click" ? "double_click" : "click"
-            if let stop = check(tool, ["window_id": .number(Double(shot.windowID))], label: label, pid: shot.pid, approval: approval) { return stop }
+            if let stop = check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left")], label: label, pid: shot.pid,
+                                approval: approval) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
@@ -719,6 +742,9 @@ final class NodeTools {
         if tool == "run_steps" {
             var questions: [NodeResult] = []
             var acted = false
+            let lines = (CodeSurfaces.typed, CodeSurfaces.unsure)
+            var batchRuns = false
+            defer { if !batchRuns { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
             for step in args["steps"]?.array ?? [] {
                 guard let (name, stepArgs) = Self.batchStep(step) else {
                     return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
@@ -728,10 +754,11 @@ final class NodeTools {
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
                 if let foreign = foreignToken(stepArgs) { return foreign }
-                let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
+                if let stop = tokenMismatch(stepArgs) { return stop }
+                let pid = target(stepArgs, args)
                 if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
                 if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
-                if Self.isPasswordManager(apps(of: stepArgs)) { return .failed(Self.passwordManagerRefusal) }
+                if Self.isPasswordManager([pid].compactMap { $0 } + Self.checks(targets).flatMap(apps(of:))) { return .failed(Self.passwordManagerRefusal) }
                 let label = stepArgs["element_token"]?.string.flatMap { labels[$0] }
                     ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : stepArgs["name"]?.string ?? stepArgs["label"]?.string)
                 if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
@@ -750,19 +777,23 @@ final class NodeTools {
                 return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.")
             }
             if let question = questions.first { return question }
+            batchRuns = true
         }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
         if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool), touchesRemy(args) { return .failed(Self.ownWindowRefusal) }
         if let stop = Self.pixelFocusRefusal(tool, args) { return stop }
+        if let stop = tokenMismatch(args) { return stop }
         let targets = apps(of: args)
         if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool),
-           Self.isPasswordManager(targets.isEmpty ? [workingPID].compactMap { $0 } : targets) { return .failed(Self.passwordManagerRefusal) }
+           Self.isPasswordManager((targets.isEmpty ? [workingPID].compactMap { $0 } : targets) + Self.checks(args).flatMap(apps(of:))) {
+            return .failed(Self.passwordManagerRefusal)
+        }
         if !CuaPolicy.observationTools.contains(tool) { try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args) }
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
         }
-        let pid = args["pid"]?.integer.map { Int32($0) } ?? workingPID
+        let pid = target(args)
         if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
             let token = args["element_token"]?.string
@@ -780,7 +811,7 @@ final class NodeTools {
                   let typed = try await typeAtField(args) else { throw error }
             return typed
         }
-        if tool == "clipboard_read" { copied = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n") }
+        if tool == "clipboard_read" { copied.append(result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")) }
         let read = Self.windowRead(tool, result.structured)
         if let read { remember(read, pid: read["pid"]?.integer ?? args["pid"]?.integer, window: read["window_id"]?.integer ?? args["window_id"]?.integer) }
         var text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
@@ -1109,7 +1140,7 @@ final class NodeTools {
             return .failed("Only web addresses and Settings pages open this way.")
         }
         if let stop = check("browser_navigate", ["url": .string(url)], label: app, pid: nil, approval: nil) { return stop }
-        if let copied, Self.carries(url, copied),
+        if copied.contains(where: { Self.carries(url, $0) }),
            let stop = confirm("Open \(parsed.host() ?? "that page") with what you copied in its address? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}.",
                               step: "open_url|\(url)", approval: approval) { return stop }
         if !background, MissionControl.isOpen, !(await MissionControl.close()) {
