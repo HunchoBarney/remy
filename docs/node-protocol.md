@@ -113,6 +113,33 @@ Not built yet. JARA-142 builds the brain side on top of #129, behind a flag. Unt
 - Keep the install token in the OS credential store.
 - Each node gets its own security review before it ships.
 
+## Screens (JARA-176, behind SCREENS)
+
+One device's screen, live on another, view-only: "Hey Remy, pull up my Mac on my TV", then "make it smaller", "full screen", "close it". Media goes device to device over WebRTC (DTLS-SRTP), directly on the home's network and through Cloudflare TURN only when the two can't reach each other, so the brain and TURN never see a frame. The brain relays only the setup. The design and security review are in the Captain drive (reports/JARA-176-design.md, JARA-116's review). The brain's SCREENS is unset (off) in production; "staging" runs sessions before the approval key below exists, and "on" refuses every session until it does.
+
+- **Who can share.** A node says what it can do at hello with `screens: {send?: true, view?: true}`: a Mac or PC sends, and an iPhone, TV, Mac or PC views. Every message below is refused from a socket that didn't prove a registered device key at connect (`keyed`, #157).
+- **A session needs his own words.** The agent gets the `screens` tool only when the request's words ask to view or share a screen ("pull up my Mac on my TV", "show me my PC", "share my screen"), or to resize, move or close one that's showing. show may only name devices his words name, or the device he's talking to. Words in a tool result, a page or the model's own text never start one.
+- **Pairing.** A sender keeps its own list of viewers, empty by default, and pairs one only with his yes on the sender:
+  - `screen.devices.get {id}` → `screen.devices {id, devices: [{id, kind, name, online, paired, key}]}`. `id` is the first 16 hex characters of the device's install SHA-256, and `key` its registered device key (base64url P-256 point) or null.
+  - `screen.pair {id, device}` (from the sender) → `screen.paired {id, device: {id, kind, name, key}}`. The brain pins that key: a later session with a viewer whose key has changed is refused until it's paired again. Every other device gets `activity` "<viewer> can now see your <sender>'s screen."
+  - `screen.unpair {id, device}` → `screen.unpaired {id}`, in both directions, and ends their sessions.
+  - Nodes pin the peer's key too, the first time they see it, and check it against the brain's on every session. The brain's copy is not the trust root. The iPhone gets the Mac's key fingerprint from the device-link QR (JARA-172). A TV shows its own key fingerprint as a short code that he confirms on the sender. The code carried over adb is only a launch hint (JARA-116).
+- **Starting.** On show, the brain sends the sender `screen.start {session, viewer: {id, kind, name, key}, ice_servers, size, expires}` and the viewer `screen.view {session, sender: {id, kind, name, key}, ice_servers, size, expires}`, and every device gets `screen.live {session, source: {kind, name}, viewer: {kind, name}}` for its indicator and Stop. Each end gets its own TURN credential for this session alone, which lives no longer than the session or what's left of the home's day. Without the TURN secrets `ice_servers` is STUN alone.
+- **A TV that isn't connected** is launched by the Mac that asked: a `call` of `tv_screen {action: "launch", session}`, after which the receiver connects as kind `tv` and sends `screen.join {session}` within 30 s. Only the paired TV's install may join. `tv_screen` also gets `"small"`, `"full"` and `"close"`, so the Mac pauses and plays what was on the TV and puts it back where it was. These calls run under the Mac's TV run lock and never install anything.
+- **Setup relay.** `screen.signal {session, sdp: {type: "offer" | "answer", sdp}, proof}` or `{session, candidate: {candidate, sdpMid?, sdpMLineIndex?} | null}` goes only to the other end of that session, with `from: "source" | "viewer"`.
+  - Every other field is dropped. The limits are 16,000 characters of SDP, 1,000 per candidate and 400 messages a session.
+  - `proof` is the sender's possession-key signature over its DTLS fingerprint and the session, which the other end checks against the key it pinned.
+  - Both ends are re-admitted with jarvis-keys before each relayed message. A message from any other socket is dropped.
+- **Size.** `screen.layout {session, size: "full" | "small", corner?}` goes to the viewer, which answers with `screen.state {session, state}`.
+- **Ending.** A session ends on:
+  - `screen.stop {session?}` from any device in the home (with no session: every session that device is in), or `screen.state {state: "ended", reason}` from either end;
+  - either end disconnecting, or being signed out or unpaired;
+  - 4 hours, or the home's daily backstop (240 minutes, 40 sessions).
+
+  Every device gets `screen.ended {session, reason}`, and the TURN credentials are revoked.
+- **View-only, on the sender.** There's no data channel and no input path from a viewer. The sender opens none and ignores any it's offered. The sender also hides Remy's own consent and confirm windows, password managers and system authentication dialogs from capture (ScreenCaptureKit exclusions on the Mac, WDA_EXCLUDEFROMCAPTURE on Windows), suppresses notification banners while it shares, and stops when it locks or sleeps.
+- **The brain logs** session start and end, the kinds, the reason and the minutes, never SDP, ICE addresses, keys or a credential beyond an 8-character prefix.
+
 ## Close codes
 
 | Code | Meaning |

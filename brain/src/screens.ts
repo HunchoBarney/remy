@@ -90,9 +90,9 @@ export const kindsSaid = (text: string) => (Object.keys(SAYS) as Kind[]).filter(
  * he's talking to: the model can't pick a device he didn't name.
  */
 export function screenEnds(text: string, requester: Kind, args: { source?: unknown; on?: unknown }): { source: Kind; viewer: Kind } | { error: string } {
-  const kind = (value: unknown) => (typeof value === "string" && value.trim() ? ARG_KINDS[value.trim().toLowerCase()] ?? null : undefined);
-  const source = kind(args.source) ?? requester;
-  const viewer = kind(args.on) ?? requester;
+  const kind = (value: unknown) => (typeof value === "string" && value.trim() ? ARG_KINDS[value.trim().toLowerCase()] ?? null : requester);
+  const source = kind(args.source);
+  const viewer = kind(args.on);
   if (source === null || viewer === null) return { error: "Say which device: the Mac, the PC, the iPhone or the TV." };
   const said = kindsSaid(text);
   for (const end of [source, viewer]) {

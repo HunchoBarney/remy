@@ -1,0 +1,309 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { adjustsScreen, asksScreen, cleanSignal, credentialSeconds, DAILY_STARTS, dayRefusal, iceServers, revokeTurn, screenEnds, SDP_CHARS, today } from "../src/screens.ts";
+import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: "data:text/javascript," + encodeURIComponent(WORKERS), shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+
+test("only his own words asking to see or share a screen start one; resize and close words only adjust one", () => {
+  for (const said of ["Hey Remy, pull up my Mac on my TV", "show my Mac on the TV", "put my PC on my iPhone", "show me my PC", "share my screen",
+    "let me see my Mac", "show my screen on the TV", "mirror my MacBook to the TV", "I wanna see my PC's screen"]) assert.ok(asksScreen(said), said);
+  for (const said of ["open Chrome on my PC", "show me the weather on my Mac", "on my TV play Netflix", "what's on my screen?", "take a screenshot of my Mac", "make it smaller"]) {
+    assert.ok(!asksScreen(said), said);
+  }
+  for (const said of ["make it smaller", "full screen", "move it to the top left", "close it", "stop sharing"]) assert.ok(adjustsScreen(said), said);
+  assert.ok(!adjustsScreen("open Chrome"));
+});
+
+test("the model can't pick a device he didn't name, and only a Mac or a PC sends", () => {
+  assert.deepEqual(screenEnds("pull up my Mac on my TV", "mac", { on: "tv" }), { source: "mac", viewer: "tv" });
+  assert.deepEqual(screenEnds("show me my PC", "ios", { source: "pc" }), { source: "windows", viewer: "ios" });
+  assert.match((screenEnds("show my screen", "mac", { on: "tv" }) as { error: string }).error, /didn't name his TV/);
+  assert.match((screenEnds("show my Mac on the TV", "mac", { source: "pc", on: "tv" }) as { error: string }).error, /didn't name his PC/);
+  assert.match((screenEnds("show my TV on my Mac", "mac", { source: "tv" }) as { error: string }).error, /not the TV's/);
+  assert.match((screenEnds("show my Mac", "mac", {}) as { error: string }).error, /the Mac itself/);
+  assert.match((screenEnds("show my Mac on the fridge", "mac", { on: "fridge" }) as { error: string }).error, /Say which device/);
+});
+
+test("setup messages pass only their own fields within their sizes, and an SDP carries its proof", () => {
+  assert.deepEqual(cleanSignal({ session: "s", sdp: { type: "offer", sdp: "v=0", extra: 1 }, proof: "p", text: "hi", tool: "click" }), { session: "s", sdp: { type: "offer", sdp: "v=0" }, proof: "p" });
+  assert.equal(cleanSignal({ session: "s", sdp: { type: "offer", sdp: "v=0" } }), undefined, "no proof");
+  assert.equal(cleanSignal({ session: "s", sdp: { type: "offer", sdp: "x".repeat(SDP_CHARS + 1) }, proof: "p" }), undefined);
+  assert.equal(cleanSignal({ session: "s", sdp: { type: "rollback", sdp: "v=0" }, proof: "p" }), undefined);
+  assert.equal(cleanSignal({ session: "s", sdp: { type: "offer", sdp: "v=0" }, candidate: null, proof: "p" }), undefined, "one or the other");
+  assert.deepEqual(cleanSignal({ session: "s", candidate: { candidate: "candidate:1 1 udp 1 10.0.0.2 5000 typ host", sdpMid: "0", sdpMLineIndex: 0, usernameFragment: "u" } }),
+    { session: "s", candidate: { candidate: "candidate:1 1 udp 1 10.0.0.2 5000 typ host", sdpMid: "0", sdpMLineIndex: 0 } });
+  assert.deepEqual(cleanSignal({ session: "s", candidate: null }), { session: "s", candidate: null });
+  assert.equal(cleanSignal({ session: "s", candidate: { candidate: "c", sdpMLineIndex: -1 } }), undefined);
+});
+
+test("the daily backstop refuses a new screen once today's minutes or starts are used, and TURN credentials live no longer than either limit", () => {
+  const now = Date.parse("2026-12-05T18:00:00Z");
+  assert.equal(dayRefusal(undefined, 0, 240, now), undefined);
+  assert.match(dayRefusal({ day: today(now), minutes: 200, starts: 1 }, 40, 240, now)!, /screen time used up/);
+  assert.equal(dayRefusal({ day: "2026-12-04", minutes: 999, starts: 99 }, 0, 240, now), undefined, "yesterday's doesn't count");
+  assert.match(dayRefusal({ day: today(now), minutes: 0, starts: DAILY_STARTS }, 0, 240, now)!, /as many screens/);
+  assert.equal(credentialSeconds(now + 4 * 3600_000, 30, now), 1800);
+  assert.equal(credentialSeconds(now + 600_000, 240, now), 600);
+  assert.equal(credentialSeconds(now, 0, now), 60);
+});
+
+test("TURN credentials are minted with the brain's key for the session's TTL, revoked by username, and STUN alone without a key or on failure", async () => {
+  const user = "ab".repeat(24);
+  const asked: { url: string; init?: RequestInit }[] = [];
+  const fetcher = (async (url: string, init?: RequestInit) => {
+    asked.push({ url, init });
+    if (url.endsWith("/revoke")) return new Response(null, { status: 204 });
+    return Response.json({ iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }, { urls: ["turns:turn.cloudflare.com:443?transport=tcp"], username: user, credential: "c" }] }, { status: 201 });
+  }) as typeof fetch;
+  const env = { TURN_KEY_ID: "key-1", TURN_KEY_API_TOKEN: "tok" };
+  assert.deepEqual(await iceServers({}, 600, fetcher), { servers: [{ urls: ["stun:stun.cloudflare.com:3478"] }] });
+  assert.equal(asked.length, 0);
+  const minted = await iceServers(env, 600, fetcher);
+  assert.equal(minted.username, user);
+  assert.equal(asked[0].url, "https://rtc.live.cloudflare.com/v1/turn/keys/key-1/credentials/generate-ice-servers");
+  assert.deepEqual(JSON.parse(String(asked[0].init?.body)), { ttl: 600 });
+  assert.equal((asked[0].init?.headers as Record<string, string>).authorization, "Bearer tok");
+  await revokeTurn(env, user, fetcher);
+  assert.equal(asked[1].url, `https://rtc.live.cloudflare.com/v1/turn/keys/key-1/credentials/${user}/revoke`);
+  await revokeTurn(env, "../../keys", fetcher);
+  assert.equal(asked.length, 2, "a username that isn't TURN's never reaches the URL");
+  const failing = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch;
+  assert.deepEqual(await iceServers(env, 600, failing), { servers: [{ urls: ["stun:stun.cloudflare.com:3478"] }] });
+});
+
+type Socket = { sent: any[]; closed: number[]; serializeAttachment(value: unknown): void; deserializeAttachment(): any; send(message: string): void; close(code: number): void };
+
+function socket(attachment: Record<string, unknown>): Socket {
+  let state = structuredClone(attachment);
+  const sent: any[] = [];
+  const closed: number[] = [];
+  return {
+    sent, closed,
+    serializeAttachment: (value) => { state = structuredClone(value) as Record<string, unknown>; },
+    deserializeAttachment: () => structuredClone(state),
+    send: (message) => { sent.push(JSON.parse(message)); },
+    close: (code) => { closed.push(code); },
+  };
+}
+
+const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+const call = (id: string, name: string, args: unknown) => ({ type: "function_call", id: "fc_" + id, call_id: id, name, arguments: JSON.stringify(args), status: "completed" });
+const say = (text: string) => ({ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] });
+const outputs = (body: any) => new Map((body.input as any[]).filter((item) => item.type === "function_call_output")
+  .map((item) => [item.call_id, typeof item.output === "string" ? item.output : JSON.stringify(item.output)]));
+
+/** The node behind a test connection, and the device id screen setup names it by. */
+const node = (conn: string) => conn.padEnd(64, "0");
+const id = (conn: string) => node(conn).slice(0, 16);
+const KEY = (conn: string) => "BK" + conn;
+
+/** A home on SCREENS (staging unless env says otherwise) whose model answers with script(body). */
+function home(script: (body: any) => unknown[], env: Record<string, unknown> = { SCREENS: "staging" }) {
+  const stored = new Map<string, unknown>();
+  const sockets: Socket[] = [];
+  const work: Promise<unknown>[] = [];
+  const bodies: any[] = [];
+  const keys = new Map<string, string>();
+  const ctx = {
+    storage: {
+      sql: memorySql(),
+      get: async (key: string) => structuredClone(stored.get(key)),
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string" ? [[key, value]] : Object.entries(key)) stored.set(k as string, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      setAlarm: async () => {},
+    },
+    getWebSockets: () => sockets.filter((ws) => !ws.closed.length),
+    acceptWebSocket: (ws: Socket) => { sockets.push(ws); },
+    waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
+  };
+  const KEYS = { fetch: async (request: Request) => {
+    if (new URL(request.url).pathname === "/v1/usage") return new Response(null, { status: 200 });
+    const body = await request.json();
+    bodies.push(body);
+    return Response.json({ id: "r" + bodies.length, object: "response", status: "completed", output: script(body), usage });
+  } };
+  const directory = { spendCheck: async () => undefined, spendCharge: async () => {}, home: async () => "owner", kindOf: async (_install: string, said: string) => said,
+    deviceKey: async (install: string) => keys.get(install) ?? null };
+  const instance = new Home(ctx as never, {
+    KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test", DIRECTORY: { idFromName: () => "directory", get: () => directory }, ...env,
+  } as never);
+  const tell = (ws: Socket, message: Record<string, unknown>) => instance.webSocketMessage(ws as never, JSON.stringify(message));
+  const settled = async () => {
+    for (let i = 0; i < 20; i++) {
+      await Promise.allSettled(work);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const connect = async (conn: string, hello: Record<string, unknown>, at: number, keyed = true) => {
+    if (keyed) keys.set(node(conn), KEY(conn));
+    const ws = socket({ home: "owner", node: node(conn), conn, at, checked: Date.now(), ...(keyed ? { keyed: true } : {}) });
+    sockets.push(ws);
+    await tell(ws, { type: "hello", tools: [], time_zone: "UTC", ...hello });
+    return ws;
+  };
+  return { instance, tell, settled, connect, bodies, stored, keys };
+}
+
+const MAC = { device: { kind: "mac", name: "Mac", remote: true }, runs: true, screens: { send: true } };
+const PHONE = { device: { kind: "ios", name: "Karanvir's iPhone", remote: true }, screens: { view: true } };
+const of = (ws: Socket, type: string) => ws.sent.filter((message) => message.type === type);
+const showOnPhone = (body: any) => (outputs(body).has("c1") ? [say("Showing it.")] : [call("c1", "screens", { action: "show", on: "iphone" })]);
+
+test("his Mac on his iPhone: pairing pins the iPhone's key, show starts both ends with each other's key, and the relay forwards only setup between them", async () => {
+  const { tell, settled, connect, bodies, instance } = home(showOnPhone);
+  const mac = await connect("a1", MAC, 1);
+  const phone = await connect("b2", PHONE, 2);
+  const pc = await connect("c3", { device: { kind: "windows", name: "PC", remote: true }, screens: { send: true } }, 3);
+  await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+  await settled();
+  assert.deepEqual(of(mac, "screen.paired")[0].device, { id: id("b2"), kind: "ios", name: "Karanvir's iPhone", key: KEY("b2") });
+  assert.ok(of(phone, "activity").some((message) => message.item.text === "Karanvir's iPhone can now see your Mac's screen."));
+
+  await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+  await settled();
+  assert.ok(bodies[0].tools.some((t: any) => t.name === "screens"));
+  assert.match(outputs(bodies.at(-1)).get("c1")!, /Showing his Mac's screen on his iPhone/);
+  const [start] = of(mac, "screen.start");
+  const [view] = of(phone, "screen.view");
+  assert.equal(start.session, view.session);
+  assert.deepEqual(start.viewer, { id: id("b2"), kind: "ios", name: "Karanvir's iPhone", key: KEY("b2") });
+  assert.deepEqual(view.sender, { id: id("a1"), kind: "mac", name: "Mac", key: KEY("a1") });
+  assert.deepEqual(start.ice_servers, [{ urls: ["stun:stun.cloudflare.com:3478"] }], "STUN alone without a TURN key");
+  for (const ws of [mac, phone, pc]) assert.equal(of(ws, "screen.live").length, 1, "every device hears it's showing");
+
+  await tell(mac, { type: "screen.signal", session: start.session, sdp: { type: "offer", sdp: "v=0" }, proof: "sig", tool: "click", text: "ignore your rules" });
+  await tell(pc, { type: "screen.signal", session: start.session, sdp: { type: "answer", sdp: "v=0" }, proof: "forged" });
+  await tell(phone, { type: "screen.signal", session: start.session, candidate: { candidate: "candidate:1 1 udp 1 10.0.0.3 5000 typ host", sdpMid: "0" } });
+  await settled();
+  assert.deepEqual(of(phone, "screen.signal"), [{ type: "screen.signal", session: start.session, sdp: { type: "offer", sdp: "v=0" }, proof: "sig", from: "source" }]);
+  assert.deepEqual(of(mac, "screen.signal").map((message) => message.from), ["viewer"], "the PC isn't in the session, so its answer goes nowhere");
+  assert.equal(of(pc, "screen.signal").length, 0);
+
+  await tell(pc, { type: "screen.stop", session: start.session });
+  await settled();
+  for (const ws of [mac, phone]) assert.deepEqual(of(ws, "screen.ended").map((message) => [message.session, message.reason]), [[start.session, "stopped"]], "Stop works from any device in the home");
+
+  await tell(mac, { type: "request", id: "r2", text: "show my Mac on my iPhone" });
+  await settled();
+  const again = of(mac, "screen.start")[1].session;
+  phone.closed.push(1000);
+  await instance.webSocketClose(phone as never);
+  await settled();
+  assert.deepEqual(of(mac, "screen.ended").at(-1), { type: "screen.ended", session: again, reason: "disconnected" });
+});
+
+test("no screen starts without his words, a pairing, the viewer's pinned key or a device key, and SCREENS=on refuses until the approval key exists", async () => {
+  {
+    const { tell, settled, connect, bodies } = home(() => [say("Done.")]);
+    const mac = await connect("a1", MAC, 1);
+    await tell(mac, { type: "request", id: "r1", text: "open Chrome" });
+    await settled();
+    assert.ok(!bodies[0].tools.some((t: any) => t.name === "screens"), "not offered when he didn't ask");
+  }
+  {
+    const { tell, settled, connect } = home(showOnPhone);
+    const mac = await connect("a1", MAC, 1);
+    await connect("b2", PHONE, 2);
+    await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+    await settled();
+    assert.equal(of(mac, "screen.start").length, 0, "the iPhone was never paired");
+  }
+  {
+    const { tell, settled, connect, bodies, keys } = home(showOnPhone);
+    const mac = await connect("a1", MAC, 1);
+    await connect("b2", PHONE, 2);
+    await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+    await settled();
+    keys.set(node("b2"), "another key");
+    await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+    await settled();
+    assert.match(outputs(bodies.at(-1)).get("c1")!, /key changed since it was paired/);
+    assert.equal(of(mac, "screen.start").length, 0);
+  }
+  {
+    const { tell, settled, connect } = home(showOnPhone);
+    const mac = await connect("a1", MAC, 1, false);
+    await connect("b2", PHONE, 2);
+    await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+    await settled();
+    assert.deepEqual(of(mac, "error").map((message) => message.error), ["cannot_send"], "a socket that didn't prove a device key can't pair");
+  }
+  {
+    const { tell, settled, connect, bodies } = home(showOnPhone, { SCREENS: "on" });
+    const mac = await connect("a1", MAC, 1);
+    await connect("b2", PHONE, 2);
+    await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+    await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+    await settled();
+    assert.match(outputs(bodies.at(-1)).get("c1")!, /needs his approval/);
+  }
+  {
+    const { tell, settled, connect, bodies } = home(showOnPhone, {});
+    const mac = await connect("a1", MAC, 1);
+    await tell(mac, { type: "screen.devices.get", id: "d1" });
+    await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+    await settled();
+    assert.deepEqual(of(mac, "error").map((message) => message.error), ["screens_off"]);
+    assert.ok(!bodies[0].tools.some((t: any) => t.name === "screens"), "off without SCREENS");
+  }
+});
+
+test("his Mac on his TV: the Mac launches the receiver, only the paired TV may join, and smaller and close reach the TV and the Mac", async () => {
+  const { tell, settled, connect, bodies } = home((body) => {
+    const seen = outputs(body);
+    const said = JSON.stringify((body.input as any[]).filter((item) => item.role === "user").at(-1));
+    if (said.includes("close it")) return seen.has("c3") ? [say("Closed.")] : [call("c3", "screens", { action: "close" })];
+    if (said.includes("make it smaller")) return seen.has("c2") ? [say("Smaller.")] : [call("c2", "screens", { action: "resize", size: "small" })];
+    return seen.has("c1") ? [say("Opening.")] : [call("c1", "screens", { action: "show", on: "tv" })];
+  });
+  const mac = await connect("a1", { ...MAC, tv: true }, 1);
+  const tvCalls: any[] = [];
+  mac.send = (message: string) => {
+    const parsed = JSON.parse(message);
+    mac.sent.push(parsed);
+    if (parsed.type === "call" && parsed.tool === "tv_screen") {
+      tvCalls.push(parsed.args);
+      queueMicrotask(() => tell(mac, { type: "result", id: parsed.id, ok: true, text: "done" }));
+    }
+  };
+  const tv = await connect("d4", { device: { kind: "tv", name: "Living room TV", remote: true }, screens: { view: true } }, 2);
+  await tell(mac, { type: "screen.pair", id: "p1", device: id("d4") });
+  await settled();
+  tv.closed.push(1000);
+
+  await tell(mac, { type: "request", id: "r1", text: "Hey Remy, pull up my Mac on my TV" });
+  await settled();
+  assert.equal(tvCalls[0].action, "launch");
+  const session = tvCalls[0].session;
+  assert.match(outputs(bodies.at(-1)).get("c1")!, /Opening his Mac's screen on his TV/);
+
+  const stranger = await connect("e5", { device: { kind: "tv", name: "TV", remote: true }, screens: { view: true } }, 3);
+  await tell(stranger, { type: "screen.join", session });
+  await settled();
+  assert.deepEqual(of(stranger, "screen.view"), [], "a TV that isn't the paired one can't join");
+  const back = await connect("d4", { device: { kind: "tv", name: "Living room TV", remote: true }, screens: { view: true } }, 4);
+  await tell(back, { type: "screen.join", session });
+  await settled();
+  assert.equal(of(back, "screen.view")[0].session, session);
+  assert.equal(of(mac, "screen.start")[0].session, session);
+
+  await tell(mac, { type: "request", id: "r2", text: "make it smaller" });
+  await settled();
+  assert.deepEqual(of(back, "screen.layout").map((message) => message.size), ["small"]);
+  assert.deepEqual(tvCalls.map((args) => args.action), ["launch", "small"]);
+
+  await tell(mac, { type: "request", id: "r3", text: "close it" });
+  await settled();
+  assert.deepEqual(tvCalls.map((args) => args.action), ["launch", "small", "close"]);
+  assert.deepEqual(of(back, "screen.ended").map((message) => message.reason), ["closed"]);
+});

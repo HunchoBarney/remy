@@ -71,6 +71,11 @@ SERVICE_TIER = "ultrafast"
 # The simple-ask lane (src/simple.ts): one short call for a question the home's own data answers, such as the weather here.
 SIMPLE_MODEL = "gpt-6.2-sol"
 SIMPLE_EFFORT = "low"
+# Screens (src/screens.ts): one device's screen on another, view-only. Unset is off. "staging" runs sessions before the
+# approval key exists, so set it only on remy-brain-staging (wrangler deploy --var SCREENS:staging), never here. Away
+# viewing relays through Cloudflare TURN when the secrets TURN_KEY_ID and TURN_KEY_API_TOKEN are set; SCREENS_DAILY_MINUTES
+# (default 240) caps a home's screen minutes a day.
+# SCREENS = "staging"
 KEYS_URL = "https://jarvis-keys.gokayakusa.workers.dev"
 # The beta's daily allowances in cents (src/spend.ts): each tester's home ($2), and every tester's home together ($25). The owner's home isn't capped here; jarvis-keys' caps are his. A home on a paid plan has its plan's limits instead (src/plans.ts).
 BETA_HOME_DAILY_CENTS = "200"
