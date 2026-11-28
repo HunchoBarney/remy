@@ -115,6 +115,10 @@ struct FeedbackView: View {
                     }
                 }
                 .disabled(form.sent)
+            Text("Sent with your name so the Remy team can follow up.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, -6)
             HStack {
                 Text(form.error ?? " ").font(.callout).foregroundStyle(.red).opacity(form.error == nil ? 0 : 1)
                 Spacer()
