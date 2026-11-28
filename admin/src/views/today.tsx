@@ -75,8 +75,7 @@ export function LiveNow() {
                 <span className="relative size-2 rounded-full bg-good" />
               </span>
               <span className="whitespace-nowrap font-medium">{run.person}</span>
-              <span className="truncate text-muted">{run.app} · {run.label}</span>
-              {run.step && <span className="hidden font-mono text-[11px] text-faint sm:inline">{run.step}</span>}
+              <span className="truncate text-muted">{run.app}</span>
             </Row>
           ))}
         </ul>
