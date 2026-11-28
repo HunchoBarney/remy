@@ -1,4 +1,4 @@
-import { sha256 } from "./homes.ts";
+import { OWNER, sha256 } from "./homes.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -88,13 +88,19 @@ export async function verifyApproval(alg: ApprovalAlg, key: string, signature: s
   }
 }
 
-/** A key's short fingerprint, which the device shows and the endorser or the dashboard shows beside it: 8 base32 characters of its SHA-256. */
-export function fingerprint(keySha: string): string {
+/**
+ * A key's short fingerprint, which the device shows and the endorser or the dashboard shows beside it: `groups` groups of
+ * 4 base32 characters from the start of its SHA-256, 20 bits a group.
+ */
+export function fingerprint(keySha: string, groups = 2): string {
   const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  const bits = BigInt(`0x${keySha.slice(0, 10)}`);
-  const chars = Array.from({ length: 8 }, (_, n) => ALPHABET[Number((bits >> BigInt(35 - 5 * n)) & 31n)]).join("");
-  return `${chars.slice(0, 4)}-${chars.slice(4)}`;
+  const bits = BigInt(`0x${keySha.slice(0, 5 * groups)}`);
+  const chars = Array.from({ length: 4 * groups }, (_, n) => ALPHABET[Number((bits >> BigInt(20 * groups - 5 * (n + 1))) & 31n)]).join("");
+  return chars.match(/.{4}/g)!.join("-");
 }
+
+/** How long APPROVAL_RECOVERY lets a locked home with no passkey add one, from the first add it lets through. */
+export const RECOVERY_MS = 30 * 60 * 1000;
 
 /** How long a pending key waits to be trusted. */
 export const PENDING_MS = 10 * 60 * 1000;
@@ -120,6 +126,29 @@ export class ApprovalKeys {
     sql.exec("CREATE TABLE IF NOT EXISTS approval_keys (install TEXT PRIMARY KEY, home TEXT NOT NULL, alg TEXT NOT NULL, key TEXT NOT NULL, key_sha TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS approval_pending (install TEXT PRIMARY KEY, home TEXT NOT NULL, alg TEXT NOT NULL, key TEXT NOT NULL, key_sha TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS approval_nonces (nonce TEXT PRIMARY KEY, install TEXT NOT NULL, purpose TEXT NOT NULL, expires INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS approval_locks (home TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS approval_recovery (id INTEGER PRIMARY KEY CHECK (id = 1), seen INTEGER NOT NULL)");
+  }
+
+  /**
+   * Whether a home is locked: an admin action dropped its last trusted key, so an owner code can't root it again and only
+   * the owner's passkey trusts a key there. Only the owner's home locks.
+   */
+  locked(home: string): boolean {
+    return this.sql.exec("SELECT 1 FROM approval_locks WHERE home = ?", home).toArray().length > 0;
+  }
+
+  /**
+   * Whether APPROVAL_RECOVERY lets a locked home with no passkey add one now: it's `on`, and the first add it let through
+   * was within RECOVERY_MS, so a switch left on can't stay open. Off forgets that first add.
+   */
+  recovery(on: boolean, now = Date.now()): boolean {
+    if (!on) {
+      this.sql.exec("DELETE FROM approval_recovery");
+      return false;
+    }
+    this.sql.exec("INSERT OR IGNORE INTO approval_recovery (id, seen) VALUES (1, ?)", now);
+    return now - Number(this.sql.exec("SELECT seen FROM approval_recovery").toArray()[0]?.seen ?? now) <= RECOVERY_MS;
   }
 
   /** A new nonce for an install and purpose, good for `ms`; null while it holds APPROVAL_NONCES for that purpose. */
@@ -191,6 +220,7 @@ export class ApprovalKeys {
     if (!pending || pending.keySha !== keySha) return null;
     this.sql.exec("INSERT OR REPLACE INTO approval_keys (install, home, alg, key, key_sha, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)", install, pending.home, pending.alg, pending.key, pending.keySha, by, now);
     this.sql.exec("DELETE FROM approval_pending WHERE install = ?", install);
+    this.sql.exec("DELETE FROM approval_locks WHERE home = ?", pending.home);
     console.log(JSON.stringify({ event: "approval_key_trusted", install: install.slice(0, 12), by: by.slice(0, 12) }));
     return this.trusted(install, pending.home);
   }
@@ -217,12 +247,20 @@ export class ApprovalKeys {
     return key !== null && verifyApproval(key.alg, key.key, answer.signature, approveMessage(answer.confirm, answer.nonce, requester, answer.target, answer.expires, answer.action));
   }
 
-  /** Drops installs' approval keys, pending keys and nonces: they were removed, revoked or reset. */
-  forget(installs: string[]): void {
+  /**
+   * Drops installs' approval keys, pending keys and nonces: they were removed, revoked or reset. When that takes the owner's
+   * home's last trusted key, the home locks; true then.
+   */
+  forget(installs: string[], now = Date.now()): boolean {
+    const owner = this.rooted(OWNER);
     for (const install of installs) {
       this.sql.exec("DELETE FROM approval_keys WHERE install = ?", install);
       this.sql.exec("DELETE FROM approval_pending WHERE install = ?", install);
       this.sql.exec("DELETE FROM approval_nonces WHERE install = ?", install);
     }
+    if (!owner || this.rooted(OWNER)) return false;
+    this.sql.exec("INSERT OR IGNORE INTO approval_locks (home, at) VALUES (?, ?)", OWNER, now);
+    console.log(JSON.stringify({ event: "approval_home_locked" }));
+    return true;
   }
 }

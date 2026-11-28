@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { admin, api, type ApiDeps } from "../src/api.ts";
-import { type ApprovalAlg, ApprovalKeys, approveMessage, actionHash, endorseMessage, fingerprint, jcs, PENDING_MS, registerMessage, verifyApproval } from "../src/approval-keys.ts";
+import { type ApprovalAlg, ApprovalKeys, approveMessage, actionHash, endorseMessage, fingerprint, jcs, PENDING_MS, RECOVERY_MS, registerMessage, verifyApproval } from "../src/approval-keys.ts";
 import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/device-keys.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
-import { OwnerPasskeys, rootChallenge, rootMessage } from "../src/passkeys.ts";
+import { addMessage, OwnerPasskeys, removeMessage, rootChallenge, rootMessage } from "../src/passkeys.ts";
 import { memorySql } from "./sqlite.ts";
 
 const b64url = (data: ArrayBuffer | Uint8Array) => Buffer.from(data instanceof Uint8Array ? data : new Uint8Array(data)).toString("base64url");
@@ -21,6 +21,32 @@ async function approvalKey(alg: ApprovalAlg = "es256", bits = 2048) {
   const key = b64url(await crypto.subtle.exportKey("spki", pair.publicKey));
   const sign = async (message: string) => b64url(await crypto.subtle.sign(alg === "es256" ? { name: "ECDSA", hash: "SHA-256" } : { name: "RSASSA-PKCS1-v1_5" }, pair.privateKey, utf8(message)));
   return { alg, key, keySha: await sha256(key), sign, pair };
+}
+
+/** The owner's passkey as his authenticator holds it, and the webauthn.create the dashboard sends for it over a brain challenge. */
+async function ownerPasskey(rp = "admin.remy.test", origin = "https://admin.remy.test") {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const credential = b64url(utf8("cred-1"));
+  const key = b64url(await crypto.subtle.exportKey("spki", pair.publicKey));
+  const point = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  const create = async (nonce: string, { flags = 0x45, type = "webauthn.create", from = origin, id = credential, attested = point, sent = key, extra = [] as number[] } = {}) => {
+    const rawId = Buffer.from(id, "base64url");
+    const cose = [0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20, ...attested.subarray(1, 33), 0x22, 0x58, 0x20, ...attested.subarray(33, 65)];
+    const data = new Uint8Array([...new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(rp))), flags, 0, 0, 0, 0, ...new Uint8Array(16), rawId.length >> 8, rawId.length & 255, ...rawId, ...cose, ...extra]);
+    const client = utf8(JSON.stringify({ type, challenge: nonce, origin: from, crossOrigin: false }));
+    return { nonce, credential, key: sent, authenticator_data: b64url(data), client_data_json: b64url(client), rp, origin, transports: ["internal", "hybrid", "bogus"] };
+  };
+  let count = 0;
+  /** This passkey's user-verified webauthn.get over `challenge`: a DER signature over authData ‖ SHA-256(clientDataJSON). */
+  const get = async (challenge: string) => {
+    const data = new Uint8Array([...new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(rp))), 0x05, 0, 0, 0, ++count]);
+    const client = utf8(JSON.stringify({ type: "webauthn.get", challenge, origin }));
+    const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new Uint8Array([...data, ...new Uint8Array(await crypto.subtle.digest("SHA-256", client))])));
+    const int = (bytes: Uint8Array) => { let b = bytes; while (b.length > 1 && b[0] === 0 && !(b[1] & 0x80)) b = b.subarray(1); return b[0] & 0x80 ? new Uint8Array([0, ...b]) : b; };
+    const [r, s] = [int(raw.subarray(0, 32)), int(raw.subarray(32))];
+    return { credential, authenticator_data: b64url(data), client_data_json: b64url(client), signature: b64url(new Uint8Array([0x30, 4 + r.length + s.length, 0x02, r.length, ...r, 0x02, s.length, ...s])) };
+  };
+  return { pair, credential, key, rp, origin, create, get };
 }
 
 test("JCS matches RFC 8785's own example", () => {
@@ -141,7 +167,8 @@ test("a remote yes counts only as the requester's trusted key's signature over t
 /** A brain whose Macs sign in with device keys and, optionally, approval keys. */
 function brain({ ownerGrant = true } = {}) {
   const sql = memorySql();
-  const deps: ApiDeps = { checkInstall: async () => 200, accounts: new Accounts(sql), devices: new DeviceKeys(sql), approvals: new ApprovalKeys(sql), passkeys: new OwnerPasskeys(sql), inbox: new Inbox(sql), ownerGrant, cliToken: "cli" };
+  const notices: string[] = [];
+  const deps: ApiDeps = { checkInstall: async () => 200, accounts: new Accounts(sql), devices: new DeviceKeys(sql), approvals: new ApprovalKeys(sql), passkeys: new OwnerPasskeys(sql), inbox: new Inbox(sql), ownerGrant, cliToken: "cli", notify: async (home, text) => { notices.push(`${home}: ${text}`); } };
   const challenge = async (token: string) => (await (await api(new Request("https://brain/v1/device/challenge", { method: "POST", headers: { authorization: `Bearer ${token}` } }), deps))!.json() as { nonce: string }).nonce;
   /** A redeem with a device proof, and an approval key signed over the same nonce when `approval` is given. */
   const redeem = async (token: string, code: string, approval?: Awaited<ReturnType<typeof approvalKey>>, tamper?: (sent: Record<string, unknown>) => void) => {
@@ -166,7 +193,7 @@ function brain({ ownerGrant = true } = {}) {
     }), deps, via);
     return { status: reply.status, body: await reply.json().catch(() => null) as Record<string, any> | null };
   };
-  return { deps, redeem, dashboard };
+  return { deps, redeem, dashboard, notices };
 }
 
 test("D-1 root for an invited home: the first fresh invite redeem trusts its approval key; a later device's stays pending; a failed redeem stores nothing", async () => {
@@ -196,8 +223,9 @@ test("D-1 root for an invited home: the first fresh invite redeem trusts its app
   assert.equal((await redeem(install(4), last.code, await approvalKey())).body.approval_key, "pending", "the home is rooted, so a new device needs an endorsement");
 });
 
-test("D-1 root for the owner's home: an owner code leaves the key pending until his passkey trusts it on the dashboard", async () => {
+test("D-1 fallback for the owner's home: once it's rooted, a later device's key stays pending until his passkey trusts it on the dashboard", async () => {
   const { deps, redeem, dashboard } = brain();
+  assert.equal((await redeem(install(5), (await deps.accounts.ownerCode()).code, await approvalKey())).body.approval_key, "trusted");
   const macKey = await approvalKey();
   const { code } = await deps.accounts.ownerCode();
   assert.equal((await redeem(install(1), code, macKey)).body.approval_key, "pending");
@@ -205,11 +233,18 @@ test("D-1 root for the owner's home: an owner code leaves the key pending until 
   const listed = (await dashboard("/admin/approval-keys")).body!;
   assert.deepEqual(listed.pending.map((key: { install: string; fingerprint: string }) => [key.install, key.fingerprint]), [[me, fingerprint(macKey.keySha)]]);
 
-  const passkey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
-  const credential = b64url(utf8("cred-1"));
-  const origin = "https://admin.remy.test";
-  const rp = "admin.remy.test";
-  assert.equal((await dashboard("/admin/passkeys", { credential, key: b64url(await crypto.subtle.exportKey("spki", passkey.publicKey)), rp, origin })).status, 201);
+  deps.accounts.kind(me, "mac", "Studio");
+  deps.accounts.kind(me, "pc", "Evil");
+  assert.deepEqual([listed.pending[0].kind, listed.pending[0].name], [null, null], "the hello hadn't come yet");
+  const named = (await dashboard("/admin/approval-keys")).body!.pending[0];
+  assert.deepEqual([named.kind, named.name], ["mac", "Studio"], "the pending row carries the device's kind and name; a hello of another kind renames nothing");
+  assert.deepEqual((await dashboard(`/admin/approval-keys/${me}/challenge`)).body, { error: "no_passkey" }, "Trust with no passkey sends the owner to Add passkey");
+
+  const owner = await ownerPasskey();
+  const { pair: { privateKey }, credential, rp, origin } = owner;
+  const passkey = { privateKey };
+  const nonce0 = (await dashboard("/admin/passkeys/challenge")).body!.challenge;
+  assert.equal((await dashboard("/admin/passkeys", await owner.create(nonce0))).status, 201);
   let count = 0;
   /** The dashboard's WebAuthn assertion over a root challenge, as a passkey makes it: DER signature over authData ‖ SHA-256(clientDataJSON). */
   const assert_ = async (challenge: string, { flags = 0x05, from = origin, bump = true } = {}) => {
@@ -248,6 +283,108 @@ test("D-1 root for the owner's home: an owner code leaves the key pending until 
   const off = brain({ ownerGrant: false });
   assert.equal((await off.dashboard(`/admin/approval-keys/${me}/challenge`)).status, 403, "only while ADMIN_OWNER_GRANT is on");
   assert.equal((await off.dashboard("/admin/passkeys", { credential, key: "x", rp, origin })).status, 403);
+  assert.equal((await off.dashboard("/admin/passkeys/challenge")).status, 403);
+});
+
+test("A-2: a passkey is added only by a user-verified webauthn.create over the brain's own challenge whose attested id and key are the ones sent", async () => {
+  const { dashboard } = brain();
+  const owner = await ownerPasskey();
+  const other = await ownerPasskey();
+  const challenge = async () => (await dashboard("/admin/passkeys/challenge")).body!.nonce as string;
+  const add = async (body: unknown) => (await dashboard("/admin/passkeys", body)).status;
+  assert.equal(await add(await owner.create("A".repeat(43))), 400, "a challenge the brain never issued");
+  const used = await challenge();
+  assert.equal(await add(await owner.create(used, { flags: 0x41 })), 400, "user present but not verified");
+  assert.equal(await add(await owner.create(used)), 400, "a failed attempt spent its challenge");
+  assert.equal(await add(await owner.create(await challenge(), { flags: 0x05 })), 400, "no attested credential data");
+  assert.equal(await add(await owner.create(await challenge(), { type: "webauthn.get" })), 400, "an assertion, not a registration");
+  assert.equal(await add(await owner.create(await challenge(), { from: "https://evil.test" })), 400, "another origin");
+  assert.equal(await add({ ...(await owner.create(await challenge())), origin: "https://remy.test" }), 400, "an origin outside the RP id");
+  assert.equal(await add(await owner.create(await challenge(), { sent: other.key })), 400, "a key other than the attested one");
+  assert.equal(await add(await owner.create(await challenge(), { attested: new Uint8Array(await crypto.subtle.exportKey("raw", other.pair.publicKey)) })), 400, "attested key isn't the SPKI sent");
+  assert.equal(await add({ ...(await owner.create(await challenge())), credential: Buffer.from("cred-2").toString("base64url") }), 400, "another credential id");
+  assert.equal(await add(await owner.create(await challenge(), { extra: [0] })), 400, "bytes after the key with no extensions flag");
+  const tampered = async (change: (data: Uint8Array) => Uint8Array) => {
+    const sent = await owner.create(await challenge());
+    return { ...sent, authenticator_data: b64url(change(new Uint8Array(Buffer.from(sent.authenticator_data, "base64url")))) };
+  };
+  const cose = 55 + Buffer.from(owner.credential, "base64url").length;
+  const at = (offset: number, value: number) => (data: Uint8Array) => { data[offset] = value; return data; };
+  assert.equal(await add(await tampered(at(0, 0))), 400, "an rpIdHash for another RP id");
+  assert.equal(await add(await tampered(at(cose + 4, 0x27))), 400, "a COSE alg other than ES256");
+  assert.equal(await add(await tampered(at(cose + 6, 0x02))), 400, "a curve other than P-256");
+  assert.equal(await add(await tampered((data) => data.subarray(0, data.length - 1))), 400, "a COSE key cut short");
+  const crossed = await owner.create(await challenge());
+  const client = JSON.parse(Buffer.from(crossed.client_data_json, "base64url").toString());
+  assert.equal(await add({ ...crossed, client_data_json: b64url(utf8(JSON.stringify({ ...client, crossOrigin: true }))) }), 400, "a cross-origin registration");
+  assert.equal(await add(await owner.create(await challenge(), { from: "https://admin.remy.test/" })), 400, "an origin that isn't a bare origin");
+  assert.equal(await add(await owner.create(await challenge())), 201);
+  assert.deepEqual((await dashboard("/admin/passkeys")).body!.passkeys.map((p: Record<string, unknown>) => [p.credential, p.rp, p.origin, p.transports]),
+    [[owner.credential, owner.rp, owner.origin, ["internal", "hybrid"]]]);
+});
+
+test("P-2: only the first passkey comes in on a registration alone; a later add and any remove need an existing passkey's assertion, and each tells the owner's devices", async () => {
+  const { dashboard, notices } = brain();
+  const first = await ownerPasskey();
+  const second = await ownerPasskey();
+  const secondId = Buffer.from("cred-2").toString("base64url");
+  const challenge = async () => (await dashboard("/admin/passkeys/challenge")).body!;
+  assert.equal((await challenge()).endorse, false);
+  assert.equal((await dashboard("/admin/passkeys", await first.create((await challenge()).nonce))).status, 201);
+  assert.equal(notices.length, 1);
+  const issued = await challenge();
+  assert.equal(issued.endorse, true);
+  const forged = await second.create(issued.nonce, { id: secondId });
+  assert.deepEqual((await dashboard("/admin/passkeys", { ...forged, credential: secondId })).body, { error: "passkey_required" }, "a registration alone can't add a second passkey");
+  const again = await challenge();
+  assert.equal((await dashboard("/admin/passkeys", { ...(await second.create(again.nonce, { id: secondId })), credential: secondId, assertion: await first.get(await rootChallenge(addMessage(secondId, await sha256(first.key), again.nonce))) })).status, 400, "an assertion over another key");
+  const third = await challenge();
+  assert.equal((await dashboard("/admin/passkeys", { ...(await second.create(third.nonce, { id: secondId })), credential: secondId, assertion: await first.get(await rootChallenge(addMessage(secondId, await sha256(second.key), third.nonce))) })).status, 201);
+  assert.equal(notices.length, 2);
+  assert.equal((await dashboard(`/admin/passkeys/${secondId}/remove`, { nonce: "x", assertion: await first.get("x") })).status, 401, "no remove nonce");
+  const removal = (await dashboard(`/admin/passkeys/${secondId}/challenge`)).body!;
+  assert.equal(removal.challenge, await rootChallenge(removeMessage(secondId, removal.nonce)));
+  assert.equal((await dashboard(`/admin/passkeys/${secondId}/remove`, { nonce: removal.nonce, assertion: await first.get(await rootChallenge(removeMessage(first.credential, removal.nonce))) })).status, 401, "signed for another credential");
+  const removal2 = (await dashboard(`/admin/passkeys/${secondId}/challenge`)).body!;
+  assert.deepEqual((await dashboard(`/admin/passkeys/${secondId}/remove`, { nonce: removal2.nonce, assertion: await first.get(removal2.challenge) })).body, { credential: secondId, removed: true });
+  assert.equal(notices.length, 3);
+  assert.ok(notices.every((notice) => notice.startsWith(`${OWNER}: `)));
+  assert.equal((await dashboard(`/admin/passkeys/${secondId}/challenge`)).status, 404);
+  assert.deepEqual((await dashboard(`/admin/passkeys/${first.credential}/challenge`)).body, { error: "last_passkey" }, "R-2: the last passkey stays, so a bare first add never opens again");
+});
+
+test("P-2: two first adds racing across their awaits: one comes in and the other is refused without an assertion", async () => {
+  const { dashboard } = brain();
+  const one = await ownerPasskey();
+  const two = await ownerPasskey();
+  const twoId = Buffer.from("cred-2").toString("base64url");
+  const [a, b] = [(await dashboard("/admin/passkeys/challenge")).body!, (await dashboard("/admin/passkeys/challenge")).body!];
+  assert.ok(a.endorse === false && b.endorse === false);
+  const [ra, rb] = await Promise.all([dashboard("/admin/passkeys", await one.create(a.nonce)), dashboard("/admin/passkeys", { ...(await two.create(b.nonce, { id: twoId })), credential: twoId })]);
+  assert.deepEqual([ra.status, rb.status].sort(), [201, 400]);
+  assert.equal((await dashboard("/admin/passkeys")).body!.passkeys.length, 1);
+});
+
+test("D-03: a fresh redeem claims its device key before it spends the code, and a failed redeem drops it", async () => {
+  const { deps, redeem } = brain();
+  const sam = await deps.accounts.invite({});
+  assert.equal((await redeem(install(1), "REMY-0000-0000")).status, 400);
+  assert.equal(deps.devices.key(await hash(1)), null, "the wrong code left no key behind");
+  const reply = await redeem(install(1), sam.code);
+  assert.deepEqual([reply.status, reply.body.device_key], [200, "registered"], "the device that redeems next registers its own key");
+});
+
+test("D-03: a failed redeem never drops a key it didn't claim itself, such as the one a parallel redeem from the same device registered", async () => {
+  const { deps, redeem } = brain();
+  const me = await hash(2);
+  const check = deps.devices.check.bind(deps.devices);
+  deps.devices.check = async (...args) => {
+    const checked = await check(...args);
+    if ("unregistered" in checked && checked.unregistered) deps.devices.register(me, checked.unregistered);
+    return checked;
+  };
+  assert.equal((await redeem(install(2), "REMY-0000-0000")).status, 400);
+  assert.notEqual(deps.devices.key(me), null, "the parallel redeem's key is still registered");
 });
 
 test("removing an install, reissuing a code and revoking an account drop approval keys, and the dashboard removes one", async () => {
@@ -280,3 +417,57 @@ test("two first redeems racing with different device keys: one registers and the
   assert.deepEqual(results.map((result) => result.status).sort(), [200, 401]);
   assert.equal(results.find((result) => result.status === 200)?.body.device_key, "registered");
 });
+
+test("the owner's home is rooted by his first owner-code redeem, as an invite roots a home, and every root is announced", async () => {
+  const { deps, redeem, notices } = brain();
+  const first = await approvalKey();
+  const reply = await redeem(install(1), (await deps.accounts.ownerCode()).code, first);
+  assert.deepEqual([reply.status, reply.body.approval_key], [200, "trusted"]);
+  assert.equal(deps.approvals.trusted(await hash(1), OWNER)?.by, "owner_code");
+  assert.deepEqual(notices, [`${OWNER}: A new device can now approve purchases in your home (key ${fingerprint(first.keySha)}). If that wasn't you, remove it in Remy.`]);
+  assert.equal((await redeem(install(2), (await deps.accounts.ownerCode()).code, await approvalKey())).body.approval_key, "pending", "a rooted home needs an Allow or his passkey");
+  const sam = await deps.accounts.invite({});
+  await redeem(install(3), sam.code, await approvalKey());
+  assert.equal(notices.length, 2, "an invited home's root is announced there too");
+  assert.ok(notices[1].startsWith(`${sam.account.id}: `));
+});
+
+test("dropping the owner's home's last trusted key by any admin path locks it: no code re-roots it, and no bare first passkey comes in without APPROVAL_RECOVERY", async () => {
+  for (const drop of ["approval-key", "device-key", "install"] as const) {
+    const { deps, redeem, dashboard, notices } = brain();
+    await redeem(install(1), (await deps.accounts.ownerCode()).code, await approvalKey());
+    await redeem(install(2), (await deps.accounts.ownerCode()).code, await approvalKey());
+    const me = await hash(1);
+    const path = { "approval-key": `/admin/approval-keys/${me}/remove`, "device-key": `/admin/installs/${me}/device-key/reset`, install: `/admin/installs/${me}/revoke` }[drop];
+    assert.equal((await dashboard(path, {})).status, 200, drop);
+    assert.equal(deps.approvals.locked(OWNER), true, `${drop} locks the owner's home`);
+    assert.ok(notices.at(-1)!.includes("last approval key was removed"), drop);
+    assert.equal((await redeem(install(3), (await deps.accounts.ownerCode()).code, await approvalKey())).body.approval_key, "pending", `${drop}: a locked home isn't rooted by a code`);
+    const owner = await ownerPasskey();
+    assert.deepEqual((await dashboard("/admin/passkeys", await owner.create((await dashboard("/admin/passkeys/challenge")).body!.nonce))).body, { error: "home_locked" }, drop);
+  }
+});
+
+test("APPROVAL_RECOVERY lets a locked home add its first passkey for 30 minutes from the first add, and his passkey's Trust unlocks the home", async () => {
+  const { deps, redeem, dashboard } = brain();
+  await redeem(install(1), (await deps.accounts.ownerCode()).code, await approvalKey());
+  await dashboard(`/admin/approval-keys/${await hash(1)}/remove`, {});
+  const macKey = await approvalKey();
+  await redeem(install(2), (await deps.accounts.ownerCode()).code, macKey);
+  deps.approvalRecovery = true;
+  const owner = await ownerPasskey();
+  assert.equal((await dashboard("/admin/passkeys", await owner.create((await dashboard("/admin/passkeys/challenge")).body!.nonce))).status, 201);
+  const me = await hash(2);
+  const issued = (await dashboard(`/admin/approval-keys/${me}/challenge`)).body!;
+  assert.equal((await dashboard(`/admin/approval-keys/${me}/trust`, { key_sha256: macKey.keySha, nonce: issued.nonce, ...(await owner.get(issued.challenge)) })).status, 200);
+  assert.equal(deps.approvals.locked(OWNER), false, "a trusted key unlocks the home");
+
+  const keys = new ApprovalKeys(memorySql());
+  const start = Date.now();
+  assert.equal(keys.recovery(true, start), true);
+  assert.equal(keys.recovery(true, start + RECOVERY_MS), true);
+  assert.equal(keys.recovery(true, start + RECOVERY_MS + 1), false, "a switch left on closes 30 minutes after the first add");
+  assert.equal(keys.recovery(false, start + RECOVERY_MS + 2), false);
+  assert.equal(keys.recovery(true, start + RECOVERY_MS + 3), true, "turning it off and on again opens a new window");
+});
+
