@@ -157,8 +157,8 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
       const key = checked.unregistered;
       if (key && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
-      const claimed = key !== undefined && fresh && deps.devices.register(install, key);
-      if (key && fresh && !claimed) return error(401, "device_proof_invalid");
+      const claimed = key !== undefined && fresh && deps.devices.key(install) === null && deps.devices.register(install, key);
+      if (key && fresh && deps.devices.key(install) !== key) return error(401, "device_proof_invalid");
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
       if (!("account" in redeemed)) {
         if (claimed) deps.devices.forget([install]);

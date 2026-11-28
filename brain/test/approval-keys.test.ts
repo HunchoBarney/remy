@@ -292,6 +292,20 @@ test("A-2: a passkey is added only by a user-verified webauthn.create over the b
   assert.equal(await add(await owner.create(await challenge(), { attested: new Uint8Array(await crypto.subtle.exportKey("raw", other.pair.publicKey)) })), 400, "attested key isn't the SPKI sent");
   assert.equal(await add({ ...(await owner.create(await challenge())), credential: Buffer.from("cred-2").toString("base64url") }), 400, "another credential id");
   assert.equal(await add(await owner.create(await challenge(), { extra: [0] })), 400, "bytes after the key with no extensions flag");
+  const tampered = async (change: (data: Uint8Array) => Uint8Array) => {
+    const sent = await owner.create(await challenge());
+    return { ...sent, authenticator_data: b64url(change(new Uint8Array(Buffer.from(sent.authenticator_data, "base64url")))) };
+  };
+  const cose = 55 + Buffer.from(owner.credential, "base64url").length;
+  const at = (offset: number, value: number) => (data: Uint8Array) => { data[offset] = value; return data; };
+  assert.equal(await add(await tampered(at(0, 0))), 400, "an rpIdHash for another RP id");
+  assert.equal(await add(await tampered(at(cose + 4, 0x27))), 400, "a COSE alg other than ES256");
+  assert.equal(await add(await tampered(at(cose + 6, 0x02))), 400, "a curve other than P-256");
+  assert.equal(await add(await tampered((data) => data.subarray(0, data.length - 1))), 400, "a COSE key cut short");
+  const crossed = await owner.create(await challenge());
+  const client = JSON.parse(Buffer.from(crossed.client_data_json, "base64url").toString());
+  assert.equal(await add({ ...crossed, client_data_json: b64url(utf8(JSON.stringify({ ...client, crossOrigin: true }))) }), 400, "a cross-origin registration");
+  assert.equal(await add(await owner.create(await challenge(), { from: "https://admin.remy.test/" })), 400, "an origin that isn't a bare origin");
   assert.equal(await add(await owner.create(await challenge())), 201);
   assert.deepEqual((await dashboard("/admin/passkeys")).body!.passkeys.map((p: Record<string, unknown>) => [p.credential, p.rp, p.origin, p.transports]),
     [[owner.credential, owner.rp, owner.origin, ["internal", "hybrid"]]]);
@@ -304,6 +318,19 @@ test("D-03: a fresh redeem claims its device key before it spends the code, and 
   assert.equal(deps.devices.key(await hash(1)), null, "the wrong code left no key behind");
   const reply = await redeem(install(1), sam.code);
   assert.deepEqual([reply.status, reply.body.device_key], [200, "registered"], "the device that redeems next registers its own key");
+});
+
+test("D-03: a failed redeem never drops a key it didn't claim itself, such as the one a parallel redeem from the same device registered", async () => {
+  const { deps, redeem } = brain();
+  const me = await hash(2);
+  const check = deps.devices.check.bind(deps.devices);
+  deps.devices.check = async (...args) => {
+    const checked = await check(...args);
+    if ("unregistered" in checked && checked.unregistered) deps.devices.register(me, checked.unregistered);
+    return checked;
+  };
+  assert.equal((await redeem(install(2), "REMY-0000-0000")).status, 400);
+  assert.notEqual(deps.devices.key(me), null, "the parallel redeem's key is still registered");
 });
 
 test("removing an install, reissuing a code and revoking an account drop approval keys, and the dashboard removes one", async () => {
