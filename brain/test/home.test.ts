@@ -70,3 +70,133 @@ test("each status names its request and start, and a step repeated three times w
   await Promise.all(calls);
   link.close();
 });
+
+test("JARA-139-11: a connection whose install jarvis-keys has since revoked is closed on its next message, and runs nothing", async () => {
+  const stored = new Map<string, unknown>();
+  const ctx = { storage: { sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); } }, getWebSockets: () => [], waitUntil: () => {} };
+  let status = 200;
+  const asked: string[] = [];
+  const KEYS = { fetch: async (request: Request) => { asked.push(new URL(request.url).pathname); return new Response("{}", { status }); } };
+  const minute = 60 * 1000;
+  let attachment: Record<string, unknown> = { home: `acct_${"1".repeat(20)}`, install: "jv1_x", checked: Date.now() - minute };
+  const closed: number[] = [];
+  const sent: any[] = [];
+  const ws = {
+    serializeAttachment: (value: Record<string, unknown>) => { attachment = structuredClone(value); },
+    deserializeAttachment: () => structuredClone(attachment),
+    send: (message: string) => { sent.push(JSON.parse(message)); },
+    close: (code: number) => { closed.push(code); },
+  };
+  let bound: string | null = `acct_${"1".repeat(20)}`;
+  const DIRECTORY = { idFromName: (name: string) => name, get: () => ({ home: async () => bound }) };
+  const home = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", DIRECTORY } as never);
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "quick.pin", id: "q1", text: "weather", pinned: true }));
+  assert.deepEqual(asked, [], "checked a minute ago, so not asked again");
+  attachment.checked = Date.now() - 6 * minute;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "quick.pin", id: "q2", text: "weather", pinned: true }));
+  assert.deepEqual([asked, closed], [["/v1/usage"], []]);
+  assert.ok((attachment.checked as number) > Date.now() - minute);
+  status = 403;
+  attachment.checked = Date.now() - 6 * minute;
+  sent.length = 0;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "feed.detail", id: "f1", item: "gmail:1" }));
+  assert.deepEqual(closed, [4003]);
+  assert.deepEqual(sent, []);
+
+  status = 200;
+  bound = null;
+  attachment.checked = Date.now() - 6 * minute;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "feed.detail", id: "f2", item: "gmail:1" }));
+  assert.deepEqual(closed, [4003, 4003], "an install the Directory no longer binds to this home is closed too");
+  assert.deepEqual(sent, []);
+});
+
+test("a recheck that can't reach jarvis-keys or the Directory keeps the connection and still runs its message", async () => {
+  const stored = new Map<string, unknown>();
+  const ctx = { storage: { sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); } }, getWebSockets: () => [], waitUntil: () => {} };
+  let keysDown = true;
+  const KEYS = { fetch: async () => { if (keysDown) throw new Error("service binding unavailable"); return new Response("{}"); } };
+  const DIRECTORY = { idFromName: (name: string) => name, get: () => ({ home: async () => { throw new Error("directory unavailable"); } }) };
+  let attachment: Record<string, unknown> = { home: `acct_${"1".repeat(20)}`, install: "jv1_x", checked: Date.now() - 6 * 60 * 1000 };
+  const closed: number[] = [];
+  const ws = {
+    serializeAttachment: (value: Record<string, unknown>) => { attachment = structuredClone(value); },
+    deserializeAttachment: () => structuredClone(attachment),
+    send: () => {},
+    close: (code: number) => { closed.push(code); },
+  };
+  const home = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", DIRECTORY } as never);
+  const checked = attachment.checked;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "memory.learning", id: "m1", on: false }));
+  assert.equal(stored.get("learning"), false, "the message ran while jarvis-keys was down");
+  keysDown = false;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "memory.learning", id: "m2", on: true }));
+  assert.equal(stored.get("learning"), true, "the message ran while the Directory was down");
+  assert.deepEqual(closed, []);
+  assert.equal(attachment.checked, checked, "an unanswered recheck is asked again on the next message");
+});
+
+test("a wipe waits for the Supermemory writes still running before it erases the namespace, so none lands after", async () => {
+  const order: string[] = [];
+  let land!: () => void;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const what = `${init?.method} ${new URL(String(input)).pathname}`;
+    if (what.endsWith("/document")) await new Promise<void>((resolve) => { land = resolve; });
+    order.push(what);
+    return new Response("{}");
+  }) as typeof fetch;
+  try {
+    const ctx = {
+      storage: { sql: memorySql(), get: async () => undefined, put: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => { order.push("deleteAll"); } },
+      getWebSockets: () => [], waitUntil: () => {},
+    };
+    const name = `acct_${"1".repeat(20)}`;
+    const DIRECTORY = { idFromName: (id: string) => id, get: () => ({ callsTake: async (_home: string, _service: string, wanted: number) => ({ granted: wanted }), spendCharge: async () => {} }) };
+    const home = new Home(ctx as never, { SUPERMEMORY_API_KEY: "test", DIRECTORY } as never);
+    (home as any).memoryFor(name).learn("He takes his coffee black.", "America/Los_Angeles");
+    const wiping = home.wipe(name);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(order, [], "the namespace isn't erased while a write is still out");
+    land();
+    await wiping;
+    assert.deepEqual(order, [`POST /ns/remy:${name}/document`, `DELETE /ns/remy:${name}`, "deleteAll"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a revoke whose Composio account outlives its delete answers 502 wipe_failed through a real Home.wipe, with the home's storage kept", async () => {
+  const { api } = await import("../src/api.ts");
+  const { Accounts } = await import("../src/accounts.ts");
+  const { Inbox } = await import("../src/inbox.ts");
+  const asked: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname } = new URL(String(input));
+    asked.push(`${init?.method ?? "GET"} ${pathname}`);
+    return pathname.endsWith("/connected_accounts") ? Response.json({ items: [{ id: "ca_1" }] }) : Response.json({});
+  }) as typeof fetch;
+  try {
+    const stored = new Map<string, unknown>();
+    let erased = false;
+    const ctx = {
+      storage: {
+        sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); },
+        delete: async (key: string) => stored.delete(key), deleteAlarm: async () => {}, deleteAll: async () => { erased = true; },
+      },
+      getWebSockets: () => [], waitUntil: () => {},
+    };
+    const home = new Home(ctx as never, { COMPOSIO_API_KEY: "test" } as never);
+    const sql = memorySql();
+    const accounts = new Accounts(sql);
+    const { account } = await accounts.invite({});
+    const reply = await api(new Request(`https://brain/admin/accounts/${account.id}/revoke`, { method: "POST", headers: { authorization: "Bearer admin" } }),
+      { checkInstall: async () => 200, accounts, inbox: new Inbox(sql), adminToken: "admin", wipe: (name) => home.wipe(name) });
+    assert.deepEqual([reply?.status, await reply?.json()], [502, { error: "wipe_failed" }]);
+    assert.equal(erased, false);
+    assert.ok(asked.includes("DELETE /api/v3.1/connected_accounts/ca_1"), asked.join(", "));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

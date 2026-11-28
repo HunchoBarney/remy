@@ -89,6 +89,13 @@ export class SupermemoryMemory implements Memory {
     return (await reply.json().catch(() => ({}))) as T;
   }
 
+  /** Deletes the whole namespace now, for a home being removed; throws unless Supermemory confirms it (or never had it). */
+  async erase(): Promise<void> {
+    await this.call("DELETE", "", undefined, 10_000).catch((error) => {
+      if ((error as { status?: unknown }).status !== 404) throw error;
+    });
+  }
+
   /** Runs a write after the reply; a failure is logged, and an unsynced fact is retried on the next request. */
   private write(work: () => Promise<unknown>): void {
     this.defer(work().catch((error) => console.error("supermemory write failed", String(error))));

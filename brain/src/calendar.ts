@@ -45,6 +45,12 @@ export class Undos {
     this.sql.exec("INSERT OR REPLACE INTO undo_actions (activity, at, action) VALUES (?, ?, ?)", activity, this.now(), JSON.stringify(action));
   }
 
+  /** The undo kept for `activity`, left in place. */
+  peek(activity: string): AppAction | undefined {
+    const row = this.sql.exec("SELECT action FROM undo_actions WHERE activity = ? AND at >= ?", activity, this.now() - 7 * DAY).toArray()[0];
+    return row ? JSON.parse(String(row.action)) : undefined;
+  }
+
   take(activity: string): AppAction | undefined {
     const row = this.sql.exec("SELECT action FROM undo_actions WHERE activity = ? AND at >= ?", activity, this.now() - 7 * DAY).toArray()[0];
     this.sql.exec("DELETE FROM undo_actions WHERE activity = ?", activity);

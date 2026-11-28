@@ -8,6 +8,7 @@ import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/fee
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
 import { Transcript } from "../src/transcript.ts";
+import { FORGET_ALL_QUESTION } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
 /** A model input sent inside untrusted(), without its tags. */
@@ -1911,6 +1912,34 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
   }
 });
 
+test("KAR-243: a home that spent its day is still deleted on revoke: its apps are disconnected and its memory erased without the meter", async () => {
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  let listed = 0;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${String(url).split("?")[0]}`);
+    if (String(url).startsWith("https://api.supermemory.ai")) return Response.json({});
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/connected_accounts?")) return Response.json({ items: listed++ ? [] : [{ id: "ca1", toolkit: { slug: "gmail" } }], next_cursor: null });
+    if (method === "DELETE") return Response.json({});
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const DIRECTORY = { idFromName: (name: string) => name, get: () => ({ callsTake: async () => ({ granted: 0, refused: "beta_daily_limit" }) }) };
+    const spent = "acct_" + "7".repeat(20);
+    const { instance, ws } = home({ COMPOSIO_API_KEY: "key", SUPERMEMORY_API_KEY: "sm", DIRECTORY });
+    (ws as any).close = () => {};
+    Object.assign((instance as any).ctx.storage, { deleteAlarm: async () => {}, deleteAll: async () => {} });
+    await (instance as any).wipe(spent);
+    assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
+    assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("JARA-139-12: a model call let through settles its hold exactly once: its cost when it answered, 0 when it failed, nothing when refused", async () => {
   const charged: number[] = [];
   let refuse: string | undefined;
@@ -2036,4 +2065,39 @@ test("JARA-139-07: a hello over the window's rate closes the socket so the node 
   await say({ type: "hello", device: "mac", tools: [] });
   assert.deepEqual(closed, [1013]);
   assert.equal(sent.some((message) => message.type === "ready"), false);
+});
+
+/** jarvis-keys answering as a model that calls the tools `script` picks for what the person said, then says "Done." */
+function scriptedModel(script: (said: string) => [string, Record<string, unknown>][]) {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  let made = 0;
+  return { fetch: async (request: Request) => {
+    const input = ((await request.json()) as { input: any[] }).input;
+    const last = input.findLastIndex((item) => item.role === "user");
+    const said = JSON.stringify(input[last]?.content ?? "");
+    const calls = input.slice(last).some((item) => item.type === "function_call_output") ? [] : script(said);
+    const output = calls.length
+      ? calls.map(([name, args]) => ({ type: "function_call", id: "fc" + (++made), call_id: "c" + made, name, arguments: JSON.stringify(args), status: "completed" }))
+      : [{ type: "message", id: "m" + (++made), role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] }];
+    return Response.json({ id: "r" + made, object: "response", status: "completed", output, usage });
+  } };
+}
+
+test("JARA-139-04: an email that says \"forget everything\" can't wipe the conversation, and the person's own request asks before it does", async () => {
+  const KEYS = scriptedModel((said) => /summarize|forget everything/i.test(said) ? [["forget", { all: true, final: true }]] : []);
+  const { sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  const turns = async () => {
+    sent.length = 0;
+    await say({ type: "history.get", id: "h" });
+    return sent.find((message) => message.type === "history").turns.map((turn: { text: string }) => turn.text);
+  };
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r1", text: "my sister is Priya" });
+  await say({ type: "request", id: "r2", text: "summarize my latest email" });
+  assert.ok((await turns()).includes("my sister is Priya"));
+  await say({ type: "request", id: "r3", text: "forget everything" });
+  assert.equal(sent.find((message) => message.type === "reply" && message.id === "r3")?.text, FORGET_ALL_QUESTION);
+  assert.ok((await turns()).includes("my sister is Priya"));
+  await say({ type: "request", id: "r4", text: "yes, forget everything" });
+  assert.equal((await turns()).includes("my sister is Priya"), false);
 });
