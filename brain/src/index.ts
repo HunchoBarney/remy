@@ -16,7 +16,7 @@ import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
 import { caps, type CallRefusal, INGEST_CENTS_PER_CHAR, type PlanUsage, type Refusal as SpendRefusal, type Service, Spend } from "./spend.ts";
-import { HANDOFF_IS_TASK, isPlan, OWNER_ULTRAFAST, type Plan, PLANS, TASK_STEPS } from "./plans.ts";
+import { isPlan, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
@@ -87,6 +87,7 @@ type Inbound =
   | { type: "feed.unmute"; id: string; app: string; sender: string }
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
+  | { type: "usage.get"; id: string }
   | { type: "place.set"; id: string; place: Place }
   | { type: "place.mac"; place: Place }
   | { type: "confirm.answer"; id: string; yes: boolean }
@@ -152,7 +153,7 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review"];
+const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -228,17 +229,14 @@ export class Directory extends DurableObject<Env> {
     return this.accounts.home(install);
   }
 
-  /**
-   * Whether a home may make another model call today, holding `hold` cents of its day when it may; the refusal when it
-   * may not. A `task` call makes its request a task, which a paid home needs a task left for (src/spend.ts).
-   */
-  spendCheck(home: string, hold = 0, task = false): SpendRefusal | undefined {
-    return this.spend.check(home, caps(this.env), hold, Date.now(), task);
+  /** Whether a home may make another model call, holding `hold` cents of its day when it may; the refusal when it may not. */
+  spendCheck(home: string, hold = 0): SpendRefusal | undefined {
+    return this.spend.check(home, caps(this.env), hold);
   }
 
-  /** Whether a paid home has a task left this month (src/spend.ts); its money is checked on each call instead. */
-  taskCheck(home: string): SpendRefusal | undefined {
-    return this.spend.taskCheck(home);
+  /** The faster tier a paid home's next waited-on call may run on, from its day's speed allowance (src/spend.ts). */
+  speedTier(home: string): string | undefined {
+    return this.spend.speedTier(home);
   }
 
   /** The plan an account's home is on (src/plans.ts); null on the beta's caps. */
@@ -246,9 +244,13 @@ export class Directory extends DurableObject<Env> {
     return this.spend.plan(home);
   }
 
-  /** A paid home's request ended: counts it when it was a task, and says whether to tell the person how much they've used. */
-  planFinished(home: string, task: boolean): { percent: number; warn: boolean } | undefined {
-    return this.spend.finished(home, task);
+  /**
+   * A paid home's request ended: counts it when it was a big job (analytics only), and returns its month so far, with
+   * whether the month's one usage notice is due now.
+   */
+  planFinished(home: string, task: boolean): { usage: PlanUsage; notice: boolean } | undefined {
+    const usage = this.spend.finished(home, task);
+    return usage && { usage, notice: usage.percent >= NOTICE_PERCENT && this.spend.notice(home) };
   }
 
   /** A paid home's month so far against its plan, for the owner's dashboard; undefined on the beta's caps. */
@@ -256,9 +258,12 @@ export class Directory extends DurableObject<Env> {
     return this.spend.planUsage(home);
   }
 
-  /** Adds what one model call cost to a home's day, and gives back the `hold` its check took at `heldAt`. */
-  spendCharge(home: string, cents: number, hold = 0, heldAt = Date.now()): void {
-    this.spend.settle(home, cents, hold, heldAt);
+  /**
+   * Adds what one model call cost to a home's day, and gives back the `hold` its check took at `heldAt`. `premium`,
+   * what its faster tier added over Standard, is spent from the day's speed allowance.
+   */
+  spendCharge(home: string, cents: number, hold = 0, heldAt = Date.now(), premium = 0): void {
+    this.spend.settle(home, cents, hold, heldAt, Date.now(), premium);
   }
 
   /** Takes up to `count` of a home's calls to a paid service for today (src/spend.ts). */
@@ -312,9 +317,6 @@ export class Home extends DurableObject<Env> {
   private pending?: string;
   /** The run that stopped to ask `pending`, whose label and colour its approval carries on. */
   private pendingRun?: { label: string; slot: number };
-  /** The steps the run took before it asked `pending`, and whether it was handed to an agent: its approval carries both into the task count. */
-  private pendingSteps = 0;
-  private pendingHandoff = false;
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, and when it was asked. */
   private pendingConfirm?: { id: string; at: number };
@@ -421,27 +423,24 @@ export class Home extends DurableObject<Env> {
 
   /**
    * The home's allowance for its model calls, kept by the Directory (src/spend.ts). The owner's is never checked, only
-   * counted. A paid home's request (`task`) also needs a task left once it's about to become one: from its first call
-   * when it was handed to an agent, or at the step that makes it TASK_STEPS long. `task.steps` counts the tool steps
-   * its replies asked for and were let run.
+   * counted. A call of `turn` while it isn't an agent run, so the person is waiting on it, runs on a faster tier while
+   * SERVICE_TIER is set: the owner's on SERVICE_TIER, uncapped, and a paid home's from its day's speed allowance. Every
+   * other call runs at Standard.
    */
-  private budget(home: string | undefined, task?: { steps: number; handoff: boolean }): Budget | undefined {
+  private budget(home: string | undefined, turn?: Turn): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
     return {
-      check: async (hold) => (home === OWNER ? undefined : (await directory.spendCheck(home, hold, task?.handoff ?? false)) as SpendRefusal | undefined),
-      charge: (cents, hold, checkedAt) => {
+      check: async (hold) => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
+      charge: (cents, hold, checkedAt, premium) => {
         const held = home === OWNER ? 0 : hold;
-        if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt));
+        if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt, premium));
       },
-      ...(task ? {
-        step: async (steps: number) => {
-          const total = task.steps + steps;
-          const refused = total >= TASK_STEPS ? (await directory.taskCheck(home)) as SpendRefusal | undefined : undefined;
-          if (!refused) task.steps = total;
-          return refused;
-        },
-      } : {}),
+      tier: async () => {
+        if (!turn || turn.agent || !this.env.SERVICE_TIER) return undefined;
+        if (home === OWNER) return this.env.SERVICE_TIER;
+        return ACCOUNT.test(home) ? directory.speedTier(home) : undefined;
+      },
     };
   }
 
@@ -451,6 +450,25 @@ export class Home extends DurableObject<Env> {
     const plan = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).plan(home);
     return isPlan(plan) ? plan : null;
   }
+  /**
+   * A paid home's request ended (src/spend.ts): tells its windows `usage.notice` the first time in a month its usage
+   * reaches NOTICE_PERCENT, and `usage.paused` after each request once the month's budget is used up, when tasks pause
+   * until the plan renews or is upgraded. Both carry the month so far and `resets_at`, the next UTC month's start.
+   */
+  private async planned(home: string, task: boolean): Promise<void> {
+    const ended = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planFinished(home, task).catch((error) => {
+      console.error(JSON.stringify({ event: "plan_count_failed", error: error instanceof Error ? error.name : "error" }));
+      return undefined;
+    });
+    if (!ended) return;
+    const { usage } = ended;
+    const type = usage.budget.cents >= usage.budget.limit ? "usage.paused" : ended.notice ? "usage.notice" : undefined;
+    if (!type) return;
+    const [year, month] = usage.month.split("-").map(Number);
+    const event = JSON.stringify({ type, usage, resets_at: Date.UTC(year, month, 1) });
+    for (const ws of this.ctx.getWebSockets()) ws.send(event);
+  }
+
 
   /**
    * `fetch` for one of the home's paid services, which takes one of its metered calls first (src/spend.ts) and
@@ -615,12 +633,17 @@ export class Home extends DurableObject<Env> {
       briefed = brief(shown, events.map((event) => ({ ...event, app: app(event.calendar) })), forecast, now, timeZone);
     }
     const read = reads ? connected.filter((slug) => !this.feed.readFailed(slug)) : [];
+    const sockets = this.ctx.getWebSockets().filter((ws) => ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).suggestions);
+    const today = new Date(now).toLocaleDateString("en-CA", { timeZone });
+    const said = await this.ctx.storage.get<{ day: string; count: number }>("spokenAlerts");
+    const spoken = said?.day === today ? said : { day: today, count: 0 };
     for (const suggestion of this.suggestions.found(found, now, read, briefed, (item) => this.feed.hidden(item))) {
       console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
-      for (const ws of this.ctx.getWebSockets()) {
-        if (((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).suggestions) ws.send(JSON.stringify({ type: "suggestion", suggestion }));
-      }
+      const speak = sockets.length > 0 && spoken.count < SPOKEN_ALERTS_PER_DAY;
+      if (speak) spoken.count++;
+      for (const ws of sockets) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
     }
+    if (spoken.count !== (said?.day === today ? said.count : 0)) await this.ctx.storage.put("spokenAlerts", spoken);
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
@@ -704,6 +727,7 @@ export class Home extends DurableObject<Env> {
       case "feed.unmute":
       case "quick.pin":
       case "quick.remove":
+      case "usage.get":
       case "place.set":
       case "confirm.answer":
       case "memory.list":
@@ -918,6 +942,8 @@ export class Home extends DurableObject<Env> {
       case "quick.remove":
         this.quick.remove(String(message.text ?? ""));
         return send({ type: "quick", id: message.id, items: this.quick.items() });
+      case "usage.get":
+        return send({ type: "usage", id: message.id, usage: (await this.plan(home)) ? (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planUsage(home!)) ?? null : null });
       case "place.set": {
         const set = checkedPlace(message.place, "set");
         if (!set) return send({ type: "error", id: message.id, error: "That place is missing its city or coordinates." });
@@ -938,11 +964,7 @@ export class Home extends DurableObject<Env> {
           await this.answer(ws, crypto.randomUUID(), "yes", [], "typed");
           return;
         }
-        const steps = this.pendingSteps + 1;
-        const handedOff = this.pendingHandoff;
         this.pending = this.pendingAction = this.pendingConfirm = undefined;
-        this.pendingSteps = 0;
-        this.pendingHandoff = false;
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const apps = await this.apps(home);
         const ran = this.local(action, { home, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action);
@@ -952,14 +974,8 @@ export class Home extends DurableObject<Env> {
         const unsure = result.unsure === true;
         const name = app?.name ?? "The app";
         const actions = [`${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed" : "failed"}`];
-        const used = home && (await this.plan(home))
-          ? await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planFinished(home, result.ok && (steps >= TASK_STEPS || (HANDOFF_IS_TASK && handedOff))).catch((error) => {
-            console.error(JSON.stringify({ event: "plan_count_failed", error: error instanceof Error ? error.name : "error" }));
-            return undefined;
-          })
-          : undefined;
-        const said = result.ok ? "Done." : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : "That didn't work.";
-        const turn = this.transcript.add({ who: "remy", text: used?.warn ? `${said} You've used ${used.percent}% of this month's plan.` : said, actions });
+        const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : "That didn't work.", actions });
+        if (await this.plan(home)) await this.planned(home!, false);
         const history = await this.history();
         history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : `failed (${untrusted(app?.name ?? "app", result.text.slice(0, 160))})`}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
@@ -1174,8 +1190,6 @@ export class Home extends DurableObject<Env> {
   private ask(ws: WebSocket, ask: Ask): void {
     this.pending = ask.prompt;
     this.pendingAction = ask.action;
-    this.pendingSteps = 0;
-    this.pendingHandoff = false;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
     ws.send(JSON.stringify({ type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS }));
@@ -1577,11 +1591,6 @@ export class Home extends DurableObject<Env> {
     turn.pending = this.pending;
     turn.pendingAction = this.pendingAction;
     const asked = this.pendingAction;
-    const approving = this.pending !== undefined && affirmative(text);
-    const before = approving ? this.pendingSteps : 0;
-    const handedOff = handoff || (approving && this.pendingHandoff);
-    this.pendingSteps = 0;
-    this.pendingHandoff = false;
     this.pending = undefined;
     this.pendingAction = undefined;
     this.pendingRun = undefined;
@@ -1619,10 +1628,7 @@ export class Home extends DurableObject<Env> {
       },
     };
     const plan = await this.plan(attachment.home);
-    const ultrafast = attachment.home === OWNER ? OWNER_ULTRAFAST : plan ? PLANS[plan].ultrafast : "never";
-    const tier = via !== "typed" && !handedOff && ultrafast === "spoken" ? this.env.SERVICE_TIER : undefined;
-    const work = { steps: before, handoff: HANDOFF_IS_TASK && handedOff };
-    const client = keysClient(this.env, attachment.install, model, tier, this.budget(attachment.home, plan ? work : undefined));
+    const client = keysClient(this.env, attachment.install, model, undefined, this.budget(attachment.home, turn));
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
     const lane = !turn.pending && !handoff && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
@@ -1630,7 +1636,7 @@ export class Home extends DurableObject<Env> {
     if (lane === "weather") {
       const weather = await forecast;
       link.status({ state: "thinking" });
-      simple = weather && await simpleAnswer(client, this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, timeZone, false), text, turn.abort.signal, tier)
+      simple = weather && await simpleAnswer(client, this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, timeZone, false), text, turn.abort.signal)
         .catch((error) => {
           if (!turn.abort.signal.aborted) console.error(JSON.stringify({ event: "simple_failed", lane, error: error instanceof Error ? error.name : "error" }));
           return undefined;
@@ -1660,7 +1666,7 @@ export class Home extends DurableObject<Env> {
       else {
         turn.abort.signal.throwIfAborted();
         const answer = await checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }),
-          [...history, system(notes), user(text)], windowCheck(client, this.env.MODEL, turn, goal(history, text), tier));
+          [...history, system(notes), user(text)], windowCheck(client, this.env.MODEL, turn, goal(history, text)));
         reply = spoken(answer) || "Done.";
       }
     } catch (error) {
@@ -1686,14 +1692,7 @@ export class Home extends DurableObject<Env> {
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
     if (this.runs.get(id) === run) this.runs.delete(id);
-    if (plan) {
-      const task = state === "done" && !turn.abort.signal.aborted && ((work.steps > before && work.steps >= TASK_STEPS) || work.handoff);
-      const used = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planFinished(attachment.home!, task).catch((error) => {
-        console.error(JSON.stringify({ event: "plan_count_failed", error: error instanceof Error ? error.name : "error" }));
-        return undefined;
-      });
-      if (used?.warn) reply = `${reply} You've used ${used.percent}% of this month's plan.`;
-    }
+    if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (handoff || turn.actions.length >= TASK_STEPS));
     const items: AgentInputItem[] = [user(text)];
     if (turn.actions.length) items.push(system(`What Remy did on the ${link.device}, with what its tools reported: ${untrusted(link.device, turn.actions.join("; "))}`));
     const kept = turn.private ? masked(reply) : reply;
@@ -1719,8 +1718,6 @@ export class Home extends DurableObject<Env> {
       this.pending = turn.consent;
       this.pendingAction = turn.consentAction;
       this.pendingRun = tag;
-      this.pendingSteps = work.steps;
-      this.pendingHandoff = handedOff;
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
       const tool = this.pendingAction?.tool ?? "";
       ws.send(JSON.stringify({

@@ -1,22 +1,25 @@
 import { OWNER } from "./homes.ts";
 import type { Sql } from "./memory.ts";
-import { type Plan, PLANS, isPlan, WARN_PERCENT } from "./plans.ts";
+import { type Plan, PLANS, isPlan, SPEED_TIERS, ULTRAFAST_SHARE } from "./plans.ts";
 
 /** The beta's daily allowances, in cents: each tester's home, and every tester's home together. */
 export interface Caps { home: number; all: number }
 export const DEFAULT_CAPS: Caps = { home: 200, all: 2500 };
 
-/** Why a model call was refused: the home's beta allowance, the whole beta's, or its plan's day, month or tasks. */
-export type Refusal = "beta_daily_limit" | "beta_service_limit" | "plan_daily_limit" | "plan_monthly_limit" | "plan_task_limit";
+/** Why a model call was refused: the home's beta allowance, the whole beta's, or its plan's month. */
+export type Refusal = "beta_daily_limit" | "beta_service_limit" | "plan_monthly_limit";
 
 /** A paid home's month so far (src/plans.ts): the one read the owner's dashboard and the home itself use. */
 export interface PlanUsage {
   plan: Plan;
   month: string;
-  tasks: { used: number; limit: number };
   budget: { cents: number; limit: number };
   today: { cents: number; guard: number };
-  /** What the person sees: the larger of tasks and budget used, 0 to 100. */
+  /** What faster processing added over Standard today, against the day's speed allowance. */
+  speed: { cents: number; allowance: number };
+  /** Big jobs this month (src/plans.ts TASK_STEPS), for analytics only. */
+  tasks: number;
+  /** The share of the month's budget used, 0 to 100; the Home adds Live minutes for what the person sees. */
   percent: number;
 }
 
@@ -56,17 +59,19 @@ export function caps(env: { BETA_HOME_DAILY_CENTS?: string; BETA_DAILY_CENTS?: s
 
 /**
  * What each home's model calls cost the brain each day (UTC), so testers stay
- * inside the beta's allowances and paid homes inside their plan's day, month
- * and tasks. The owner's home is counted but never refused: jarvis-keys' own
- * caps are his. A call already in flight when a home crosses its cap still
- * finishes, so a day can end a few cents over.
+ * inside the beta's allowances and paid homes inside their plan's month, with
+ * their speed for the day (src/plans.ts). The owner's home is counted but never
+ * refused: jarvis-keys' own caps are his. A call already in flight when a home
+ * crosses its cap still finishes, so a day can end a few cents over.
  */
 export class Spend {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS spend (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
     sql.exec("CREATE TABLE IF NOT EXISTS calls (home TEXT NOT NULL, day TEXT NOT NULL, service TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (home, day, service))");
     sql.exec("CREATE TABLE IF NOT EXISTS plans (account TEXT PRIMARY KEY, plan TEXT NOT NULL, at INTEGER NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS tasks (home TEXT NOT NULL, month TEXT NOT NULL, count INTEGER NOT NULL, warned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (home, month))");
+    sql.exec("CREATE TABLE IF NOT EXISTS tasks (home TEXT NOT NULL, month TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (home, month))");
+    sql.exec("CREATE TABLE IF NOT EXISTS notices (home TEXT NOT NULL, month TEXT NOT NULL, PRIMARY KEY (home, month))");
+    sql.exec("CREATE TABLE IF NOT EXISTS speed (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
   }
 
   /** The plan an account's home is on; null for the beta's caps or the owner. */
@@ -83,31 +88,31 @@ export class Spend {
 
   /**
    * Whether the home may make another model call now; the refusal when it may not. A `hold` is charged at once when
-   * it may, so calls checked at the same time can't all pass under the cap; the call's charge settles it. A `task`
-   * call is one that makes its request a task, which a paid home may make only while its month has tasks left.
+   * it may, so calls checked at the same time can't all pass under the cap; the call's charge settles it.
    */
-  check(home: string, caps: Caps, hold = 0, now = Date.now(), task = false): Refusal | undefined {
-    const refused = this.refusal(home, caps, now, task);
+  check(home: string, caps: Caps, hold = 0, now = Date.now()): Refusal | undefined {
+    const refused = this.refusal(home, caps, now);
     if (!refused) this.charge(home, hold, now);
     return refused;
   }
 
-  /** Whether a paid home has a task left this month: `plan_task_limit` when it hasn't. Money isn't checked here. */
-  taskCheck(home: string, now = Date.now()): "plan_task_limit" | undefined {
+  /**
+   * The faster tier a paid home's next waited-on call may run on: Ultrafast while its day's speed allowance is under
+   * ULTRAFAST_SHARE used, then Fast until it's all used; undefined (Standard) after that, past the daily guard, or for
+   * a home on no plan.
+   */
+  speedTier(home: string, now = Date.now()): string | undefined {
     const used = this.planUsage(home, now);
-    return used && used.tasks.used >= used.tasks.limit ? "plan_task_limit" : undefined;
+    if (!used || used.today.cents >= used.today.guard || used.budget.cents >= used.budget.limit) return undefined;
+    if (used.speed.cents < used.speed.allowance * ULTRAFAST_SHARE) return SPEED_TIERS.first;
+    return used.speed.cents < used.speed.allowance ? SPEED_TIERS.then : undefined;
   }
 
-  private refusal(home: string, caps: Caps, now: number, task = false): Refusal | undefined {
+  private refusal(home: string, caps: Caps, now: number): Refusal | undefined {
     if (home === OWNER) return undefined;
     const day = utcDay(now);
     const plan = this.plan(home);
-    if (plan) {
-      const used = this.planUsage(home, now)!;
-      if (used.today.cents >= used.today.guard) return "plan_daily_limit";
-      if (used.budget.cents >= used.budget.limit) return "plan_monthly_limit";
-      return task ? this.taskCheck(home, now) : undefined;
-    }
+    if (plan) return this.planUsage(home, now)!.budget.cents >= PLANS[plan].monthCents ? "plan_monthly_limit" : undefined;
     const all = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE day = ? AND home != ? AND home NOT IN (SELECT account FROM plans)", day, OWNER).toArray()[0]?.cents ?? 0);
     if (all >= caps.all) return "beta_service_limit";
     const own = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
@@ -133,22 +138,23 @@ export class Spend {
     return { granted };
   }
 
-  /**
-   * A paid home's request ended: counts it when it was a task, and says whether this is the first time this month its
-   * usage reached WARN_PERCENT, so Remy tells the person once. Undefined for a home on no plan.
-   */
-  finished(home: string, task: boolean, now = Date.now()): { percent: number; warn: boolean } | undefined {
+  /** A paid home's request ended: counts it when it was a big job (analytics only), and returns its month so far. */
+  finished(home: string, task: boolean, now = Date.now()): PlanUsage | undefined {
     if (!this.plan(home)) return undefined;
-    const month = utcMonth(now);
     if (task) {
       this.sql.exec("DELETE FROM tasks WHERE month < ?", utcMonth(now - KEEP_DAYS * DAY));
-      this.sql.exec("INSERT INTO tasks (home, month, count) VALUES (?, ?, 1) ON CONFLICT (home, month) DO UPDATE SET count = count + 1", home, month);
+      this.sql.exec("INSERT INTO tasks (home, month, count) VALUES (?, ?, 1) ON CONFLICT (home, month) DO UPDATE SET count = count + 1", home, utcMonth(now));
     }
-    const { percent } = this.planUsage(home, now)!;
-    const warned = Number(this.sql.exec("SELECT warned FROM tasks WHERE home = ? AND month = ?", home, month).toArray()[0]?.warned ?? 0);
-    if (percent < WARN_PERCENT || warned) return { percent, warn: false };
-    this.sql.exec("INSERT INTO tasks (home, month, count, warned) VALUES (?, ?, 0, 1) ON CONFLICT (home, month) DO UPDATE SET warned = 1", home, month);
-    return { percent, warn: true };
+    return this.planUsage(home, now);
+  }
+
+  /** Whether the home's usage notice is still to be shown this month; marks it shown. */
+  notice(home: string, now = Date.now()): boolean {
+    const month = utcMonth(now);
+    if (this.sql.exec("SELECT 1 FROM notices WHERE home = ? AND month = ?", home, month).toArray().length) return false;
+    this.sql.exec("DELETE FROM notices WHERE month < ?", utcMonth(now - KEEP_DAYS * DAY));
+    this.sql.exec("INSERT INTO notices (home, month) VALUES (?, ?)", home, month);
+    return true;
   }
 
   /** A paid home's month so far against its plan; undefined for a home on no plan. */
@@ -157,18 +163,27 @@ export class Spend {
     if (!plan) return undefined;
     const limits = PLANS[plan];
     const month = utcMonth(now);
+    const day = utcDay(now);
     const tasks = Number(this.sql.exec("SELECT count FROM tasks WHERE home = ? AND month = ?", home, month).toArray()[0]?.count ?? 0);
     const cents = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE home = ? AND day LIKE ?", home, `${month}-%`).toArray()[0]?.cents ?? 0);
-    const today = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, utcDay(now)).toArray()[0]?.cents ?? 0);
-    const share = Math.max(limits.tasks > 0 ? tasks / limits.tasks : 1, limits.monthCents > 0 ? cents / limits.monthCents : 1);
+    const today = Number(this.sql.exec("SELECT cents FROM spend WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
+    const speed = Number(this.sql.exec("SELECT cents FROM speed WHERE home = ? AND day = ?", home, day).toArray()[0]?.cents ?? 0);
     return {
-      plan, month, tasks: { used: tasks, limit: limits.tasks }, budget: { cents: round(cents), limit: limits.monthCents },
-      today: { cents: round(today), guard: limits.dayCents }, percent: Math.min(100, Math.max(0, Math.round(share * 100))),
+      plan, month, budget: { cents: round(cents), limit: limits.monthCents }, today: { cents: round(today), guard: limits.dayCents },
+      speed: { cents: round(speed), allowance: limits.speedCents }, tasks,
+      percent: Math.min(100, Math.max(0, Math.round(limits.monthCents > 0 ? (100 * cents) / limits.monthCents : 100))),
     };
   }
 
-  /** Charges a model call's cost to today and gives its hold back to the day it was taken, so a call over midnight UTC leaves neither day wrong. */
-  settle(home: string, cents: number, hold: number, heldAt: number, now = Date.now()): void {
+  /**
+   * Charges a model call's cost to today and gives its hold back to the day it was taken, so a call over midnight UTC
+   * leaves neither day wrong. `premium`, what its faster tier added over Standard, is spent from today's speed allowance.
+   */
+  settle(home: string, cents: number, hold: number, heldAt: number, now = Date.now(), premium = 0): void {
+    if (premium > 0) {
+      this.sql.exec("DELETE FROM speed WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
+      this.sql.exec("INSERT INTO speed (home, day, cents) VALUES (?, ?, ?) ON CONFLICT (home, day) DO UPDATE SET cents = cents + excluded.cents", home, utcDay(now), premium);
+    }
     if (utcDay(heldAt) === utcDay(now)) return this.charge(home, cents - hold, now);
     this.charge(home, cents, now);
     this.charge(home, -hold, heldAt);
