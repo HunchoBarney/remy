@@ -397,6 +397,34 @@ test("binding a device to the owner's home needs Touch ID for that full install 
   assert.deepEqual(calls, [`POST /admin/installs/${install}/owner?kind=windows`, `POST /admin/installs/${install}/owner`]);
 });
 
+test("re-links: the page sees prefixes and whether the new device is still signed in, matched on its full install, and a bad home is refused", async () => {
+  const [from, to, gone] = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
+  const home = `acct_${"1".repeat(20)}`;
+  const calls: string[] = [];
+  const brain = {
+    fetch: async (url: string) => {
+      const { pathname, search } = new URL(url);
+      calls.push(pathname + search);
+      if (pathname === "/admin/relinks") return Response.json({ relinks: [{ from, to, home, at: 2 }, { from: to, to: gone, home, at: 1 }] });
+      if (pathname === "/admin/installs") return Response.json({ installs: [{ install: to, home, at: 2 }, { install: gone.slice(0, 12) + "d".repeat(52), home, at: 1 }] });
+      return new Response("Not found\n", { status: 404 });
+    },
+  } as unknown as Fetcher;
+  const moves = await brainSource(brain).relinks(home);
+  assert.deepEqual(moves, [
+    { from: from.slice(0, 12), to: to.slice(0, 12), bound: true, home, at: 2 },
+    { from: to.slice(0, 12), to: gone.slice(0, 12), bound: false, home, at: 1 },
+  ]);
+  assert.ok(calls.includes(`/admin/relinks?home=${home}`));
+  assert.ok(!JSON.stringify(moves).includes(to));
+  assert.equal(await brainSource({ fetch: async () => new Response("Not found\n", { status: 404 }) } as unknown as Fetcher).relinks(), null);
+  const { deps } = setup();
+  const get = (path: string) => handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), deps);
+  assert.equal((await get(`/api/relinks?home=${home}`)).status, 200);
+  assert.equal((await get("/api/relinks")).status, 200);
+  assert.equal((await get(`/api/relinks?home=install:${"a".repeat(64)}`)).status, 400);
+});
+
 test("approval keys: the page sees prefixes, and the brain client trusts the one full install a prefix names with exactly the signed fields", async () => {
   const full = "c0ffee".repeat(10) + "abcd";
   const calls: { path: string; body?: unknown }[] = [];
@@ -404,9 +432,9 @@ test("approval keys: the page sees prefixes, and the brain client trusts the one
     fetch: async (url: string, init: RequestInit) => {
       const { pathname, search } = new URL(url);
       calls.push({ path: `${init.method} ${pathname}${search}`, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
-      if (pathname === "/admin/approval-keys") return Response.json({ trusted: [], pending: [{ install: full, home: "owner", alg: "ES256", keySha256: "k".repeat(64), fingerprint: "K7Q2-MX4D", at: 1, kind: "windows", name: "Karanvir's PC" }] });
+      if (pathname === "/admin/approval-keys") return Response.json({ trusted: [], pending: [{ install: full, home: "owner", alg: "ES256", keySha256: "k".repeat(64), fingerprint: "B663-H6XU-75BU-64RN", at: 1, kind: "windows", name: "Karanvir's PC" }] });
       if (pathname === "/admin/passkeys") return Response.json({ passkeys: [{ credential: "cred1", rp: "admin.example", origin: "https://admin.example", transports: ["internal"], at: 2 }] });
-      if (pathname.endsWith("/trust")) return Response.json({ install: full, fingerprint: "K7Q2-MX4D", trusted: true });
+      if (pathname.endsWith("/trust")) return Response.json({ install: full, fingerprint: "B663-H6XU-75BU-64RN", trusted: true });
       if (pathname === "/admin/passkeys/challenge") return Response.json({ nonce: "n2", challenge: "n2", expires: 3, endorse: true });
       if (pathname === "/admin/passkeys/cred1/challenge") return Response.json({ nonce: "n3", challenge: "c3", expires: 3 });
       if (pathname === "/admin/passkeys" || pathname.endsWith("/remove")) return Response.json({ ok: true });
@@ -415,11 +443,11 @@ test("approval keys: the page sees prefixes, and the brain client trusts the one
   } as unknown as Fetcher;
   const source = brainSource(brain);
   const approvals = await source.approvals();
-  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "K7Q2-MX4D", keySha256: "k".repeat(64), trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
+  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "B663-H6XU-75BU-64RN", keySha256: "k".repeat(64), trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
   assert.deepEqual(approvals?.passkeys, [{ credential: "cred1", transports: ["internal"], at: 2 }]);
   assert.ok(!JSON.stringify(approvals).includes(full));
   const signed = { nonce: "n1", keySha256: "k".repeat(64), credential: "cred1", authenticatorData: "ad", clientDataJson: "cd", signature: "sig" };
-  assert.deepEqual(await source.trust(full.slice(0, 12), signed), { fingerprint: "K7Q2-MX4D" });
+  assert.deepEqual(await source.trust(full.slice(0, 12), signed), { fingerprint: "B663-H6XU-75BU-64RN" });
   assert.deepEqual(calls.at(-1), { path: `POST /admin/approval-keys/${full}/trust`, body: { key_sha256: "k".repeat(64), nonce: "n1", credential: "cred1", authenticator_data: "ad", client_data_json: "cd", signature: "sig" } });
   await assert.rejects(source.trust("ffffffffffff", signed), { status: 404, code: "no_pending_key" });
 
@@ -437,7 +465,7 @@ test("trusting a key needs Touch ID for that key and that signed body, only for 
   const { deps, store } = setup();
   const added: unknown[] = [];
   const trusted: unknown[] = [];
-  const withKeys = { ...deps, source: { ...deps.source, addPasskey: async (passkey: unknown) => { added.push(passkey); }, trust: async (short: string, signed: unknown) => (trusted.push([short, signed]), { fingerprint: "K7Q2-MX4D" }) } };
+  const withKeys = { ...deps, source: { ...deps.source, addPasskey: async (passkey: unknown) => { added.push(passkey); }, trust: async (short: string, signed: unknown) => (trusted.push([short, signed]), { fingerprint: "B663-H6XU-75BU-64RN" }) } };
   const send = async (path: string, body: unknown) => (await handle(await post(path, {}, JSON.stringify(body)), withKeys)).status;
   const short = "c0ffeec0ffee";
   const body = { nonce: "n1", keySha256: "k".repeat(64), response: { id: "cred1", response: { authenticatorData: "ad", clientDataJSON: "cd", signature: "sig" } } };

@@ -1,4 +1,4 @@
-import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
+import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, Relink, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
 import { funnelOf } from "./insights.ts";
 import { type Assertion, type Source, SourceError } from "./source.ts";
 
@@ -166,6 +166,16 @@ export function brainSource(brain: Fetcher): Source {
     },
     async bindOwner(install, kind) {
       await action(call("POST", `/admin/installs/${install}/owner${kind ? `?kind=${kind}` : ""}`, {}));
+    },
+
+    async relinks(home) {
+      const [found, bound] = await Promise.all([
+        optional(call<{ relinks: { from: string; to: string; home: string; at: number }[] }>("GET", `/admin/relinks${home ? `?home=${encodeURIComponent(home)}` : ""}`)),
+        installs(),
+      ]);
+      if (!found) return null;
+      const live = new Set((bound ?? []).map((row) => row.install));
+      return found.relinks.map((row): Relink => ({ from: row.from.slice(0, 12), to: row.to.slice(0, 12), bound: live.has(row.to), home: row.home, at: row.at }));
     },
 
     async approvals() {

@@ -91,7 +91,7 @@ export function InvitesView() {
         open={confirm?.verb === "reissue"}
         onOpenChange={(next) => !next && setConfirm(undefined)}
         title={`New code for ${confirm?.invite.name ?? "this invite"}?`}
-        body="The old code stops working. Their home and data stay."
+        body="The old code stops working and any device still signed in is signed out. Their home and data stay."
         action="Make new code"
         busy={busy}
         onConfirm={() => confirm && act(async () => {

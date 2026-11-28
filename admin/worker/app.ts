@@ -43,6 +43,7 @@ type Run = (input: Record<string, unknown>) => Promise<{ reply: unknown; target?
 type Action = { name: string; target?: string; run: Run };
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const HOME = /^(owner|acct_[0-9a-f]{20}|install:[0-9a-f]{64})$/;
+const ACCOUNT_HOME = /^(owner|acct_[0-9a-f]{20})$/;
 const PLANS = new Set<unknown>(["standard", "pro", "max", null]);
 const ids = (input: Record<string, unknown>) => {
   const list = input.ids;
@@ -359,6 +360,11 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
         return json({ runs: await deps.source.live() });
       case "/api/approvals":
         return json(await deps.source.approvals());
+      case "/api/relinks": {
+        const home = new URL(request.url).searchParams.get("home");
+        if (home !== null && !ACCOUNT_HOME.test(home)) return refuse(400, "invalid");
+        return json({ relinks: await deps.source.relinks(home ?? undefined) });
+      }
       case "/api/system":
         return json(await deps.source.system());
       case "/api/audit":

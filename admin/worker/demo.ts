@@ -79,6 +79,7 @@ interface State {
   requests: RequestDetail[];
   journeys: Map<string, Funnel["people"][number]>;
   approvals: Approvals;
+  relinks: { from: string; to: string; home: string; at: number }[];
   serial: () => number;
 }
 
@@ -128,12 +129,12 @@ function demoApprovals(people: Person[], now: number): Approvals {
   const owner = people.find((person) => person.owner)!;
   const tester = people.find((person) => !person.owner)!;
   const key = (home: string, short: string, fingerprint: string, trusted: boolean, kind: DeviceKind, name: string, at: number): ApprovalKey =>
-    ({ short, home, fingerprint, keySha256: fingerprint.replace("-", "").toLowerCase().padEnd(64, "0"), trusted, at, kind, name });
+    ({ short, home, fingerprint, keySha256: fingerprint.replaceAll("-", "").toLowerCase().padEnd(64, "0"), trusted, at, kind, name });
   return {
     keys: [
-      key(owner.id, owner.installs[0].short, "R3TW-9HQA", true, "mac", "Karanvir's MacBook Pro", now - 6 * DAY_MS),
-      key(owner.id, owner.installs[1].short, "K7Q2-MX4D", false, "windows", "Karanvir's PC", now - 25 * 60_000),
-      key(tester.id, tester.installs[0].short, "PZ8C-4LNE", true, "mac", "MacBook Air", now - 9 * DAY_MS),
+      key(owner.id, owner.installs[0].short, "R3TW-9HQA-2MXC-7PLE", true, "mac", "Karanvir's MacBook Pro", now - 6 * DAY_MS),
+      key(owner.id, owner.installs[1].short, "B663-H6XU-75BU-64RN", false, "windows", "Karanvir's PC", now - 25 * 60_000),
+      key(tester.id, tester.installs[0].short, "PZ8C-4LNE-Q2VD-8KTA", true, "mac", "MacBook Air", now - 9 * DAY_MS),
     ],
     passkeys: [],
   };
@@ -210,7 +211,12 @@ function build(now: number): State {
     });
   }
   let id = 0;
-  return { now, people, invites, days, inbox: { feedback, crashes }, requests, journeys, approvals: demoApprovals(people, now), serial: () => ++id };
+  return { now, people, invites, days, inbox: { feedback, crashes }, requests, journeys, approvals: demoApprovals(people, now),
+    relinks: [
+      { from: hex(random, 12), to: people[2].installs[0].short, home: people[2].id, at: now - 5 * HOUR },
+      { from: hex(random, 12), to: hex(random, 12), home: people[4].id, at: now - 9 * DAY_MS },
+    ],
+    serial: () => ++id };
 }
 
 export function demoSource(): Source {
@@ -246,6 +252,8 @@ export function demoSource(): Source {
     async reissue(id) {
       const invite = find(id);
       if (invite.status === "revoked") throw new SourceError(409, "revoked");
+      const person = s.people.find((row) => row.id === id);
+      if (person) person.installs = [];
       return issue({ id, ...(invite.name ? { name: invite.name } : {}) });
     },
     async revoke(id) {
@@ -264,6 +272,8 @@ export function demoSource(): Source {
     },
     bindOwner: async () => {},
     approvals: async () => s.approvals,
+    relinks: async (home) => s.relinks.filter((row) => !home || row.home === home)
+      .map((row) => ({ ...row, bound: s.people.some((person) => person.id === row.home && person.installs.some((install) => install.short === row.to)) })),
     passkeyChallenge: async () => {
       const nonce = hex(random, 32);
       return { nonce, challenge: nonce, endorse: s.approvals.passkeys.length > 0 };
