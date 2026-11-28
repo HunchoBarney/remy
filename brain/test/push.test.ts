@@ -201,6 +201,14 @@ test("a confirm for an iPhone's request is pushed once its socket has closed, wi
   assert.equal(open.phone.sent.filter((message) => message.type === "confirm").length, 1);
 });
 
+test("a confirm from a run that read his iPhone is pushed without its prompt, which can hold codes and messages", async () => {
+  const { pushes, instance } = await asking(true, true);
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0].body.aps.alert.body, "A step needs your yes. Open Remy to see it.");
+  assert.ok(!JSON.stringify(pushes[0].body).includes("Sam"));
+  assert.ok((instance as any).pending.includes("Sam"), "the app still gets the prompt once it's open");
+});
+
 test("a signed-out iPhone's run stops, and its token goes with it", async () => {
   let phone: Socket;
   let aborted: boolean | undefined;

@@ -147,6 +147,8 @@ const toolsKey = (node: string | undefined) => (node ? `${NODE_TOOLS}:${node}` :
 const NODES_SEEN = "nodesSeen";
 /** Each iPhone install's APNs registration, by the SHA-256 of its install token (src/push.ts). */
 const pushKey = (node: string) => `push:${node}`;
+/** A confirm push's text for a run that read his iPhone, whose prompt can hold codes and messages the lock screen would show. */
+const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 /** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -1569,7 +1571,7 @@ export class Home extends DurableObject<Env> {
             const question = `On your ${label}: ${plain(String(prompt ?? ""), 300) || "a step that needs your yes"}`;
             const expires = Date.now() + ASKING_MS;
             const asker = attached(requester);
-            if (asker.kind === "ios") this.ctx.waitUntil(this.notify(asker.home, asker.node, confirmPush(asked, question, expires)));
+            if (asker.kind === "ios") this.ctx.waitUntil(this.notify(asker.home, asker.node, confirmPush(asked, going?.turn.private ? PRIVATE_CONFIRM : question, expires)));
             requester.send(JSON.stringify({
               type: "confirm", id: asked, prompt: question, kind: "other",
               device: attachment.device ?? "mac", remote: true, expires_at: expires,
@@ -1980,7 +1982,7 @@ export class Home extends DurableObject<Env> {
       this.pendingRun = tag;
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
       const tool = this.pendingAction?.tool ?? "";
-      if (attachment.kind === "ios") this.ctx.waitUntil(this.notify(attachment.home, this.pendingNode, confirmPush(this.pendingConfirm.id, reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
+      if (attachment.kind === "ios") this.ctx.waitUntil(this.notify(attachment.home, this.pendingNode, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
       ws.send(JSON.stringify({
         type: "confirm", id: this.pendingConfirm.id, prompt: reply, ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(tool) ? "send" : /_(DELETE|TRASH|REMOVE)(_|$)/.test(tool) ? "delete" : /_PAY(_|$)/.test(tool) ? "pay" : "other",
