@@ -25,6 +25,7 @@ import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
+import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
@@ -1438,8 +1439,9 @@ export class Home extends DurableObject<Env> {
       if (simple) reply = spoken(simple);
       else {
         turn.abort.signal.throwIfAborted();
-        const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
-        reply = spoken(String(result.finalOutput ?? "")) || "Done.";
+        const answer = await checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }),
+          [...history, ...(notes ? [system(notes)] : []), user(text)], windowCheck(client, this.env.MODEL, turn, goal(history, text), tier));
+        reply = spoken(answer) || "Done.";
       }
     } catch (error) {
       if (turn.consent) {
