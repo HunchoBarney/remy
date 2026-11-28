@@ -518,7 +518,10 @@ export class Home extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
-    if ((message.type === "hello" || message.type === "place.mac") && !(await this.allow("window"))) return;
+    if ((message.type === "hello" || message.type === "place.mac") && !(await this.allow("window"))) {
+      if (message.type === "hello") ws.close(1013, "too many requests");
+      return;
+    }
     switch (message.type) {
       case "hello":
         await this.ctx.storage.put(NODE_TOOLS, message.tools ?? []);

@@ -2027,3 +2027,13 @@ test("JARA-139-07: a Supermemory document is charged for its size on top of the 
     globalThis.fetch = original;
   }
 });
+
+test("JARA-139-07: a hello over the window's rate closes the socket so the node reconnects, instead of leaving it never ready", async () => {
+  const { say, sent, ws } = home();
+  const closed: number[] = [];
+  (ws as any).close = (code: number) => { closed.push(code); };
+  for (let n = 0; n < 60; n++) await say({ type: "quick.pin", id: `q${n}`, text: "weather", pinned: true });
+  await say({ type: "hello", device: "mac", tools: [] });
+  assert.deepEqual(closed, [1013]);
+  assert.equal(sent.some((message) => message.type === "ready"), false);
+});
