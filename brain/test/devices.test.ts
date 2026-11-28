@@ -179,7 +179,10 @@ test("a request on the Mac that names the PC calls the PC alone; a result for it
   assert.doesNotMatch(answered, /forged/);
   assert.deepEqual(replies(mac).map((reply) => [reply.id, reply.text]), [["r1", "Chrome is open on your PC."]]);
   assert.deepEqual(replies(pc), [], "the reply goes to the requester only");
-  for (const ws of [mac, pc]) assert.ok(ws.sent.some((message) => message.type === "status" && message.id === "r1" && message.step === "Opening Chrome on the PC" && message.device === "pc"));
+  for (const ws of [mac, pc]) assert.ok(ws.sent.some((message) => message.type === "status" && message.id === "r1" && message.step === "Opening Chrome on the PC" && message.device === "pc" && message.device_id === pc.deserializeAttachment().node), "the status names the device by its id too");
+  await tell(mac, { type: "history.get", id: "h1" });
+  const turn = mac.sent.filter((message) => message.type === "history").at(-1).turns.at(-1);
+  assert.deepEqual(turn.actions, [{ summary: "Opening Chrome on the PC: Opened Chrome", device_id: pc.deserializeAttachment().node }], "the chat's action names the device it ran on");
   assert.ok(mac.sent.some((message) => message.type === "activity" && message.item.stop === "r1" && message.item.text === "Remy is working on your PC from your Mac."));
 
   const names: string[] = bodies[0].tools.map((t: any) => String(t.name ?? t.type));

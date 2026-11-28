@@ -9,7 +9,8 @@ export interface Turn {
   who: "you" | "remy";
   via?: "voice" | "typed";
   text: string;
-  actions?: { summary: string }[];
+  /** What Remy did, and the id of the device each action ran on (as in the home's device list) where a device ran it. */
+  actions?: { summary: string; device_id?: string }[];
 }
 
 /** A gap longer than this starts a new conversation, the same hour after which the model forgets the chat. */
@@ -27,11 +28,14 @@ export class Transcript {
       who TEXT NOT NULL, via TEXT, text TEXT NOT NULL, actions TEXT, exchange TEXT)`);
   }
 
-  add(turn: { who: Turn["who"]; via?: Turn["via"]; text: string; actions?: string[] }): Turn {
+  add(turn: { who: Turn["who"]; via?: Turn["via"]; text: string; actions?: string[]; ranOn?: ReadonlyMap<number, string> }): Turn {
     const at = this.now();
     const last = this.sql.exec("SELECT conversation, at FROM transcript ORDER BY seq DESC LIMIT 1").toArray()[0];
     const conversation = last && at - Number(last.at) <= CONVERSATION_GAP_MS ? String(last.conversation) : `c${at}`;
-    const actions = turn.actions?.length ? JSON.stringify(turn.actions.map((summary) => ({ summary }))) : null;
+    const actions = turn.actions?.length ? JSON.stringify(turn.actions.map((summary, n) => {
+      const device = turn.ranOn?.get(n);
+      return device ? { summary, device_id: device } : { summary };
+    })) : null;
     const seq = this.sql.exec("INSERT INTO transcript (conversation, at, who, via, text, actions) VALUES (?, ?, ?, ?, ?, ?) RETURNING seq",
       conversation, at, turn.who, turn.via ?? "", turn.text, actions ?? "").toArray()[0].seq;
     return this.get(String(seq))!;
