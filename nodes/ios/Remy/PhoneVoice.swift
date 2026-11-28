@@ -36,6 +36,9 @@ final class PhoneVoice {
     private var inFlight: (id: String, text: String, at: TimeInterval)?
     private var lastActivity = ProcessInfo.processInfo.systemUptime
     private var watchdog: Task<Void, Never>?
+    /// Counts ends, so an open that was waiting on the mic permission when
+    /// the voice ended (Done, sign-out) never starts a session after it.
+    private var generation = 0
 
     /// Finger down: open the mic, connecting first if there's no session.
     func press() {
@@ -81,6 +84,7 @@ final class PhoneVoice {
     }
 
     func end() {
+        generation += 1
         latched = false
         hearing = false
         transport?.hears = false
@@ -103,7 +107,10 @@ final class PhoneVoice {
 
     private func open() async {
         guard session == nil else { return }
-        guard await AVAudioApplication.requestRecordPermission() else {
+        let generation = generation
+        let granted = await AVAudioApplication.requestRecordPermission()
+        guard generation == self.generation, session == nil else { return }
+        guard granted else {
             hearing = false
             latched = false
             error = "Remy can't hear you. Turn on the microphone for Remy in Settings."
