@@ -105,6 +105,17 @@ test("KAR-320: a screenshot that fails once and then works is retried, and the r
   assert.deepEqual([reply.text, reply.state], ["Safari is showing the news.", "done"]);
 });
 
+test("KAR-320: a click that misses, or an app another run holds, isn't a broken screen, so there's no fallback run", async () => {
+  const click = [{ type: "computer_call", id: "cc1", call_id: "cc1", action: { type: "click", x: 10, y: 10, button: "left" }, pending_safety_checks: [], status: "completed" }];
+  for (const failed of [{ ok: false, error: "Nothing to click at that point." }, { ok: false, error: "Mail is in use by another run.", busy: { app: "Mail", run: "other" } }]) {
+    const { reply, bodies } = await request("click send", (n) => (n === 1 ? click : said("I couldn't click it.")),
+      (_tool, args) => (args.action?.type === "screenshot" ? { ok: true, image: SHOT } : failed));
+    assert.equal(bodies.length, 2, "no fallback run");
+    assert.equal(screenOffered(bodies[1]), true);
+    assert.deepEqual([reply.text, reply.state], ["I couldn't click it.", "done"]);
+  }
+});
+
 test("KAR-320: a model 5xx before anything was done is retried once; after a step it isn't, and the reply says to check", async () => {
   const fresh = await request("hi there", (n) => (n === 1 ? 502 : said("Hi.")), () => ({ ok: true }));
   assert.deepEqual([fresh.bodies.length, fresh.reply.text, fresh.reply.state], [2, "Hi.", "done"]);

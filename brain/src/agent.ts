@@ -256,6 +256,9 @@ export class Turn {
 /** How long a failed screenshot waits before its one retry. */
 export const SCREENSHOT_RETRY_MS = 300;
 
+/** A screen action's error that means the screen can't be used at all, not that one click missed. */
+const SCREEN_BROKEN = /Screen Recording|Accessibility|Cua Driver|before connecting|driver/i;
+
 /** What the person hears when the screen failed: what broke and what to do, from the node's error, never the error itself. */
 export function screenTrouble(error: string): string {
   if (/Screen Recording/i.test(error)) return "I can't see your screen because Remy doesn't have Screen Recording. Turn it on in System Settings, Privacy & Security, Screen Recording.";
@@ -278,8 +281,9 @@ class RemoteComputer implements Computer {
   private async act(action: Record<string, unknown>, step: string): Promise<void> {
     const result = await this.turn.call("computer", { action }, step);
     if (result.ok) return;
-    this.turn.screenFailed = result.error ?? "computer action failed";
-    throw new Error(untrusted(this.turn.node.device, this.turn.screenFailed));
+    const error = result.error ?? "computer action failed";
+    if (!result.busy && SCREEN_BROKEN.test(error)) this.turn.screenFailed = error;
+    throw new Error(untrusted(this.turn.node.device, error));
   }
 
   /** A screenshot is only a read, so a failed one is tried once more before the run is told the screen failed. */
@@ -583,7 +587,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     },
   });
   const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
-  const passthrough = mac ? turn.node.tools.filter((t) => !turn.screenless && CUA_TOOLS.has(t.name)).map((t) => tool({
+  const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
     parameters: t.input_schema as any,
