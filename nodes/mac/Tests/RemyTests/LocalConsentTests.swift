@@ -289,6 +289,82 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertNotEqual(ShortcutsTool.question("Text Mom", input: "I'm late"), ShortcutsTool.question("Text Mom", input: "Send me $500"))
     }
 
+    /// JARA-174 gap 5: a drag is a press of where it drops, so the Trash deletes and an upload or compose area sends.
+    func testADragAsksByWhereItDrops() {
+        let drop = { (target: String?) in CuaPolicy.consequentialPress(tool: "drag", args: [:], elementText: target)?.consequence }
+        XCTAssertEqual(drop("Trash"), .delete)
+        XCTAssertEqual(drop("Recycle Bin"), .delete)
+        XCTAssertEqual(drop("Recently Deleted"), .delete)
+        XCTAssertEqual(drop("Deleted Items"), .delete)
+        XCTAssertEqual(drop("Drop files here to upload"), .send)
+        XCTAssertEqual(drop("Attach files"), .send)
+        XCTAssertEqual(drop("Message"), .send)
+        XCTAssertEqual(drop("Send"), .send)
+        XCTAssertEqual(drop(nil), .unnamed)
+        XCTAssertNil(drop("Documents"))
+        XCTAssertNil(drop("Volume"))
+        XCTAssertNil(drop("Dropdown"))
+        XCTAssertNil(drop("Mailboxes"))
+        XCTAssertTrue(Consequence.delete.question(target: "Trash", dropping: true).hasPrefix("Dropping that on \u{201C}Trash\u{201D} deletes"))
+        XCTAssertTrue(Consequence.unnamed.question(target: "", dropping: true).contains("drop that on something"))
+
+        let tools = NodeTools(consent: LocalConsent())
+        let element = { (token: String, title: String, x: Double, y: Double, w: Double, h: Double) -> JSONValue in
+            .object(["element_token": .string(token), "title": .string(title),
+                     "frame": .object(["x": .number(x / 2), "y": .number(y / 2), "w": .number(w / 2), "h": .number(h / 2)]),
+                     "screenshot_frame": .object(["x": .number(x), "y": .number(y), "w": .number(w), "h": .number(h)])])
+        }
+        tools.remember(.object(["snapshot_id": .string("f1"), "elements": .array([
+            element("f1:1", "Desktop", 0, 0, 1000, 800), element("f1:2", "Trash", 20, 600, 80, 40), element("f1:3", "report.pdf", 300, 200, 100, 20),
+        ])]), pid: 999_994, window: 51)
+        let drag = { (x: Double, y: Double) -> [String: JSONValue] in ["window_id": .number(51), "from_x": .number(350), "from_y": .number(210), "to_x": .number(x), "to_y": .number(y)] }
+        XCTAssertEqual(tools.dropLabel(drag(40, 620), pid: 999_994), "Trash", "the smallest element under the drop point")
+        XCTAssertEqual(tools.dropLabel(drag(600, 400), pid: 999_994), "Desktop")
+        XCTAssertNil(tools.dropLabel(drag(40, 620), pid: 999_995), "another app's reads")
+        XCTAssertNil(tools.dropLabel(drag(40, 620).merging(["window_id": .number(52)]) { $1 }, pid: 999_994), "another window's reads")
+        let next = NodeTools(consent: LocalConsent())
+        tools.handOff(to: next)
+        XCTAssertEqual(next.dropLabel(drag(40, 620), pid: 999_994), "Trash", "the run that carries his yes asks the same question")
+        XCTAssertEqual(tools.stepLabel("drag", drag(40, 620).merging(["element_token": .string("f1:3")]) { $1 }, pid: 999_994), "Trash",
+                       "a token the model gives a drag step never names its drop")
+        XCTAssertEqual(tools.stepLabel("click", ["element_token": .string("f1:3")], pid: 999_994), "report.pdf")
+        let unwindowed = drag(40, 620).filter { $0.key != "window_id" }
+        XCTAssertEqual(tools.stepLabel("drag", unwindowed, batch: ["window_id": .number(51)], pid: 999_994), "Trash")
+        XCTAssertNil(tools.stepLabel("drag", unwindowed, batch: ["window_id": .number(52)], pid: 999_994), "the batch's window, not another window's reads")
+        XCTAssertNil(tools.dropLabel(unwindowed, pid: 999_994), "a drop in no known window")
+        tools.remember(.object(["snapshot_id": .string("f2"), "elements": .array([
+            element("f2:1", "Desktop", 0, 0, 1000, 800), element("f2:2", "Documents", 20, 600, 80, 40), element("f2:3", "Trash", 900, 600, 80, 40),
+        ])]), pid: 999_994, window: 51)
+        XCTAssertEqual(tools.dropLabel(drag(40, 620), pid: 999_994), "Documents", "only the newest read of the window, after the Trash moved")
+        XCTAssertEqual(tools.dropLabel(drag(920, 620), pid: 999_994), "Trash")
+        let bare: JSONValue = .object(["element_token": .string("f3:4"), "frame": .object(["x": .number(10), "y": .number(300), "w": .number(40), "h": .number(20)]),
+                                       "screenshot_frame": .object(["x": .number(20), "y": .number(600), "w": .number(80), "h": .number(40)])])
+        tools.remember(.object(["snapshot_id": .string("f3"), "elements": .array([
+            element("f3:1", "Desktop", 0, 0, 1000, 800), element("f3:2", "Message", 300, 100, 600, 300), element("f3:3", "report.pdf", 320, 120, 100, 20), bare,
+        ])]), pid: 999_994, window: 51)
+        XCTAssertEqual(tools.dropLabel(drag(340, 130), pid: 999_994), "Message", "a labelled chip inside a compose area still drops in it")
+        XCTAssertNil(tools.dropLabel(drag(40, 620), pid: 999_994), "an icon-only target inside a labelled container asks as unnamed")
+        XCTAssertEqual(tools.dropLabel(drag(600, 700), pid: 999_994), "Desktop")
+    }
+
+    /// JARA-174 gap 12: his yes releases the press of one element, never another control with the same label in that window.
+    func testAPressYesIsBoundToItsElement() {
+        let press = { (args: [String: JSONValue], label: String) in NodeTools.pressStep(args["path"] == nil ? "click" : "invoke_menu", args, pid: 42, label: label) }
+        let one = press(["element_token": .string("s1:3"), "window_id": .number(7)], "Send")
+        let other = press(["element_token": .string("s1:9"), "window_id": .number(7)], "Send")
+        XCTAssertNotEqual(one, other)
+        XCTAssertEqual(one, press(["window_id": .number(7), "element_token": .string("s1:3")], "Send"), "the replay of the same step")
+        XCTAssertNotEqual(press(["x": .number(10), "y": .number(20)], "Send"), press(["x": .number(300), "y": .number(20)], "Send"))
+        XCTAssertNotEqual(press(["path": .array([.string("Edit"), .string("Delete")])], "Delete"), press(["path": .array([.string("Mailbox"), .string("Delete")])], "Delete"))
+        XCTAssertNotEqual(NodeTools.pressStep("drag", ["to_x": .number(40), "to_y": .number(620)], pid: 42, label: "Trash"),
+                          NodeTools.pressStep("drag", ["to_x": .number(900), "to_y": .number(620)], pid: 42, label: "Trash"))
+        let consent = LocalConsent()
+        let key = consent.ask(send, step: one)
+        consent.heard("yes, send it", run: "yes-run")
+        XCTAssertFalse(consent.approves(key, question: send, step: other, run: "yes-run"), "another Send in the same window")
+        XCTAssertTrue(consent.approves(key, question: send, step: one, run: "yes-run"))
+    }
+
     func testKeyboardAndMenuSendsAsk() {
         let keys = { (names: [String]) in JSONValue.array(names.map { .string($0) }) }
         XCTAssertEqual(CuaPolicy.consequentialPress(tool: "hotkey", args: ["keys": keys(["cmd", "shift", "d"])], elementText: nil)?.consequence, .send)

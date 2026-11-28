@@ -72,17 +72,20 @@ export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" 
 const SEND_TOOL = /(^|_)(SEND|REPLY|POST|INVITE|FORWARD|SHARE|PUBLISH|TWEET|RETWEET|COMMENT|MESSAGE|RSVP)(_|$)/i;
 const DELETE_TOOL = /(^|_)(DELETE|ARCHIVE|REMOVE|TRASH)(_|$)/i;
 const OTHER_TOOL = /(^|_)(CREATE|UPDATE|ADD|EDIT|MOVE|RENAME|LABEL|MARK|STAR|PIN|SCHEDULE|ACCEPT|DECLINE|APPEND|INSERT)(_|$)/i;
+/** Cloud platforms that bill for what they create, launch or deploy: every action there but a delete is pay. */
+const CLOUD_TOOLKIT = /(^|_)(AWS|AMAZON_WEB_SERVICES|GCP|GOOGLE_CLOUD|GOOGLECLOUD|AZURE|VERCEL|NETLIFY|CLOUDFLARE|HEROKU|DIGITALOCEAN|DIGITAL_OCEAN|RENDER|RAILWAY|FLY|FLYIO|LINODE|VULTR|HETZNER|SUPABASE|FIREBASE|MONGODB_ATLAS|SNOWFLAKE|DATABRICKS|OPENAI|ANTHROPIC|REPLICATE|TWILIO)(_|$)/i;
 
 /**
  * The consequence label the brain gives its own cloud step (a Composio tool run for another device's request), which no
  * target labels (JARA-116 R-3): money, commerce, booking, ride and subscription toolkits and pay words are pay, then
- * delete, archive and remove are delete, send, reply, post and invite are send, ordinary writes are other, and any
- * tool the map doesn't name is pay. Pass it as the step's `said`.
+ * delete, archive and remove are delete, any other action on a cloud platform that bills is pay, send, reply, post and
+ * invite are send, ordinary writes are other, and any tool the map doesn't name is pay. Pass it as the step's `said`.
  */
 export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
   const tool = slug(name.replace(/__/g, "_"));
   if (MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool)) return "pay";
   if (DELETE_TOOL.test(tool)) return "delete";
+  if (CLOUD_TOOLKIT.test(tool)) return "pay";
   if (SEND_TOOL.test(tool)) return "send";
   return OTHER_TOOL.test(tool) ? "other" : "pay";
 }

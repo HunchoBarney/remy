@@ -137,6 +137,8 @@ test("R-3: the brain labels its own cloud steps: send, reply, post and invite ar
   for (const tool of ["GMAIL_DELETE_MESSAGE", "GMAIL_ARCHIVE_EMAIL", "NOTION_REMOVE_BLOCK"]) assert.equal(cloudLabel(tool), "delete", tool);
   for (const tool of ["STRIPE_CREATE_INVOICE", "SHOPIFY_CREATE_ORDER", "UBER_REQUEST_RIDE", "SPOTIFY_UPGRADE_PLAN", "NETFLIX_SUBSCRIBE", "GITHUB_SEND_PAYMENT"]) assert.equal(cloudLabel(tool), "pay", tool);
   assert.equal(cloudLabel("GOOGLECALENDAR_CREATE_EVENT"), "other");
+  for (const tool of ["AWS_EC2_RUN_INSTANCES", "GOOGLE_CLOUD_CREATE_VM", "AZURE_CREATE_RESOURCE_GROUP", "VERCEL_CREATE_DEPLOYMENT", "CLOUDFLARE_CREATE_WORKER"]) assert.equal(cloudLabel(tool), "pay", `${tool} bills`);
+  assert.equal(cloudLabel("VERCEL_DELETE_DEPLOYMENT"), "delete");
   for (const tool of ["GITHUB_MERGE_PULL_REQUEST", "SOMEAPP_DO_THING"]) assert.equal(cloudLabel(tool), "pay", `${tool} is unmapped`);
   assert.equal(pays({ tool: "GMAIL_SEND_EMAIL", args: { to: "sam@example.com", body: "See you at 6" }, prompt: "Send the email to Sam?", said: cloudLabel("GMAIL_SEND_EMAIL") }), false, "a Gmail send doesn't need Face ID");
 });
