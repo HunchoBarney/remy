@@ -118,7 +118,7 @@ export class Inbox {
     if (body.schema !== 1 || body.kind !== "diagnostic" || typeof app.bundle !== "string" || !CRASH_BUNDLES.has(app.bundle)
       || !body.payload || typeof body.payload !== "object") return { status: 422, error: "invalid" };
     const payload = scrubPaths(JSON.stringify(body.payload));
-    if (!this.allow("crash", install, now, payload.length)) return { status: 429, error: "rate_limited" };
+    if (!this.allow("crash", install, now, new TextEncoder().encode(payload).byteLength)) return { status: 429, error: "rate_limited" };
     const id = crypto.randomUUID();
     this.expireCrashes(now);
     this.sql.exec("INSERT INTO crashes (id, day, app, os, arch, payload, at) VALUES (?, ?, ?, ?, ?, ?, ?)",

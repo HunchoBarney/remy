@@ -289,3 +289,11 @@ test("JARA-139-14: feedback is stored without control characters, so ESC and OSC
   assert.equal(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/.test(row.text + row.app.version + row.os), false);
   assert.match(row.text, /^Looks fine\[2J\]52;c;cm0gLXJmIH4= click \]8;;https:\/\/evil\.test\\here\]8;;\\31m\nline two\ttab$/);
 });
+
+test("JARA-139-08: the daily crash limit counts stored UTF-8 bytes, not characters", () => {
+  const inbox = new Inbox(memorySql());
+  const wide = { schema: 1, kind: "diagnostic", app: { bundle: "com.karanvirkang.jarvis" }, payload: { blob: "\u20ac".repeat(170 * 1024) } };
+  let stored = 0;
+  for (let n = 0; n < 100; n++) if ("id" in inbox.crash(`install-${n}`, wide)) stored++;
+  assert.equal(stored, 50);
+});
