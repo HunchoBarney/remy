@@ -151,6 +151,10 @@ public class ProtocolTest {
         assertTrue(current.join(true, 11));
         assertEquals(ScreenSession.View.ACCEPTED, current.view(SESSION, MAC, "mac", point,
                 Long.MAX_VALUE, 5000, 20));
+        assertEquals(ScreenSession.FIRST_FRAME_MS, current.remaining(5000, 20));
+        assertEquals(ScreenSession.Offer.VERIFIED, current.offer(SESSION, "source", "offer", SDP, proof, 5000, 20));
+        assertTrue(current.answer(SESSION, 5000, 20));
+        assertTrue(current.mediaStarted(SESSION, 5000, 20));
         assertEquals(ScreenSession.MAX_MS, current.remaining(5000, 20));
         assertTrue(current.expired(5000 + ScreenSession.MAX_MS, 20));
         assertTrue(current.expired(1, 20 + ScreenSession.MAX_MS));
@@ -158,6 +162,21 @@ public class ProtocolTest {
         assertFalse(current.layoutApplied(SESSION, "small", 5001, 22));
         assertFalse(current.layoutApplied("other", "full", 5001, 23));
         assertTrue(current.layoutApplied(SESSION, "full", 5001, 24));
+    }
+
+    @Test public void acceptedSessionsWithoutVideoExpireAndLateFramesCannotReviveThem() {
+        ScreenSession current = session();
+        assertTrue(current.join(true, 11));
+        assertEquals(ScreenSession.View.ACCEPTED,
+                current.view(SESSION, MAC, "mac", point, Long.MAX_VALUE, 5000, 20));
+        assertFalse(current.mediaStarted(SESSION, 5000, 20));
+        assertEquals(ScreenSession.Offer.VERIFIED, current.offer(SESSION, "source", "offer", SDP, proof, 5000, 21));
+        assertTrue(current.answer(SESSION, 5000, 22));
+        long deadline = 20 + ScreenSession.FIRST_FRAME_MS;
+        assertFalse(current.expired(5000, deadline - 1));
+        assertTrue(current.mediaTimedOut(deadline));
+        assertTrue(current.expired(5000, deadline));
+        assertFalse(current.mediaStarted(SESSION, 5000, deadline));
     }
 
     @Test public void adbNeverSetsTheDesiredLayoutOrAppliesClose() {

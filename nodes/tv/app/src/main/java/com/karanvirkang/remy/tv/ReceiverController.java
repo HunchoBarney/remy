@@ -410,8 +410,10 @@ final class ReceiverController {
                 }
 
                 @Override public void rendering() {
-                    if (!active(id)) return;
+                    if (session == null || !session.mediaStarted(id, wall(), elapsed())) return;
                     rendering = true;
+                    checkExpiry();
+                    if (session == null) return;
                     ui.status("");
                     presentationChanged();
                 }
@@ -481,8 +483,9 @@ final class ReceiverController {
     private void checkExpiry() {
         main.removeCallbacks(expiry);
         if (session == null) return;
-        long remaining = session.remaining(wall(), elapsed());
-        if (remaining <= 0) end("expired", true, rendering);
+        long now = elapsed();
+        long remaining = session.remaining(wall(), now);
+        if (remaining <= 0) end(session.mediaTimedOut(now) ? "rtc_failed" : "expired", true, rendering);
         else main.postDelayed(expiry, Math.min(remaining, 30_000));
     }
 

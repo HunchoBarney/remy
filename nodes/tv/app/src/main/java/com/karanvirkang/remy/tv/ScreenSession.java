@@ -4,6 +4,7 @@ import java.security.GeneralSecurityException;
 
 final class ScreenSession {
     static final long JOIN_MS = 30_000;
+    static final long FIRST_FRAME_MS = 30_000;
     static final long MAX_MS = 4 * 60 * 60 * 1000;
     enum View { IGNORED, REJECTED, ACCEPTED }
     enum Offer { IGNORED, INVALID, VERIFIED }
@@ -27,6 +28,7 @@ final class ScreenSession {
     private boolean joined;
     private long elapsedDeadline;
     private long wallDeadline;
+    private long firstFrameDeadline;
     private boolean offerVerified;
     private boolean answerSent;
     private String appliedLayout;
@@ -55,17 +57,28 @@ final class ScreenSession {
                 || expires <= wallNow) return View.REJECTED;
         elapsedDeadline = elapsedNow + Math.min(MAX_MS, expires - wallNow);
         wallDeadline = Math.min(expires, wallNow + MAX_MS);
+        firstFrameDeadline = elapsedNow + FIRST_FRAME_MS;
         return View.ACCEPTED;
     }
 
     boolean expired(long wallNow, long elapsedNow) {
-        return elapsedNow >= (elapsedDeadline == 0 ? joinDeadline : elapsedDeadline)
-                || (wallDeadline != 0 && wallNow >= wallDeadline);
+        return remaining(wallNow, elapsedNow) <= 0;
     }
 
     long remaining(long wallNow, long elapsedNow) {
         if (elapsedDeadline == 0) return joinDeadline - elapsedNow;
-        return Math.min(elapsedDeadline - elapsedNow, wallDeadline - wallNow);
+        long lifetime = Math.min(elapsedDeadline - elapsedNow, wallDeadline - wallNow);
+        return firstFrameDeadline == 0 ? lifetime : Math.min(lifetime, firstFrameDeadline - elapsedNow);
+    }
+
+    boolean mediaTimedOut(long elapsedNow) {
+        return firstFrameDeadline != 0 && elapsedNow >= firstFrameDeadline;
+    }
+
+    boolean mediaStarted(String incoming, long wallNow, long elapsedNow) {
+        if (!answerSent || firstFrameDeadline == 0 || !active(incoming, wallNow, elapsedNow)) return false;
+        firstFrameDeadline = 0;
+        return true;
     }
 
     boolean active(String incoming, long wallNow, long elapsedNow) {
