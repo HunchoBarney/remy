@@ -172,6 +172,22 @@ test("KAR-286: with DEVICE_KEYS=required only an install that registered at sign
   assert.equal((await b.challenge("nope")).status, 401, "the challenge route needs a known install");
 });
 
+test("KAR-286: with DEVICE_KEYS=required a redeem that can't register a key is refused before it spends the code", async () => {
+  const b = brain({ required: true });
+  const { device: old, account } = await linked(b, install(1));
+  await b.dashboard(`/admin/installs/${await sha256(install(1))}/device-key/reset`);
+  const code = (await b.dashboard(`/admin/accounts/${account.id}/code`)).body!.code as string;
+  assert.deepEqual(await b.redeem(install(1), code, await b.proven(install(1), old, "redeem")), { status: 401, body: { error: "device_key_required" } }, "a token that signed in before");
+  assert.equal(b.deps.accounts.home(await sha256(install(1))), null);
+  assert.equal(await b.keyOf(install(1)), null);
+  const legacy = `install:${await sha256(install(3))}`;
+  b.deps.accounts.bind(await sha256(install(3)), legacy);
+  assert.deepEqual(await b.redeem(install(3), code, await b.proven(install(3), old, "redeem")), { status: 401, body: { error: "device_key_required" } }, "a legacy install:* token");
+  assert.equal(b.deps.accounts.home(await sha256(install(3))), legacy);
+  const mac = await deviceKey();
+  assert.deepEqual(await b.redeem(install(2), code, await b.proven(install(2), mac, "redeem")), { status: 200, body: { account, device_key: "registered" } }, "the code is still good for the new Mac");
+});
+
 test("KAR-286 K-05: removing, reissuing and revoking drop the key, the dashboard lists and resets it, and admin.mjs can't reset", async () => {
   const b = brain();
   await linked(b, install(1));

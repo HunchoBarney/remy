@@ -126,6 +126,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
       if ("refused" in checked) return error(401, checked.refused);
       const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
+      if (checked.unregistered && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
       if (checked.unregistered && fresh && !deps.devices.register(install, checked.unregistered)) return error(401, "device_proof_invalid");
