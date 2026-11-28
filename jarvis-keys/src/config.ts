@@ -179,6 +179,9 @@ export function loadConfig(env: Record<string, unknown>): Config {
     return raw ? raw.split(",").map((item) => item.trim()).filter(Boolean) : fallback;
   };
   const responsesModels = list("RESPONSES_MODELS", ["gpt-6.1-terra", "gpt-6.2-sol"]);
+  const globalDailyCents = number("GLOBAL_DAILY_CENTS", 500);
+  const anonymousDailyCents = number("ANONYMOUS_DAILY_CENTS", globalDailyCents);
+  if (anonymousDailyCents > globalDailyCents) throw new Error("ANONYMOUS_DAILY_CENTS must be at most GLOBAL_DAILY_CENTS.");
   return {
     openAIKey: secret("OPENAI_API_KEY"),
     typeSafeKey: secret("TYPESAFE_API_KEY"),
@@ -204,7 +207,8 @@ export function loadConfig(env: Record<string, unknown>): Config {
         global: number("RESPONSES_IN_FLIGHT_GLOBAL", 64),
       },
       installDailyCents: number("INSTALL_DAILY_CENTS", 100),
-      globalDailyCents: number("GLOBAL_DAILY_CENTS", 500),
+      globalDailyCents,
+      anonymousDailyCents,
       registrationsPerIPPerDay: number("REGISTRATIONS_PER_IP_PER_DAY", 20),
       registrationsPerNetworkMax: number("REGISTRATIONS_PER_NETWORK_MAX", 200),
       registrationsPerDevicePerDay: number("REGISTRATIONS_PER_DEVICE_PER_DAY", 10),

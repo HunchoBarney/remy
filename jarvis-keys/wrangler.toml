@@ -55,6 +55,9 @@ RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol"
 JEV_MODELS = "jev-latest,jev-1.14.0"
 INSTALL_DAILY_CENTS = "100"
 GLOBAL_DAILY_CENTS = "500"
+# Anonymous installs (no plan or developer tier) share 300¢ of it, so 200¢ a day
+# stays for paid and developer accounts whatever strangers spend.
+ANONYMOUS_DAILY_CENTS = "300"
 LIVE_METERING = "1"
 TIERS = '{"jarvis":{"liveMinutes":200,"tasks":60,"priceUSD":30},"pro":{"liveMinutes":700,"tasks":300,"priceUSD":100},"trial":{"liveMinutes":60,"tasks":20,"priceUSD":0},"none":{"liveMinutes":0,"tasks":0,"priceUSD":0},"developer":{"liveMinutes":null,"tasks":null,"priceUSD":0}}'
 # Matches the deployed Worker: every install gets the jarvis tier's Live minutes.

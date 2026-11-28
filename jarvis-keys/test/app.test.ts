@@ -431,6 +431,59 @@ describe("limits", () => {
     expect(h.calls).toHaveLength(2);
   });
 
+  it("keeps anonymous spend in its own pool, so it can't lock out developer and paid accounts (C-02)", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100", ANONYMOUS_DAILY_CENTS: "60", JEV_CALL_CENTS: "20" });
+    for (let i = 0; i < 3; i++) {
+      expect((await h.request("/v1/jev", { token: (await h.register()).token, body: jev })).status).toBe(200);
+    }
+    const stranger = await h.request("/v1/jev", { token: (await h.register()).token, body: jev });
+    expect(stranger.status).toBe(503);
+    expect((await body(stranger)).error.code).toBe("service_daily_limit");
+    expect(h.local.dueAlerts({ now: h.now(), globalDailyCents: 100, warnFraction: 0.8 })).toEqual([]);
+    const owner = await h.register();
+    h.local.linkAccount({ installID: owner.installID, accountID: "google:owner", email: "owner@example.com", now: h.now() });
+    expect((await h.request("/admin/accounts/tier", { token: ADMIN, body: { email: "owner@example.com", tier: "developer" } })).status)
+      .toBe(200);
+    expect((await h.request("/v1/jev", { token: owner.token, body: jev })).status).toBe(200);
+    const paid = await h.register();
+    expect((await h.request(`/admin/installs/${paid.installID}/tier`, { token: ADMIN, body: { tier: "jarvis" } })).status).toBe(200);
+    expect((await h.request("/v1/jev", { token: paid.token, body: jev })).status).toBe(200);
+    const usage = await body(await h.admin("/admin/usage", "GET"));
+    expect(usage).toMatchObject({ globalCents: 100, anonymousCents: 60 });
+    expect(usage.top.map((row: { installID: string }) => row.installID)).not.toContain("pool:anonymous");
+  });
+
+  it("lets members spend anonymous headroom up to the global cap, and no further", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100", ANONYMOUS_DAILY_CENTS: "60", JEV_CALL_CENTS: "20" });
+    const stranger = await h.register();
+    expect((await h.request("/v1/jev", { token: stranger.token, body: jev })).status).toBe(200);
+    const owner = await h.register();
+    h.local.setTier({ installID: owner.installID, tier: "developer" });
+    for (let i = 0; i < 4; i++) expect((await h.request("/v1/jev", { token: owner.token, body: jev })).status).toBe(200);
+    for (const token of [owner.token, stranger.token]) {
+      const capped = await h.request("/v1/jev", { token, body: jev });
+      expect(capped.status).toBe(503);
+      expect((await body(capped)).error.code).toBe("service_daily_limit");
+    }
+    expect((await body(await h.admin("/admin/usage", "GET"))).globalCents).toBe(100);
+    expect(h.local.dueAlerts({ now: h.now(), globalDailyCents: 100, warnFraction: 0.8 }).map((alert) => alert.kind))
+      .toEqual(["global_cap"]);
+  });
+
+  it("keeps a signed-in account with no tier, or on tier none, in the anonymous pool", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100", ANONYMOUS_DAILY_CENTS: "60", JEV_CALL_CENTS: "20" });
+    const free = await h.register();
+    h.local.linkAccount({ installID: free.installID, accountID: "google:free", email: "free@example.com", now: h.now() });
+    const cancelled = await h.register();
+    h.local.linkAccount({ installID: cancelled.installID, accountID: "google:gone", email: "gone@example.com", now: h.now() });
+    expect((await h.request("/admin/accounts/tier", { token: ADMIN, body: { email: "gone@example.com", tier: "none" } })).status).toBe(200);
+    const none = await h.register();
+    expect((await h.request(`/admin/installs/${none.installID}/tier`, { token: ADMIN, body: { tier: "none" } })).status).toBe(200);
+    for (const { token } of [free, cancelled, none]) expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    expect((await body(await h.request("/v1/jev", { token: free.token, body: jev }))).error.code).toBe("service_daily_limit");
+    expect((await body(await h.admin("/admin/usage", "GET"))).anonymousCents).toBe(60);
+  });
+
   it("charges Responses calls by each model's price for the tokens they used, cached input included", async () => {
     const h = harness();
     h.setReply(() => Response.json({
@@ -757,6 +810,16 @@ describe("configuration", () => {
       .toThrow(/INSTALL_DAILY_CENTS/);
   });
 
+  it("defaults the anonymous pool to the global cap and refuses one above it", () => {
+    const secrets = { OPENAI_API_KEY: "a", TYPESAFE_API_KEY: "b", ADMIN_TOKEN: "c" };
+    expect(loadConfig(secrets).limits).toMatchObject({ globalDailyCents: 500, anonymousDailyCents: 500 });
+    expect(loadConfig({ ...secrets, GLOBAL_DAILY_CENTS: "200" }).limits.anonymousDailyCents).toBe(200);
+    expect(loadConfig({ ...secrets, ANONYMOUS_DAILY_CENTS: "300" }).limits.anonymousDailyCents).toBe(300);
+    for (const cents of ["501", "-1", "lots"]) {
+      expect(() => loadConfig({ ...secrets, ANONYMOUS_DAILY_CENTS: cents })).toThrow(/ANONYMOUS_DAILY_CENTS/);
+    }
+  });
+
   it("never returns the owner's keys", async () => {
     const h = harness();
     const { token } = await h.register();
@@ -843,6 +906,7 @@ describe("reservations", () => {
     expect((await h.request("/v1/responses", { token, body: terra })).status).toBe(200);
     expect(h.db.prepare("SELECT scope, day, cents FROM spend ORDER BY scope = 'global'").all()).toEqual([
       { scope: installID, day: "2026-11-20", cents: 1 },
+      { scope: "pool:anonymous", day: "2026-11-20", cents: 1 },
       { scope: "global", day: "2026-11-20", cents: 1 },
     ]);
   });
@@ -1778,6 +1842,23 @@ describe("backend hardening (KAR-107)", () => {
     expect(report(100).capped).toBe(true);
     h.advance(86_400_000);
     expect(report(101).capped).toBe(false);
+  });
+
+  it("caps an anonymous metered session at ANONYMOUS_DAILY_CENTS and a member's at the global cap", async () => {
+    const h = harness({ LIVE_METERING: "1", GLOBAL_DAILY_CENTS: "100", ANONYMOUS_DAILY_CENTS: "60" });
+    const stranger = await h.register();
+    const owner = await h.register();
+    h.local.setTier({ installID: owner.installID, tier: "developer" });
+    const report = (installID: string, sessionID: string, cents: number) => h.local.addLiveUsage({
+      installID, sessionID, weightedSeconds: cents * 12, cents, now: h.now(), globalDailyCents: 100, anonymousDailyCents: 60,
+    });
+    expect(report(stranger.installID, "live_a", 59).capped).toBe(false);
+    expect(report(stranger.installID, "live_a", 60).capped).toBe(true);
+    expect((await body(await h.request("/v1/jev", { token: stranger.token, body: jev }))).error.code).toBe("service_daily_limit");
+    expect(report(owner.installID, "live_b", 39).capped).toBe(false);
+    expect((await h.request("/v1/jev", { token: owner.token, body: jev })).status).toBe(200);
+    expect(report(owner.installID, "live_b", 40).capped).toBe(true);
+    expect((await spent(h)).anonymousCents).toBe(60);
   });
 
   it("splits usage reported across a month's end between the two months by time", async () => {

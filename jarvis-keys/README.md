@@ -36,7 +36,8 @@ minutes replace for Live). Both the cap and the cost use OpenAI's billed
 `seconds`, in which a Standby second already counts 0.4, priced at
 `LIVE_ACTIVE_CENTS_PER_MINUTE`. Usage reported across midnight UTC at a month's end is split
 between the two months in proportion to the time on each side. Once an
-install is capped, or the day's global spend reaches `GLOBAL_DAILY_CENTS`,
+install is capped, or the day's global spend reaches `GLOBAL_DAILY_CENTS`
+(or, for an anonymous install, the anonymous pool reaches `ANONYMOUS_DAILY_CENTS`),
 the current turn finishes: the meter sends
 `session.close` at the next `session.paused` (at once if Live is already in
 Standby), or after `CAP_GRACE_SECONDS` more session or clock time. New
@@ -73,7 +74,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | `GET /v1/billing/done` | none | The page Checkout and the Portal return to |
 | `POST /v1/stripe/webhook` | Stripe signature | Verifies `Stripe-Signature` (HMAC-SHA256, 5-minute tolerance) and sets the account's tier: `trialing` → `trial`, `active` → the price's tier, `past_due`/`unpaid`/`canceled`, `invoice.payment_failed`, a full `charge.refunded` and a lost `charge.dispute.closed` → `none` (basic voice), `invoice.paid` → back to the subscription's tier. Events older than the last one applied are ignored. An account keeps one live subscription: a second one is cancelled at once and its charges refunded in full, keeping the older, and its events leave the kept plan alone. Answers while `PAUSED` |
 | `POST /v1/crash-reports` | install token | One opt-in crash report (KAR-110): JSON `{ schema: 1, kind, install (UUID), app: { bundle, version, build }, os, arch, sentAt, payload }`, at most 512 KB, about 20 per install per UTC day. Stored as sent in R2 at `crash/<version>/<yyyy-mm-dd>/<install>-<uuid>.json` and deleted after 90 days by the bucket's lifecycle rule; no IP or header is kept and bodies are never logged. 202 delivered; 400, 413, 415 and 422 mean drop it; 429 (with `Retry-After`) and 5xx mean retry. 503 `crash_reports_unavailable` until the `CRASH_REPORTS` bucket is bound |
-| `GET /admin/usage` | admin token | Today's spend, installs, top spenders |
+| `GET /admin/usage` | admin token | Today's spend, the anonymous pool's share of it (`anonymousCents`), installs, top spenders |
 | `POST /admin/alerts/test` | admin token | Emails one test alert to `ALERT_EMAIL` → `{ delivered: true }`, or 503 `alert_not_delivered` with the reason (`not_configured`, or Cloudflare's code such as `E_RECIPIENT_PLAN_RESTRICTED` for an unverified address) |
 | `POST /admin/pause`, `/admin/resume` | admin token | Kill switch for every install |
 | `POST /admin/installs/:id/revoke`, `/restore` | admin token | Turn one install off or on |
@@ -110,6 +111,7 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `GOOGLE_CLIENT_ID` | none | The Web application OAuth client whose redirect URI is this Worker's `/v1/auth/google/callback` |
 | `INSTALL_DAILY_CENTS` | 100 | Estimated spend per install per UTC day ($1). Metered Live isn't counted: the tier's monthly minutes bound it |
 | `GLOBAL_DAILY_CENTS` | 500 | Estimated spend across all installs per day ($5), metered Live included. At the cap new paid calls are refused and Live calls hang up like a capped month |
+| `ANONYMOUS_DAILY_CENTS` | `GLOBAL_DAILY_CENTS` | The part of the global cap that anonymous installs share per day, metered Live included: those whose tier wasn't assigned by Stripe or the admin, or is `none`, signed-in accounts with no plan among them. Past it they get 503 `service_daily_limit` while paid and developer accounts keep at least `GLOBAL_DAILY_CENTS` minus this. Must be at most `GLOBAL_DAILY_CENTS`; wrangler.toml sets 300 |
 | `LIVE_PER_MINUTE` / `RESPONSES_PER_MINUTE` / `JEV_PER_MINUTE` | 6 / 20 / 120 | Requests per install per minute, and per signed-in account across its Macs. The `IP_LIMITER` binding also allows 300 `/v1` requests per network per minute |
 | `REGISTRATIONS_PER_IP_PER_DAY` / `REGISTRATIONS_PER_NETWORK_MAX` | 20 / 200 | New Macs per network (an IPv4 address or IPv6 /64) per UTC day, plus one per account signed in on an install from that network, up to the maximum. A Mac seen before doesn't count |
 | `REGISTRATIONS_PER_DEVICE_PER_DAY` / `NEW_DEVICES_PER_ACCOUNT_PER_DAY` / `REGISTRATIONS_PER_DAY` | 10 / 5 / 500 | Registrations per Mac, new Macs signed in at registration per account, and registrations in all |

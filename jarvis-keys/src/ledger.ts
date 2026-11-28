@@ -5,7 +5,13 @@ export interface Limits {
   /** Responses calls running at once, per install and across the service. */
   inFlight: { perInstall: number; global: number };
   installDailyCents: number;
+  /** The whole service's daily spend ceiling, which every install's spend counts toward. */
   globalDailyCents: number;
+  /**
+   * The share of `globalDailyCents` installs on no assigned tier may spend a
+   * day, so they can't drain what paid and developer accounts rely on.
+   */
+  anonymousDailyCents: number;
   /** New devices per network per day before the accounts signed in there add to it. */
   registrationsPerIPPerDay: number;
   /** The most the accounts signed in on a network can raise its daily allowance to. */
@@ -43,6 +49,8 @@ export interface Usage {
   installs: number;
   revoked: number;
   globalCents: number;
+  /** Today's spend by installs in the anonymous pool, which `anonymousDailyCents` caps. */
+  anonymousCents: number;
   top: { installID: string; cents: number }[];
   /** Today's busiest registration counters: `register:ip:<hashed network>`, `register:device:<hashed id>`, `register:account:<id>` and `register:all`. */
   registrations: { key: string; count: number }[];
@@ -175,6 +183,9 @@ export const PAUSED: Denial = {
 
 const NETWORK_LIMITED = "Too many new Macs were set up on this network today. Sign in to continue, or try again tomorrow.";
 
+/** The spend scope that books the anonymous pool's daily spend beside each install's own and the global one. */
+const ANONYMOUS_POOL = "pool:anonymous";
+
 const untilTomorrow = (now: number) => Math.ceil((DAY - (now % DAY)) / 1000);
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 /** The metering period: the UTC calendar month, such as "2026-11". */
@@ -286,10 +297,11 @@ export class Ledger {
    * flight together can't spend past a cap. The caller settles the
    * difference with `charge`. A `live` request (metered Live) is bounded by
    * the tier's monthly minutes, so it skips the install's daily cap and its
-   * spend is booked apart from it; the global cap still applies. A call
-   * admitted with an `inFlight` id also takes one of the install's and the
-   * service's in-flight slots until `charge` settles it with that id, or
-   * until it expires.
+   * spend is booked apart from it; the global cap still applies. An install
+   * in the anonymous pool (see `pool`) must also fit `anonymousDailyCents`.
+   * A call admitted with an `inFlight` id also takes one of the install's
+   * and the service's in-flight slots until `charge` settles it with that
+   * id, or until it expires.
    */
   admit(input: {
     tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string;
@@ -303,15 +315,17 @@ export class Ledger {
       const spent = this.spent(scope, day);
       return spent >= cap || spent + reserveCents > cap;
     };
+    const serviceLimit: Denial = {
+      status: 503,
+      code: "service_daily_limit",
+      message: "Remy's service reached its daily limit. It resets at midnight UTC.",
+      retryAfter: untilTomorrow(now),
+    };
     if (overCap("global", limits.globalDailyCents)) {
       this.hit("global_refusals", Math.floor(now / DAY), Number.MAX_SAFE_INTEGER);
-      return {
-        status: 503,
-        code: "service_daily_limit",
-        message: "Remy's service reached its daily limit. It resets at midnight UTC.",
-        retryAfter: untilTomorrow(now),
-      };
+      return serviceLimit;
     }
+    if (this.pool(install.id) === "anonymous" && overCap(ANONYMOUS_POOL, limits.anonymousDailyCents)) return serviceLimit;
     if (!live && overCap(this.spendScope(install.id), limits.installDailyCents)) {
       return {
         status: 429,
@@ -530,6 +544,17 @@ export class Ledger {
   }
 
   /**
+   * Which daily spend pool an install draws on: `member` when its tier (see
+   * `subject`) was assigned, by Stripe or the admin, and is a known tier
+   * other than `none`; else `anonymous`, which includes signed-in accounts
+   * with no plan and installs on the default tier.
+   */
+  private pool(installID: string): "member" | "anonymous" {
+    const { tier } = this.subject(installID);
+    return tier !== undefined && tier !== "none" && Object.hasOwn(this.plans.tiers, tier) ? "member" : "anonymous";
+  }
+
+  /**
    * Records a metered Live session's totals so far, in weighted seconds and
    * cents. Only the increase since the session's last report is added to the
    * install's usage for the month and to the day's spend, so a replayed
@@ -537,12 +562,14 @@ export class Ledger {
    * `startedAt`) to now, spans a UTC month boundary is split between the two
    * months in proportion to the time on each side. Live spend counts toward
    * the global cap but not the install's daily cap. `capped` is true once
-   * the month's minutes are used up or the day's global spend reaches
-   * `globalDailyCents`, so the meter hangs up in either case.
+   * the month's minutes are used up, the day's global spend reaches
+   * `globalDailyCents`, or, for an install in the anonymous pool, the
+   * pool's spend reaches `anonymousDailyCents`, so the meter hangs up in
+   * any case.
    */
   addLiveUsage(input: {
     installID: string; sessionID: string; weightedSeconds: number; cents: number; now: number;
-    startedAt?: number; globalDailyCents?: number;
+    startedAt?: number; globalDailyCents?: number; anonymousDailyCents?: number;
   }): {
     used: number; limit: number | null; capped: boolean;
   } {
@@ -573,8 +600,11 @@ export class Ledger {
     }
     this.charge({ installID, cents: cents - prior.cents, now, live: true });
     const status = this.liveStatus(installID, now);
-    const overGlobal = input.globalDailyCents !== undefined && this.spent("global", utcDay(now)) >= input.globalDailyCents;
-    return { used: status.liveSeconds, limit: status.liveSecondsLimit, capped: status.capped || overGlobal };
+    const day = utcDay(now);
+    const overGlobal = input.globalDailyCents !== undefined && this.spent("global", day) >= input.globalDailyCents;
+    const overPool = input.anonymousDailyCents !== undefined && this.pool(installID) === "anonymous"
+      && this.spent(ANONYMOUS_POOL, day) >= input.anonymousDailyCents;
+    return { used: status.liveSeconds, limit: status.liveSecondsLimit, capped: status.capped || overGlobal || overPool };
   }
 
   liveStatus(installID: string, now: number): LiveStatus {
@@ -599,16 +629,17 @@ export class Ledger {
 
   /**
    * Adds `cents` to the install's (its Mac's, see `spendScope`) and the
-   * global spend for the day; negative refunds. `live` spend is booked as
-   * `live:<scope>`, outside the daily cap. `inFlight` frees the slot the
-   * call was admitted with.
+   * global spend for the day, and to the anonymous pool's for an install in
+   * it; negative refunds. `live` spend is booked as `live:<scope>`, outside
+   * the daily cap. `inFlight` frees the slot the call was admitted with.
    */
   charge(input: { installID: string; cents: number; now: number; live?: boolean; inFlight?: string }): void {
     if (input.inFlight !== undefined) this.sql.all("DELETE FROM in_flight WHERE id = ?", input.inFlight);
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
     const own = this.spendScope(input.installID);
-    for (const scope of [input.live ? `live:${own}` : own, "global"]) {
+    const pooled = this.pool(input.installID) === "anonymous" ? [ANONYMOUS_POOL] : [];
+    for (const scope of [input.live ? `live:${own}` : own, "global", ...pooled]) {
       this.sql.all(
         "INSERT INTO spend (scope, day, cents) VALUES (?, ?, ?) ON CONFLICT (scope, day) DO UPDATE SET cents = cents + excluded.cents",
         scope, day, input.cents);
@@ -631,13 +662,14 @@ export class Ledger {
     const counts = this.sql.all<{ installs: number; revoked: number }>(
       "SELECT COUNT(*) AS installs, COUNT(revoked_at) AS revoked FROM installs")[0];
     const top = this.sql.all<{ scope: string; cents: number }>(
-      "SELECT scope, cents FROM spend WHERE day = ? AND scope != 'global' ORDER BY cents DESC LIMIT 20", day);
+      "SELECT scope, cents FROM spend WHERE day = ? AND scope != 'global' AND scope NOT LIKE 'pool:%' ORDER BY cents DESC LIMIT 20", day);
     return {
       day,
       paused: this.paused(),
       installs: counts?.installs ?? 0,
       revoked: counts?.revoked ?? 0,
       globalCents: this.spent("global", day),
+      anonymousCents: this.spent(ANONYMOUS_POOL, day),
       top: top.map((row) => ({ installID: row.scope, cents: row.cents })),
       registrations: this.sql.all<{ key: string; count: number }>(
         "SELECT key, count FROM counters WHERE key LIKE 'register:%' AND bucket = ? ORDER BY count DESC LIMIT 20",

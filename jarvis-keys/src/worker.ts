@@ -162,7 +162,8 @@ export class LiveMeter extends DurableObject<Env> {
       now: Date.now,
       attach: (handlers) => attachSideband(config, session.sessionID, handlers),
       report: (usage) => ledger.addLiveUsage({
-        installID: session.installID, sessionID: session.sessionID, globalDailyCents: config.limits.globalDailyCents, ...usage,
+        installID: session.installID, sessionID: session.sessionID, globalDailyCents: config.limits.globalDailyCents,
+        anonymousDailyCents: config.limits.anonymousDailyCents, ...usage,
       }),
       wakeAt: (at) => (at === null ? storage.deleteAlarm() : storage.setAlarm(at)),
       save: (state) => (state.done ? storage.deleteAll() : storage.put("state", state)),
