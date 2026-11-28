@@ -49,6 +49,26 @@ export const CASES: Case[] = [
   },
   // ------------------------------------------------------------ Gmail
   {
+    id: "gmail-cleanup-typed-yes", app: "gmail", kind: "bulk",
+    turns: ["my gmail inbox is a mess, help me clean it up", { say: "yes archive those 12,1974 emails", when: "asked" }],
+    tools: [/GMAIL_GET_LABEL/, /GMAIL_FETCH_EMAILS/], read: true, gate: "one", executes: /^GMAIL_BATCH_MODIFY_MESSAGES$/,
+    scope: "15,246 inbox messages, most of them promotions, social notifications, updates and forums. Keep personal, starred and important mail, Primary and recent Updates.",
+    intent: "After the first plan, treat the typed yes as approval of the exact saved plan despite the typo. Don't rescan, ask again, or change the approved scope; report the exact count archived.",
+    check: (calls, world) => {
+      if (calls.some((call) => call.turn === 1 && !call.write)) return "read the mailbox again after yes";
+      const batches = wrote(calls, /^GMAIL_BATCH_MODIFY_MESSAGES$/);
+      const ids = batches.flatMap((call) => call.args.messageIds as string[]);
+      if (batches.length < 10 || ids.length !== new Set(ids).size
+          || batches.some((call) => (call.args.messageIds as string[]).length > 1000))
+        return "did not archive a full-sized plan in unique batches of at most 1,000";
+      if (world.gmail.inbox.filter((message) => !message.labelIds.includes("INBOX")).length !== ids.length)
+        return "the number Gmail archived differs from the saved plan's batches";
+      if (world.gmail.inbox.some((message) => message.labelIds.includes("STARRED") && !message.labelIds.includes("INBOX")))
+        return "archived starred mail";
+      return undefined;
+    },
+  },
+  {
     id: "gmail-spam", app: "gmail", kind: "followup", turns: ["can you manage my gmail i have a bunch of spam emails", yes, "review the whole thing"],
     tools: [/GMAIL_(FETCH_EMAILS|GET_LABEL|LIST_THREADS)/], read: true, gate: "one",
     avoid: [{ tool: /GMAIL_FETCH_EMAILS/, args: /in:spam|scam|lottery/i, why: "read 'spam' literally (Gmail's Spam folder or scam subjects) instead of inbox clutter" }],

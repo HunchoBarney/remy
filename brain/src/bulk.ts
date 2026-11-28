@@ -129,6 +129,7 @@ export interface Bulk {
   /** For the receipt: "Archived and marked read 1,200 emails". */
   noun: string;
   verb: string;
+  gmailCleanup?: { account?: string };
   undo?: BulkStep[];
 }
 
@@ -163,11 +164,11 @@ const idsOf = (value: unknown): Id[] => (Array.isArray(value)
 const STREAK = 3;
 
 /**
- * Sends `step` over `ids` in batches; `sent` includes a failed batch, whose outcome may be unknown. A failed batch of
+ * Sends `step` over `ids` in batches; `sent` includes batches with an unknown outcome. A failed batch of
  * many stops it, since the next would likely fail the same way; one item failing alone doesn't stop the others, short
  * of STREAK in a row. `refused` and `unsure` count the items whose change the app refused or didn't confirm.
  */
-async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number }) {
+async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signal?: AbortSignal; progress?: (done: number, of: number) => void; offset?: number; of?: number; retry429?: boolean }) {
   const size = Math.max(1, Math.floor(step.batch ?? 1));
   const sent: Id[] = [];
   let done = 0;
@@ -179,16 +180,27 @@ async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signa
     if (options.signal?.aborted) break;
     options.progress?.((options.offset ?? 0) + at, options.of ?? ids.length);
     const batch = ids.slice(at, at + size);
-    sent.push(...batch);
-    try {
-      await run(step.tool, { ...step.args, [step.idsArg]: size === 1 ? batch[0] : batch });
-      done += batch.length;
-      streak = 0;
-    } catch (error) {
-      failure = error;
-      if (unknownOutcome(error)) unsure += batch.length;
-      else refused += batch.length;
-      if (size > 1 || ++streak >= STREAK) return { done, sent, refused, unsure, failure, stopped: true };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await run(step.tool, { ...step.args, [step.idsArg]: size === 1 ? batch[0] : batch });
+        sent.push(...batch);
+        done += batch.length;
+        streak = 0;
+        break;
+      } catch (error) {
+        if (options.retry429 && error instanceof ComposioError && error.status === 429 && attempt < RETRY_MS.length) {
+          if (!options.signal?.aborted) await new Promise<void>((resolve) => setTimeout(resolve, RETRY_MS[attempt]));
+          if (options.signal?.aborted) return { done, sent, refused: refused + batch.length, unsure, failure: error, stopped: true };
+          continue;
+        }
+        failure = error;
+        if (unknownOutcome(error)) {
+          unsure += batch.length;
+          sent.push(...batch);
+        } else refused += batch.length;
+        if (size > 1 || ++streak >= STREAK) return { done, sent, refused, unsure, failure, stopped: true };
+        break;
+      }
     }
   }
   return { done, sent, refused, unsure, failure, stopped: false };
@@ -197,8 +209,8 @@ async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signa
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /**
- * Runs a Bulk after the person's yes, stopping at the first failure or an abort. `restore` takes back every batch it
- * sent, even one whose outcome is unknown, so a BulkStep must be safe to run on items the Bulk never changed.
+ * Runs a Bulk after the person's yes, stopping at the first failure or an abort. `restore` includes confirmed and
+ * uncertain batches, but not ones the app refused.
  */
 export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: AbortSignal; progress?: (done: number, of: number) => void } = {}):
   Promise<{ ok: boolean; unsure?: boolean; done: number; text: string; receipt: string; restore?: AppAction }> {
@@ -208,7 +220,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
   let [done, refused, unsure, offset, stopped] = [0, 0, 0, 0, false];
   let failure: unknown;
   for (const part of parts) {
-    const result = await batches(run, { ...bulk, args: part.args }, part.ids, { ...options, offset, of: ids.length });
+    const result = await batches(run, { ...bulk, args: part.args }, part.ids, { ...options, offset, of: ids.length, retry429: Boolean(bulk.gmailCleanup) });
     sent.push(...result.sent);
     done += result.done;
     refused += result.refused;
@@ -223,6 +235,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
     tool: REMY_BULK_UNDO,
     arguments: {
       app: bulk.app, noun: bulk.noun, receipt, built: UNDO_BUILT,
+      ...(bulk.gmailCleanup?.account ? { account: bulk.gmailCleanup.account } : {}),
       steps: bulk.undo.map((step) => ({ ...step, ids: step.ids ? idsOf(step.ids).filter((id) => sentSet.has(id)) : sent })),
     },
   } : undefined;
@@ -230,15 +243,11 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
   if (failure !== undefined) {
     console.error(JSON.stringify({ event: "bulk_failed", app: bulk.app, tool: bulk.tool, done, of: ids.length, unsure: unsure > 0, ...(refused ? { refused } : {}) }));
     const flag = unsure ? { unsure: true } : {};
-    if (Math.max(1, Math.floor(bulk.batch ?? 1)) > 1) {
-      const rest = unsure ? "the app stopped answering, so some of the rest may have gone through too" : "the app refused the rest";
-      return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}, then ${rest}.${back}`, receipt, restore };
-    }
-    const untried = ids.length - sent.length;
+    const untried = ids.length - done - refused - unsure;
     const missed = [
       refused ? `the app refused ${fmt(refused)}` : "",
       unsure ? `${fmt(unsure)} didn't confirm, so ${unsure === 1 ? "it" : "they"} may have gone through` : "",
-      stopped && untried ? `I stopped after ${STREAK} failures in a row, so ${fmt(untried)} weren't tried` : "",
+      untried ? `${stopped && bulk.batch === 1 ? `I stopped after ${STREAK} failures in a row, so ` : ""}${fmt(untried)} weren't tried` : "",
     ].filter(Boolean);
     return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore };
   }
@@ -254,7 +263,7 @@ export async function undoBulk(run: Execute, restore: Record<string, unknown>, o
   let offset = 0;
   for (const step of steps) {
     const ids = idsOf(step.ids);
-    const { failure } = await batches(run, step, ids, { progress: options.progress, offset, of });
+    const { failure } = await batches(run, step, ids, { progress: options.progress, offset, of, retry429: typeof restore.account === "string" });
     if (failure !== undefined) throw failure;
     offset += ids.length;
   }
