@@ -20,6 +20,7 @@ struct GoogleTVRemote: Sendable {
     }
 
     private let link: any GoogleTVFramedLink
+    private let checkActive: @MainActor @Sendable () throws -> Void
     private(set) var features: Features = []
     private(set) var on: Bool?
     private(set) var app: String?
@@ -27,7 +28,10 @@ struct GoogleTVRemote: Sendable {
     private var imeCounter: UInt64?
     private var fieldCounter: UInt64?
 
-    init(link: any GoogleTVFramedLink) { self.link = link }
+    init(link: any GoogleTVFramedLink, checkActive: @escaping @MainActor @Sendable () throws -> Void = {}) {
+        self.link = link
+        self.checkActive = checkActive
+    }
 
     mutating func start() async throws {
         let until = ContinuousClock.now + .seconds(5)
@@ -69,11 +73,11 @@ struct GoogleTVRemote: Sendable {
     }
 
     func key(_ code: Int, direction: UInt64 = 3) async throws {
-        try await send(10, Message.integer(1, UInt64(code)) + Message.integer(2, direction))
+        try await write(10, Message.integer(1, UInt64(code)) + Message.integer(2, direction))
     }
 
     func launch(_ url: String) async throws {
-        try await send(90, Message.string(1, url))
+        try await write(90, Message.string(1, url))
     }
 
     func type(_ text: String) async throws -> Bool {
@@ -81,11 +85,16 @@ struct GoogleTVRemote: Sendable {
         let end = UInt64(text.utf16.count)
         let field = Message.integer(1, end) + Message.integer(2, end) + Message.string(3, text)
         let edit = Message.integer(1, 1) + Message.bytes(2, field)
-        try await send(21, Message.integer(1, imeCounter) + Message.integer(2, fieldCounter) + Message.bytes(3, edit))
+        try await write(21, Message.integer(1, imeCounter) + Message.integer(2, fieldCounter) + Message.bytes(3, edit))
         return true
     }
 
     private func send(_ field: UInt64, _ value: Data) async throws {
         try await link.send(Message.bytes(field, value))
+    }
+
+    @MainActor private func write(_ field: UInt64, _ value: Data) async throws {
+        try checkActive()
+        try await send(field, value)
     }
 }

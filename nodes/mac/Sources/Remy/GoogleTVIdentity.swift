@@ -4,7 +4,7 @@ import Security
 import X509
 
 enum GoogleTVError: LocalizedError, Equatable {
-    case identity, notPaired, changedIdentity, code, protocolError
+    case identity, notPaired, changedIdentity, code, protocolError, disabled, setupChanged
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +13,8 @@ enum GoogleTVError: LocalizedError, Equatable {
         case .changedIdentity: "This Google TV's identity changed. Set it up again in Remy Home before using it."
         case .code: "That code didn't match. Try again with the six characters shown on the TV."
         case .protocolError: "The Google TV didn't finish connecting. Try again."
+        case .disabled: "TV control is off on this Mac."
+        case .setupChanged: "The TV setup changed. Ask again."
         }
     }
 }

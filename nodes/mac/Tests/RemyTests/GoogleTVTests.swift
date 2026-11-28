@@ -113,4 +113,27 @@ struct GoogleTVTests {
         #expect(consent.approves(token, question: asked, step: step(.submit("title"), pin: pin), run: "yes"))
         #expect(await link.sent.count == 1)
     }
+
+    @Test func anEndedRunDoesNotSendMoreKeysInABatch() async throws {
+        let link = FakeGoogleTVLink([Message.bytes(1, Message.integer(1, 0xffff)), Message.bytes(40, Message.integer(1, 1))])
+        let gate = WriteGate()
+        var remote = GoogleTVRemote(link: link) { try gate.check() }
+        try await remote.start()
+
+        await #expect(throws: CancellationError.self) {
+            try await GoogleTV.command("tv_key", ["key": "right", "times": 3], remote: &remote) { _, _ in nil }
+        }
+        let sent = try await link.sent.map(Message.init)
+        #expect(sent.count == 2)
+        #expect(try sent.last?.message(10)?.integer(1) == 22)
+    }
+
+    @MainActor private final class WriteGate {
+        private var writes = 0
+
+        func check() throws {
+            guard writes == 0 else { throw CancellationError() }
+            writes += 1
+        }
+    }
 }

@@ -186,7 +186,7 @@ final class NodeTools {
                 if !TV.reads.contains(tool) { try claimTV() }
                 let settings = TVSettings(.standard)
                 if settings.brand == TVFound.Brand.googleTV.rawValue {
-                    return await GoogleTV.run(tool, args, settings: settings) { question, step in
+                    return await GoogleTV.run(tool, args, runIsActive: { !self.finished }) { question, step in
                         self.confirm(question, step: step, approval: approval)
                     }
                 }

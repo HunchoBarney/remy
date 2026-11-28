@@ -297,6 +297,7 @@ extension TVPairing {
             let on = message["on"] as? Bool ?? false
             defaults.set(on, forKey: "tv.enabled")
             if !on {
+                GoogleTV.invalidate()
                 cancel()
                 await disconnect()
             }
@@ -317,6 +318,7 @@ extension TVPairing {
         case "tv.cancel":
             cancel()
         case "tv.forget":
+            GoogleTV.invalidate()
             cancel()
             await forget()
             return true

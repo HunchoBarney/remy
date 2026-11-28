@@ -29,6 +29,10 @@ struct KeychainGoogleTVPairing: GoogleTVPairingStore {
 }
 
 enum GoogleTV {
+    @MainActor private static var pairingRevision = 0
+
+    @MainActor static func invalidate() { pairingRevision &+= 1 }
+
     static func answers(_ host: String) async -> Bool {
         guard TV.cleanHost(host) == host,
               let probe = try? await TCPTransport.open(host: host, port: 6467, timeout: .seconds(1)) else { return false }
@@ -39,6 +43,7 @@ enum GoogleTV {
     static func pair(_ tv: TVFound, store: any GoogleTVPairingStore = KeychainGoogleTVPairing(),
                      defaults: UserDefaults = .standard, code: @Sendable () async -> String?) async throws {
         guard TV.cleanHost(tv.host) == tv.host else { throw GoogleTVError.notPaired }
+        let revision = await pairingRevision
         let identity = try store.load().map {
             try GoogleTVIdentity(certificate: $0.certificate, privateKey: $0.privateKey)
         } ?? GoogleTVIdentity.make()
@@ -47,36 +52,56 @@ enum GoogleTV {
         let pin = try await GoogleTVPairingProtocol.run(wire, clientCertificate: identity.certificate,
                                                         peerCertificate: wire.peerCertificate, code: code)
         await TVLink.shared.disconnect()
-        try Task.checkCancellation()
         let record = GoogleTVPairingRecord(certificate: identity.certificate, privateKey: identity.privateKey, peerPin: pin)
-        guard store.save(record) else { throw GoogleTVError.identity }
-        defaults.set(tv.host, forKey: "tv.host")
-        defaults.set(tv.name, forKey: "tv.name")
-        defaults.set(TVFound.Brand.googleTV.rawValue, forKey: "tv.brand")
-        if let service = tv.service { defaults.set(service, forKey: "tv.service") }
-        else { defaults.removeObject(forKey: "tv.service") }
-        defaults.removeObject(forKey: "tv.mac")
+        try await MainActor.run {
+            try Task.checkCancellation()
+            guard pairingRevision == revision else { throw GoogleTVError.setupChanged }
+            guard store.save(record) else { throw GoogleTVError.identity }
+            invalidate()
+            defaults.set(tv.host, forKey: "tv.host")
+            defaults.set(tv.name, forKey: "tv.name")
+            defaults.set(TVFound.Brand.googleTV.rawValue, forKey: "tv.brand")
+            if let service = tv.service { defaults.set(service, forKey: "tv.service") }
+            else { defaults.removeObject(forKey: "tv.service") }
+            defaults.removeObject(forKey: "tv.mac")
+        }
     }
 
     @MainActor
-    static func run(_ tool: String, _ args: [String: JSONValue], settings: TVSettings,
+    static func run(_ tool: String, _ args: [String: JSONValue], defaults: UserDefaults = .standard,
                     store: any GoogleTVPairingStore = KeychainGoogleTVPairing(),
+                    runIsActive: @escaping @MainActor @Sendable () -> Bool,
                     confirm: (String, String) -> NodeResult?) async -> NodeResult {
-        guard settings.enabled else { return .failed("TV control is off on this Mac.") }
+        let settings = TVSettings(defaults)
+        guard settings.enabled else { return .failed(GoogleTVError.disabled.localizedDescription) }
+        guard runIsActive() else { return .failed("The run stopped.") }
         guard settings.brand == TVFound.Brand.googleTV.rawValue, let host = settings.host, TV.cleanHost(host) == host,
               let record = store.load() else { return .failed(GoogleTVError.notPaired.localizedDescription) }
         if tool == "tv_setup", let said = args["host"]?.string, !said.trimmingCharacters(in: .whitespaces).isEmpty,
            TV.cleanHost(said) != host { return .failed(GoogleTVError.notPaired.localizedDescription) }
         if tool == "tv_look" { return .failed("Google TV Remote doesn’t share the screen. Ask for status instead.") }
+        let revision = pairingRevision
+        let checkActive: @MainActor @Sendable () throws -> Void = {
+            try Task.checkCancellation()
+            guard runIsActive() else { throw CancellationError() }
+            let current = TVSettings(defaults)
+            guard current.enabled else { throw GoogleTVError.disabled }
+            guard pairingRevision == revision, current.host == host, current.brand == settings.brand else {
+                throw GoogleTVError.setupChanged
+            }
+        }
         do {
             let identity = try GoogleTVIdentity(certificate: record.certificate, privateKey: record.privateKey)
             let wire = try await GoogleTVWire.open(host: host, port: 6466, identity: identity, pin: record.peerPin)
             defer { wire.socket.close() }
-            var remote = GoogleTVRemote(link: wire)
+            var remote = GoogleTVRemote(link: wire, checkActive: checkActive)
             try await remote.start()
+            try checkActive()
             return try await command(tool, args, remote: &remote) { question, action in
                 confirm(question, confirmationStep(host: host, pin: record.peerPin, action: action))
             }
+        } catch is CancellationError {
+            return .failed("The run stopped.")
         } catch let error as GoogleTVError {
             return .failed(error.localizedDescription)
         } catch ADBError.refused {
