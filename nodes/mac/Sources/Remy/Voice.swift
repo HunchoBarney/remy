@@ -68,9 +68,7 @@ final class Voice {
     private var starting = false
     /// Connected in Standby but not hearing the room: only the wake word listens.
     private var gated = false
-    /// The request just sent, which a trailing transcript completes.
-    private var collecting: [VoiceRequest] = []
-    private var collectedThrough: Int?
+    private let requests = VoiceRequestQueue()
     private var watchdog: Task<Void, Never>?
     private var meter: Task<Void, Never>?
     /// Uptime of the newest microphone buffer.
@@ -138,7 +136,7 @@ final class Voice {
         onMac?.cancel()
         onMac = nil
         wakeWord.stop()
-        collecting.removeAll()
+        requests.reset()
         captureStart = nil
         microphone.stop()
         record(turns.end())
@@ -169,6 +167,10 @@ final class Voice {
         guard let session else { return }
         Self.log.notice("live_sleep")
         ended(closing: session)
+    }
+
+    func cancelRequest(_ id: String) {
+        if requests.cancel(id) { working.remove(id) }
     }
 
     // MARK: wake and session
@@ -237,8 +239,7 @@ final class Voice {
         heard = []
         spoke = []
         speech = []
-        collecting.removeAll()
-        collectedThrough = nil
+        requests.reset()
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
         if hearsOnMac, runOnMac != nil, session == nil || !starting { return hearOnMac(since: moment) }
@@ -361,10 +362,7 @@ final class Voice {
         switch event {
         case .inputTranscript(let delta):
             record(turns.heard(delta))
-            if let collectedThrough, Addressed.belongs(delta, to: collectedThrough) { return }
-            if let index = collecting.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
-                collecting[index].fragments.append(delta)
-            } else {
+            if !requests.consume(delta) {
                 heard.append(delta)
                 ambient = true
                 if let session, Self.dismisses(heard.map(\.text).joined()) {
@@ -391,7 +389,7 @@ final class Voice {
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
             let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
-            collecting.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine, spokenThrough: spoke, readyAt: readyAt))
+            requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine, spokenThrough: spoke, readyAt: readyAt))
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
             spoke.removeAll { $0 <= delegation.offsetMs }
             Task { [weak self] in
@@ -412,17 +410,15 @@ final class Voice {
     }
 
     private func finishRequest(_ id: String) {
-        guard let index = collecting.firstIndex(where: { $0.id == id }),
-              let split = collecting[index].finalized(at: .now) else { return }
-        let request = collecting.remove(at: index)
-        collectedThrough = max(collectedThrough ?? request.offsetMs, request.offsetMs)
-        guard !split.request.isEmpty else {
-            reply(to: id, text: "I didn't catch that. Say it again?")
-            return
+        requests.dispatch(id, at: .now) { request, text, aside in
+            guard !text.isEmpty else {
+                reply(to: id, text: "I didn't catch that. Say it again?")
+                return
+            }
+            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
+            turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
+            onRequest?(id, text, aside, quiet)
         }
-        let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.fragments, speech)
-        turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
-        onRequest?(id, split.request, split.aside, quiet)
     }
 
     /// After `listenFor` with no word to or from Remy the session stops hearing
@@ -460,8 +456,7 @@ final class Voice {
         sessionReady = false
         awaitingConfirm = false
         gated = false
-        collecting.removeAll()
-        collectedThrough = nil
+        requests.reset()
         heard = []
         spoke = []
         speech = []

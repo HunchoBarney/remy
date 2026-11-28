@@ -43,4 +43,33 @@ struct AddressedTests {
         let said = heard([("tell Sam that Remy booked it", 0, 2000)])
         #expect(Addressed.split(said, offsetMs: 2500, liveSpoke: []).request == "tell Sam that Remy booked it")
     }
+
+    @MainActor @Test func stopPreventsQueuedVoiceDispatchAndDiscardsItsTail() {
+        let queue = VoiceRequestQueue()
+        let now = ContinuousClock.now
+        let deadline = now + .milliseconds(600)
+        let yes = heard([("yes", 100, 200)])
+        let tail = heard([(", send it", 200, 400)])[0]
+        var sent: [String] = []
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
+
+        queue.append(VoiceRequest(id: "first", offsetMs: 500, fragments: yes, spokenThrough: [], readyAt: deadline))
+        queue.dispatch("first", at: now, send)
+        #expect(sent.isEmpty)
+        #expect(queue.cancel("first"))
+        #expect(queue.consume(tail))
+        queue.dispatch("first", at: deadline, send)
+        #expect(sent.isEmpty)
+        #expect(queue.consume(tail))
+
+        queue.append(VoiceRequest(id: "second", offsetMs: 2000, fragments: heard([("hello", 1500, 1600)]), spokenThrough: [], readyAt: deadline))
+        queue.dispatch("second", at: deadline, send)
+        queue.dispatch("second", at: deadline, send)
+        #expect(sent == ["hello"])
+
+        queue.append(VoiceRequest(id: "third", offsetMs: 3000, fragments: yes, spokenThrough: [], readyAt: deadline))
+        queue.reset()
+        queue.dispatch("third", at: deadline, send)
+        #expect(sent == ["hello"])
+    }
 }

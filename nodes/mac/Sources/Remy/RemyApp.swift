@@ -108,8 +108,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.ask = { [weak self] id, text in self?.route(id: id, text: text) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
-            self?.brain.stopRun(run)
-            if run == nil { self?.tools.stopScrolling() }
+            guard let self else { return }
+            guard let run else { return self.stopRun() }
+            self.voice.cancelRequest(run)
+            self.brain.stopRun(run)
         }
         home.listen = { [weak self] in self?.voice.listenNow() }
         home.eyes = { [weak self] in self?.eyes.settings }
@@ -296,6 +298,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func stopRun() {
+        voice.sleep()
         brain.stopRun()
         tools.stopScrolling()
     }
@@ -323,8 +326,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// A short command (scroll, Back, sleep, open an app) runs here at once;
-    /// anything else goes to the brain. A request can arrive twice when its
-    /// transcript trailed the delegation; the second, fuller text wins.
+    /// anything else goes to the brain.
     private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", quiet: Bool = false) {
         home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
