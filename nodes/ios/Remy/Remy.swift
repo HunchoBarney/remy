@@ -68,6 +68,8 @@ final class Remy {
     private var active = true
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var pushToken: String?
+    /// Counts sign-outs, so work that started before one never lands after it.
+    private var generation = 0
 
     private init() {
         link = NodeLink(token: { try await Services.installToken() },
@@ -204,8 +206,30 @@ final class Remy {
             load()
             if let pushToken { link.send(["type": "push.register", "token": pushToken, "env": Notifications.pushEnvironment]) }
         case .signedOut:
+            generation += 1
             PushContent.forget()
             Services.forgetInstall()
+            voice.end()
+            feed = []
+            feedLoaded = false
+            confirm = nil
+            answering = false
+            lines = []
+            working = [:]
+            weather = nil
+            events = []
+            calendarColors = [:]
+            tasks = []
+            devices = []
+            drafting = []
+            sending = []
+            talkNow = false
+            waitingReplies.values.forEach { $0.resume(returning: "Remy signed out on this iPhone. Open Remy to sign in again.") }
+            waitingReplies = [:]
+            waitingNonces.values.forEach { $0.resume(returning: nil) }
+            waitingNonces = [:]
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
             phase = .signedOut
             account = nil
             UserDefaults.standard.set(false, forKey: "signedIn")
@@ -336,11 +360,18 @@ final class Remy {
             notice = "Remy couldn't read that question. Ask again."
             return
         }
+        let generation = generation
+        func stillSignedIn() throws {
+            guard generation == self.generation else { throw RemyError("This iPhone signed out, so nothing was sent.") }
+        }
         do {
+            try stillSignedIn()
             let install = try await Services.installID()
             let context = try await ApprovalKey.authenticate(reason: confirm.remote ? "Approve this on your \(confirm.device.map(Self.deviceLabel) ?? "other device")" : "Approve this payment")
+            try stillSignedIn()
             if !ApprovalKey.registered {
                 guard let nonce = await registrationNonce() else { throw RemyError("Remy couldn't set up approvals. Try again.") }
+                try stillSignedIn()
                 let made = try ApprovalKey.registration(nonce: nonce, install: install, context: context)
                 guard link.send(["type": "approval_key.register", "id": nextID("key"), "alg": "es256", "key": made.key, "signature": made.signature]) else {
                     throw RemyError("Remy isn't connected, so nothing was sent.")
@@ -530,7 +561,11 @@ final class Remy {
             notice = message["error"]?.string
         case "push.registered":
             guard let key = message["key"]?.string else { return }
-            Task { if let install = try? await Services.installID() { PushContent.save(key: key, install: install) } }
+            let generation = generation
+            Task { [weak self] in
+                guard self?.generation == generation, let install = try? await Services.installID(), self?.generation == generation else { return }
+                PushContent.save(key: key, install: install)
+            }
         case "approval_key.registered":
             ApprovalKey.registered = true
         case "approval_key.challenge":
