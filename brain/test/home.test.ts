@@ -164,3 +164,38 @@ test("a wipe waits for the Supermemory writes still running before it erases the
     globalThis.fetch = realFetch;
   }
 });
+
+test("a revoke whose Composio account outlives its delete answers 502 wipe_failed through a real Home.wipe, with the home's storage kept", async () => {
+  const { api } = await import("../src/api.ts");
+  const { Accounts } = await import("../src/accounts.ts");
+  const { Inbox } = await import("../src/inbox.ts");
+  const asked: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname } = new URL(String(input));
+    asked.push(`${init?.method ?? "GET"} ${pathname}`);
+    return pathname.endsWith("/connected_accounts") ? Response.json({ items: [{ id: "ca_1" }] }) : Response.json({});
+  }) as typeof fetch;
+  try {
+    const stored = new Map<string, unknown>();
+    let erased = false;
+    const ctx = {
+      storage: {
+        sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); },
+        delete: async (key: string) => stored.delete(key), deleteAlarm: async () => {}, deleteAll: async () => { erased = true; },
+      },
+      getWebSockets: () => [], waitUntil: () => {},
+    };
+    const home = new Home(ctx as never, { COMPOSIO_API_KEY: "test" } as never);
+    const sql = memorySql();
+    const accounts = new Accounts(sql);
+    const { account } = await accounts.invite({});
+    const reply = await api(new Request(`https://brain/admin/accounts/${account.id}/revoke`, { method: "POST", headers: { authorization: "Bearer admin" } }),
+      { checkInstall: async () => 200, accounts, inbox: new Inbox(sql), adminToken: "admin", wipe: (name) => home.wipe(name) });
+    assert.deepEqual([reply?.status, await reply?.json()], [502, { error: "wipe_failed" }]);
+    assert.equal(erased, false);
+    assert.ok(asked.includes("DELETE /api/v3.1/connected_accounts/ca_1"), asked.join(", "));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

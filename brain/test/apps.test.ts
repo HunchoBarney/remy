@@ -445,3 +445,38 @@ test("grouped bulk over a scan takes only each group's own ids, refuses a group 
   assert.deepEqual(bulk.groups?.map((group) => group.ids), [["t1", "t2"], ["t5"]]);
   assert.match(String(turn.consent), /, 3 overdue tasks: A 2 \(to sam@example\.com\), B 1\)$/);
 });
+
+/** A Composio that lists this home's connected accounts (as v3.1 does, without user_id unless given) and deletes them unless `sticky`. */
+function composioAccounts(ids: string[], options: { sticky?: boolean; userId?: string } = {}) {
+  const accounts = new Set(ids);
+  const asked: string[] = [];
+  const send = (async (url: string, init?: RequestInit) => {
+    const { pathname, searchParams } = new URL(url);
+    asked.push(`${init?.method ?? "GET"} ${pathname.replace(/^.*\/api\/v3\.1/, "")}`);
+    if ((init?.method ?? "GET") === "GET") {
+      assert.equal(searchParams.get("user_ids"), "acct_1");
+      return Response.json({ items: [...accounts].slice(0, Number(searchParams.get("limit"))).map((id) => ({ id, ...(options.userId ? { user_id: options.userId } : {}) })), next_cursor: null });
+    }
+    if (!options.sticky) accounts.delete(decodeURIComponent(pathname.split("/").pop()!));
+    return Response.json({});
+  }) as unknown as typeof fetch;
+  return { accounts, asked, apps: new ComposioApps("key", "acct_1", { get: async () => undefined, put: async () => {} }, send) };
+}
+
+test("removing a home deletes its Composio accounts when the list leaves user_id out, past one page", async () => {
+  const { accounts, apps } = composioAccounts(Array.from({ length: 150 }, (_, i) => `ca_${i}`));
+  await apps.disconnectAll();
+  assert.equal(accounts.size, 0);
+});
+
+test("removing a home fails while Composio still lists an account it deleted, so the revoke can be run again", async () => {
+  const { accounts, apps } = composioAccounts(["ca_1"], { sticky: true });
+  await assert.rejects(apps.disconnectAll(), /still listed after its delete/);
+  assert.equal(accounts.size, 1);
+});
+
+test("removing a home deletes nothing when the list names another user's account", async () => {
+  const { asked, apps } = composioAccounts(["ca_1"], { userId: "acct_2" });
+  await assert.rejects(apps.disconnectAll(), /another user's account/);
+  assert.deepEqual(asked.filter((call) => call.startsWith("DELETE")), []);
+});
