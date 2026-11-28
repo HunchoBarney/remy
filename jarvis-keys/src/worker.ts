@@ -1,6 +1,8 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { createInstallAdmin, type InstallRef, type InstallTier, type MemberPlan } from "./admin.ts";
 import { type AlertDelivery, createApp, type CrashStore, type RateLimiter } from "./app.ts";
+import { type BillingAccountClient, billingUnavailable, createBillingAccount, createBillingRoutes, stripeClient, stripeWebhook } from "./billing.ts";
+import { loadBetaFallbackUntil, loadStripeBilling } from "./billing-state.ts";
 import { type Config, loadConfig, loadPlans } from "./config.ts";
 import { type Alert, Ledger, type LedgerClient, type Sql } from "./ledger.ts";
 import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } from "./meter.ts";
@@ -8,6 +10,7 @@ import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } fr
 interface Env {
   LEDGER: DurableObjectNamespace;
   LIVE_METER: DurableObjectNamespace;
+  BILLING_ACCOUNTS?: DurableObjectNamespace;
   CRASH_REPORTS?: CrashStore;
   IP_LIMITER?: RateLimiter;
   ALERTS?: { send(message: { to: string; from: string; subject: string; text: string }): Promise<unknown> };
@@ -22,6 +25,20 @@ interface MeteredSession {
 }
 
 const ledgerOf = (env: Env) => env.LEDGER.get(env.LEDGER.idFromName("ledger")) as unknown as LedgerClient;
+const sqlOf = (ctx: DurableObjectState): Sql => ({
+  all: <Row>(query: string, ...params: (string | number | null)[]) =>
+    ctx.storage.sql.exec(query, ...params).toArray() as Row[],
+});
+
+function billingOf(env: Env) {
+  const stripe = loadStripeBilling(env);
+  const namespace = env.BILLING_ACCOUNTS;
+  if (!stripe || !namespace) return null;
+  return {
+    stripe, ledger: ledgerOf(env), call: stripeClient(stripe, fetch), now: Date.now, log: console.log,
+    account: (account: string) => namespace.get(namespace.idFromName(account)) as unknown as BillingAccountClient,
+  };
+}
 
 /**
  * One SQLite-backed Durable Object holds the ledger, so every limit check
@@ -33,11 +50,7 @@ export class LedgerObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    const sql: Sql = {
-      all: <Row>(query: string, ...params: (string | number | null)[]) =>
-        ctx.storage.sql.exec(query, ...params).toArray() as Row[],
-    };
-    this.ledger = new Ledger(sql, loadPlans(env));
+    this.ledger = new Ledger(sqlOf(ctx), loadPlans(env), loadStripeBilling(env) !== null, loadBetaFallbackUntil(env));
   }
 
   register(input: Parameters<Ledger["register"]>[0]) { return this.ledger.register(input); }
@@ -57,12 +70,17 @@ export class LedgerObject extends DurableObject<Env> {
   linkAccount(input: Parameters<Ledger["linkAccount"]>[0]) { return this.ledger.linkAccount(input); }
   unlinkAccount(input: Parameters<Ledger["unlinkAccount"]>[0]) { return this.ledger.unlinkAccount(input); }
   account(installID: string) { return this.ledger.account(installID); }
-  setCustomer(input: Parameters<Ledger["setCustomer"]>[0]) { return this.ledger.setCustomer(input); }
-  applyBilling(input: Parameters<Ledger["applyBilling"]>[0]) { return this.ledger.applyBilling(input); }
   setAccountTier(input: Parameters<Ledger["setAccountTier"]>[0]) { return this.ledger.setAccountTier(input); }
-  claimSubscription(input: Parameters<Ledger["claimSubscription"]>[0]) { return this.ledger.claimSubscription(input); }
-  settleDuplicate(input: Parameters<Ledger["settleDuplicate"]>[0]) { return this.ledger.settleDuplicate(input); }
-  keptSubscription(customer: string) { return this.ledger.keptSubscription(customer); }
+  linkBillingInstall(input: Parameters<Ledger["linkBillingInstall"]>[0]) { return this.ledger.linkBillingInstall(input); }
+  billingCustomer(account: string) { return this.ledger.billingCustomer(account); }
+  bindBillingCustomer(input: Parameters<Ledger["bindBillingCustomer"]>[0]) { return this.ledger.bindBillingCustomer(input); }
+  seenBillingEvent(id: string) { return this.ledger.seenBillingEvent(id); }
+  billingManaged(account: string) { return this.ledger.billingManaged(account); }
+  billingState(account: string) { return this.ledger.billingState(account); }
+  billingSnapshot(account: string) { return this.ledger.billingSnapshot(account); }
+  recordBillingEvent(input: Parameters<Ledger["recordBillingEvent"]>[0]) {
+    return this.ctx.storage.transactionSync(() => this.ledger.recordBillingEvent(input));
+  }
   countCrashReport(input: Parameters<Ledger["countCrashReport"]>[0]) { return this.ledger.countCrashReport(input); }
   countSpeaksFirst(input: Parameters<Ledger["countSpeaksFirst"]>[0]) { return this.ledger.countSpeaksFirst(input); }
   noteWebhookFailure(now: number) { return this.ledger.noteWebhookFailure(now); }
@@ -182,27 +200,55 @@ export class LiveMeter extends DurableObject<Env> {
   }
 }
 
+export class BillingAccount extends DurableObject<Env> implements BillingAccountClient {
+  #client?: BillingAccountClient;
+
+  #account() {
+    if (this.#client) return this.#client;
+    const billing = billingOf(this.env);
+    if (!billing) throw new Error("Billing is not configured");
+    return this.#client = createBillingAccount(billing, sqlOf(this.ctx));
+  }
+
+  checkout(input: Parameters<BillingAccountClient["checkout"]>[0]) { return this.#account().checkout(input); }
+  portal(input: Parameters<BillingAccountClient["portal"]>[0]) { return this.#account().portal(input); }
+  reconcile(input: Parameters<BillingAccountClient["reconcile"]>[0]) { return this.#account().reconcile(input); }
+}
+
 /**
  * The brain's admin interface (KAR-213, see `createInstallAdmin`). A named
  * entrypoint is reachable only through a service binding with
- * `entrypoint = "InstallAdmin"` from a Worker on this account; it has no
- * `fetch`, so no HTTP request reaches it.
+ * `entrypoint = "InstallAdmin"` from a Worker on this account. Its billing
+ * fetch is separate from the Worker's public fetch.
  */
 export class InstallAdmin extends WorkerEntrypoint<Env> {
-  private admin() {
-    return createInstallAdmin({ ledger: ledgerOf(this.env), tiers: loadPlans(this.env).tiers, now: Date.now, log: console.log });
+  #admin() {
+    return createInstallAdmin({
+      ledger: ledgerOf(this.env), tiers: loadPlans(this.env).tiers, now: Date.now, log: console.log,
+      billingEnabled: loadStripeBilling(this.env) !== null,
+    });
   }
 
-  getInstall(install: InstallRef) { return this.admin().getInstall(install); }
+  fetch(request: Request) { return createBillingRoutes(billingOf(this.env)).fetch(request); }
+  getInstall(install: InstallRef) { return this.#admin().getInstall(install); }
+  linkInstall(install: InstallRef, options: { account: string }) { return this.#admin().linkInstall(install, options); }
   setTier(install: InstallRef, tier: InstallTier, plan?: MemberPlan, options?: { account?: string; trialEndsAt?: number }) {
-    return this.admin().setTier(install, tier, plan, options);
+    return this.#admin().setTier(install, tier, plan, options);
   }
-  addTopup(install: InstallRef, purchaseId: string, month: string) { return this.admin().addTopup(install, purchaseId, month); }
-  revoke(install: InstallRef) { return this.admin().revoke(install); }
+  addTopup(install: InstallRef, purchaseId: string, month: string) { return this.#admin().addTopup(install, purchaseId, month); }
+  revoke(install: InstallRef) { return this.#admin().revoke(install); }
 }
 
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    if (request.method === "POST" && new URL(request.url).pathname === "/v1/stripe/webhook") {
+      const billing = billingOf(env);
+      if (!billing) return billingUnavailable();
+      return stripeWebhook(request, billing).then((response) => {
+        if (response.status >= 500) ctx.waitUntil(billing.ledger.noteWebhookFailure(Date.now()).catch(() => {}));
+        return response;
+      });
+    }
     let config;
     try {
       config = loadConfig(env);

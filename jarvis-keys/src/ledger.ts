@@ -1,3 +1,5 @@
+import { billingSnapshot, type BetaGrant, type BillingRecord, type StoredBilling } from "./billing-state.ts";
+
 export type Route = "live" | "responses" | "jev";
 
 export interface Limits {
@@ -103,7 +105,6 @@ export interface Account {
   plan: string | null;
   /** When the trial ends or the paid period renews, in ms. */
   endsAt: number | null;
-  /** Its Stripe customer, created at its first checkout. */
   customer: string | null;
 }
 
@@ -152,6 +153,28 @@ export const SCHEMA = [
     install_id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS billing_customers (
+    account_id TEXT PRIMARY KEY,
+    customer TEXT NOT NULL UNIQUE,
+    managed INTEGER NOT NULL DEFAULT 0,
+    had_grant INTEGER NOT NULL DEFAULT 0,
+    prior_grant TEXT CHECK (prior_grant IN ('member', 'developer'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS billing_subscriptions (
+    account_id TEXT PRIMARY KEY,
+    record TEXT NOT NULL,
+    as_of INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS billing_snapshot_versions (
+    account_id TEXT PRIMARY KEY,
+    snapshot TEXT NOT NULL,
+    revision INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS billing_events (id TEXT PRIMARY KEY)`,
+  `CREATE TABLE IF NOT EXISTS billing_trial_sources (
+    account_id TEXT PRIMARY KEY,
+    subscription TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS install_trials (
     install_id TEXT PRIMARY KEY,
     started_at INTEGER NOT NULL,
@@ -187,12 +210,6 @@ export const SCHEMA = [
     ends_at INTEGER,
     stripe_customer TEXT UNIQUE,
     billing_at INTEGER
-  )`,
-  `CREATE TABLE IF NOT EXISTS account_subscriptions (
-    account_id TEXT PRIMARY KEY,
-    subscription TEXT NOT NULL,
-    created INTEGER NOT NULL,
-    cancelling TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS install_accounts (
     install_id TEXT PRIMARY KEY,
@@ -274,7 +291,10 @@ const periodEnds = (now: number) => {
  * take the last slot.
  */
 export class Ledger {
-  constructor(private readonly sql: Sql, private readonly plans: Plans) {
+  constructor(
+    private readonly sql: Sql, private readonly plans: Plans, private readonly billingEnabled = false,
+    private readonly betaFallbackUntil: number | null = null,
+  ) {
     for (const statement of SCHEMA) sql.all(statement);
   }
 
@@ -543,9 +563,10 @@ export class Ledger {
       "SELECT account_id FROM install_accounts WHERE install_id = ?", installID)[0]?.account_id;
     const subject = this.subject(installID, input.now);
     if (subject.trialEnded) return TRIAL_ENDED;
-    if (googleAccount === undefined && subject.tier !== "member" && subject.tier !== "developer") return SIGN_IN_REQUIRED;
+    const signedIn = googleAccount !== undefined || subject.billingManaged || (this.billingEnabled && subject.account !== undefined);
+    if (!signedIn && subject.tier !== "member" && subject.tier !== "developer") return SIGN_IN_REQUIRED;
     const pool = this.pool(subject.tier);
-    if (googleAccount !== undefined && pool === "anonymous") return NOT_ADMITTED;
+    if (signedIn && pool === "anonymous") return NOT_ADMITTED;
     return { installID, googleAccount, pool, subject };
   }
 
@@ -566,10 +587,13 @@ export class Ledger {
    */
   setTier(input: {
     installID: string; tier: string; plan?: string; account?: string | null; trial?: { now: number; endsAt?: number };
-  }): boolean | "trial_end_refused" | "linked_to_account" {
+  }): boolean | "trial_end_refused" | "linked_to_account" | "billing_managed" {
     if (this.sql.all("SELECT id FROM installs WHERE id = ?", input.installID).length === 0) return false;
-    if (input.account === undefined
-      && this.sql.all("SELECT 1 FROM install_brain_accounts WHERE install_id = ?", input.installID).length > 0) return "linked_to_account";
+    const linked = this.sql.all<{ account_id: string }>("SELECT account_id FROM install_brain_accounts WHERE install_id = ?", input.installID)[0];
+    if (input.account === undefined && linked) return "linked_to_account";
+    if ((linked && this.billingManaged(linked.account_id)) || (input.account && this.billingManaged(input.account))) return "billing_managed";
+    if (this.billingEnabled && input.account && linked && linked.account_id !== input.account) return "linked_to_account";
+    if (this.billingEnabled && input.account !== undefined && input.tier === "member") return "billing_managed";
     const trialKey = typeof input.account === "string" ? `brain:${input.account}` : this.spendScope(input.installID);
     const endsAt = input.tier === "member" && input.plan === "trial" ? input.trial?.endsAt : undefined;
     const running = endsAt === undefined ? undefined : this.sql.all<{ started_at: number; ends_at: number }>(
@@ -599,15 +623,8 @@ export class Ledger {
     }
     if (plan === "trial" && input.trial) {
       const { now } = input.trial;
-      const scope = trialKey;
-      const seconds = this.sql.all<{ seconds: number }>(
-        "SELECT seconds FROM live_usage WHERE install_id = ? AND period = ?", scope, utcPeriod(now))[0]?.seconds ?? 0;
-      const cents = this.sql.all<{ cents: number }>(
-        "SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE scope IN (?, ?) AND day = ?", scope, `live:${scope}`, utcDay(now))[0]?.cents ?? 0;
-      this.sql.all(
-        "INSERT INTO install_trials (install_id, started_at, ends_at, base_seconds, base_cents) VALUES (?, ?, ?, ?, ?) ON CONFLICT (install_id) DO NOTHING",
-        scope, now, endsAt ?? now + this.plans.trialDays * DAY, seconds, cents);
-      if (endsAt !== undefined) this.sql.all("UPDATE install_trials SET ends_at = ? WHERE install_id = ?", endsAt, scope);
+      this.startTrial(trialKey, now, endsAt ?? now + this.plans.trialDays * DAY);
+      if (endsAt !== undefined) this.sql.all("UPDATE install_trials SET ends_at = ? WHERE install_id = ?", endsAt, trialKey);
     }
     return true;
   }
@@ -617,26 +634,150 @@ export class Ledger {
    * account's when it has one), its account, when its trial ends while
    * it's on `trial`, and revocation, by its token's hash; null for none.
    */
-  installState(input: { tokenHash: string }): {
+  installState(input: { tokenHash: string; now?: number }): {
     installID: string; tier: string | null; plan: string | null; revoked: boolean; account?: string; trialEndsAt?: number;
   } | null {
     const row = this.sql.all<{
       id: string; revoked_at: number | null; account_id: string | null; tier: string | null; plan: string | null; ends_at: number | null;
+      billing_managed: number | null;
     }>(
       `SELECT i.id, i.revoked_at, b.account_id, COALESCE(a.tier, t.tier) AS tier,
-         CASE WHEN a.account_id IS NULL THEN p.plan ELSE a.plan END AS plan, r.ends_at
+         CASE WHEN a.account_id IS NULL THEN p.plan ELSE a.plan END AS plan, r.ends_at, c.managed AS billing_managed
        FROM installs i LEFT JOIN install_tiers t ON t.install_id = i.id LEFT JOIN install_plans p ON p.install_id = i.id
        LEFT JOIN install_brain_accounts b ON b.install_id = i.id LEFT JOIN brain_accounts a ON a.account_id = b.account_id
+       LEFT JOIN billing_customers c ON c.account_id = b.account_id
        LEFT JOIN install_devices d ON d.install_id = i.id
        LEFT JOIN install_trials r ON r.install_id = COALESCE('brain:' || b.account_id, 'device:' || d.device, i.id) WHERE i.token_hash = ?`,
       input.tokenHash)[0];
     if (!row) return null;
-    const plan = row.tier === "member" ? row.plan : null;
+    const effective = (this.billingEnabled || row.billing_managed === 1) && row.account_id !== null
+      ? this.billingGrant(row.account_id, input.now ?? Date.now()) : null;
+    const tier = effective?.tier ?? row.tier;
+    const plan = effective ? effective.plan ?? null : tier === "member" ? row.plan : null;
     return {
-      installID: row.id, tier: row.tier, plan, revoked: row.revoked_at !== null,
+      installID: row.id, tier, plan, revoked: row.revoked_at !== null,
       ...(row.account_id !== null ? { account: row.account_id } : {}),
       ...(plan === "trial" && row.ends_at !== null ? { trialEndsAt: row.ends_at } : {}),
     };
+  }
+
+  linkBillingInstall(input: { installID: string; account: string }): boolean | "linked_to_account" {
+    if (!this.sql.all("SELECT 1 FROM installs WHERE id = ?", input.installID).length) return false;
+    this.sql.all(
+      "INSERT INTO install_brain_accounts (install_id, account_id) VALUES (?, ?) ON CONFLICT (install_id) DO NOTHING",
+      input.installID, input.account);
+    const linked = this.sql.all<{ account_id: string }>(
+      "SELECT account_id FROM install_brain_accounts WHERE install_id = ?", input.installID)[0];
+    return linked.account_id === input.account || "linked_to_account";
+  }
+
+  billingCustomer(account: string): string | null {
+    return this.sql.all<{ customer: string }>("SELECT customer FROM billing_customers WHERE account_id = ?", account)[0]?.customer ?? null;
+  }
+
+  bindBillingCustomer(input: { account: string; customer: string }): boolean {
+    this.sql.all("INSERT INTO billing_customers (account_id, customer) VALUES (?, ?) ON CONFLICT DO NOTHING", input.account, input.customer);
+    return this.billingCustomer(input.account) === input.customer;
+  }
+
+  seenBillingEvent(id: string): boolean {
+    return this.sql.all("SELECT 1 FROM billing_events WHERE id = ?", id).length !== 0;
+  }
+
+  billingManaged(account: string): boolean {
+    return this.sql.all("SELECT 1 FROM billing_customers WHERE account_id = ? AND managed = 1", account).length !== 0;
+  }
+
+  billingState(account: string): {
+    stored: StoredBilling | null; trialEnd: number | null; trialSubscription: string | null;
+    managed: boolean; hadGrant: boolean; priorGrant: BetaGrant | null;
+  } {
+    const row = this.sql.all<{ record: string; as_of: number }>(
+      "SELECT record, as_of FROM billing_subscriptions WHERE account_id = ?", account)[0];
+    const customer = this.sql.all<{ managed: number; had_grant: number; prior_grant: BetaGrant | null }>(
+      "SELECT managed, had_grant, prior_grant FROM billing_customers WHERE account_id = ?", account)[0];
+    return {
+      stored: row ? { ...JSON.parse(row.record) as BillingRecord, asOf: row.as_of } : null,
+      trialEnd: this.sql.all<{ ends_at: number }>(
+        "SELECT ends_at FROM install_trials WHERE install_id = ?", `brain:${account}`)[0]?.ends_at ?? null,
+      trialSubscription: this.sql.all<{ subscription: string }>(
+        "SELECT subscription FROM billing_trial_sources WHERE account_id = ?", account)[0]?.subscription ?? null,
+      managed: customer?.managed === 1, hadGrant: customer?.had_grant === 1, priorGrant: customer?.prior_grant ?? null,
+    };
+  }
+
+  recordBillingEvent(input: {
+    id: string; account: string; customer: string; at: number; record?: BillingRecord;
+    trial?: { startedAt: number; endsAt: number };
+  }): boolean {
+    if (this.billingCustomer(input.account) !== input.customer) return false;
+    if (this.seenBillingEvent(input.id)) return true;
+    let startedTrial = false;
+    if (input.record) {
+      const prior = this.billingState(input.account);
+      const firstTrial = prior.trialEnd === null ? input.trial : undefined;
+      if (firstTrial) {
+        this.startTrial(`brain:${input.account}`, firstTrial.startedAt, firstTrial.endsAt);
+        this.sql.all("INSERT INTO billing_trial_sources (account_id, subscription) VALUES (?, ?)", input.account, input.record.subscription);
+        startedTrial = true;
+      }
+      const { asOf, ...previous } = prior.stored ?? { asOf: 0 };
+      const nextAt = Math.max(asOf, input.at);
+      if (nextAt !== asOf || JSON.stringify(previous) !== JSON.stringify(input.record)) {
+        this.sql.all(
+          `INSERT INTO billing_subscriptions (account_id, record, as_of) VALUES (?, ?, ?)
+           ON CONFLICT (account_id) DO UPDATE SET record = excluded.record, as_of = excluded.as_of`,
+          input.account, JSON.stringify(input.record), nextAt);
+      }
+    }
+    this.sql.all(
+      `UPDATE billing_customers SET prior_grant = CASE WHEN managed = 0 THEN (
+        SELECT tier FROM brain_accounts WHERE account_id = ? AND (tier = 'developer' OR (tier = 'member' AND plan IS NOT 'trial'))
+      ) ELSE prior_grant END, managed = 1, had_grant = MAX(had_grant, ?) WHERE account_id = ?`,
+      input.account, Number(startedTrial || input.record?.settled != null), input.account);
+    this.billingSnapshot(input.account);
+    this.sql.all("INSERT INTO billing_events (id) VALUES (?)", input.id);
+    return true;
+  }
+
+  billingSnapshot(account: string) {
+    const { snapshot } = this.billingView(account, Date.now());
+    const stored = this.sql.all<{ snapshot: string; revision: number }>(
+      "SELECT snapshot, revision FROM billing_snapshot_versions WHERE account_id = ?", account)[0];
+    const json = JSON.stringify(snapshot);
+    if (stored?.snapshot === json) return { ...snapshot, revision: stored.revision };
+    if (!stored && snapshot.as_of === null && snapshot.grant_source === "none") return { ...snapshot, revision: 0 };
+    const revision = (stored?.revision ?? 0) + 1;
+    this.sql.all(
+      `INSERT INTO billing_snapshot_versions (account_id, snapshot, revision) VALUES (?, ?, ?)
+       ON CONFLICT (account_id) DO UPDATE SET snapshot = excluded.snapshot, revision = excluded.revision`, account, json, revision);
+    return { ...snapshot, revision };
+  }
+
+  private billingView(account: string, now: number) {
+    const { stored, trialEnd, managed, hadGrant, priorGrant } = this.billingState(account);
+    const beforeStripe = managed ? priorGrant : this.sql.all<{ tier: BetaGrant }>(
+      "SELECT tier FROM brain_accounts WHERE account_id = ? AND (tier = 'developer' OR (tier = 'member' AND plan IS NOT 'trial'))",
+      account)[0]?.tier ?? null;
+    const beta = !hadGrant || (this.betaFallbackUntil !== null && now < this.betaFallbackUntil) ? beforeStripe : null;
+    return { stored, snapshot: billingSnapshot(account, stored, trialEnd, beta, now) };
+  }
+
+  private billingGrant(account: string, now: number) {
+    const { stored, snapshot } = this.billingView(account, now);
+    const plan = snapshot.grant_source !== "billing" ? undefined
+      : snapshot.state === "trial" ? "trial" : snapshot.plan === "remy" ? "standard" : snapshot.plan ?? undefined;
+    return { tier: snapshot.grant, plan, trialEnded: stored?.state === "trial" && snapshot.grant === "none" };
+  }
+
+  private startTrial(scope: string, now: number, endsAt: number) {
+    const seconds = this.sql.all<{ seconds: number }>(
+      "SELECT seconds FROM live_usage WHERE install_id = ? AND period = ?", scope, utcPeriod(now))[0]?.seconds ?? 0;
+    const cents = this.sql.all<{ cents: number }>(
+      "SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE scope IN (?, ?) AND day = ?", scope, `live:${scope}`, utcDay(now))[0]?.cents ?? 0;
+    this.sql.all(
+      "INSERT INTO install_trials (install_id, started_at, ends_at, base_seconds, base_cents) VALUES (?, ?, ?, ?, ?) ON CONFLICT (install_id) DO NOTHING",
+      scope, now, endsAt, seconds, cents);
   }
 
   /**
@@ -724,85 +865,6 @@ export class Ledger {
     return row.id;
   }
 
-  /** Stores the account's Stripe customer; the first one stored wins and is returned. */
-  setCustomer(input: { accountID: string; customer: string }): string {
-    this.sql.all("UPDATE accounts SET stripe_customer = ? WHERE id = ? AND stripe_customer IS NULL", input.customer, input.accountID);
-    return this.sql.all<{ customer: string }>(
-      "SELECT stripe_customer AS customer FROM accounts WHERE id = ?", input.accountID)[0]?.customer ?? input.customer;
-  }
-
-  /**
-   * Applies a verified Stripe event to its customer's account. `tier` is
-   * what the account gets now and `plan` the subscription's own tier;
-   * `restore` puts the tier back to the plan after a paid invoice. Stripe
-   * doesn't promise order, so an event older than the last one applied is
-   * ignored. False when no account has the customer or the event is stale.
-   */
-  applyBilling(input: {
-    customer: string; at: number; tier?: string; plan?: string | null; endsAt?: number | null;
-    trialUsed?: boolean; restore?: boolean;
-  }): boolean {
-    const row = this.sql.all<{ id: string; plan: string | null; ends_at: number | null; billing_at: number | null }>(
-      "SELECT id, plan, ends_at, billing_at FROM accounts WHERE stripe_customer = ?", input.customer)[0];
-    if (!row || (row.billing_at !== null && input.at < row.billing_at)) return false;
-    this.sql.all(
-      "UPDATE accounts SET tier = COALESCE(?, tier), plan = ?, ends_at = ?, trial_used = MAX(trial_used, ?), billing_at = ? WHERE id = ?",
-      (input.restore ? row.plan : input.tier) ?? null,
-      input.plan === undefined ? row.plan : input.plan,
-      input.endsAt === undefined ? row.ends_at : input.endsAt,
-      input.trialUsed ? 1 : 0, input.at, row.id);
-    return true;
-  }
-
-  /**
-   * Decides which live subscription a customer's account keeps: one account
-   * holds one. The older subscription (by Stripe's `created`) is kept and the
-   * other is returned to cancel, even when the older one's event arrives
-   * second. With no live plan on the account, the subscription is simply
-   * kept. A newer one displaced that way stays due for cancelling until
-   * `settleDuplicate`, so a retried event still cancels it, and the plan it
-   * set no longer outranks the older one's earlier events. Unknown when no
-   * account has the customer.
-   */
-  claimSubscription(input: { customer: string; subscription: string; created: number }):
-    { verdict: "keep" } | { verdict: "duplicate"; cancel: string; kept: string } | { verdict: "unknown" } {
-    const account = this.sql.all<{ id: string; plan: string | null }>(
-      "SELECT id, plan FROM accounts WHERE stripe_customer = ?", input.customer)[0];
-    if (!account) return { verdict: "unknown" };
-    const kept = this.sql.all<{ subscription: string; created: number; cancelling: string | null }>(
-      "SELECT subscription, created, cancelling FROM account_subscriptions WHERE account_id = ?", account.id)[0];
-    const keep = (cancelling: string | null) => {
-      this.sql.all(
-        "INSERT INTO account_subscriptions (account_id, subscription, created, cancelling) VALUES (?, ?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET subscription = excluded.subscription, created = excluded.created, cancelling = excluded.cancelling",
-        account.id, input.subscription, input.created, cancelling);
-    };
-    if (kept?.subscription === input.subscription && kept.cancelling) {
-      return { verdict: "duplicate", cancel: kept.cancelling, kept: input.subscription };
-    }
-    if (!kept || kept.subscription === input.subscription || account.plan === null) {
-      keep(null);
-      return { verdict: "keep" };
-    }
-    if (input.created >= kept.created) return { verdict: "duplicate", cancel: input.subscription, kept: kept.subscription };
-    keep(kept.subscription);
-    this.sql.all("UPDATE accounts SET billing_at = NULL WHERE id = ?", account.id);
-    return { verdict: "duplicate", cancel: kept.subscription, kept: input.subscription };
-  }
-
-  /** Records that the displaced subscription is cancelled and refunded. */
-  settleDuplicate(input: { customer: string; cancelled: string }) {
-    this.sql.all(
-      "UPDATE account_subscriptions SET cancelling = NULL WHERE cancelling = ? AND account_id = (SELECT id FROM accounts WHERE stripe_customer = ?)",
-      input.cancelled, input.customer);
-  }
-
-  /** The subscription the customer's account keeps, or null. */
-  keptSubscription(customer: string): string | null {
-    return this.sql.all<{ subscription: string }>(
-      `SELECT s.subscription FROM accounts a JOIN account_subscriptions s ON s.account_id = a.id
-       WHERE a.stripe_customer = ?`, customer)[0]?.subscription ?? null;
-  }
-
   /** Counts one Live session that starts talking for the install's Mac today; false, without counting, past `perDay`. */
   countSpeaksFirst(input: { installID: string; now: number; perDay: number }): boolean {
     return this.hit(`speaks_first:${this.spendScope(input.installID)}`, Math.floor(input.now / DAY), input.perDay);
@@ -833,22 +895,26 @@ export class Ledger {
    * in. A `trial` that has ended reads as tier `none`, with `trialEnded`.
    */
   private subject(installID: string, now: number): {
-    key: string; holder: string; account?: string; tier?: string; plan?: string; trialEnded?: boolean;
+    key: string; holder: string; account?: string; tier?: string; plan?: string; trialEnded?: boolean; billingManaged?: boolean;
     trial?: { startedAt: number; endsAt: number; baseSeconds: number; baseCents: number };
   } {
-    const brain = this.sql.all<{ account_id: string; tier: string; plan: string | null }>(
-      `SELECT a.account_id, a.tier, a.plan FROM install_brain_accounts l JOIN brain_accounts a ON a.account_id = l.account_id
+    const brain = this.sql.all<{ account_id: string; tier?: string; plan: string | null; billing_managed: number | null }>(
+      `SELECT l.account_id, a.tier, a.plan, c.managed AS billing_managed
+       FROM install_brain_accounts l LEFT JOIN brain_accounts a ON a.account_id = l.account_id
+       LEFT JOIN billing_customers c ON c.account_id = l.account_id
        WHERE l.install_id = ?`,
       installID)[0];
     const linked = brain ? undefined : this.sql.all<{ id: string; tier: string | null }>(
       "SELECT a.id, a.tier FROM install_accounts l JOIN accounts a ON a.id = l.account_id WHERE l.install_id = ?",
       installID)[0];
     if (linked) return { key: `account:${linked.id}`, holder: this.spendScope(installID), tier: linked.tier ?? undefined };
-    const own = brain ?? this.sql.all<{ tier: string; plan: string | null }>(
+    const effective = brain && (this.billingEnabled || brain.billing_managed === 1) ? this.billingGrant(brain.account_id, now) : null;
+    const own = effective ?? brain ?? this.sql.all<{ tier: string; plan: string | null }>(
       "SELECT t.tier, p.plan FROM install_tiers t LEFT JOIN install_plans p ON p.install_id = t.install_id WHERE t.install_id = ?",
       installID)[0];
     const holder = brain ? `brain:${brain.account_id}` : this.spendScope(installID);
-    const base = { key: holder, holder, ...(brain ? { account: holder } : {}) };
+    const base = { key: holder, holder, ...(brain ? { account: holder, billingManaged: brain.billing_managed === 1 } : {}) };
+    if (effective?.trialEnded) return { ...base, tier: "none", trialEnded: true };
     if (own?.tier === "member" && own.plan === "trial") {
       const row = this.sql.all<{ started_at: number; ends_at: number; base_seconds: number; base_cents: number }>(
         "SELECT started_at, ends_at, base_seconds, base_cents FROM install_trials WHERE install_id = ?", holder)[0];
@@ -1070,8 +1136,9 @@ export class Ledger {
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
   [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
-    | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
-    | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"
-    | "openLiveSession" | "endLiveSession"]:
+    | "linkAccount" | "unlinkAccount" | "account" | "setAccountTier"
+    | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"
+    | "openLiveSession" | "endLiveSession" | "linkBillingInstall" | "billingCustomer" | "bindBillingCustomer"
+    | "seenBillingEvent" | "billingState" | "billingManaged" | "billingSnapshot" | "recordBillingEvent"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
 };

@@ -28,17 +28,6 @@ export interface Config {
   google: { clientID: string; clientSecret: string } | null;
   /** Opt-in crash reports (KAR-110): the app bundle ids accepted and the reports per install per UTC day. */
   crashReports: { bundles: string[]; perDay: number };
-  /**
-   * Stripe subscriptions through Checkout with Managed Payments; null until
-   * STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET and both price ids are set. The
-   * key's mode must match STRIPE_MODE (`test` unless set to `live`), so a
-   * live key never runs against test prices or the other way round.
-   */
-  stripe: {
-    secretKey: string; webhookSecret: string; prices: { jarvis: string; pro: string };
-    /** The Customer Portal configuration scripts/stripe-setup.sh made; null uses the account's default. */
-    portalConfiguration: string | null;
-  } | null;
   metering: Plans & {
     enabled: boolean;
     warnFraction: number;
@@ -300,15 +289,6 @@ export function loadConfig(env: Record<string, unknown>): Config {
     },
     google: text("GOOGLE_CLIENT_ID") && text("GOOGLE_CLIENT_SECRET")
       ? { clientID: text("GOOGLE_CLIENT_ID"), clientSecret: text("GOOGLE_CLIENT_SECRET") }
-      : null,
-    stripe: new RegExp(`^(sk|rk)_${text("STRIPE_MODE") === "live" ? "live" : "test"}_`).test(text("STRIPE_SECRET_KEY"))
-        && text("STRIPE_WEBHOOK_SECRET")
-        && text("STRIPE_PRICE_JARVIS") && text("STRIPE_PRICE_PRO")
-      ? {
-        secretKey: text("STRIPE_SECRET_KEY"), webhookSecret: text("STRIPE_WEBHOOK_SECRET"),
-        prices: { jarvis: text("STRIPE_PRICE_JARVIS"), pro: text("STRIPE_PRICE_PRO") },
-        portalConfiguration: text("STRIPE_PORTAL_CONFIGURATION") || null,
-      }
       : null,
     metering: {
       enabled: text("LIVE_METERING") === "1",

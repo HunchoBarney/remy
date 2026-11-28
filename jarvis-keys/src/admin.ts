@@ -1,4 +1,5 @@
 import { sha256Hex } from "./app.ts";
+import { ACCOUNT_ID } from "./billing-state.ts";
 import { MEMBER_PLANS } from "./config.ts";
 import { type LedgerClient, MAX_TRIAL_MS, type Tier, utcPeriod } from "./ledger.ts";
 
@@ -21,7 +22,9 @@ export type InstallRef = string | { tokenHash: string };
  */
 export type InstallState =
   | { ok: true; installID: string; tier: string | null; plan: string | null; revoked: boolean; account?: string; trialEndsAt?: number }
-  | { ok: false; error: "unknown_install" | "unknown_tier" | "unknown_plan" | "bad_request" };
+  | { ok: false; error: "unknown_install" | "unknown_tier" | "unknown_plan" | "bad_request" }
+  | { ok: false; status: 409; error: "billing_managed" | "linked_to_account" }
+  | { ok: false; status: 503; error: "billing_unavailable" };
 
 /** An install after a top-up: this month's top-ups and its Live limit for the month, as `/v1/usage` reports it. */
 export type TopupState =
@@ -30,8 +33,6 @@ export type TopupState =
 
 const TOKEN_HASH = /^[0-9a-f]{64}$/;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
-/** The brain's account id: 1 to 200 visible ASCII characters. */
-const ACCOUNT = /^[\x21-\x7e]{1,200}$/;
 
 /**
  * The brain's admin interface over installs (KAR-213). The Worker serves it
@@ -40,7 +41,7 @@ const ACCOUNT = /^[\x21-\x7e]{1,200}$/;
  * hashed on arrival and every log line names the install id alone.
  */
 export function createInstallAdmin(deps: {
-  ledger: LedgerClient; tiers: Record<string, Tier>; now: () => number; log: (line: string) => void;
+  ledger: LedgerClient; tiers: Record<string, Tier>; now: () => number; log: (line: string) => void; billingEnabled?: boolean;
 }) {
   const { ledger } = deps;
   const find = async (install: unknown) => {
@@ -49,7 +50,7 @@ export function createInstallAdmin(deps: {
     else if (install && typeof install === "object" && typeof (install as { tokenHash?: unknown }).tokenHash === "string") {
       tokenHash = (install as { tokenHash: string }).tokenHash;
     }
-    return tokenHash !== undefined && TOKEN_HASH.test(tokenHash) ? ledger.installState({ tokenHash }) : null;
+    return tokenHash !== undefined && TOKEN_HASH.test(tokenHash) ? ledger.installState({ tokenHash, now: deps.now() }) : null;
   };
   const state = (found: NonNullable<Awaited<ReturnType<LedgerClient["installState"]>>>): Extract<InstallState, { ok: true }> =>
     ({ ok: true, ...found });
@@ -61,6 +62,19 @@ export function createInstallAdmin(deps: {
     async getInstall(install: InstallRef): Promise<InstallState> {
       const found = await find(install);
       return found ? state(found) : unknown;
+    },
+
+    async linkInstall(install: InstallRef, options: { account: string }): Promise<InstallState> {
+      if (!deps.billingEnabled) return { ok: false, status: 503, error: "billing_unavailable" };
+      const { account } = options ?? {};
+      if (typeof account !== "string" || !ACCOUNT_ID.test(account)) return { ok: false, error: "bad_request" };
+      const found = await find(install);
+      if (!found) return unknown;
+      const linked = await ledger.linkBillingInstall({ installID: found.installID, account });
+      if (linked === "linked_to_account") return { ok: false, status: 409, error: linked };
+      if (linked && found.account !== account) log("link_install", found.installID);
+      const after = await find(install);
+      return after ? state(after) : unknown;
     },
 
     /**
@@ -95,10 +109,14 @@ export function createInstallAdmin(deps: {
         return { ok: false, error: "bad_request" };
       }
       const account = options?.account;
-      if (account !== undefined && (typeof account !== "string" || !ACCOUNT.test(account))) return { ok: false, error: "bad_request" };
+      if (account !== undefined && (typeof account !== "string" || !ACCOUNT_ID.test(account))) return { ok: false, error: "bad_request" };
+      if (deps.billingEnabled && tier === "member") return { ok: false, status: 409, error: "billing_managed" };
       if (plan === "trial" && account === undefined) return { ok: false, error: "bad_request" };
       const found = await find(install);
       if (!found) return unknown;
+      for (const linked of new Set([account, found.account])) {
+        if (linked !== undefined && await ledger.billingManaged(linked)) return { ok: false, status: 409, error: "billing_managed" };
+      }
       const stored = tier === "member" ? plan ?? null : null;
       const trialMoves = stored === "trial" && (found.trialEndsAt === undefined || (endsAt !== undefined && endsAt !== found.trialEndsAt));
       if (found.tier !== tier || found.plan !== stored || found.account !== account || trialMoves) {
@@ -106,6 +124,7 @@ export function createInstallAdmin(deps: {
           installID: found.installID, tier, plan: stored ?? undefined, account: account ?? null, trial: stored === "trial" ? { now, endsAt } : undefined,
         });
         if (set === "trial_end_refused") return { ok: false, error: "bad_request" };
+        if (set === "billing_managed" || set === "linked_to_account") return { ok: false, status: 409, error: set };
         log("set_tier", found.installID, tier, stored ?? undefined);
       }
       const after = await find(install);

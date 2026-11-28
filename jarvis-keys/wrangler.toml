@@ -104,3 +104,34 @@ LIVE_ACTIVE_CENTS_PER_MINUTE = "5"
 CAP_GRACE_SECONDS = "60"
 # Must be on a zone with Email Routing enabled.
 ALERT_FROM = "remy-alerts@gokayakusa.com"
+
+[env.billing-test]
+name = "jarvis-keys-billing-test"
+workers_dev = true
+preview_urls = false
+
+[[env.billing-test.durable_objects.bindings]]
+name = "LEDGER"
+class_name = "LedgerObject"
+
+[[env.billing-test.durable_objects.bindings]]
+name = "LIVE_METER"
+class_name = "LiveMeter"
+
+[[env.billing-test.durable_objects.bindings]]
+name = "BILLING_ACCOUNTS"
+class_name = "BillingAccount"
+
+[[env.billing-test.migrations]]
+tag = "v1"
+new_sqlite_classes = ["LedgerObject", "LiveMeter", "BillingAccount"]
+
+[env.billing-test.triggers]
+crons = []
+
+[env.billing-test.vars]
+STRIPE_MODE = "test"
+DEFAULT_TIER = "none"
+ANONYMOUS_DAILY_CENTS = "0"
+LIVE_METERING = "1"
+MEMBER_PLAN_CAPS = '{"standard":{"dailyCents":1000,"monthlyCents":2800},"pro":{"dailyCents":2500,"monthlyCents":10000},"max":{"dailyCents":5000,"monthlyCents":20000},"trial":{"dailyCents":300,"monthlyCents":800}}'

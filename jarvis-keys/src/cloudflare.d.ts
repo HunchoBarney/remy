@@ -16,6 +16,7 @@ declare module "cloudflare:workers" {
 
 interface DurableObjectState {
   storage: {
+    transactionSync<T>(callback: () => T): T;
     sql: {
       exec(query: string, ...bindings: (string | number | null)[]): { toArray(): Record<string, unknown>[] };
     };
