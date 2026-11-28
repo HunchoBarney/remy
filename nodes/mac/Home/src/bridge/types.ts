@@ -11,6 +11,11 @@ export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguou
 export type AppStatus = "connected" | "needs_auth" | "error"
 export interface ConnectedApp { slug: string; name: string; logo?: string; account?: string; status: AppStatus; error?: string }
 /** Someone a detail shows: their name, and a photo when the app gives one. */
+export type DeviceKind = "mac" | "windows" | "ios" | "tv"
+/** A device in this home. One with no hello yet has no kind and the name "New device". */
+export interface Device { id: string; kind?: DeviceKind; name: string; linked_at?: number; online?: boolean; this?: boolean }
+export type DeviceLinkError = "rate_limited" | "no_account" | "unavailable"
+
 export interface Person { name: string; handle?: string; email?: string; avatar?: string; you?: boolean }
 /** A file Remy found or a message carries; preview is a thumbnail URL when the app gives one. */
 export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; pages?: number; modified?: number; url?: string; preview?: string }
@@ -71,6 +76,8 @@ export type BrainIn =
   | { type: "error"; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
+  | { type: "devices"; id?: string; devices: Device[] }
+  | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
   | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[]; failed?: { item: string; error: string }[] }
   | ({ type: "place" } & Place)
@@ -105,6 +112,9 @@ export type BrainOut =
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
+  | { type: "devices.list"; id: string }
+  | { type: "devices.link"; id: string }
+  | { type: "device.remove"; id: string; device: string }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[] }
