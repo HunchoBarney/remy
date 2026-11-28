@@ -298,12 +298,13 @@ class RemoteBadge(PersonOnly):
 
 STATE_COLORS = {"connected": "#3ccf6e", "connecting": "#9a9aa2", "offline": "#9a9aa2",
                 "invite_required": "#f4b242", "revoked": "#e85262", "error": "#e85262", "wrong_device": "#e85262",
-                "replaced": "#f4b242"}
+                "replaced": "#f4b242", "relink_required": "#e85262"}
 STATE_TEXT = {"connected": "Connected to Remy", "connecting": "Connecting…", "offline": "Offline, retrying",
               "invite_required": "Waiting to be added to your home", "revoked": "This PC was removed from Remy",
               "error": "Can't reach Remy",
               "wrong_device": "Remy knows this install as another kind of device, so it stopped. Reinstall Remy",
-              "replaced": "Remy is running somewhere else on this PC"}
+              "replaced": "Remy is running somewhere else on this PC",
+              "relink_required": "This PC's security key is gone. Sign in to Remy again"}
 
 
 def _tray_icon(color: str) -> QIcon:
