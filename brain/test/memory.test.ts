@@ -159,7 +159,7 @@ test("KAR-239: forget everything asks first, and runs only on the person's own \
   const first = tools("forget everything you know about me");
   assert.match(await first.forget.invoke({}, JSON.stringify({ all: true })), /must confirm/);
   assert.deepEqual([first.turn.forgotAll, first.turn.asksForgetAll, first.turn.finalText], [false, true, FORGET_ALL_QUESTION]);
-  for (const [request, asked] of [["yes", true], ["yes, forget everything", false], ["ok what's the weather, then forget everything", true], ["sure, but forget everything about work", true]] as const) {
+  for (const [request, asked] of [["yes", true], ["yes, forget everything", false], ["ok what's the weather, then forget everything", true], ["sure, but forget everything about work", true], ["yes, forget everything about my job", true], ["yes forget everything except my wife's name", true]] as const) {
     const next = tools(request, asked);
     await next.forget.invoke({}, JSON.stringify({ all: true }));
     assert.equal(next.turn.forgotAll, false, request);

@@ -13,7 +13,7 @@ const ASKED = /\b(remember|memori[sz]e|don['’]?t forget|do not forget|make a n
 /** The person's own words ask to forget something. */
 const FORGET = /\b(forget|unlearn|erase|wipe|delete|remove|clear|drop)\b/i;
 /** The person's own words confirm forgetting everything, as the question asked them to. */
-const FORGET_ALL_YES = /^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|confirm(?:ed)?)\b[\s,.!-]*(?:please\s+)?(?:forget|erase|wipe|delete)\s+(?:it\s+all|everything|all\s+of\s+it)\b/i;
+const FORGET_ALL_YES = /^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|confirm(?:ed)?)\b[\s,.!-]*(?:please\s+)?(?:forget|erase|wipe|delete)\s+(?:it\s+all|everything|all\s+of\s+it)(?:\s+(?:now|please))?[\s.!]*$/i;
 /** What Remy asks before forgetting everything. */
 export const FORGET_ALL_QUESTION = "That erases everything I remember about you and our conversation, for good. Say \"yes, forget everything\" to go ahead.";
 
