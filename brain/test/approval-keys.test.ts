@@ -352,6 +352,18 @@ test("P-2: only the first passkey comes in on a registration alone; a later add 
   assert.deepEqual((await dashboard(`/admin/passkeys/${first.credential}/challenge`)).body, { error: "last_passkey" }, "R-2: the last passkey stays, so a bare first add never opens again");
 });
 
+test("P-2: two first adds racing across their awaits: one comes in and the other is refused without an assertion", async () => {
+  const { dashboard } = brain();
+  const one = await ownerPasskey();
+  const two = await ownerPasskey();
+  const twoId = Buffer.from("cred-2").toString("base64url");
+  const [a, b] = [(await dashboard("/admin/passkeys/challenge")).body!, (await dashboard("/admin/passkeys/challenge")).body!];
+  assert.ok(a.endorse === false && b.endorse === false);
+  const [ra, rb] = await Promise.all([dashboard("/admin/passkeys", await one.create(a.nonce)), dashboard("/admin/passkeys", { ...(await two.create(b.nonce, { id: twoId })), credential: twoId })]);
+  assert.deepEqual([ra.status, rb.status].sort(), [201, 400]);
+  assert.equal((await dashboard("/admin/passkeys")).body!.passkeys.length, 1);
+});
+
 test("D-03: a fresh redeem claims its device key before it spends the code, and a failed redeem drops it", async () => {
   const { deps, redeem } = brain();
   const sam = await deps.accounts.invite({});
