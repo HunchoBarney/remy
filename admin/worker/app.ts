@@ -240,7 +240,9 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
       default: {
         const one = /^\/api\/requests\/([^/]+)$/.exec(pathname);
         if (one && REQUEST_ID.test(one[1])) {
-          const { text, ...detail } = await deps.source.request(one[1]);
+          const home = new URL(request.url).searchParams.get("home") ?? undefined;
+          if (home !== undefined && !REQUEST_ID.test(home)) return refuse(400, "invalid");
+          const { text, ...detail } = await deps.source.request(one[1], home);
           return json(detail.attached && text ? { ...detail, text } : detail);
         }
         return refuse(404, "not_found");
