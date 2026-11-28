@@ -9,19 +9,18 @@
  */
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { buildAgent, cacheable, clock, Turn } from "../src/agent.ts";
+import { buildAgent, cacheable, Turn } from "../src/agent.ts";
 import { keysClient, replyCents } from "../src/keys.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { untrusted } from "../src/untrusted.ts";
 import { spoken } from "../src/tools/web-search.ts";
-import { locationNote } from "../src/location.ts";
-import { shape, weatherNote } from "../src/weather.ts";
 import { memorySql } from "../test/sqlite.ts";
 import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
 import { archiveReply, archiveResult, isCleanup, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, type Unsubscribe, unsubscribeTargets } from "../src/cleanup.ts";
 import type { Cleanup } from "../src/tools/inbox.ts";
 import { CASES, type Case } from "./cases.ts";
-import { type Call, TZ, World } from "./world.ts";
+import { evalNotes } from "./notes.ts";
+import { type Call, EVAL_NOW, World } from "./world.ts";
 
 setTracingDisabled(true);
 
@@ -48,19 +47,7 @@ const meter = () => {
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** jarvis-keys answers bursts with 429; the eval waits and tries again rather than grading the brain on it. */
 const limited = (e: unknown) => /\b(429|502|503)\b|Too many requests|rate.?limit/i.test(e instanceof Error ? e.message : String(e));
-const NOTES = "Open apps on the Mac: Finder, Safari, Slack, Spotify, Messages, Mail, Calendar, Notes.";
 const ASK = /\?\s*$/;
-/**
- * The eval's own clock: the latest Thursday, 1:30 PM Pacific, before the run. Every case's ground truth is written
- * for that moment ("tomorrow (Friday)", "early afternoon, so my 3pm is today's"), and the brain hears the same time.
- */
-const CLOCK = (() => {
-  const day = 24 * 60 * 60 * 1000;
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(Date.now());
-  let at = Date.parse(today + "T13:30:00-08:00");
-  while (new Date(at - 8 * 60 * 60 * 1000).getUTCDay() !== 4 || at > Date.now()) at -= day;
-  return at;
-})();
 /** A question about who or which ("Alex Kim or Alex Rivera?"), which picks the target and isn't a yes to a change. */
 const WHICH = /^(?:[Ww]hich|[Ww]ho)\b|^[A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*,? or [A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*\?\s*$/;
 const READ_SLUG = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
@@ -75,7 +62,7 @@ const name = (c: Call) => (c.kind === "mac" ? "mac:" + c.tool : c.tool);
 
 /** One conversation, turn by turn, the way the Home runs requests: the history and a pending confirm carry over. */
 async function play(test: Case): Promise<Result> {
-  const world = new World(CLOCK);
+  const world = new World(EVAL_NOW);
   world.faults = test.faults ?? [];
   const apps = world.apps();
   const node = world.node();
@@ -83,10 +70,7 @@ async function play(test: Case): Promise<Result> {
   const { tally, budget } = meter();
   const started = Date.now();
   const local = test.localWeather;
-  const timeZone = local?.place.tz ?? TZ;
-  const forecast = local && shape([0, 1, 2].map((day) => ({
-    at: started + day * 86_400_000, temp: day === 1 ? local.tomorrow : 12, humidity: 40, wind: 0, symbol1: "clearsky_day",
-  })), local.place, started, timeZone);
+  const { notes, timeZone } = evalNotes(world.now, local);
   let history: AgentInputItem[] = [];
   let pending: { consent?: string; action?: Turn["pendingAction"] } = {};
   const turns: TurnLog[] = [];
@@ -112,7 +96,6 @@ async function play(test: Case): Promise<Result> {
       scan: (progress, signal) => scanInbox(execute, { signal, progress, now: world.now }), undo: async () => "There's no inbox cleanup from the last week to undo.",
       targets: (scan) => unsubscribeTargets(execute, scan),
     };
-    const notes = [NOTES, ...(local ? [locationNote(local.place)] : []), ...(forecast ? [weatherNote(forecast, timeZone)] : []), clock(new Date(world.now), timeZone)].join("\n\n");
     const t0 = Date.now();
     const callsBefore = world.calls.length;
     let reply = "";
