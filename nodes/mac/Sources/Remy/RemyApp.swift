@@ -61,9 +61,15 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onConnected = { [weak self] up in
             self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
             self?.home.connected(up)
+            if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
             if up { self?.place.report { message in self?.brain.forward(message) {} } }
         }
-        brain.onHome = { [weak self] message in self?.home.fromBrain(message) }
+        brain.onHome = { [weak self] message in
+            guard let self else { return }
+            if let object = message.foundation as? [String: Any], self.onboarding.apps.fromBrain(object) { return }
+            self.home.fromBrain(message)
+        }
+        onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }

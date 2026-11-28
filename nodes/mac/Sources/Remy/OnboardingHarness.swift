@@ -5,8 +5,8 @@ import SwiftUI
 
 /// Debug builds only: renders the first-run and feedback windows in each
 /// state, light and dark, to PNGs for the owner's preview, and the first-run
-/// demos to an MP4. Every permission is stubbed, so it asks macOS for
-/// nothing, and it makes no network calls.
+/// demos to an MP4. Every permission and the brain are stubbed, so it asks
+/// macOS for nothing; its only network calls fetch the public app logos.
 ///
 ///     remy-shots --onboarding-shots <dir>
 ///     remy-shots --onboarding-film <file.mp4>
@@ -30,7 +30,7 @@ enum OnboardingHarness {
     }
 
     private static let defaults = UserDefaults(suiteName: "remy.onboarding.harness.\(UUID().uuidString)")!
-    private static let all: [Onboarding.Step] = [.signIn] + Permission.allCases.map(Onboarding.Step.permission) + [.hello]
+    private static let all: [Onboarding.Step] = [.signIn] + Permission.allCases.map(Onboarding.Step.permission) + [.apps, .hello]
 
     private static func onboarding(_ step: Int, granted: Set<Permission> = [], prompts: Set<Permission> = [.microphone, .automation],
                                    _ change: (Onboarding) -> Void = { _ in }) -> Onboarding {
@@ -42,8 +42,33 @@ enum OnboardingHarness {
         return model
     }
 
+    /// Plays the brain's side of the apps bridge: each slug's sign-in opens,
+    /// is refused, or lands.
+    private static func apps(_ model: Onboarding, connected: [String] = [], signingIn: [String] = [], opening: [String] = [], refused: [String] = []) {
+        var sent: [String: String] = [:]
+        model.apps.send = { message, _ in
+            if let id = message["id"] as? String, let slug = message["slug"] as? String { sent[slug] = id }
+        }
+        model.apps.open = { _ in }
+        for slug in signingIn + opening + refused { model.apps.connect(slug) }
+        for slug in signingIn { model.apps.fromBrain(["type": "apps.connect", "id": sent[slug]!, "url": "https://example.com/\(slug)"]) }
+        for slug in refused { model.apps.fromBrain(["type": "apps.connect", "id": sent[slug]!, "error": "no_auth"]) }
+        model.apps.fromBrain(["type": "apps", "apps": connected.map { ["slug": $0, "name": $0, "status": "connected"] }])
+    }
+
+    private static func logos() {
+        var done = false
+        Task {
+            for app in AppConnections.core + AppConnections.more { await AppLogos.shared.load(app) }
+            done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !done, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    }
+
     private static func shots(to dir: URL) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        logos()
         func first(_ model: Onboarding) -> AnyView { AnyView(OnboardingView(model: model).environment(\.onboardingDemoTime, 10)) }
         func feedback(_ change: (FeedbackForm) -> Void) -> AnyView {
             let form = FeedbackForm(send: { _ in })
@@ -61,13 +86,16 @@ enum OnboardingHarness {
             ("07-screen-recording-asked", first(onboarding(3) { $0.askedScreen = true }), true),
             ("08-automation", first(onboarding(4)), true),
             ("09-automation-denied", first(onboarding(4, prompts: [])), true),
-            ("10-hey-remy", first(onboarding(5)), true),
-            ("11-hey-remy-listening", first(onboarding(5) { $0.voice = .listening; $0.level = 0.6 }), true),
-            ("12-all-set", first(onboarding(5) { $0.heard = true }), true),
-            ("13-feedback", feedback { _ in }, false),
-            ("14-feedback-typed", feedback { $0.text = typed }, false),
-            ("15-feedback-sent", feedback { $0.text = typed; $0.sent = true }, false),
-            ("16-feedback-error", feedback { $0.text = typed; $0.error = "Couldn't send. Try again." }, false),
+            ("10-apps", first(onboarding(5)), true),
+            ("11-apps-connecting", first(onboarding(5) { apps($0, connected: ["gmail"], signingIn: ["slack"], opening: ["notion"]) }), true),
+            ("12-apps-refused", first(onboarding(5) { apps($0, connected: ["gmail", "googlecalendar", "linear"], refused: ["todoist"]) }), true),
+            ("13-hey-remy", first(onboarding(6)), true),
+            ("14-hey-remy-listening", first(onboarding(6) { $0.voice = .listening; $0.level = 0.6 }), true),
+            ("15-all-set", first(onboarding(6) { $0.heard = true }), true),
+            ("16-feedback", feedback { _ in }, false),
+            ("17-feedback-typed", feedback { $0.text = typed }, false),
+            ("18-feedback-sent", feedback { $0.text = typed; $0.sent = true }, false),
+            ("19-feedback-error", feedback { $0.text = typed; $0.error = "Couldn't send. Try again." }, false),
         ]
         for (name, view, chrome) in shots {
             for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
@@ -81,13 +109,15 @@ enum OnboardingHarness {
 
     /// Each step's demo in turn, light, 30 frames a second, holding its end a beat.
     private static func record(to url: URL) {
+        logos()
         let clips: [(Onboarding, Double)] = [
             (onboarding(0), 2.6),
             (onboarding(1), 2.4),
             (onboarding(2), 2.4),
             (onboarding(3), 2.4),
             (onboarding(4, prompts: []), 2.4),
-            (onboarding(5) { $0.voice = .listening }, 2.4),
+            (onboarding(5), 2.6),
+            (onboarding(6) { $0.voice = .listening }, 2.4),
         ]
         let frame = Frame(appearance: NSAppearance(named: .aqua)!, chrome: true)
         frame.show(AnyView(OnboardingView(model: clips[0].0).environment(\.onboardingDemoTime, 0)))

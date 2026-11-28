@@ -194,6 +194,7 @@ final class Onboarding {
     enum Step: Hashable {
         case signIn
         case permission(Permission)
+        case apps
         case hello
     }
 
@@ -210,6 +211,8 @@ final class Onboarding {
     /// Remy's voice state while the window shows, for the mark.
     var voice: RemyState = .idle
     var level = 0.0
+    /// The apps step's tiles, over the brain's apps bridge.
+    let apps = AppConnections()
 
     @ObservationIgnored private let check: (Permission) -> Bool
     @ObservationIgnored let prompts: (Permission) -> Bool
@@ -236,7 +239,7 @@ final class Onboarding {
     static func plan(account: Account.Status, missing: [Permission], resuming: Bool) -> [Step] {
         var steps: [Step] = account == .signedOut ? [.signIn] : []
         steps += missing.map(Step.permission)
-        if !steps.isEmpty || resuming { steps.append(.hello) }
+        if !steps.isEmpty || resuming { steps += [.apps, .hello] }
         return steps
     }
 
@@ -334,7 +337,8 @@ final class Onboarding {
     // MARK: private
 
     private func entered() {
-        if step == .hello { begin() }
+        if step == .apps || step == .hello { begin() }
+        if step == .apps { apps.refresh() }
         refresh()
     }
 
@@ -360,6 +364,7 @@ final class Onboarding {
 
     /// Back from System Settings after asking for Screen Recording: relaunch so it applies.
     private func cameBack() {
+        if step == .apps { apps.cameBack() }
         guard askedScreen, step == .permission(.screenRecording), !check(.screenRecording) else { return }
         relaunching = true
         let configuration = NSWorkspace.OpenConfiguration()
@@ -383,7 +388,7 @@ final class Onboarding {
 
 struct OnboardingView: View {
     /// The whole window, title bar included: the brand sits in the title bar beside the close button.
-    static let size = CGSize(width: 520, height: 470)
+    static let size = CGSize(width: 520, height: 410)
     static let titleBar: CGFloat = 32
 
     @Bindable var model: Onboarding
@@ -431,6 +436,11 @@ struct OnboardingView: View {
             }
         case .permission(let permission):
             PermissionDemo(permission: permission, prompts: model.prompts(permission), granted: model.granted.contains(permission))
+        case .apps:
+            DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: AppGrid.width + 30, y: 170), to: AppGrid.target, leaves: true)) { frame in
+                AppGrid(apps: model.apps, press: (1 - frame.press) / 0.14)
+                    .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.blue) }
+            }
         case .hello:
             HelloStage(state: face, level: model.level, heard: model.heard)
         }
@@ -455,6 +465,7 @@ struct OnboardingView: View {
         switch model.step {
         case .signIn: "Welcome to Remy"
         case .permission(let permission): permission.headline
+        case .apps: "Connect your apps"
         case .hello: model.heard ? "You're all set" : "Say “Hey Remy”"
         }
     }
@@ -463,6 +474,7 @@ struct OnboardingView: View {
         switch model.step {
         case .signIn: model.codeError ?? "Enter the code from your invite."
         case .permission(let permission): permission.line
+        case .apps: model.apps.note ?? "Connect the apps you live in. Remy only touches them when you ask."
         case .hello:
             if model.heard { "Ask for anything, any time." }
             else if case .error(let why) = model.voice { why ?? "Remy can't hear you." }
@@ -524,6 +536,15 @@ struct OnboardingView: View {
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                 }
+            case .apps:
+                if !model.apps.anyConnected {
+                    Button("Not now") { model.advance() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Continue") { model.advance() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             case .hello:
                 if model.heard {
                     Button("Done") { model.finish() }
@@ -554,10 +575,10 @@ struct OnboardingView: View {
     }
 }
 
-/// Sign-in: the invite as a ticket in the mark's colours, holding the real
-/// code field. The cursor shows where to type, then steps aside.
+/// Sign-in: the invite as a ticket holding the real code field, marked with
+/// the mark's four colours. The cursor shows where to type, then steps aside.
 private struct InviteTicket: View {
-    static let target = CGPoint(x: 64, y: 60)
+    static let target = CGPoint(x: 58, y: 60)
 
     @Binding var code: String
     var focused: FocusState<Bool>.Binding
@@ -566,16 +587,17 @@ private struct InviteTicket: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                ForEach([AgentColor.red, AgentColor.green, AgentColor.blue, AgentColor.pink], id: \.self) { $0 }
-            }
-            .frame(width: 6)
             VStack(alignment: .leading, spacing: 10) {
-                Text("INVITE CODE")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(1.2)
-                    .foregroundStyle(.secondary)
-                    .frame(height: 12)
+                HStack(spacing: 8) {
+                    HStack(spacing: 3) {
+                        ForEach([AgentColor.red, AgentColor.green, AgentColor.blue, AgentColor.pink], id: \.self) { Circle().fill($0).frame(width: 5, height: 5) }
+                    }
+                    Text("INVITE CODE")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(1.2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(height: 12)
                 TextField("REMY-XXXX-XXXX", text: $code)
                     .textFieldStyle(.plain)
                     .font(.system(size: 15, design: .monospaced))
@@ -592,7 +614,7 @@ private struct InviteTicket: View {
             .padding(.trailing, 28)
             .padding(.vertical, 22)
         }
-        .frame(width: 316, height: 98)
+        .frame(width: 310, height: 98)
         .background(Color(nsColor: .windowBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
