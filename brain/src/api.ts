@@ -35,10 +35,10 @@ async function setTier(admission: InstallAdmin | undefined, install: InstallRef,
   }
 }
 
-/** Revokes installs at jarvis-keys by their hashes; how many it couldn't. */
+/** Revokes installs at jarvis-keys by their hashes; how many it couldn't. One jarvis-keys never had counts as revoked. */
 async function revokeAll(admission: InstallAdmin | undefined, installs: string[]): Promise<number> {
   if (!admission) return 0;
-  const results = await Promise.all(installs.map((tokenHash) => admission.revoke({ tokenHash }).then((state) => state.ok, () => false)));
+  const results = await Promise.all(installs.map((tokenHash) => admission.revoke({ tokenHash }).then((state) => state.ok || state.error === "unknown_install", () => false)));
   return results.filter((ok) => !ok).length;
 }
 
@@ -186,11 +186,11 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && unbind) {
     const install = unbind[1];
     if (!HASH.test(install)) return error(400, "invalid");
-    const home = deps.accounts.unbind(install);
-    if (!home) return error(404, "not_found");
-    const failed = await revokeAll(deps.admission, [install]);
+    if (!deps.accounts.home(install)) return error(404, "not_found");
+    if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
+    const home = deps.accounts.unbind(install)!;
     await deps.signOut?.(home);
-    return failed ? error(502, "keys_unavailable") : json({ install, home, revoked: true });
+    return json({ install, home, revoked: true });
   }
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
   if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));

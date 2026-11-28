@@ -321,6 +321,20 @@ test("JARA-139-06: an admin revoke unbinds an install from any home, the owner's
   assert.equal((await call("POST", "/admin/installs/not-a-hash/revoke", ADMIN)).status, 400);
 });
 
+test("JARA-139-06: an admin revoke that can't reach jarvis-keys leaves the install bound, so running it again revokes it there", async () => {
+  const { deps, call, keys, signedOut, tier } = brain();
+  const owner = await sha256(install(1));
+  deps.accounts.bind(owner, OWNER);
+  keys.outage(true);
+  assert.deepEqual(await call("POST", `/admin/installs/${owner}/revoke`, ADMIN), { status: 502, body: { error: "keys_unavailable" } });
+  assert.equal(deps.accounts.home(owner), OWNER);
+  assert.deepEqual(signedOut, []);
+  keys.outage(false);
+  assert.deepEqual(await call("POST", `/admin/installs/${owner}/revoke`, ADMIN), { status: 200, body: { install: owner, home: OWNER, revoked: true } });
+  assert.equal((await tier(install(1))).revoked, true);
+  assert.equal(deps.accounts.home(owner), null);
+});
+
 test("KAR-242: an owner code signs one install in to the owner's home as a developer, once, and only for 15 minutes", async () => {
   const { deps, call, connect, invite, tier } = brain();
   const { status, body } = await call("POST", "/admin/owner-code", ADMIN);
