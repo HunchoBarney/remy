@@ -104,9 +104,7 @@ export function InvitesView() {
         open={confirm?.verb === "revoke"}
         onOpenChange={(next) => !next && setConfirm(undefined)}
         title={`Revoke ${confirm?.invite.name ?? "this invite"}?`}
-        body={confirm?.invite.status !== "unused"
-          ? "Signs out every device, turns the code off and deletes their home: connected apps, memory and history. This can't be undone."
-          : "The code stops working."}
+        body="Turns the code off, signs out any devices, and deletes any home data: connected apps, memory and history. This can't be undone."
         action="Revoke"
         danger
         busy={busy}
