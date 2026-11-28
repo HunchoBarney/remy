@@ -1931,6 +1931,12 @@ test("a trial's budget spans its days from when it began, top-ups bought during 
   spend.setPlan(PAID_STANDARD, "standard", ends);
   assert.equal(spend.trialEnds(PAID_STANDARD), null);
   assert.equal(spend.check(PAID_STANDARD, caps, 0, ends), undefined);
+  for (const away of ["standard", null] as const) {
+    spend.setPlan(PAID_STANDARD, away, ends + DAY);
+    spend.setPlan(PAID_STANDARD, "trial", ends + 2 * DAY);
+    assert.equal(spend.trialEnds(PAID_STANDARD), ends, `going back to the trial from ${away} never restarts it`);
+    assert.equal(spend.check(PAID_STANDARD, caps, 0, ends + 2 * DAY), "trial_ended");
+  }
 });
 
 test("jarvis-keys' 403 trial_ended reaches the person as the trial's reply, and a Home's usageChanged pushes usage to every window", async () => {

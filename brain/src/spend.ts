@@ -93,6 +93,7 @@ export class Spend {
     sql.exec("CREATE TABLE IF NOT EXISTS notices (home TEXT NOT NULL, month TEXT NOT NULL, PRIMARY KEY (home, month))");
     sql.exec("CREATE TABLE IF NOT EXISTS speed (home TEXT NOT NULL, day TEXT NOT NULL, cents REAL NOT NULL, PRIMARY KEY (home, day))");
     sql.exec("CREATE TABLE IF NOT EXISTS topups (account TEXT NOT NULL, month TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account, id))");
+    sql.exec("CREATE TABLE IF NOT EXISTS trials (account TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   }
 
   /** The plan an account's home is on; null for the beta's caps or the owner. */
@@ -105,10 +106,15 @@ export class Spend {
     return row && isPlan(row.plan) ? { plan: row.plan, at: Number(row.at) } : undefined;
   }
 
-  /** Puts an account on a plan, or back on the beta's caps with null. Setting the plan it's already on keeps when it started, so a trial never restarts. */
+  /**
+   * Puts an account on a plan, or back on the beta's caps with null. Setting the plan it's already on keeps when it
+   * started, and a plan with days (the trial) always starts when the account's first one did, so a trial never restarts.
+   */
   setPlan(account: string, plan: Plan | null, now = Date.now()): void {
-    if (plan) this.sql.exec("INSERT INTO plans (account, plan, at) VALUES (?, ?, ?) ON CONFLICT (account) DO UPDATE SET at = CASE WHEN plans.plan = excluded.plan THEN plans.at ELSE excluded.at END, plan = excluded.plan", account, plan, now);
-    else this.sql.exec("DELETE FROM plans WHERE account = ?", account);
+    if (!plan) return void this.sql.exec("DELETE FROM plans WHERE account = ?", account);
+    if (PLANS[plan].days) this.sql.exec("INSERT INTO trials (account, at) VALUES (?, ?) ON CONFLICT (account) DO NOTHING", account, now);
+    const at = PLANS[plan].days ? Number(this.sql.exec("SELECT at FROM trials WHERE account = ?", account).toArray()[0].at) : now;
+    this.sql.exec("INSERT INTO plans (account, plan, at) VALUES (?, ?, ?) ON CONFLICT (account) DO UPDATE SET at = CASE WHEN plans.plan = excluded.plan THEN plans.at ELSE excluded.at END, plan = excluded.plan", account, plan, at);
   }
 
   /** When an account's trial ends, in epoch ms; null when it isn't on one. */
