@@ -371,8 +371,8 @@ export class Home extends DurableObject<Env> {
   /** The run that stopped to ask `pending`, whose label and colour its approval carries on. */
   private pendingRun?: { label: string; slot: number };
   private pendingAction?: AppAction;
-  /** The confirm the Home window shows for `pending`, and when it was asked. */
-  private pendingConfirm?: { id: string; at: number };
+  /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
+  private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown> };
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
@@ -755,6 +755,8 @@ export class Home extends DurableObject<Env> {
         const place = await homePlace(this.ctx.storage);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
+        const waiting = this.pendingConfirm;
+        if (waiting?.sent && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
         if (place) this.ctx.waitUntil(this.forecast(ws, true));
         break;
       }
@@ -1302,7 +1304,8 @@ export class Home extends DurableObject<Env> {
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
-    ws.send(JSON.stringify({ type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS }));
+    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
+    ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
 
   /** Runs an approved action the home does itself rather than an app; undefined for an app's own action. */
@@ -2018,11 +2021,12 @@ export class Home extends DurableObject<Env> {
       this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
       const tool = this.pendingAction?.tool ?? "";
       if (attachment.kind === "ios") this.ctx.waitUntil(this.notify(attachment.home, this.pendingNode, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
-      ws.send(JSON.stringify({
+      this.pendingConfirm.sent = {
         type: "confirm", id: this.pendingConfirm.id, prompt: reply, ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(tool) ? "send" : /_(DELETE|TRASH|REMOVE)(_|$)/.test(tool) ? "delete" : /_PAY(_|$)/.test(tool) ? "pay" : "other",
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
-      }));
+      };
+      ws.send(JSON.stringify(this.pendingConfirm.sent));
     }
     if (turn.asksForgetAll) await this.ctx.storage.put("forgetAllAskedAt", Date.now());
     else if (turn.forgetAllAsked) await this.ctx.storage.delete("forgetAllAskedAt");

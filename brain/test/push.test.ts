@@ -251,6 +251,19 @@ test("a signed-out iPhone's run stops, and its token goes with it", async () => 
   assert.equal(setup.pushes.length, 0);
 });
 
+test("the confirm an iPhone was asked is sent again, the same, to its install's next socket while it's still open; never to another install", async () => {
+  const { connect, instance } = await asking(true);
+  const sent = (instance as any).pendingConfirm.sent;
+  assert.equal(sent.type, "confirm");
+  const again = await connect("phone-2", IOS, "phone-1".padEnd(64, "0"));
+  assert.deepEqual(again.sent.filter((message) => message.type === "confirm"), [sent], "the same id, prompt, kind, app and expires_at");
+  const other = await connect("phone-9", IOS);
+  assert.deepEqual(other.sent.filter((message) => message.type === "confirm"), []);
+  (instance as any).pendingConfirm.at -= 5 * 60 * 1000 + 1;
+  const late = await connect("phone-3", IOS, "phone-1".padEnd(64, "0"));
+  assert.deepEqual(late.sent.filter((message) => message.type === "confirm"), [], "not once it has expired");
+});
+
 test("a confirm for a Mac's request is never pushed", async () => {
   const { tell, connect, close, settled, stored, pushes } = await home(() => [call("c1", "new_note", { title: "Plan", body: "Sam" })]);
   const mac = await connect("mac-1", { device: "mac" });

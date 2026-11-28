@@ -116,7 +116,7 @@ The iPhone app (`device.kind: "ios"`, tool prefix `iphone`) gets an APNs notific
   - `apns-collapse-id` is the id, and a confirm's `apns-expiration` is its expiry. A quiet or private reply, a stopped run's, and the reply that comes with a confirm aren't pushed.
   - A confirm for a run that read his iPhone (a private run) seals only "A step needs your yes. Open Remy to see it.", since its prompt can hold codes and messages the lock screen would show.
 - **An iPhone's run outlives its socket.** A run the iPhone asked for keeps going when its socket closes (the app went to the background), so its reply can be pushed. A sign-out (4003) still stops it, and a run from any other device stops whenever its socket closes.
-- **Answering from a notification.** A tap usually opens a new socket. `confirm.answer {id, yes}` counts from any socket of the install the confirm went to, and from no other install or device.
+- **Answering from a notification.** A tap usually opens a new socket. When a socket of the install the waiting confirm was put to says hello, and the confirm hasn't expired, it gets that same `confirm` again (same id, prompt, kind, app and expires_at), so the app can show the details. `confirm.answer {id, yes}` counts from any socket of the install the confirm went to, and from no other install or device.
 - APNs' 410, or 400 `BadDeviceToken`, drops the token. The brain logs `push_sent`, `push_failed {status, reason}` and `push_skipped {reason: "unconfigured"}`, never the token, either key or the alert.
 - A deployed Worker's fetch reaches APNs over HTTP/2 through Cloudflare's proxy. `wrangler dev` speaks only HTTP/1.1, so pushes fail locally.
 
