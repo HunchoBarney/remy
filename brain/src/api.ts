@@ -161,12 +161,12 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const key = checked.unregistered;
       const registered = key !== undefined && (fresh ? deps.devices.register(install, key) : deps.devices.key(install) === key);
       if (key && !registered && deps.devices.key(install) !== null) return error(401, "device_proof_invalid");
-      const approval = registered && body.approval_key && typeof body.approval_key === "object"
-        ? await rootApproval(deps, install, redeemed.account.id, (sentProof(request).proof ?? "").split(".")[0], body.approval_key as Record<string, unknown>)
-        : undefined;
       const strays = deps.accounts.strays(redeemed.account.id);
       deps.devices.forget(strays);
       deps.approvals.forget(strays);
+      const approval = registered && body.approval_key && typeof body.approval_key === "object"
+        ? await rootApproval(deps, install, redeemed.account.id, (sentProof(request).proof ?? "").split(".")[0], body.approval_key as Record<string, unknown>)
+        : undefined;
       const grant = grantFor(deps, redeemed.account.id);
       const [admitted, ...demoted] = await Promise.all([
         setTier(deps.admission, token, grant.tier, grant.plan),

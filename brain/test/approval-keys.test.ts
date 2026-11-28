@@ -178,8 +178,16 @@ test("D-1 root for an invited home: the first fresh invite redeem trusts its app
   assert.equal(deps.approvals.trusted(await hash(2), sam.account.id)?.by, "redeem");
   const next = (await deps.accounts.reissue(sam.account.id))!;
   const pcKey = await approvalKey("rs256");
-  assert.equal((await redeem(install(3), next.code, pcKey)).body.approval_key, "pending", "the home is rooted, so a new device needs an endorsement");
+  assert.equal((await redeem(install(3), next.code, pcKey)).body.approval_key, "trusted", "the signed-out Mac's key goes before the root is checked, so it can't leave the new one pending in a home with no trusted key");
   assert.equal(deps.approvals.trusted(await hash(2), sam.account.id), null, "the signed-out Mac's key went with it");
+  const phone = await hash(9);
+  const phoneKey = await approvalKey();
+  const nonce = deps.approvals.nonce(phone, "register")!.nonce;
+  deps.approvals.spend(phone, "register", nonce);
+  await deps.approvals.hold(phone, sam.account.id, nonce, { alg: "es256", key: phoneKey.key, signature: await phoneKey.sign(registerMessage(nonce, phone, "es256", phoneKey.key)) }, null);
+  assert.ok(deps.approvals.trust(phone, phoneKey.keySha, "redeem"));
+  const last = (await deps.accounts.reissue(sam.account.id))!;
+  assert.equal((await redeem(install(4), last.code, await approvalKey())).body.approval_key, "pending", "the home is rooted, so a new device needs an endorsement");
 });
 
 test("D-1 root for the owner's home: an owner code leaves the key pending until his passkey trusts it on the dashboard", async () => {
