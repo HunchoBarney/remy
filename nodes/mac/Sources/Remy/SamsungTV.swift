@@ -177,17 +177,17 @@ enum SamsungTV {
             guard !wanted.isEmpty else { return .failed("Say which app to open on the Samsung TV.") }
             try active()
             let apps = try await tv.apps()
+            try active()
             let matches = apps.filter { TV.squash($0.name) == wanted }
             guard let app = matches.first else {
                 return .failed("I couldn’t find that app in the Samsung TV’s list.")
             }
-            guard matches.dropFirst().allSatisfy({ $0.id == app.id }) else {
+            guard matches.dropFirst().allSatisfy({ $0.id == app.id && $0.action == app.action }) else {
                 return .failed("The Samsung TV listed more than one app with that name. Open it with the remote buttons instead.")
             }
             if ["apps", "store", "appstore", "samsungapps"].contains(wanted),
                let ask = confirm("Open the Samsung app store? It can install or buy apps.", "open|\(app.id)") { return ask }
-            try active()
-            try await tv.launch(app.id)
+            try await tv.launch(app)
             let note = args["query"]?.string?.isEmpty == false || args["url"]?.string?.isEmpty == false
                 ? " This remote can’t open that link or search." : ""
             return NodeResult(text: "Sent the request to open \(name). I can’t confirm it opened." + note)

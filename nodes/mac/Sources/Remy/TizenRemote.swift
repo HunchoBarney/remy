@@ -21,8 +21,14 @@ struct TizenRemote {
     static let clientName = "UmVteQ=="
 
     struct App {
+        enum LaunchAction: String {
+            case deepLink = "DEEP_LINK"
+            case native = "NATIVE_LAUNCH"
+        }
+
         let id: String
         let name: String
+        let action: LaunchAction
     }
 
     private struct Event: Decodable {
@@ -90,9 +96,7 @@ struct TizenRemote {
 
     func beginText() async throws {
         guard keyboard else { throw TizenError.noKeyboard }
-        try await send(method: "ms.channel.emit", params: [
-            "event": .string("custom.remote.textReceived"), "to": .string("broadcast"),
-        ])
+        try await emit("custom.remote.textReceived", to: "broadcast")
     }
 
     func text(_ text: String) async throws {
@@ -106,7 +110,7 @@ struct TizenRemote {
     }
 
     mutating func apps() async throws -> [App] {
-        try await emit("ed.installedApp.get", data: [:])
+        try await emit("ed.installedApp.get")
         let deadline = ContinuousClock.now + .seconds(3)
         do {
             while true {
@@ -117,7 +121,13 @@ struct TizenRemote {
                 return items.compactMap { item in
                     guard let id = item["appId"]?.string, id.wholeMatch(of: #/[A-Za-z0-9._-]{1,100}/#) != nil,
                           let name = item["name"]?.string, !name.isEmpty, name.count <= 100 else { return nil }
-                    return App(id: id, name: name)
+                    let action: App.LaunchAction
+                    switch item["app_type"]?.integer {
+                    case 2: action = .deepLink
+                    case 4: action = .native
+                    default: return nil
+                    }
+                    return App(id: id, name: name, action: action)
                 }
             }
         } catch TVWebSocketError.timedOut {
@@ -125,8 +135,10 @@ struct TizenRemote {
         }
     }
 
-    func launch(_ id: String) async throws {
-        try await emit("ed.apps.launch", data: ["appId": .string(id), "action_type": .string("DEEP_LINK")])
+    func launch(_ app: App) async throws {
+        try await emit("ed.apps.launch", data: [
+            "appId": .string(app.id), "action_type": .string(app.action.rawValue), "metaTag": .string(""),
+        ])
     }
 
     private mutating func next(until time: ContinuousClock.Instant) async throws -> Event {
@@ -152,8 +164,10 @@ struct TizenRemote {
         try await send(method: "ms.remote.control", params: params)
     }
 
-    private func emit(_ event: String, data: [String: JSONValue]) async throws {
-        try await send(method: "ms.channel.emit", params: ["event": .string(event), "to": .string("host"), "data": .object(data)])
+    private func emit(_ event: String, to target: String = "host", data: [String: JSONValue]? = nil) async throws {
+        var params: [String: JSONValue] = ["event": .string(event), "to": .string(target)]
+        if let data { params["data"] = .object(data) }
+        try await send(method: "ms.channel.emit", params: params)
     }
 
     private func send(method: String, params: [String: JSONValue]) async throws {

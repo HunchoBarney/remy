@@ -130,7 +130,7 @@ struct TizenTests {
     @Test func selectRequiresApprovalAndAppLaunchDoesNotClaimSuccess() async throws {
         let link = FakeTizen([
             Self.connected,
-            #"{"event":"ed.installedApp.get","data":{"data":[{"appId":"0000000000000","name":"Fixture App"}]}}"#,
+            #"{"event":"ed.installedApp.get","data":{"data":[{"appId":"0000000000000","name":"Fixture App","app_type":2}]}}"#,
         ])
         var remote = TizenRemote(link: link)
         _ = try await remote.authorize(token: "00000000")
@@ -145,8 +145,24 @@ struct TizenTests {
         let frames = await link.sent
         try #require(frames.count == 2)
         #expect(frames[0]["params"]?["event"]?.string == "ed.installedApp.get")
+        #expect(frames[0]["params"]?["data"] == nil)
         #expect(frames[1]["params"]?["event"]?.string == "ed.apps.launch")
         #expect(frames[1]["params"]?["data"]?["appId"]?.string == "0000000000000")
+        #expect(frames[1]["params"]?["data"]?["action_type"]?.string == "DEEP_LINK")
+    }
+
+    @Test func nativeAppsUseNativeLaunchAndUnknownAppTypesAreNotLaunched() async throws {
+        let inventory = #"{"event":"ed.installedApp.get","data":{"data":[{"appId":"org.tizen.browser","name":"Browser","app_type":4},{"appId":"fixture","name":"Unsupported","app_type":9}]}}"#
+        let link = FakeTizen([Self.connected, inventory, inventory])
+        var remote = TizenRemote(link: link)
+        _ = try await remote.authorize(token: "00000000")
+        _ = try await SamsungTV.command("tv_open", ["app": .string("Browser")], tv: &remote, active: {}) { _, _ in nil }
+        _ = try await SamsungTV.command("tv_open", ["app": .string("Unsupported")], tv: &remote, active: {}) { _, _ in nil }
+        let frames = await link.sent
+        try #require(frames.count == 3)
+        #expect(frames[1]["params"]?["data"]?["action_type"]?.string == "NATIVE_LAUNCH")
+        #expect(frames[1]["params"]?["data"]?["appId"]?.string == "org.tizen.browser")
+        #expect(frames[2]["params"]?["event"]?.string == "ed.installedApp.get")
     }
 
     @Test func metadataIsOnlyANameHintForTokenCapableTizen() {
