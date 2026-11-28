@@ -66,14 +66,15 @@ enum DeviceKey {
     private static func key() throws -> SecureEnclave.P256.Signing.PrivateKey {
         if let cached { return cached }
         guard SecureEnclave.isAvailable else { throw Unavailable() }
-        if let stored = Keychain.read(account), let handle = Data(base64Encoded: stored),
-           let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle) {
+        if let stored = Keychain.read(account) {
+            guard let handle = Data(base64Encoded: stored) else { throw Unavailable() }
+            let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle)
             cached = key
             return key
         }
         guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil) else { throw Unavailable() }
         let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
-        guard Keychain.write(account, key.dataRepresentation.base64EncodedString()) else { throw Unavailable() }
+        guard Keychain.write(account, key.dataRepresentation.base64EncodedString(), replacing: false) else { throw Unavailable() }
         cached = key
         return key
     }
