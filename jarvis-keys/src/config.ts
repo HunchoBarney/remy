@@ -67,6 +67,7 @@ export interface ResponsesPrice { input: number; cachedInput: number; output: nu
 export const DEFAULT_RESPONSES_PRICES: Record<string, ResponsesPrice> = {
   "gpt-6.1-terra": { input: 100, cachedInput: 5, output: 500 },
   "gpt-6.2-sol": { input: 200, cachedInput: 10, output: 1000 },
+  "gpt-6-luna": { input: 10, cachedInput: 1, output: 50 },
 };
 
 /**
@@ -233,7 +234,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
     const raw = text(name);
     return raw ? raw.split(",").map((item) => item.trim()).filter(Boolean) : fallback;
   };
-  const responsesModels = list("RESPONSES_MODELS", ["gpt-6.1-terra", "gpt-6.2-sol"]);
+  const responsesModels = list("RESPONSES_MODELS", ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna"]);
   const globalDailyCents = number("GLOBAL_DAILY_CENTS", 500);
   const anonymousDailyCents = number("ANONYMOUS_DAILY_CENTS", globalDailyCents);
   if (anonymousDailyCents > globalDailyCents) throw new Error("ANONYMOUS_DAILY_CENTS must be at most GLOBAL_DAILY_CENTS.");

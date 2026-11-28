@@ -501,6 +501,18 @@ describe("limits", () => {
     expect(usage.globalCents).toBe(393);
   });
 
+  it("allows gpt-6-luna by default, for the soft landing at 100% (KAR-296), at 10, 1 and 50 cents per million tokens", async () => {
+    const h = harness();
+    expect(h.config.responsesModels).toContain("gpt-6-luna");
+    h.setReply(() => Response.json({
+      output: [], usage: { input_tokens: 10_000_000, input_tokens_details: { cached_tokens: 2_000_000 }, output_tokens: 1_000_000 },
+    }));
+    const { installID, token } = await h.register();
+    expect((await h.request("/v1/responses", { token, body: { ...terra, model: "gpt-6-luna" } })).status).toBe(200);
+    expect(h.calls.at(-1)?.body).toMatchObject({ model: "gpt-6-luna" });
+    expect((await body(await h.admin("/admin/usage", "GET"))).top).toEqual([{ installID, cents: 132 }]);
+  });
+
   it("charges a service tier's multiple of the Standard price, Ultrafast rising on March 1, 2027", async () => {
     const h = harness({ GLOBAL_DAILY_CENTS: "10000" });
     h.setReply(() => Response.json({

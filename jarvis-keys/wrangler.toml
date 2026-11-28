@@ -51,7 +51,7 @@ crons = ["*/5 * * * *"]
 [vars]
 PAUSED = "0"
 LIVE_MODEL = "gpt-live-1.1"
-RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol"
+RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol,gpt-6-luna"
 JEV_MODELS = "jev-latest,jev-1.14.0"
 INSTALL_DAILY_CENTS = "100"
 # Set by Remy CEO for about 20 member testers, the owner and his ~$15 eval runs.
