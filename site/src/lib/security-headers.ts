@@ -25,16 +25,19 @@ export async function inlineScriptHashes(html: string) {
   return [...new Set(hashes)].join(" ");
 }
 
-export function contentSecurityPolicy(scripts: string) {
+export function contentSecurityPolicy(
+  scripts: string,
+  { allowTurnstile = true } = {},
+) {
   return [
     "default-src 'self'",
-    `script-src 'self' ${scripts} ${turnstile}`,
+    `script-src 'self' ${scripts}${allowTurnstile ? ` ${turnstile}` : ""}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "media-src 'self'",
     "font-src 'self'",
     "connect-src 'self'",
-    `frame-src ${turnstile}`,
+    `frame-src ${allowTurnstile ? turnstile : "'none'"}`,
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",

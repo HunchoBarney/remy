@@ -2,6 +2,11 @@ import handler, { createServerEntry } from "@tanstack/react-start/server-entry";
 import { env } from "cloudflare:workers";
 import { handleReservations } from "@/lib/reservations.server";
 import { contentSecurityPolicy, securityHeaders } from "@/lib/security-headers";
+import {
+  isStagingBillingPreview,
+  type StagingBillingEnv,
+} from "@/lib/staging-billing";
+import { env as billingEnv } from "cloudflare:workers";
 
 declare module "@tanstack/react-start" {
   interface Register {
@@ -30,12 +35,19 @@ export default createServerEntry({
     if (import.meta.env.DEV) return response;
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(securityHeaders)) {
-      headers.set(name, value);
+      if (name !== "Referrer-Policy" || !headers.has(name)) {
+        headers.set(name, value);
+      }
+    }
+    if (isStagingBillingPreview(billingEnv as Env & StagingBillingEnv)) {
+      headers.set("X-Robots-Tag", "noindex, nofollow");
     }
     if (headers.get("content-type")?.startsWith("text/html")) {
       headers.set(
         "Content-Security-Policy",
-        contentSecurityPolicy(`'nonce-${nonce}'`),
+        contentSecurityPolicy(`'nonce-${nonce}'`, {
+          allowTurnstile: new URL(request.url).pathname !== "/billing",
+        }),
       );
     }
     return new Response(response.body, {

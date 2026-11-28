@@ -58,6 +58,7 @@ export default defineConfig({
         // index route ("/blog/" next to the crawled "/blog") and duplicate it
         // in the sitemap. The crawl finds the canonical form on its own.
         autoStaticPathsDiscovery: false,
+        filter: ({ path }) => path !== "/billing" && path !== "/billing/",
       },
       sitemap: { enabled: true, host: siteConfig.url },
     }),

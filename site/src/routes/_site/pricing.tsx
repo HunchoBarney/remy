@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { OdometerPricing, type Plan } from "@/components/blocx/OdometerPricing";
+import { remyPrices } from "@/lib/pricing";
 import {
   buildFaqJsonLd,
   buildPageSeo,
@@ -9,13 +10,13 @@ import {
 } from "@/lib/seo";
 import { siteConfig } from "@/site.config";
 
-const remyYearlyPrice = 300;
+const remyYearlyPrice = remyPrices.remy.annual;
 const plans: Array<Plan & { yearly?: { total: number } }> = [
   {
     id: "remy",
     name: "Remy",
     tagline: "For everyday life on your Mac.",
-    price: { monthly: 30, yearly: remyYearlyPrice / 12 },
+    price: { monthly: remyPrices.remy.monthly, yearly: remyYearlyPrice / 12 },
     yearly: {
       total: remyYearlyPrice,
       billed: `Billed $${remyYearlyPrice} yearly`,
@@ -32,7 +33,7 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     id: "pro",
     name: "Remy Pro",
     tagline: "For people who hand Remy most of their day.",
-    price: { monthly: 100, yearly: 100 },
+    price: { monthly: remyPrices.pro.monthly, yearly: remyPrices.pro.monthly },
     features: [
       "About 4\u00d7 Remy",
       "At least 300 big jobs a month",
@@ -44,7 +45,7 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     id: "max",
     name: "Remy Max",
     tagline: "For running Remy all day.",
-    price: { monthly: 200, yearly: 200 },
+    price: { monthly: remyPrices.max.monthly, yearly: remyPrices.max.monthly },
     features: [
       "About 8\u00d7 Remy",
       "At least 600 big jobs a month",

@@ -4,10 +4,18 @@ import {
   inlineScriptHashes,
   securityHeaders,
 } from "../src/lib/security-headers.ts";
+import { isStagingBillingPreview } from "../src/lib/staging-billing.ts";
+
+const { vars = {} } = JSON.parse(
+  readFileSync("dist/server/wrangler.json", "utf8"),
+);
 
 const lines = ["/*"];
 for (const [name, value] of Object.entries(securityHeaders)) {
   lines.push(`  ${name}: ${value}`);
+}
+if (isStagingBillingPreview(vars)) {
+  lines.push("  X-Robots-Tag: noindex, nofollow");
 }
 const pages = readdirSync("dist/client", { recursive: true })
   .filter((file) => file.endsWith(".html"))

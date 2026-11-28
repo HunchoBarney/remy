@@ -31,6 +31,67 @@ Run from this folder with Node 22+ and pnpm through Corepack (`corepack pnpm …
 - `TURNSTILE_SECRET_KEY` is a Worker secret (`pnpm wrangler secret put TURNSTILE_SECRET_KEY`). Without it the Worker refuses invite requests. Never commit it.
 - Read the list: `pnpm wrangler d1 execute remy-waitlist --remote --command "SELECT email, created_at FROM waitlist ORDER BY created_at"`. Remove someone: `… --command "DELETE FROM waitlist WHERE email = 'x@example.com'"`.
 
+## Unlisted billing preview (KAR-334)
+
+The billing page is not part of the public waitlist or pricing flow. Both
+`/billing` and `/api/staging-billing` return 404 with the default config.
+Do not enable billing on `remy-website`, use its preview aliases, or attach a
+custom domain or zone route. This code does not provision or deploy a preview.
+
+Use a versioned workers.dev preview on a separate Worker. No public page
+links to it. The preview is unlisted and marked noindex, not an access
+boundary. The staging brain allows only the owner's staging test account
+and the demo account to start a Stripe session. Knowing the URL is not
+enough; a session requires a fresh handoff from one of those accounts.
+
+Use a standalone, untracked config at the site root and pass its path as
+`CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH` for an isolated build. Do not inherit
+`wrangler.jsonc`. Copy only its compatibility settings, entry point and asset
+configuration. Use the isolated name, no custom routes, `workers_dev: false`
+and `preview_urls: true`. Set
+`assets.run_worker_first` to `["/billing", "/api/staging-billing"]` and
+`observability.enabled` to `false`. Do not add waitlist D1, rate limit,
+Turnstile secrets, any production bindings, or remote local-dev bindings.
+Add only these billing settings:
+
+```json
+{
+  "vars": { "STAGING_BILLING": "stripe-test" },
+  "services": [
+    {
+      "binding": "BILLING_BRAIN",
+      "service": "remy-brain-staging",
+      "entrypoint": "BillingSite"
+    }
+  ]
+}
+```
+
+Build in a dedicated checkout. The Vite plugin uses the selected config to
+generate the artifact config, and `STAGING_BILLING: "stripe-test"` marks
+static and dynamic responses `X-Robots-Tag: noindex, nofollow`. Inspect the artifact before
+`wrangler versions upload --preview-alias gate4` to make sure it names the
+isolated Worker and has no routes or production resources. Do not activate
+the version. Use the exact preview URL Wrangler returns for the staging
+brain's `BILLING_SITE_URL`, with `/billing` appended.
+
+Testers open a fresh `/billing#<base64url-token>` from authenticated Remy Home
+on the preview origin. The handoff uses an unpadded base64url code
+(22–128 characters); expiry and atomic single use belong to the staging
+brain. The browser removes the fragment before router hydration and drops the
+in-memory code when it starts one request. Do not paste or record a live link,
+log billing request bodies, or use the URL query for any billing data.
+
+The same-origin API sends only the code and requested action/offer to
+`https://billing.internal/session` over the binding. It accepts a valid hosted
+Stripe URL on 200, translates 410 to expired/used, and allows only
+`already_subscribed` from a Checkout 409. That conflict asks the tester to
+open a fresh Home link and choose Manage or cancel plan. Other upstream
+failure details stay private. Do not add analytics, tag managers, or other
+third-party scripts to the billing page or preview. Test with the fake binding using
+`node --experimental-strip-types --test tests/*.test.mjs`. No
+live charge or Stripe credentials are needed for these tests.
+
 ## Rules
 
 - Mac-only wording, and Remy everywhere.
