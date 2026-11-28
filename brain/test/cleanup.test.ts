@@ -273,14 +273,21 @@ function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { rea
     return Response.json({ id: `r${made}`, object: "response", status: "completed", output, usage });
   } };
   let account = "ca";
-  const accounts: unknown[] = [];
+  const accounts: string[] = [];
+  const sessions = new Map<string, string>();
   const send = (async (url: string, init: RequestInit) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path === "/tool_router/session") {
+      const pinned = body.connected_accounts?.gmail?.[0];
+      if (!pinned) return Response.json({ session_id: "trs_1" }, { status: 201 });
+      const session = "trs_pinned_" + sessions.size;
+      sessions.set(session, pinned);
+      return Response.json({ session_id: session }, { status: 201 });
+    }
     if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: account } }] });
     if (path.endsWith("/execute")) {
-      accounts.push(body.account);
+      accounts.push(sessions.get(path.split("/")[3]) ?? account);
       try { return Response.json({ result_type: "completed", data: await fake.run(body.tool_slug, body.arguments) }); }
       catch (error) {
         if (!(error instanceof ComposioError)) throw error;
@@ -479,6 +486,7 @@ test("the card reports confirmed, refused and untried counts, then undoes only t
   const reply = home.sent.find((message) => message.type === "reply" && message.id === "partial-archive");
   assert.equal(reply.text, "I archived and marked read 1,000 of 2,500 emails: the app refused 1,000; 500 weren't tried. Say undo to take it back.");
   assert.equal(home.modelCalls(), 1);
+  home.account("other");
   await home.say({ type: "run.review", id: "partial-undo", run: "partial-archive", keep: false });
   const restored = fake.executed.filter((call) => call.args.addLabelIds);
   assert.deepEqual(restored.map((call) => [call.args.addLabelIds, call.args.messageIds]),

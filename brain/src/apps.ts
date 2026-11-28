@@ -285,6 +285,8 @@ export function question(action: AppAction, app: App): string {
 export interface SessionStore { get(): Promise<string | undefined>; put(id: string | undefined): Promise<void> }
 
 export class ComposioApps implements Apps {
+  private readonly gmailSessions = new Map<string, Promise<string>>();
+
   constructor(
     private readonly apiKey: string,
     private readonly user: string,
@@ -334,28 +336,47 @@ export class ComposioApps implements Apps {
     const saved = await this.store.get();
     if (signal?.aborted) throw stoppedBeforeDispatch();
     if (saved) return saved;
+    const id = await this.createSession(signal);
+    await this.store.put(id);
+    return id;
+  }
+
+  private async createSession(signal?: AbortSignal, gmailAccount?: string): Promise<string> {
     const reply = await this.request("POST", "/tool_router/session", {
       user_id: this.user,
       manage_connections: { enable: false },
       workbench: { enable: false },
       instant: false,
+      ...(gmailAccount ? { connected_accounts: { gmail: [gmailAccount] } } : {}),
     }, signal);
     if (!reply.ok) throw new ComposioError(reply.status, "/tool_router/session", await failure(reply));
     const { session_id } = (await reply.json()) as { session_id: string };
-    await this.store.put(session_id);
     return session_id;
   }
 
+  private gmailSession(account: string, signal?: AbortSignal): Promise<string> {
+    let session = this.gmailSessions.get(account);
+    if (!session) {
+      session = this.createSession(signal, account).catch((error) => {
+        this.gmailSessions.delete(account);
+        throw error;
+      });
+      this.gmailSessions.set(account, session);
+    }
+    return session;
+  }
+
   /** Calls the home's session, starting a new one once if Composio has dropped it. */
-  private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, gmailAccount?: string): Promise<T> {
     for (let attempt = 0; ; attempt++) {
-      const session = await this.session(signal).catch((error) => {
+      if (signal?.aborted) throw stoppedBeforeDispatch();
+      const session = await (gmailAccount ? this.gmailSession(gmailAccount, signal) : this.session(signal)).catch((error) => {
         if (signal?.aborted) throw stoppedBeforeDispatch();
         throw error;
       });
       if (signal?.aborted) throw stoppedBeforeDispatch();
       const reply = await this.request(method, `/tool_router/session/${session}${path}`, body, signal);
-      if ((reply.status === 404 || reply.status === 410) && attempt === 0) {
+      if (!gmailAccount && (reply.status === 404 || reply.status === 410) && attempt === 0) {
         await this.store.put(undefined);
         continue;
       }
@@ -455,8 +476,8 @@ export class ComposioApps implements Apps {
   }
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
-  async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string): Promise<unknown> {
-    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args, ...(account ? { account } : {}) }, signal);
+  async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, gmailAccount?: string): Promise<unknown> {
+    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args }, signal, gmailAccount);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
     const data = done.data as { data?: unknown; successful?: unknown } | undefined;
     if (data && typeof data === "object" && data.successful === false) throw Object.assign(new Error(`${tool} wasn't successful`), { name: "AppError" });
