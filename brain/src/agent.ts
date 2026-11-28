@@ -19,6 +19,7 @@ import { type Plans, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
+import { screenWrite, type Write } from "./done.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
@@ -29,6 +30,8 @@ export interface NodeResult {
   consent?: string;
   error?: string;
   busy?: { app: string; run: string };
+  /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
+  effect?: string;
 }
 
 /** A tool a node offers beyond the fixed set, as it described it at hello (cua-driver's own tools). */
@@ -111,6 +114,8 @@ export class Turn {
   /** The run read his iPhone, whose screen can hold codes and messages: from then on its node calls stay out of the Mac's
    * request log, what it keeps of tool reports and the reply has its numbers masked, and nothing from it is remembered. */
   private = false;
+  /** The last screen write nothing has confirmed, which a reply saying done is checked against (done.ts). */
+  unverified?: Write;
   /** Time spent waiting on the Mac's tools this turn. */
   toolMs = 0;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -148,6 +153,8 @@ export class Turn {
       throw new Error("needs consent");
     }
     if (result.ok && this.approved && gated(tool, args)) this.approved = undefined;
+    if (result.ok && screenWrite(tool, args)) this.unverified = result.effect === "confirmed" ? undefined : { tool, args };
+    else if (result.ok && tool === "get_window_state") this.unverified = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
     return result;
