@@ -12,6 +12,8 @@
   "dependencies": {
     "@number-flow/react": "0.6.2",
     "@phosphor-icons/react": "2.1.10",
+    "@simplewebauthn/browser": "14.0.0",
+    "@simplewebauthn/server": "14.1.0",
     "clsx": "2.1.1",
     "jose": "6.2.18",
     "motion": "14.14.0",

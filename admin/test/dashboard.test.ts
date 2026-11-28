@@ -1,26 +1,50 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { type Audit, handle } from "../worker/app.ts";
+import { handle } from "../worker/app.ts";
 import { brainSource } from "../worker/brain.ts";
 import { demoSource } from "../worker/demo.ts";
 import { accessIdentity, csrfToken } from "../worker/security.ts";
 import type { AuditEntry } from "../shared/types.ts";
+import type { ChallengeKind, Passkey, Store } from "../worker/store.ts";
 
 const ORIGIN = "https://admin.example";
 const SECRET = "test-secret";
 
-function setup() {
+function memoryStore(log: Omit<AuditEntry, "id" | "at">[]): Store & { keys: Passkey[]; grants: Map<string, number> } {
+  const keys: Passkey[] = [];
+  const challenges = new Map<string, { challenge: string; kind: ChallengeKind; expires: number }>();
+  const grants = new Map<string, number>();
+  return {
+    keys, grants,
+    record: async (entry) => void log.push(entry),
+    list: async () => [],
+    passkeys: async () => keys,
+    addPasskey: async (passkey) => void keys.push(passkey),
+    setCounter: async () => {},
+    putChallenge: async (session, challenge, kind, expires) => void challenges.set(session, { challenge, kind, expires }),
+    takeChallenge: async (session, now) => {
+      const found = challenges.get(session);
+      challenges.delete(session);
+      return found && found.expires >= now ? { challenge: found.challenge, kind: found.kind } : null;
+    },
+    grant: async (session, until) => void grants.set(session, until),
+    granted: async (session, now) => (grants.get(session) ?? 0) >= now,
+  };
+}
+
+function setup({ granted = true } = {}) {
   const log: Omit<AuditEntry, "id" | "at">[] = [];
-  const audit: Audit = { record: async (entry) => void log.push(entry), list: async () => [] };
+  const store = memoryStore(log);
+  if (granted) store.grants.set("s1", Date.now() + 60_000);
   const deps = {
     identify: async (request: Request) => (request.headers.get("x-test-owner") ? { email: "owner@example.com", session: "s1" } : null),
-    csrfSecret: SECRET, source: demoSource(), audit, assets: async () => new Response("<html>"), demo: false,
+    csrfSecret: SECRET, source: demoSource(), store, assets: async () => new Response("<html>"), demo: false,
   };
-  return { log, deps };
+  return { log, deps, store };
 }
 const post = async (path: string, headers: Record<string, string> = {}, body = "{}") =>
-  new Request(ORIGIN + path, { method: "POST", body, headers: { "x-test-owner": "1", origin: ORIGIN, "content-type": "application/json", "x-csrf-token": await csrfToken(SECRET, "s1"), ...headers } });
+  new Request(ORIGIN + path, { method: "POST", body, headers: { "x-test-owner": "1", origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/json", "x-csrf-token": await csrfToken(SECRET, "s1"), ...headers } });
 
 test("nobody but the owner gets the page or the API", async () => {
   const { deps } = setup();
@@ -39,13 +63,14 @@ test("an action without the CSRF token, from another origin or not as JSON is re
     [{ "x-csrf-token": "forged" }, "csrf"],
     [{ origin: "https://evil.example" }, "origin"],
     [{ "sec-fetch-site": "cross-site" }, "origin"],
+    [{ "sec-fetch-site": "" }, "origin"],
     [{ "content-type": "text/plain" }, "content_type"],
   ] as [Record<string, string>, string][]) {
     const reply = await handle(await post("/api/invites", headers), deps);
     assert.equal(reply.status, 403);
     assert.equal(((await reply.json()) as { error: string }).error, reason);
   }
-  assert.equal(log.length, 5);
+  assert.equal(log.length, 6);
   assert.ok(log.every((entry) => entry.outcome === "refused" && entry.action === "invite.issue"));
 });
 
@@ -110,4 +135,36 @@ test("the brain client sends the admin token, keeps hashes to a 12-character pre
   await source.revokeInstall("acct_" + "1".repeat(20), "a1b2c3d4e5f6");
   assert.ok(calls.includes(`POST /admin/installs/${full}/revoke Bearer tok`));
   await assert.rejects(source.ownerCode(), { code: "not_on_brain_yet" });
+});
+
+test("every change needs a fresh Touch ID grant; without one it's refused, audited and never reaches the brain", async () => {
+  const { deps, log, store } = setup({ granted: false });
+  for (const path of ["/api/invites", "/api/owner-code", "/api/accounts/acct_" + "1".repeat(20) + "/revoke", "/api/accounts/acct_" + "1".repeat(20) + "/reissue"]) {
+    const reply = await handle(await post(path), deps);
+    assert.equal(reply.status, 401, path);
+    assert.equal(((await reply.json()) as { error: string }).error, "step_up");
+  }
+  assert.ok(log.every((entry) => entry.outcome === "refused" && entry.detail === "step_up"));
+  store.grants.set("s1", Date.now() - 1);
+  assert.equal((await handle(await post("/api/invites"), deps)).status, 401);
+  store.grants.set("s1", Date.now() + 60_000);
+  assert.equal((await handle(await post("/api/invites"), deps)).status, 200);
+});
+
+test("the first passkey registers; after that only an existing one signs, and an answer with no challenge is refused", async () => {
+  const { deps, store, log } = setup({ granted: false });
+  const first = (await (await handle(await post("/api/passkey/options"), deps)).json()) as { register: boolean; options: { challenge: string; authenticatorSelection?: { userVerification?: string } } };
+  assert.equal(first.register, true);
+  assert.equal(first.options.authenticatorSelection?.userVerification, "required");
+  store.keys.push({ id: "cred1", publicKey: "AA", counter: 0, at: 1 });
+  const next = (await (await handle(await post("/api/passkey/options", {}, JSON.stringify({ registered: false })), deps)).json()) as { register: boolean; options: { userVerification?: string; allowCredentials?: { id: string }[] } };
+  assert.equal(next.register, false, "the hint only counts in the preview");
+  assert.equal(next.options.userVerification, "required");
+  assert.deepEqual(next.options.allowCredentials?.map((key) => key.id), ["cred1"]);
+  const forged = await handle(await post("/api/passkey/verify", {}, JSON.stringify({ response: { id: "cred1", rawId: "cred1", type: "public-key", response: {} } })), deps);
+  assert.equal(forged.status, 400);
+  const replay = await handle(await post("/api/passkey/verify", {}, JSON.stringify({ response: {} })), deps);
+  assert.equal(replay.status, 400, "the challenge was used up by the first answer");
+  assert.equal(store.grants.get("s1"), undefined);
+  assert.ok(log.filter((entry) => entry.action === "passkey.verify").every((entry) => entry.outcome === "refused"));
 });

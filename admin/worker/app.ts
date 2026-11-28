@@ -1,17 +1,14 @@
-import type { AuditEntry, AuditOutcome } from "../shared/types.ts";
+import type { AuditOutcome } from "../shared/types.ts";
+import { passkeyOptions, passkeyVerify } from "./passkey.ts";
 import { csrfRefusal, csrfToken, type Identity, SECURITY_HEADERS } from "./security.ts";
 import { ACCOUNT_ID, NAME_CHARS, SHORT_INSTALL, type Source, SourceError } from "./source.ts";
-
-export interface Audit {
-  record(entry: Omit<AuditEntry, "id" | "at">): Promise<void>;
-  list(limit: number): Promise<AuditEntry[]>;
-}
+import type { Store } from "./store.ts";
 
 export interface Deps {
   identify(request: Request): Promise<Identity | null>;
   csrfSecret: string;
   source: Source;
-  audit: Audit;
+  store: Store;
   assets(request: Request): Promise<Response>;
   demo: boolean;
 }
@@ -24,10 +21,10 @@ const withHeaders = (response: Response) => {
 const json = (body: unknown, status = 200) => withHeaders(Response.json(body, { status }));
 const refuse = (status: number, error: string) => json({ error }, status);
 
-/** The body of an action, at most 2 KB of JSON object; null when it isn't one. */
+/** The body of a POST, at most 16 KB of JSON object (a passkey answer is the largest); null when it isn't one. */
 async function body(request: Request): Promise<Record<string, unknown> | null> {
   const text = await request.text();
-  if (text.length > 2048) return null;
+  if (text.length > 16_384) return null;
   if (!text) return {};
   try {
     const value = JSON.parse(text) as unknown;
@@ -37,14 +34,27 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
   }
 }
 
-type Action = { name: string; target?: string; run: (input: Record<string, unknown>) => Promise<{ reply: unknown; target?: string; detail?: string }> };
+type Run = (input: Record<string, unknown>) => Promise<{ reply: unknown; target?: string; detail?: string }>;
+/** A POST route. `stepUp`: it changes something, so it needs a fresh Touch ID grant as well as the CSRF check. */
+type Action = { name: string; target?: string; stepUp: boolean; run: Run };
 
-/** The state-changing routes, by path. */
-function action(method: string, path: string, source: Source): Action | null | undefined {
-  if (method !== "POST") return undefined;
+function action(path: string, request: Request, who: Identity, deps: Deps): Action | null {
+  const { source, store, demo } = deps;
+  if (path === "/api/passkey/options") {
+    return { name: "passkey.options", stepUp: false, run: async (input) => ({ reply: await passkeyOptions(store, request, who.session, demo, input) }) };
+  }
+  if (path === "/api/passkey/verify") {
+    return {
+      name: "passkey.verify", stepUp: false,
+      run: async (input) => {
+        const done = await passkeyVerify(store, request, who.session, demo, input.response);
+        return { reply: { until: done.until }, detail: done.kind };
+      },
+    };
+  }
   if (path === "/api/invites") {
     return {
-      name: "invite.issue",
+      name: "invite.issue", stepUp: true,
       run: async (input) => {
         const name = input.name === undefined || input.name === "" ? undefined : input.name;
         if (name !== undefined && (typeof name !== "string" || name.trim().length > NAME_CHARS)) throw new SourceError(400, "invalid");
@@ -53,16 +63,14 @@ function action(method: string, path: string, source: Source): Action | null | u
       },
     };
   }
-  if (path === "/api/owner-code") {
-    return { name: "owner.code", target: "owner", run: async () => ({ reply: await source.ownerCode() }) };
-  }
+  if (path === "/api/owner-code") return { name: "owner.code", target: "owner", stepUp: true, run: async () => ({ reply: await source.ownerCode() }) };
   let match = /^\/api\/accounts\/([^/]+)\/(reissue|revoke)$/.exec(path);
   if (match) {
     const [, id, verb] = match;
     if (!ACCOUNT_ID.test(id)) return null;
-    if (verb === "reissue") return { name: "invite.reissue", target: id, run: async () => ({ reply: await source.reissue(id) }) };
+    if (verb === "reissue") return { name: "invite.reissue", target: id, stepUp: true, run: async () => ({ reply: await source.reissue(id) }) };
     return {
-      name: "account.revoke", target: id,
+      name: "account.revoke", target: id, stepUp: true,
       run: async () => {
         const done = await source.revoke(id);
         return { reply: done, detail: `installs ${done.installs}, failed ${done.failed}` };
@@ -73,15 +81,15 @@ function action(method: string, path: string, source: Source): Action | null | u
   if (match) {
     const [, home, short] = match;
     if ((home !== "owner" && !ACCOUNT_ID.test(home)) || !SHORT_INSTALL.test(short)) return null;
-    return { name: "install.revoke", target: `${home}/${short}`, run: async () => (await source.revokeInstall(home, short), { reply: { revoked: true } }) };
+    return { name: "install.revoke", target: `${home}/${short}`, stepUp: true, run: async () => (await source.revokeInstall(home, short), { reply: { revoked: true } }) };
   }
   return null;
 }
 
 /**
- * The dashboard: the owner's page and its API. Every request must come from the owner through
- * Cloudflare Access; every action must also pass the CSRF check, and every action, done or
- * refused, goes in the audit log.
+ * The dashboard: the owner's page and its API. Every request must come from the owner through Cloudflare
+ * Access. Every POST must also pass the CSRF check, every change needs a Touch ID grant from the last two
+ * minutes (a browser Remy drives can't make one), and every POST, done or refused, goes in the audit log.
  */
 export async function handle(request: Request, deps: Deps): Promise<Response> {
   const { pathname } = new URL(request.url);
@@ -90,15 +98,19 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
   if (!who) return api ? refuse(403, "forbidden") : withHeaders(new Response("Forbidden\n", { status: 403 }));
   if (!api) return request.method === "GET" || request.method === "HEAD" ? withHeaders(await deps.assets(request)) : refuse(405, "method_not_allowed");
 
-  const found = action(request.method, pathname, deps.source);
-  if (found === null) return refuse(404, "not_found");
-  if (found) {
+  if (request.method === "POST") {
+    const found = action(pathname, request, who, deps);
+    if (!found) return refuse(404, "not_found");
     const log = (outcome: AuditOutcome, detail?: string, target = found.target) =>
-      deps.audit.record({ actor: who.email, action: found.name, ...(target ? { target } : {}), outcome, ...(detail ? { detail } : {}) });
+      deps.store.record({ actor: who.email, action: found.name, ...(target ? { target } : {}), outcome, ...(detail ? { detail } : {}) });
     const refused = await csrfRefusal(request, deps.csrfSecret, who.session);
     if (refused) {
       await log("refused", refused);
       return refuse(403, refused);
+    }
+    if (found.stepUp && !(await deps.store.granted(who.session, Date.now()))) {
+      await log("refused", "step_up");
+      return refuse(401, "step_up");
     }
     const input = await body(request);
     if (!input) {
@@ -107,7 +119,7 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     }
     try {
       const { reply, detail, target } = await found.run(input);
-      await log("ok", detail, target ?? found.target);
+      if (found.name !== "passkey.options") await log("ok", detail, target ?? found.target);
       return json(reply, 200);
     } catch (error) {
       const known = error instanceof SourceError;
@@ -130,7 +142,7 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
       case "/api/inbox":
         return json(await deps.source.inbox());
       case "/api/audit":
-        return json({ entries: await deps.audit.list(200) });
+        return json({ entries: await deps.store.list(200) });
       default:
         return refuse(404, "not_found");
     }

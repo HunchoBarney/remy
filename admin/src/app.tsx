@@ -3,6 +3,7 @@ import { Tabs } from "radix-ui";
 import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import type { Session } from "../shared/types.ts";
+import { StepUpSheet } from "./components/step-up.tsx";
 import { getSession } from "./lib/api.ts";
 import { AuditView } from "./views/audit.tsx";
 import { InboxView } from "./views/inbox.tsx";
@@ -59,6 +60,7 @@ export function App() {
           </Tabs.Content>
         ))}
       </Tabs.Root>
+      <StepUpSheet />
       <Toaster position="bottom-center" toastOptions={{ className: "!rounded-[14px] !border-line !bg-raised !text-fg !font-sans" }} />
     </MotionConfig>
   );

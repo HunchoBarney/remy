@@ -24,8 +24,26 @@ export async function get<T>(path: string): Promise<T> {
   return read<T>(await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } }));
 }
 
-/** An action: JSON with the session's CSRF token, retried once with a fresh token if the Access session rolled over. */
+type StepUp = () => Promise<void>;
+let stepUp: StepUp = () => Promise.reject(new ApiError(401, "step_up"));
+/** The Touch ID sheet registers itself here; an action the server refuses for want of a grant waits on it, then runs again. */
+export const onStepUp = (handler: StepUp) => (stepUp = handler);
+
+/**
+ * An action: JSON with the session's CSRF token, retried once with a fresh token if the Access session rolled
+ * over, and once more after Touch ID when it needs a step-up.
+ */
 export async function post<T>(path: string, body: unknown = {}): Promise<T> {
+  try {
+    return await send<T>(path, body);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== "step_up") throw error;
+    await stepUp();
+    return send<T>(path, body);
+  }
+}
+
+async function send<T>(path: string, body: unknown): Promise<T> {
   const send = async (fresh: boolean) =>
     fetch(path, {
       method: "POST",
@@ -62,6 +80,10 @@ const MESSAGES: Record<string, string> = {
   origin: "Refused: wrong origin",
   not_found: "Not found",
   not_on_brain_yet: "The brain doesn't have this yet",
+  step_up: "Needs Touch ID",
+  cancelled: "Cancelled",
+  passkey: "Touch ID didn't verify",
+  passkey_exists: "A passkey is already set up",
   revoked: "Already revoked",
   invalid: "Check the name",
   wipe_failed: "Data not fully deleted, revoke again",

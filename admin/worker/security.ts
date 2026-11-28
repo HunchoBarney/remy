@@ -50,14 +50,13 @@ function same(a: string, b: string): boolean {
 
 /**
  * Why a state-changing request must be refused, or undefined when it may go ahead: it has to
- * come from this origin's own page (Origin, and Sec-Fetch-Site when the browser sends it), be
+ * come from this origin's own page (Origin, and Sec-Fetch-Site, which every current browser sends), be
  * JSON, and carry the session's CSRF token in x-csrf-token.
  */
 export async function csrfRefusal(request: Request, secret: string, session: string): Promise<string | undefined> {
   const origin = request.headers.get("origin");
   if (!origin || origin !== new URL(request.url).origin) return "origin";
-  const site = request.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin") return "origin";
+  if (request.headers.get("sec-fetch-site") !== "same-origin") return "origin";
   if (!/^application\/json\b/i.test(request.headers.get("content-type") ?? "")) return "content_type";
   const sent = request.headers.get("x-csrf-token") ?? "";
   return same(sent, await csrfToken(secret, session)) ? undefined : "csrf";
