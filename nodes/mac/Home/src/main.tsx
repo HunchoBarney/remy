@@ -60,7 +60,7 @@ function PreviewApp() {
   return (
     <MotionConfig reducedMotion={reduce ? "always" : "user"}>
       <RemyProvider client={client}>
-        <div className="flex min-h-dvh flex-col items-center gap-4 bg-[var(--desk)] px-4 py-4 transition-colors duration-300">
+        <div className="flex min-h-dvh flex-col items-center gap-4 bg-[var(--desk)] px-4 pt-[72px] pb-4 transition-colors duration-300">
           <PreviewBar mock={mock} mode={mode} setMode={change} reduce={reduce} setReduce={setReduce} hour={hour} setHour={changeHour} />
           <div className="h-[min(720px,calc(100dvh-120px))] min-h-[560px] w-full max-w-[1080px] overflow-hidden rounded-[12px] shadow-[var(--window-shadow)]" key={epoch}>
             <Shell native={false} />

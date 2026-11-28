@@ -138,6 +138,8 @@ const replies = new Set<FeedItem["kind"]>(["reply", "mention", "waiting", "promi
 const draftable = (item: FeedItem) => replies.has(item.kind) && (item.app === "gmail" || item.app === "slack")
 /** Items Home has asked to draft this session; the brain keeps a draft for 7 days, so each is asked for once. */
 const asked = new Set<string>()
+/** Drafts he has seen in full: a card's first Send opens the whole text, so one tap never sends words he hasn't read (JARA-174 gap 13). */
+const read = new Set<string>()
 const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
 
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
@@ -147,6 +149,10 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const to = item.from?.name ?? name
   const drafting = item.draft === undefined && asked.has(item.id) && !errors["auto-drafts"]
   const send = () => {
+    if (!read.has(item.id)) {
+      read.add(item.id)
+      return edit()
+    }
     client.send({ type: "feed.send", replies: [{ item: item.id, text: item.draft! }] }, `feed-${item.id}`)
     toast(`Sent to ${to}`, { description: item.draft })
   }

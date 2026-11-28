@@ -96,6 +96,7 @@ function seed(now: number) {
   const runs: Run[] = [
     { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", label: "Desk", slot: 0, step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
     { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", label: "Table", slot: 1, app: "Safari", device: "MacBook Pro", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
+    { id: "run-deck", title: "Export the Q4 deck as a PDF", app: "PowerPoint", device: "Karanvir's PC", label: "Deck", slot: 2, step: "Saving to Desktop", state: "running", progress: 0.7, started_at: now - 2 * MIN },
   ]
 
   const confirms: Confirm[] = [

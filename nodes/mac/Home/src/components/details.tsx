@@ -20,6 +20,7 @@ import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { SourceIcon } from "./source-icon"
 import { TVSetup } from "./tv-setup"
+import { AddDeviceCard } from "@/prototypes/home/parts"
 
 export const suggestionKinds = {
   nudge: { label: "Heads up", dot: "bg-blue" },
@@ -366,6 +367,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   const open = current !== null
   if (!detail) return null
   if (detail.kind === "tv") return <TvCard container={container} open={open} />
+  if (detail.kind === "device") return <AddDeviceCard container={container} open={open} />
   if (detail.kind === "feed") {
     const item = feed.find((f) => f.id === detail.id)
     return item ? <Thread key={item.id} item={item} container={container} open={open} caret={detail.caret} /> : null

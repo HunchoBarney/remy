@@ -10,7 +10,7 @@ import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, Comma
 import { RemyMark } from "@/components/remy-mark"
 import { StatusLine, StatusMark } from "@/components/status-line"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { Home } from "@/views/home"
+import { HomeProto } from "@/prototypes/home"
 import { CalendarView } from "@/views/calendar"
 import { Tasks } from "@/views/tasks"
 import { Inbox as InboxView } from "@/views/inbox"
@@ -185,6 +185,12 @@ export function Shell({ native }: { native: boolean }) {
   }, [sidebar])
 
   useEffect(() => {
+    const open = () => setFeedback(true)
+    window.addEventListener("remy:feedback", open)
+    return () => window.removeEventListener("remy:feedback", open)
+  }, [])
+
+  useEffect(() => {
     const onFocus = () => client.refreshFeed()
     window.addEventListener("focus", onFocus)
     return () => window.removeEventListener("focus", onFocus)
@@ -242,7 +248,7 @@ export function Shell({ native }: { native: boolean }) {
               key={view}
               className={cn("absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
-              {view === "home" && <Home go={setView} />}
+              {view === "home" && <HomeProto go={setView} />}
               {view === "calendar" && <CalendarView />}
               {view === "tasks" && <Tasks />}
               {view === "inbox" && <InboxView />}

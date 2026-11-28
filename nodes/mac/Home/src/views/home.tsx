@@ -47,7 +47,7 @@ function TaskRow({ t, source }: { t: Task; source: string }) {
   )
 }
 
-function ToDo({ go }: { go: (view: View) => void }) {
+export function ToDo({ go }: { go: (view: View) => void }) {
   const { tasks } = useRemyState()
   const end = new Date(currentTime()); end.setHours(23, 59, 59, 999)
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
@@ -75,7 +75,7 @@ function ToDo({ go }: { go: (view: View) => void }) {
   )
 }
 
-function AnswerPeek({ go }: { go: (view: View) => void }) {
+export function AnswerPeek({ go }: { go: (view: View) => void }) {
   const { turns, voice } = useRemyState()
   const last = turns[turns.length - 1]
   const fresh = last && last.who === "remy" && currentTime() - last.at < 3 * 60_000
@@ -95,7 +95,7 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
   )
 }
 
-function useDay() {
+export function useDay() {
   const { runs, confirms, agenda, loaded, apps, calendar, connection, features } = useRemyState()
   const part = daypart()
   const evening = part === "evening"
@@ -111,7 +111,7 @@ function useDay() {
   return { evening, t, live, events, showTomorrow, connected, needsConnect: connection !== "offline" && loaded.apps && !connected && confirms.length === 0, loaded, agenda, runs, full }
 }
 
-function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
+export function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
   const client = useClient()
   const { runs } = useRemyState()
   if (!live.length) return null
@@ -135,7 +135,7 @@ function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
 const HOUR_PX = 44
 
 /** Today's hours: today's hours with each event placed at its time and a line at now. */
-function DayTimeline() {
+export function DayTimeline() {
   const { calendar, agenda, loaded } = useRemyState()
   const scroller = useRef<HTMLDivElement>(null)
   const now = currentTime()
@@ -214,7 +214,7 @@ function DayTimeline() {
 }
 
 /** A first day: asks to try, picked from what's connected, and how to call Remy. Gone once he has asked anything. */
-function Starters({ go }: { go: (view: View) => void }) {
+export function Starters({ go }: { go: (view: View) => void }) {
   const client = useClient()
   const { apps, turns, loaded } = useRemyState()
   if (!loaded.node || turns.length) return null
