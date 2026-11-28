@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
-import type { ActivityItem, Bridge, Inbound } from "./types"
+import type { ActivityItem, Bridge, Inbound, Outbound } from "./types"
 
 function harness() {
   let push: (message: Inbound) => void = () => {}
-  const bridge: Bridge = { send: () => {}, subscribe: (listener) => { push = listener; return () => {} } }
+  const outbound: Outbound[] = []
+  const bridge: Bridge = { send: (message) => outbound.push(message), subscribe: (listener) => { push = listener; return () => {} } }
   const client = new RemyClient(bridge)
   client.start()
-  return { client, push: (message: object) => push(message as Inbound) }
+  return { client, push: (message: object) => push(message as Inbound), outbound }
 }
 
 const item = (id: string, at: number): ActivityItem => ({ id, at, app: "Calendar", text: id, undoable: true })
@@ -85,5 +86,56 @@ describe("RemyClient", () => {
     expect(client.state.usage?.live).toEqual({ seconds: 26_040, limit: 42_000 })
     push({ type: "usage", id: "u2", usage: null })
     expect(client.state.usage).toBeNull()
+  })
+
+  it("opens only the hosted billing URL for a pending, matching staging action", () => {
+    const { client, push, outbound } = harness()
+    const stripe = "https://checkout.stripe.com/c/pay/fixture"
+    const opens = () => outbound.filter((message) => message.type === "open")
+    push({ type: "features", types: ["usage.get", "billing.test"] })
+    push({ type: "billing.url", id: "unsolicited", action: "checkout", url: stripe })
+    const bad = client.send({ type: "billing.open", action: "checkout", plan: "max", interval: "month" }, "plan")
+    push({ type: "billing.url", id: bad, action: "checkout", url: "https://checkout.stripe.com.example.com/" })
+    expect(opens()).toHaveLength(0)
+    expect(client.state.errors.plan).toBeTruthy()
+    const good = client.send({ type: "billing.open", action: "checkout", plan: "remy", interval: "year" }, "plan")
+    push({ type: "billing.url", id: good, action: "checkout", url: stripe })
+    push({ type: "billing.url", id: good, action: "checkout", url: stripe })
+    expect(opens()).toMatchObject([{ type: "open", target: stripe }])
+  })
+
+  it("drops paid limits and an old usage notice after the newer cancellation snapshot", () => {
+    const { client, push } = harness()
+    const usage = { plan: "standard", month: "2026-12", percent: 80 }
+    const paid = { revision: 2, plan: "remy", interval: "year", state: "paid", cancel_at_period_end: true }
+    push({ type: "features", types: ["usage.get", "billing.test"] })
+    push({ type: "usage", usage, billing: paid, live: { seconds: 10, limit: 12_000 } })
+    push({ type: "usage.notice", usage, resets_at: 1 })
+    expect(client.state.usage?.plan).toBe("standard")
+    expect(client.state.planEvent?.kind).toBe("notice")
+    push({ type: "usage", usage: null, billing: { revision: 3, state: "free" } })
+    push({ type: "usage", usage, billing: paid })
+    push({ type: "usage.paused", usage, resets_at: 1 })
+    expect(client.state.billing?.state).toBe("free")
+    expect(client.state.usage).toBeNull()
+    expect(client.state.planEvent).toBeNull()
+  })
+
+  it("lets the plan sheet retry a billing action lost during disconnect", () => {
+    const { client, push, outbound } = harness()
+    const url = "https://billing.stripe.com/p/session/fixture"
+    const open = () => client.send({ type: "billing.open", action: "portal" }, "plan")
+    push({ type: "connection", state: "online" })
+    push({ type: "features", types: ["usage.get", "billing.test"] })
+    const dropped = open()
+    push({ type: "connection", state: "connecting" })
+    expect(client.state.errors.plan).toContain("reconnects")
+    push({ type: "connection", state: "online" })
+    const retry = open()
+    expect(client.state.errors.plan).toBeUndefined()
+    push({ type: "billing.url", id: dropped, action: "portal", url })
+    expect(outbound.filter((message) => message.type === "open")).toHaveLength(0)
+    push({ type: "billing.url", id: retry, action: "portal", url })
+    expect(outbound.filter((message) => message.type === "open")).toMatchObject([{ type: "open", target: url }])
   })
 })

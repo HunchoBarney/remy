@@ -11,6 +11,7 @@ interface Env {
   STORE: DurableObjectNamespace<AdminStore>;
   /** remy-brain's BrainAdmin entrypoint, the only way to its /admin routes; absent in the preview. */
   BRAIN?: Fetcher;
+  RESERVATIONS_DB?: D1Database;
   CSRF_SECRET?: string;
   /** The Zero Trust team domain, such as remy.cloudflareaccess.com. */
   ACCESS_TEAM_DOMAIN?: string;
@@ -19,7 +20,7 @@ interface Env {
   OWNER_EMAIL?: string;
   /** A one-time secret that lets a passkey be registered; delete it once Touch ID is set up. */
   PASSKEY_ENROLL?: string;
-  /** "1" only in the preview: fake data, and no sign-in. Refused next to a brain binding. */
+  /** "1" only in the preview: fake data and no sign-in. Refused with live data bindings. */
   DEMO?: string;
 }
 
@@ -29,6 +30,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const demo = env.DEMO === "1";
     if (demo && env.BRAIN) return new Response("Misconfigured: the preview must not reach the brain\n", { status: 500 });
+    if (demo && env.RESERVATIONS_DB) return new Response("Misconfigured: the preview must not reach reservations\n", { status: 500 });
     if (!demo && (!env.BRAIN || !env.CSRF_SECRET)) return new Response("Misconfigured\n", { status: 500 });
     const store = env.STORE.get(env.STORE.idFromName("admin"));
     return handle(request, {
@@ -53,6 +55,7 @@ export default {
       },
       assets: (req) => env.ASSETS.fetch(req),
       demo,
+      ...(!demo && env.RESERVATIONS_DB ? { reservationsDb: env.RESERVATIONS_DB } : {}),
       ...(env.PASSKEY_ENROLL ? { enroll: env.PASSKEY_ENROLL } : {}),
     });
   },

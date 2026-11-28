@@ -1,9 +1,9 @@
-import { CircleDashed, Desktop, DeviceMobile, Laptop, Television } from "@phosphor-icons/react";
+import { ArrowsLeftRight, CircleDashed, Desktop, DeviceMobile, Laptop, Television } from "@phosphor-icons/react";
 import { clsx } from "clsx";
 import { useState } from "react";
 import { toast } from "sonner";
 import { type RegistrationResponseJSON, startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import type { ApprovalKey, Approvals, DeviceKind, Funnel, Issued, Overview, Person, Plan } from "../../shared/types.ts";
+import type { ApprovalKey, Approvals, DeviceKind, Funnel, Issued, Overview, Person, Plan, Relink } from "../../shared/types.ts";
 import { ApprovalPasskeys, CeremonySheet } from "../components/approvals.tsx";
 import { CodeReveal, Confirm, Sheet } from "../components/dialog.tsx";
 import { Button, Card, Dot, Empty, Loading, Meter, Pill } from "../components/ui.tsx";
@@ -44,6 +44,7 @@ export function PeopleView() {
   const { data: overview } = useResource<Overview>("/api/overview");
   const { data: funnel } = useResource<{ funnel: Funnel | null }>("/api/funnel");
   const { params } = useRoute();
+  const [issued, setIssued] = useState<Issued & { title: string }>();
   const open = params.get("id") ?? undefined;
   const setOpen = (id?: string) => go("people", { id });
   if (!data) return <Loading error={error} retry={reload} />;
@@ -101,19 +102,25 @@ export function PeopleView() {
         </table>
         {!data.people.length && <Empty>No one yet</Empty>}
       </div>
-      {person && <PersonCard key={person.id} person={person} cap={cap} onClose={() => setOpen(undefined)} onChanged={reload} />}
+      {person && (
+        <PersonCard key={person.id} person={person} cap={cap} onClose={() => setOpen(undefined)} onChanged={reload}
+          onIssued={(code) => setIssued({ ...code, title: person.owner ? "Add a Mac to your home" : `New code for ${person.name}` })} />
+      )}
+      <Sheet open={!!issued} onOpenChange={(next) => !next && setIssued(undefined)} title={issued?.title ?? ""}>
+        {issued && <CodeReveal code={issued.code} note={issued.expires ? `Shown once · expires ${new Date(issued.expires).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" })}` : undefined} />}
+      </Sheet>
     </Card>
   );
 }
 
-function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: number; onClose: () => void; onChanged: () => void }) {
+function PersonCard({ person, cap, onClose, onChanged, onIssued }: { person: Person; cap: number; onClose: () => void; onChanged: () => void; onIssued: (code: Issued) => void }) {
   const [open, setOpen] = useState(true);
-  const [confirm, setConfirm] = useState<"revoke" | { short: string }>();
+  const [confirm, setConfirm] = useState<"revoke" | "reissue" | { short: string }>();
   const [busy, setBusy] = useState(false);
-  const [issued, setIssued] = useState<Issued>();
   const [bind, setBind] = useState("");
   const [kind, setKind] = useState<DeviceKind | null>(null);
   const approvals = useResource<Approvals | null>("/api/approvals");
+  const relinks = useResource<{ relinks: Relink[] | null }>(`/api/relinks?home=${encodeURIComponent(person.id)}`);
   const [trusting, setTrusting] = useState<ApprovalKey>();
   const [adding, setAdding] = useState(false);
   const [endorsing, setEndorsing] = useState<{ nonce: string; response: RegistrationResponseJSON }>();
@@ -128,10 +135,12 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
     try {
       toast.success(await work());
       onChanged();
+      relinks.reload();
       setConfirm(undefined);
     } catch (error) {
       toast.error(describe(error));
       onChanged();
+      relinks.reload();
     } finally {
       setBusy(false);
     }
@@ -203,7 +212,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
                   {[install.version && `v${install.version}`, `since ${date(install.at)}`, install.lastSeen && `seen ${ago(install.lastSeen)}`].filter(Boolean).join(" · ")}
                 </div>
                 {key && (
-                  <div className="mt-1.5 flex items-center gap-2">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className={clsx("font-mono tracking-[0.06em]", key.trusted ? "text-[12px] text-muted" : "text-[15px] font-semibold")}>{key.fingerprint}</span>
                     <Pill tone={key.trusted ? "green" : "violet"}>{key.trusted ? "Key trusted" : "Key waiting"}</Pill>
                   </div>
@@ -215,6 +224,29 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
             );
           }) : <li className="px-4 py-3 text-[13px] text-faint">None signed in</li>}
         </ul>
+        {!!relinks.data?.relinks?.length && (
+          <>
+            <h3 className="px-6 pt-5 pb-2 text-[12px] font-medium text-muted">Moved to a new device</h3>
+            <ul className="mx-6 divide-y divide-line rounded-[14px] border border-line">
+              {relinks.data.relinks.map((move) => (
+                <li key={move.from + move.to} className="flex items-center gap-3 px-4 py-3 text-[13px]">
+                  <ArrowsLeftRight className="shrink-0 text-muted" size={18} aria-hidden />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono text-[12px]">{move.from} → {move.to}</div>
+                    <div className="text-[12px] text-muted">{move.bound ? "New device signed in" : "New device signed out"} · moved {ago(move.at)}</div>
+                  </div>
+                  {move.bound && <Button disabled={busy} onClick={() => setConfirm({ short: move.to })}>Sign out</Button>}
+                </li>
+              ))}
+            </ul>
+            {!person.owner && !person.revoked && (
+              <div className="mx-6 mt-2 flex items-center gap-3">
+                <span className="mr-auto text-[12px] text-muted">Wasn't them? Sign out the new device, or make a new code to sign out every device.</span>
+                <Button className="shrink-0" disabled={busy} onClick={() => setConfirm("reissue")}>New code</Button>
+              </div>
+            )}
+          </>
+        )}
         {person.owner && (
           <form className="px-6 pt-5" onSubmit={(event) => {
             event.preventDefault();
@@ -254,7 +286,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         <div className="mt-5 flex justify-end gap-2 border-t border-line px-6 py-4">
           <Button className="mr-auto" onClick={() => go("requests", { home: person.id, outcome: "all" })}>Requests</Button>
           {person.owner ? (
-            <Button variant="primary" disabled={busy} onClick={() => run(async () => (setIssued(await post<Issued>("/api/owner-code")), "Code ready"))}>Add a Mac</Button>
+            <Button variant="primary" disabled={busy} onClick={() => run(async () => (onIssued(await post<Issued>("/api/owner-code")), "Code ready"))}>Add a Mac</Button>
           ) : (
             <Button variant="danger" onClick={() => setConfirm("revoke")}>{person.revoked ? "Revoke again" : "Revoke and delete data"}</Button>
           )}
@@ -274,6 +306,16 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
           if (done.failed) throw new ApiError(502, "revoke_incomplete");
           return `${person.name} revoked`;
         })}
+      />
+      <Confirm
+        open={confirm === "reissue"}
+        onOpenChange={(next) => !next && setConfirm(undefined)}
+        title={`New code for ${person.name}?`}
+        body="Signs out every device still in their home and turns the old code off. Their home and data stay, and their Mac takes the new code without reinstalling."
+        action="Make new code"
+        danger
+        busy={busy}
+        onConfirm={() => run(async () => (onIssued(await post<Issued>(`/api/accounts/${person.id}/reissue`)), "Code ready"))}
       />
       <Confirm
         open={typeof confirm === "object"}
@@ -296,7 +338,9 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
           {(ready) => (
             <>
               <p className="text-center text-[13px] text-muted">Trust it only if {trusting.name ?? `device ${trusting.short}`} shows</p>
-              <p className="font-mono text-[28px] font-semibold tracking-[0.08em]">{ready?.fingerprint ?? "····-····"}</p>
+              <p className="text-center font-mono text-[28px] font-semibold leading-9 tracking-[0.08em]">
+                {(ready?.fingerprint ?? "····-····-····-····").match(/[^-]+(?:-[^-]+)?/g)?.map((pair, n) => <span key={n} className="block">{pair}</span>)}
+              </p>
               {ready && ready.fingerprint !== trusting.fingerprint && <p className="text-center text-[13px] text-bad">The device's key changed since this page loaded, compare it again</p>}
             </>
           )}
@@ -338,9 +382,6 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
           <p className="font-mono text-[13px]">{removing.slice(0, 16)}</p>
         </CeremonySheet>
       )}
-      <Sheet open={!!issued} onOpenChange={(next) => !next && setIssued(undefined)} title="Add a Mac to your home">
-        {issued && <CodeReveal code={issued.code} note={issued.expires ? `Shown once · expires ${new Date(issued.expires).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" })}` : undefined} />}
-      </Sheet>
     </>
   );
 }

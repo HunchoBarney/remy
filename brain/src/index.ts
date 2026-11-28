@@ -14,6 +14,7 @@ import { Accounts } from "./accounts.ts";
 import { cloudLabel, pays, remoteConfirm, remoteYes, remoteYesHome, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
+import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
 import { admin, type AdminVia, api, type ApiDeps, relinkOpen, revokeAll } from "./api.ts";
@@ -53,7 +54,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
   /** jarvis-keys' InstallAdmin entrypoint (service binding): admits installs on sign-in and revokes them on removal. */
-  KEYS_ADMIN?: InstallAdmin;
+  KEYS_ADMIN?: InstallAdmin & { fetch(request: Request): Promise<Response> };
   /** Composio's project key; without it there are no cloud apps. */
   COMPOSIO_API_KEY?: string;
   /** Supermemory's key; without it memory is the home's SQLite facts alone. */
@@ -88,6 +89,9 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   SCREENS?: string;
   /** "staging" on remy-brain-staging; unset in production. */
   ENVIRONMENT?: string;
+  BILLING_TEST?: string;
+  BILLING_TEST_ACCOUNTS?: string;
+  BILLING_SITE_URL?: string;
   /** The home's daily screen minutes, over src/screens.ts's DAILY_MINUTES. */
   SCREENS_DAILY_MINUTES?: string;
   /** A Cloudflare Realtime TURN key and its API token (secrets); without them screens get STUN alone. */
@@ -146,6 +150,7 @@ type Inbound =
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
   | { type: "usage.get"; id: string }
+  | { type: "billing.open"; id: string; action: "checkout" | "portal" | "site"; plan?: Offer["plan"]; interval?: Offer["interval"] }
   | { type: "place.set"; id: string; place: Place }
   | { type: "place.mac"; place: unknown }
   | ConfirmAnswer
@@ -246,7 +251,7 @@ const OPEN_WINDOW = new Set<string>([
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "devices.list",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
-const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove"]);
+const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open"]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 /** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -392,6 +397,24 @@ export class BrainAdmin extends WorkerEntrypoint<Env> {
   }
 }
 
+export class BillingSite extends WorkerEntrypoint<Env> {
+  async fetch(request: Request): Promise<Response> {
+    const respond = (body: BillingResult, status: number) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+    if (!billingSite(this.env) || request.method !== "POST" || new URL(request.url).pathname !== "/session") {
+      return respond({ error: "billing_unavailable" }, 404);
+    }
+    if (Number(request.headers.get("content-length") ?? 0) > 512) return respond({ error: "invalid_request" }, 400);
+    const text = await request.text();
+    if (text.length > 512) return respond({ error: "invalid_request" }, 400);
+    let input: { code?: unknown };
+    try { input = JSON.parse(text); } catch { return respond({ error: "invalid_request" }, 400); }
+    const action = billingAction(input);
+    if (!action) return respond({ error: "invalid_request" }, 400);
+    const result = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).redeemBilling(input.code, action);
+    return respond(result, !("error" in result) ? 200 : result.error === "expired" ? 410 : result.error === "billing_unavailable" ? 503 : 409);
+  }
+}
+
 /**
  * Which home each install belongs to, by the SHA-256 of its token, and the
  * invited accounts (src/accounts.ts); what testers send the owner
@@ -406,7 +429,10 @@ export class Directory extends DurableObject<Env> {
   private readonly passkeys = new OwnerPasskeys(this.sql);
   private readonly links = new Links(this.sql, this.accounts, this.devices);
   private readonly inbox = new Inbox(this.sql);
-  private readonly spend = new Spend(this.sql);
+  private readonly billingAllowed = billingAccounts(this.env);
+  private readonly spend = new Spend(this.sql, billingEnabled(this.env) ? this.billingAllowed : null);
+  private readonly billingHandoffs = billingSite(this.env) ? new BillingHandoffs(this.sql) : undefined;
+  private readonly billingReads = new Map<string, Promise<void>>();
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -416,6 +442,47 @@ export class Directory extends DurableObject<Env> {
 
   home(install: string): string | null {
     return this.accounts.pendingRelink(install) ? null : this.accounts.home(install);
+  }
+
+  private async syncBilling(account: string, fresh = false): Promise<void> {
+    const binding = this.env.KEYS_ADMIN;
+    if (!binding || !this.billingAllowed.includes(account) || this.accounts.revoked(account)) return;
+    const reading = this.billingReads.get(account);
+    if (reading) return reading;
+    const beta = this.spend.billingView(account)?.grant_source === "beta";
+    if (!fresh && !beta && this.spend.billingChecked(account, Date.now() - 5_000)) return;
+    const refresh = fetchBilling(binding, account).then((snapshot) => {
+      if (snapshot && !this.accounts.revoked(account)) this.spend.syncBilling(snapshot);
+      else if (beta) this.spend.invalidateBilling(account);
+    }).finally(() => this.billingReads.delete(account));
+    this.billingReads.set(account, refresh);
+    return refresh;
+  }
+
+  async billingUsage(account: string): Promise<{ billing: BillingView | null; usage: PlanUsage | null }> {
+    await this.syncBilling(account, true);
+    return { billing: this.spend.billingView(account), usage: this.spend.planUsage(account) ?? null };
+  }
+
+  async openBilling(install: string, action: BillingAction | { action: "site" }): Promise<BillingResult> {
+    const account = this.accounts.account(install)?.id;
+    if (!account || !this.billingAllowed.includes(account) || this.home(install) !== account) return { error: "billing_unavailable" };
+    if (action.action !== "site") {
+      return this.env.KEYS_ADMIN ? billingSession(this.env.KEYS_ADMIN, account, action) : { error: "billing_unavailable" };
+    }
+    const url = billingSite(this.env);
+    const code = url && await this.billingHandoffs?.mint(install, account, () => this.home(install) === account && !this.accounts.revoked(account));
+    if (!url || !code) return { error: "billing_unavailable" };
+    url.hash = code;
+    return { url: url.href };
+  }
+
+  async redeemBilling(code: unknown, action: BillingAction): Promise<BillingResult> {
+    const entry = await this.billingHandoffs?.take(code);
+    if (!entry || !this.billingAllowed.includes(entry.account) || this.home(entry.install) !== entry.account || this.accounts.revoked(entry.account)) return { error: "expired" };
+    const install = await this.env.KEYS_ADMIN?.getInstall({ tokenHash: entry.install }).catch(() => null);
+    if (!install?.ok || install.revoked || install.account !== entry.account) return { error: "expired" };
+    return this.openBilling(entry.install, action);
   }
 
   async remotePushAllowed(home: string, install: string): Promise<boolean> {
@@ -523,12 +590,14 @@ export class Directory extends DurableObject<Env> {
    * Whether and how a home may make another model call (src/spend.ts admit), holding `hold` cents of its day when it
    * may: `fast` when the person is waiting on it, `handoff` when it's an agent's.
    */
-  spendCheck(home: string, hold = 0, fast = false, handoff = false): Admit {
+  async spendCheck(home: string, hold = 0, fast = false, handoff = false): Promise<Admit> {
+    await this.syncBilling(home);
     return this.spend.admit(home, caps(this.env), hold, { fast, handoff });
   }
 
   /** The plan an account's home is on (src/plans.ts); null on the beta's caps. */
-  plan(home: string): Plan | null {
+  async plan(home: string): Promise<Plan | null> {
+    await this.syncBilling(home);
     return this.spend.plan(home);
   }
 
@@ -539,7 +608,7 @@ export class Directory extends DurableObject<Env> {
    */
   planFinished(home: string, task: boolean, livePercent = 0): { usage: PlanUsage; notice: boolean; landing: boolean } | undefined {
     const usage = this.spend.finished(home, task);
-    return usage && { usage, notice: Math.max(usage.percent, livePercent) >= NOTICE_PERCENT && this.spend.notice(home), landing: landed(usage) };
+    return usage && { usage, notice: !usage.payment_due && Math.max(usage.percent, livePercent) >= NOTICE_PERCENT && this.spend.notice(home), landing: !usage.payment_due && landed(usage) };
   }
 
   /** A paid home's month so far against its plan, for the owner's dashboard; undefined on the beta's caps. */
@@ -556,7 +625,8 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Takes up to `count` of a home's calls to a paid service for today (src/spend.ts). */
-  callsTake(home: string, service: Service, count: number): { granted: number; refused?: CallRefusal } {
+  async callsTake(home: string, service: Service, count: number): Promise<{ granted: number; refused?: CallRefusal }> {
+    await this.syncBilling(home);
     return this.spend.take(home, service, count, caps(this.env));
   }
 
@@ -608,6 +678,7 @@ export class Directory extends DurableObject<Env> {
       approvalRecovery: this.env.APPROVAL_RECOVERY === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
+      billingManaged: billingEnabled(this.env),
       signOut: async (home) => { await this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(); },
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
@@ -620,11 +691,14 @@ export class Directory extends DurableObject<Env> {
       },
       planOf: (id) => this.spend.plan(id),
       trialEndsOf: (id) => this.spend.trialEnds(id),
-      topup: (account, id) => {
+      topup: async (account, id) => {
         if (!this.accounts.list().some((row) => row.id === account)) return "not_found";
-        if (!this.spend.plan(account)) return "no_plan";
-        const { month } = this.spend.topup(account, id);
-        return { month, usage: this.spend.planUsage(account)! };
+        await this.syncBilling(account, true);
+        if (this.accounts.revoked(account)) return "not_found";
+        const now = Date.now();
+        if (!this.spend.planUsage(account, now)) return "no_plan";
+        const { month } = this.spend.topup(account, id, now);
+        return { month, usage: this.spend.planUsage(account, now)! };
       },
       usageChanged: (account) => {
         const usage = this.spend.planUsage(account);
@@ -916,10 +990,12 @@ export class Home extends DurableObject<Env> {
 
   /**
    * `fetch` for one of the home's paid services, which takes one of its metered calls first (src/spend.ts) and
-   * refuses once the home's or the beta's day is used up. Calls are taken from the Directory CALL_BLOCK at a time.
+   * refuses once the home's or the beta's day is used up. Billing accounts check entitlement on each call;
+   * the rest take CALL_BLOCK at a time from the Directory.
    * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
    */
   private metered(service: Service, home: string, canDispatch?: () => boolean): typeof fetch {
+    const block = billingAccounts(this.env).includes(home) ? 1 : CALL_BLOCK;
     return async (input, init) => {
       if (init?.method === "DELETE") return fetch(input, init);
       for (;;) {
@@ -939,7 +1015,7 @@ export class Home extends DurableObject<Env> {
         let refill = this.refills.get(service);
         if (!refill) {
           const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-          refill = directory.callsTake(home, service, CALL_BLOCK).then(({ granted, refused }) => {
+          refill = directory.callsTake(home, service, block).then(({ granted, refused }) => {
             this.allowances.set(service, { day, left: granted });
             return refused as CallRefusal | undefined;
           }).finally(() => this.refills.delete(service));
@@ -948,7 +1024,8 @@ export class Home extends DurableObject<Env> {
         const refused = await refill;
         if (refused && !this.allowances.get(service)?.left) {
           console.error(JSON.stringify({ event: "calls_refused", service, reason: refused }));
-          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : refused === "plan_monthly_limit" || refused === "trial_ended" ? limitReply({ code: refused })! : CALLS_REFUSED.home);
+          const message = refused === "beta_service_limit" ? CALLS_REFUSED.service : refused === "beta_daily_limit" ? CALLS_REFUSED.home : limitReply({ code: refused });
+          throw new Refusal(message ?? CALLS_REFUSED.home);
         }
       }
     };
@@ -1201,7 +1278,8 @@ export class Home extends DurableObject<Env> {
         }
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : [])] }));
+        const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -1344,6 +1422,7 @@ export class Home extends DurableObject<Env> {
       case "quick.pin":
       case "quick.remove":
       case "usage.get":
+      case "billing.open":
       case "place.set":
       case "confirm.answer":
       case "memory.list":
@@ -1574,9 +1653,25 @@ export class Home extends DurableObject<Env> {
         this.quick.remove(String(message.text ?? ""));
         return send({ type: "quick", id: message.id, items: this.quick.items() });
       case "usage.get": {
-        const usage = (await this.plan(home)) ? (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).planUsage(home!)) ?? null : null;
+        const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+        const staged = home && billingAccounts(this.env).includes(home) ? await directory.billingUsage(home) : undefined;
+        const usage = staged ? staged.usage : (await this.plan(home)) ? (await directory.planUsage(home!)) ?? null : null;
         const live = usage ? await this.live(install) : undefined;
-        return send({ type: "usage", id: message.id, usage, ...(live ? { live } : {}) });
+        return send({ type: "usage", id: message.id, usage, ...(staged ? { billing: staged.billing } : {}), ...(live ? { live } : {}) });
+      }
+      case "billing.open": {
+        if (!home || !billingAccounts(this.env).includes(home) || !install || attached(ws).kind !== "mac" || !(await this.admitted(ws, true))) {
+          return send({ type: "error", id: message.id, error: "Test billing isn't available for this account." });
+        }
+        const action = message.action === "site" ? { action: "site" as const } : billingAction(message);
+        if (!action) return send({ type: "error", id: message.id, error: "Choose an available plan." });
+        const result = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).openBilling(await sha256(install), action);
+        if ("url" in result) return send({ type: "billing.url", id: message.id, action: action.action, url: result.url });
+        const error = result.error === "already_subscribed" ? "This account already has a subscription. Open Manage subscription." :
+          result.error === "no_subscription" ? "This account doesn't have a subscription yet." :
+          result.error === "payment_pending" ? "Stripe is still confirming your payment. Try again shortly." :
+          "Couldn't open test billing. Try again shortly.";
+        return send({ type: "error", id: message.id, error });
       }
       case "place.set": {
         const set = checkedPlace(message.place, "set");

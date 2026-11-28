@@ -45,6 +45,7 @@ export interface InstallAdmin {
    * top-ups once per; developer and none calls never do.
    */
   setTier(install: InstallRef, tier: InstallTier, plan?: Plan, options?: { account?: string; trialEndsAt?: number }): Promise<InstallState>;
+  linkInstall?(install: InstallRef, options: { account: string }): Promise<{ ok: boolean }>;
   /**
    * Adds one "Add more this month" top-up's Live minutes (jarvis-keys' own config) for `month`, the current UTC month
    * as "YYYY-MM"; on an install linked to an account it counts once per account and `purchaseId`, so one install of

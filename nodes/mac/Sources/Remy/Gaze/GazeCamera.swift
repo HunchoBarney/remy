@@ -1,11 +1,15 @@
+#if DEBUG
 import AVFoundation
+#endif
 import CoreGraphics
+import Foundation
 import Vision
 
 /// The built-in camera, read only while Remy is listening, acting or
 /// calibrating. Each frame goes through one Vision face-landmarks request in
 /// memory and is dropped; only the FaceSample numbers leave this class.
-final class GazeCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+final class GazeCamera: NSObject, @unchecked Sendable {
+    #if DEBUG
     /// Frames per second it reads. The camera may deliver more; the rest are skipped.
     static let rate = 10.0
 
@@ -17,10 +21,12 @@ final class GazeCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     static var authorized: Bool { AVCaptureDevice.authorizationStatus(for: .video) == .authorized }
     /// A camera it can read now: none on a Mac without one, or with the lid
     /// closed and no external camera.
-    static var device: AVCaptureDevice? {
+    private static var device: AVCaptureDevice? {
         AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external], mediaType: .video, position: .unspecified)
             .devices.first { $0.isConnected && !$0.isSuspended }
     }
+
+    static var hasDevice: Bool { device != nil }
 
     static var status: String {
         if device == nil { return "unavailable" }
@@ -67,13 +73,13 @@ final class GazeCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
     }
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastRead >= 0.9 / Self.rate, let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        lastRead = now
-        onSample?(Self.face(VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up),
-                            size: CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels)), at: now))
-    }
+    #else
+    static let authorized = false
+    static let hasDevice = false
+    static let status = "unavailable"
+    func start(_ onSample: @escaping @Sendable (FaceSample?) -> Void) {}
+    func stop() {}
+    #endif
 
     /// One Vision landmarks request on a still, for recorded frames in tests.
     static func face(in image: CGImage, at time: TimeInterval = 0) -> FaceSample? {
@@ -96,3 +102,15 @@ final class GazeCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                           imageSize: size, time: time)
     }
 }
+
+#if DEBUG
+extension GazeCamera: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastRead >= 0.9 / Self.rate, let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        lastRead = now
+        onSample?(Self.face(VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up),
+                            size: CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels)), at: now))
+    }
+}
+#endif

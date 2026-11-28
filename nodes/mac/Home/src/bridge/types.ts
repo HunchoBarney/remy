@@ -83,8 +83,20 @@ export interface TvSettings { on: boolean; tv?: Tv }
 export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "needs_code" | "connected" | "failed"
 export interface Settings { hotkey: string; apps: AppPermission[]; eyes?: EyesSettings; tv?: TvSettings }
 export type PlanId = "trial" | "standard" | "pro" | "max"
+export type BillingPlan = "remy" | "pro" | "max"
+export type BillingAction = "checkout" | "portal" | "site"
+export interface BillingStatus {
+  revision: number
+  plan: BillingPlan | null
+  interval: "month" | "year" | null
+  state: "trial" | "paid" | "past_due" | "free"
+  trial_end: string | null
+  paid_through: string | null
+  cancel_at_period_end: boolean
+  grant_source?: "billing" | "beta" | "none"
+}
 /** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
-export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number }
+export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number; payment_due?: true }
 
 export type BrainIn =
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
@@ -109,8 +121,9 @@ export type BrainIn =
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
-  | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"] }
+  | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
+  | { type: "billing.url"; id: string; action: BillingAction; url: string }
 
 export type NodeIn =
   | { type: "connection"; state: Connection }
@@ -174,6 +187,7 @@ export type BrainOut =
   | { type: "confirm.answer"; id: string; yes: boolean }
   | { type: "stop"; id: string; run?: string }
   | { type: "usage.get"; id: string }
+  | { type: "billing.open"; id: string; action: BillingAction; plan?: BillingPlan; interval?: "month" | "year" }
 
 export type NodeOut =
   | { type: "hello"; id: string }

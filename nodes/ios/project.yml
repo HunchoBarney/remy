@@ -1,0 +1,83 @@
+# The iPhone app's Xcode project. Generate it with `make project`; the
+# generated Remy.xcodeproj isn't committed.
+name: Remy
+include:
+  - path: push.yml
+    enable: ${REMY_PUSH_BUILD}
+options:
+  bundleIdPrefix: com.karanvirkang
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  RemyKit:
+    path: ../apple/RemyKit
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: $(REMY_TEAM)
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    REMY_TEAM: ""
+    REMY_PUSH: "NO"
+    REMY_PUSH_ENV: sandbox
+    REMY_APS: development
+    REMY_BRAIN_URL: ""
+targets:
+  Remy:
+    type: application
+    platform: iOS
+    sources:
+      - Remy
+      - Shared
+    dependencies:
+      - package: RemyKit
+      - framework: build/vendor/WebRTC/LiveKitWebRTC.xcframework
+        embed: true
+      - target: RemyControls
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.karanvirkang.remy.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) REMY_APP
+        CODE_SIGN_ENTITLEMENTS: $(REMY_ENTITLEMENTS)
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Remy/Info.plist
+      properties:
+        CFBundleDisplayName: Remy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [audio]
+        UIAppFonts: [OpenRunde-Regular.otf, OpenRunde-Medium.otf, OpenRunde-Semibold.otf, OpenRunde-Bold.otf]
+        NSMicrophoneUsageDescription: Remy hears you while you hold the talk button, or after you tap it, so you can ask for things.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.karanvirkang.remy.ios.link
+            CFBundleURLSchemes: [remy]
+        RemyPush: $(REMY_PUSH)
+        RemyBrainURL: $(REMY_BRAIN_URL)
+        RemyPushEnv: $(REMY_PUSH_ENV)
+  RemyControls:
+    type: app-extension
+    platform: iOS
+    sources:
+      - RemyControls
+      - Shared
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.karanvirkang.remy.ios.controls
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: RemyControls/Info.plist
+      properties:
+        CFBundleDisplayName: Remy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

@@ -51,7 +51,7 @@ export interface ApiDeps {
    * Records one "Add more this month" for an account under the idempotency key `id` (src/spend.ts topup); why not
    * when there's no such account or it's on no plan.
    */
-  topup?(account: string, id: string): { month: string; usage: unknown } | "not_found" | "no_plan";
+  topup?(account: string, id: string): Promise<{ month: string; usage: unknown } | "not_found" | "no_plan">;
   /** Has an account's Home push its usage to its windows, once a top-up has reached jarvis-keys. */
   usageChanged?(account: string): void;
   /** The request log for the dashboard (src/requests.ts): the rollup here, each home's own rows on demand, and spend per day. */
@@ -74,6 +74,7 @@ export interface ApiDeps {
   ownerGrant?: boolean;
   /** jarvis-keys' InstallAdmin, which admits installs; without it (local runs) nothing is admitted there. */
   admission?: InstallAdmin;
+  billingManaged?: boolean;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -142,7 +143,7 @@ async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<
     if (await revokeAll(deps.admission, [code.install])) return error(503, "unavailable");
     if (deps.accounts.home(install) !== code.home) return error(410, "used_up");
     const grant = grantFor(deps, code.home);
-    if (!(await writeTier(deps.admission, { tokenHash: install }, grant))) return error(503, "unavailable");
+    if (!(await writeTier(deps, { tokenHash: install }, grant))) return error(503, "unavailable");
     if (deps.accounts.home(install) !== code.home) {
       await revokeAll(deps.admission, [install]);
       return error(410, "used_up");
@@ -177,8 +178,9 @@ async function notice(deps: ApiDeps, home: string, text: string): Promise<void> 
 type Grant = { tier: InstallTier; plan?: Plan | null; trialEndsAt?: number | null; account?: string | null };
 
 /** Puts an install on a grant at jarvis-keys. No plan is no plan there. */
-function sendTier(admission: InstallAdmin, install: InstallRef, { tier, plan = null, trialEndsAt = null, account = null }: Grant): Promise<InstallState> {
+function sendTier(admission: InstallAdmin, install: InstallRef, { tier, plan = null, trialEndsAt = null, account = null }: Grant, billingManaged?: boolean): Promise<{ ok: boolean }> {
   if (tier !== "member") return admission.setTier(install, tier);
+  if (billingManaged) return account && admission.linkInstall ? admission.linkInstall(install, { account }) : Promise.resolve({ ok: false });
   const options = { ...(account ? { account } : {}), ...(plan && trialEndsAt !== null ? { trialEndsAt } : {}) };
   if (Object.keys(options).length) return admission.setTier(install, tier, plan ?? undefined, options);
   return plan ? admission.setTier(install, tier, plan) : admission.setTier(install, tier);
@@ -188,24 +190,24 @@ function sendTier(admission: InstallAdmin, install: InstallRef, { tier, plan = n
  * Sets an install's grant at jarvis-keys; false when it refused (unknown_plan included, as for a trial before JARA-121)
  * or couldn't be reached.
  */
-async function writeTier(admission: InstallAdmin | undefined, install: InstallRef, grant: Grant): Promise<boolean> {
+async function writeTier({ admission, billingManaged }: ApiDeps, install: InstallRef, grant: Grant): Promise<boolean> {
   if (!admission) return true;
   try {
-    return (await sendTier(admission, install, grant)).ok;
+    return (await sendTier(admission, install, grant, billingManaged)).ok;
   } catch {
     return false;
   }
 }
 
-function sendOrdinaryTier(accounts: Accounts, admission: InstallAdmin, install: string, grant: Grant, ref: InstallRef): Promise<InstallState | null> {
-  if (grant.tier !== "none" && accounts.relinkRefusal(install)) return Promise.resolve(null);
-  return sendTier(admission, ref, grant);
+function sendOrdinaryTier(deps: ApiDeps, admission: InstallAdmin, install: string, grant: Grant, ref: InstallRef): Promise<{ ok: boolean } | null> {
+  if (grant.tier !== "none" && deps.accounts.relinkRefusal(install)) return Promise.resolve(null);
+  return sendTier(admission, ref, grant, deps.billingManaged);
 }
 
 async function setTier(deps: ApiDeps, install: string, grant: Grant, ref: InstallRef = { tokenHash: install }): Promise<boolean> {
   if (!deps.admission) return true;
   try {
-    return (await sendOrdinaryTier(deps.accounts, deps.admission, install, grant, ref))?.ok ?? false;
+    return (await sendOrdinaryTier(deps, deps.admission, install, grant, ref))?.ok ?? false;
   } catch {
     return false;
   }
@@ -469,12 +471,13 @@ async function admit(deps: ApiDeps, dry: boolean) {
     try {
       if (!dry) {
         if (want === "revoked") await admission.revoke({ tokenHash });
-        else await sendOrdinaryTier(deps.accounts, admission, tokenHash, { ...grant, tier: want, plan }, { tokenHash });
+        else await sendOrdinaryTier(deps, admission, tokenHash, { ...grant, tier: want, plan }, { tokenHash });
       }
       const state = await admission.getInstall({ tokenHash });
       const ok = state.ok && (want === "revoked"
         ? state.revoked
-        : state.tier === want && (state.plan ?? null) === plan && !state.revoked && (want !== "member" || state.account === grant.account));
+        : !state.revoked && (want !== "member" || state.account === grant.account) &&
+          ((deps.billingManaged && want === "member") || (state.tier === want && (state.plan ?? null) === plan)));
       return { install: install.slice(0, 12), want, ...wantPlan, ...(state.ok ? { tier: state.tier, plan: state.plan ?? null, revoked: state.revoked } : { error: state.error }), ok };
     } catch {
       return { install: install.slice(0, 12), want, ...wantPlan, error: "unreachable", ok: false };
@@ -559,6 +562,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   }
   const plan = /^\/admin\/accounts\/([^/]+)\/plan$/.exec(pathname);
   if (method === "POST" && plan && deps.setPlan) {
+    if (deps.billingManaged) return error(409, "billing_managed");
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
     if (body.plan !== null && !isPlan(body.plan)) return error(400, "invalid");
@@ -579,7 +583,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const id = typeof body.id === "string" ? body.id : crypto.randomUUID();
     const installs = deps.accounts.installs(topup[1]).map((row) => row.install);
     if (!installs.length && deps.accounts.list().some((row) => row.id === topup[1])) return error(409, "no_installs");
-    const added = deps.topup(topup[1], id);
+    const added = await deps.topup(topup[1], id);
     if (added === "not_found") return error(404, "not_found");
     if (added === "no_plan") return error(409, "no_plan");
     const admission = deps.admission;

@@ -27,7 +27,7 @@ function Row({ onClick, children, aside }: { onClick: () => void; children: Reac
 /** What to fix or do today, each row going straight to where it can be dealt with. */
 export function NeedsAttention({ className }: { className?: string }) {
   const { data, error, reload } = useResource<Attention>("/api/attention");
-  const quiet = data && !data.failures.length && !data.capped.length && !data.newCrashes && !data.unreadFeedback;
+  const quiet = data && !data.failures.length && !data.capped.length && !data.relinks.length && !data.newCrashes && !data.unreadFeedback;
   return (
     <Card title="Needs attention" aside="since yesterday" className={className}>
       {!data ? <div className="p-5"><Loading error={error} retry={reload} /></div> : quiet ? <Empty>Nothing needs you</Empty> : (
@@ -43,6 +43,12 @@ export function NeedsAttention({ className }: { className?: string }) {
           {data.capped.map((person) => (
             <Row key={person.id} aside={`${dollars(person.cents)} of ${dollars(person.cap)}`} onClick={() => go("people", { id: person.id })}>
               <Pill tone="violet">Cap</Pill><span className="font-medium">{person.name}</span><span className="text-muted">hit today's cap</span>
+            </Row>
+          ))}
+          {data.relinks.map((move) => (
+            <Row key={move.to} aside={ago(move.at)} onClick={() => go("people", { id: move.home })}>
+              <Pill tone="red">Moved</Pill><span className="font-medium">{move.name}</span>
+              <span className="truncate text-muted">signed in on a new device <span className="font-mono">{move.to}</span></span>
             </Row>
           ))}
           {data.newCrashes > 0 && (
