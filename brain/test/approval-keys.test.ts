@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { admin, api, type ApiDeps } from "../src/api.ts";
-import { type ApprovalAlg, ApprovalKeys, approveMessage, actionHash, endorseMessage, fingerprint, jcs, PENDING_MS, registerMessage, verifyApproval } from "../src/approval-keys.ts";
+import { type ApprovalAlg, ApprovalKeys, approveMessage, actionHash, endorseMessage, fingerprint, jcs, PENDING_MS, RECOVERY_MS, registerMessage, verifyApproval } from "../src/approval-keys.ts";
 import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/device-keys.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
@@ -223,8 +223,9 @@ test("D-1 root for an invited home: the first fresh invite redeem trusts its app
   assert.equal((await redeem(install(4), last.code, await approvalKey())).body.approval_key, "pending", "the home is rooted, so a new device needs an endorsement");
 });
 
-test("D-1 root for the owner's home: an owner code leaves the key pending until his passkey trusts it on the dashboard", async () => {
+test("D-1 fallback for the owner's home: once it's rooted, a later device's key stays pending until his passkey trusts it on the dashboard", async () => {
   const { deps, redeem, dashboard } = brain();
+  assert.equal((await redeem(install(5), (await deps.accounts.ownerCode()).code, await approvalKey())).body.approval_key, "trusted");
   const macKey = await approvalKey();
   const { code } = await deps.accounts.ownerCode();
   assert.equal((await redeem(install(1), code, macKey)).body.approval_key, "pending");
@@ -416,3 +417,57 @@ test("two first redeems racing with different device keys: one registers and the
   assert.deepEqual(results.map((result) => result.status).sort(), [200, 401]);
   assert.equal(results.find((result) => result.status === 200)?.body.device_key, "registered");
 });
+
+test("the owner's home is rooted by his first owner-code redeem, as an invite roots a home, and every root is announced", async () => {
+  const { deps, redeem, notices } = brain();
+  const first = await approvalKey();
+  const reply = await redeem(install(1), (await deps.accounts.ownerCode()).code, first);
+  assert.deepEqual([reply.status, reply.body.approval_key], [200, "trusted"]);
+  assert.equal(deps.approvals.trusted(await hash(1), OWNER)?.by, "owner_code");
+  assert.deepEqual(notices, [`${OWNER}: A new device can now approve purchases in your home (key ${fingerprint(first.keySha)}). If that wasn't you, remove it in Remy.`]);
+  assert.equal((await redeem(install(2), (await deps.accounts.ownerCode()).code, await approvalKey())).body.approval_key, "pending", "a rooted home needs an Allow or his passkey");
+  const sam = await deps.accounts.invite({});
+  await redeem(install(3), sam.code, await approvalKey());
+  assert.equal(notices.length, 2, "an invited home's root is announced there too");
+  assert.ok(notices[1].startsWith(`${sam.account.id}: `));
+});
+
+test("dropping the owner's home's last trusted key by any admin path locks it: no code re-roots it, and no bare first passkey comes in without APPROVAL_RECOVERY", async () => {
+  for (const drop of ["approval-key", "device-key", "install"] as const) {
+    const { deps, redeem, dashboard, notices } = brain();
+    await redeem(install(1), (await deps.accounts.ownerCode()).code, await approvalKey());
+    await redeem(install(2), (await deps.accounts.ownerCode()).code, await approvalKey());
+    const me = await hash(1);
+    const path = { "approval-key": `/admin/approval-keys/${me}/remove`, "device-key": `/admin/installs/${me}/device-key/reset`, install: `/admin/installs/${me}/revoke` }[drop];
+    assert.equal((await dashboard(path, {})).status, 200, drop);
+    assert.equal(deps.approvals.locked(OWNER), true, `${drop} locks the owner's home`);
+    assert.ok(notices.at(-1)!.includes("last approval key was removed"), drop);
+    assert.equal((await redeem(install(3), (await deps.accounts.ownerCode()).code, await approvalKey())).body.approval_key, "pending", `${drop}: a locked home isn't rooted by a code`);
+    const owner = await ownerPasskey();
+    assert.deepEqual((await dashboard("/admin/passkeys", await owner.create((await dashboard("/admin/passkeys/challenge")).body!.nonce))).body, { error: "home_locked" }, drop);
+  }
+});
+
+test("APPROVAL_RECOVERY lets a locked home add its first passkey for 30 minutes from the first add, and his passkey's Trust unlocks the home", async () => {
+  const { deps, redeem, dashboard } = brain();
+  await redeem(install(1), (await deps.accounts.ownerCode()).code, await approvalKey());
+  await dashboard(`/admin/approval-keys/${await hash(1)}/remove`, {});
+  const macKey = await approvalKey();
+  await redeem(install(2), (await deps.accounts.ownerCode()).code, macKey);
+  deps.approvalRecovery = true;
+  const owner = await ownerPasskey();
+  assert.equal((await dashboard("/admin/passkeys", await owner.create((await dashboard("/admin/passkeys/challenge")).body!.nonce))).status, 201);
+  const me = await hash(2);
+  const issued = (await dashboard(`/admin/approval-keys/${me}/challenge`)).body!;
+  assert.equal((await dashboard(`/admin/approval-keys/${me}/trust`, { key_sha256: macKey.keySha, nonce: issued.nonce, ...(await owner.get(issued.challenge)) })).status, 200);
+  assert.equal(deps.approvals.locked(OWNER), false, "a trusted key unlocks the home");
+
+  const keys = new ApprovalKeys(memorySql());
+  const start = Date.now();
+  assert.equal(keys.recovery(true, start), true);
+  assert.equal(keys.recovery(true, start + RECOVERY_MS), true);
+  assert.equal(keys.recovery(true, start + RECOVERY_MS + 1), false, "a switch left on closes 30 minutes after the first add");
+  assert.equal(keys.recovery(false, start + RECOVERY_MS + 2), false);
+  assert.equal(keys.recovery(true, start + RECOVERY_MS + 3), true, "turning it off and on again opens a new window");
+});
+
