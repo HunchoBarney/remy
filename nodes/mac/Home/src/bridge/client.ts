@@ -1,6 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -38,6 +38,8 @@ export interface RemyState {
   usage: PlanUsage | null
   /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
   planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | null
+  /** The Fire TV setup card: what the latest scan has found, and the latest pairing attempt. */
+  tv: { found: Tv[]; scanning: boolean; pairing: { host: string; name?: string; brand?: TvBrand; state: TvPairState; length?: number; message?: string } | null }
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
@@ -77,6 +79,7 @@ const initial: RemyState = {
   settings: null,
   usage: null,
   planEvent: null,
+  tv: { found: [], scanning: false, pairing: null },
   features: [],
   errors: {},
   sent: {},
@@ -100,6 +103,7 @@ export class RemyClient {
   private firstHistory?: string
   private search?: { id: string; query: string }
   private browsing?: string
+  private tvAsk?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
@@ -205,6 +209,37 @@ export class RemyClient {
     if (this.state.features.includes("usage.get")) this.send({ type: "usage.get" })
   }
 
+  /** Browses the network for Fire TVs; the native side streams what it finds for about 4 s. */
+  scanTv() {
+    this.set({ tv: { ...this.state.tv, found: [], scanning: true } })
+    this.tvAsk = this.send({ type: "tv.scan" }, "tv")
+  }
+
+  pairTv(host: string, name?: string) {
+    const brand = this.state.tv.found.find((t) => t.host === host)?.brand
+    this.set({ tv: { ...this.state.tv, pairing: { host, name, brand, state: "connecting" } } })
+    this.tvAsk = this.send({ type: "tv.pair", host, name }, "tv")
+  }
+
+  /** The code the TV shows, for a TV that pairs with one. */
+  sendTvCode(host: string, code: string) {
+    const was = this.state.tv.pairing
+    if (was?.host === host) this.set({ tv: { ...this.state.tv, pairing: { ...was, state: "connecting", message: undefined } } })
+    this.tvAsk = this.send({ type: "tv.code", host, code }, "tv")
+  }
+
+  cancelTv() {
+    this.tvAnswered()
+    this.clearError("tv")
+    this.set({ tv: { ...this.state.tv, scanning: false, pairing: null } })
+    this.send({ type: "tv.cancel" })
+  }
+
+  private tvAnswered() {
+    if (this.tvAsk) this.pending.delete(this.tvAsk)
+    this.tvAsk = undefined
+  }
+
   loadEarlier() {
     if (this.state.loadingHistory || !this.state.moreHistory) return
     this.set({ loadingHistory: true })
@@ -306,6 +341,15 @@ export class RemyClient {
         this.set({ usage: { ...message.usage, live: message.live ?? message.usage.live }, planEvent: repeat ? s.planEvent : { kind, resets_at: message.resets_at, at: Date.now() } })
         return this.loadUsage()
       }
+      case "tv.found":
+        this.tvAnswered()
+        return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
+      case "tv.pairing": {
+        this.tvAnswered()
+        const was = s.tv.pairing?.host === message.host ? s.tv.pairing : null
+        const found = s.tv.found.find((t) => t.host === message.host)
+        return this.set({ tv: { ...s.tv, pairing: { host: message.host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
+      }
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)
         return this.set({ turns: s.turns.filter((turn) => !list(message.turns, []).includes(turn.id)) })
@@ -338,7 +382,7 @@ export class RemyClient {
       case "error": {
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)
-        return this.set({ errors: { ...s.errors, [target]: message.error || "That didn't work. Try again in a moment." }, loadingHistory: false, catalog: target === "catalog" && s.catalog ? { ...s.catalog, loading: false } : s.catalog })
+        return this.set({ errors: { ...s.errors, [target]: message.error || "That didn't work. Try again in a moment." }, loadingHistory: false, catalog: target === "catalog" && s.catalog ? { ...s.catalog, loading: false } : s.catalog, tv: target === "tv" ? { ...s.tv, scanning: false, pairing: null } : s.tv })
       }
     }
   }

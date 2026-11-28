@@ -28,9 +28,9 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function Row({ label, hint, morph, children }: { label: string; hint?: string; morph?: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-12 items-center gap-4 px-3.5 py-2.5">
+    <div data-morph={morph} className="flex min-h-12 items-center gap-4 px-3.5 py-2.5">
       <div className="min-w-0 flex-1">
         <p className="text-[13px]">{label}</p>
         {hint && <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{hint}</p>}
@@ -73,6 +73,7 @@ function PlanGroup() {
     </Group>
   )
 }
+const tvSetup = { kind: "tv", id: "setup" } as const
 
 const kinds: Record<SuggestionKind, string> = { brief: "Morning brief", nudge: "Heads-ups", follow_up: "Follow-ups", offer: "Offers" }
 
@@ -95,17 +96,17 @@ export function SettingsView() {
         </Row>
       </Group>
 
-      {settings.eyes && (
+      {(settings.eyes || settings.tv) && (
         <Group title="Labs">
-          <Row
+          {settings.eyes && <Row
             label="Use my eyes"
             hint={settings.eyes.camera === "unavailable"
               ? "No camera to read right now. With the lid closed, this needs an external camera."
               : "While you talk, the camera tells Remy what “this” means. It stays on this Mac, and nothing is saved."}
           >
             <Switch checked={settings.eyes.on} disabled={settings.eyes.camera === "unavailable" && !settings.eyes.on} onCheckedChange={(on) => client.send({ type: "eyes.settings", on }, "settings")} aria-label="Use my eyes" />
-          </Row>
-          {settings.eyes.on && settings.eyes.camera !== "unavailable" && (settings.eyes.camera === "denied" ? (
+          </Row>}
+          {settings.eyes?.on && settings.eyes.camera !== "unavailable" && (settings.eyes.camera === "denied" ? (
             <Row label="Camera">
               <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => client.send({ type: "permission.request", app: "Camera" }, "settings")}>Allow…</Button>
             </Row>
@@ -114,6 +115,19 @@ export function SettingsView() {
               <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => client.send({ type: "eyes.calibrate" }, "settings")}>{settings.eyes.calibrated ? "Recalibrate" : "Calibrate"}</Button>
             </Row>
           ))}
+          {settings.tv && (
+            <Row label="Control my TV">
+              <Switch checked={settings.tv.on} onCheckedChange={(on) => client.send({ type: "tv.settings", on }, "settings")} aria-label="Control my TV" />
+            </Row>
+          )}
+          {settings.tv?.on && (
+            <Row label={settings.tv.tv?.name ?? "No TV yet"} hint={settings.tv.tv?.host} morph={morphId(tvSetup)}>
+              <span className="flex gap-1">
+                {settings.tv.tv && <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" aria-label={`Forget ${settings.tv.tv.name}`} onClick={() => client.send({ type: "tv.forget" }, "settings")}>Forget</Button>}
+                <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => openDetail(tvSetup)}>{settings.tv.tv ? "Change…" : "Set up…"}</Button>
+              </span>
+            </Row>
+          )}
         </Group>
       )}
 
