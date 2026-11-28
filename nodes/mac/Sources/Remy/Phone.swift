@@ -501,8 +501,10 @@ private struct Step {
         if submit {
             if let blocked = now.texts.lazy.compactMap({ settings.blockedName($0.text) }).first { return returnBlocked(blocked) }
             if let question = PhoneSafety.question(action: "submit", label: nil, point: nil, size: now.size, screen: now.texts, app: phone.app, drafted: phone.draft) {
-                if !text.isEmpty { phone.held = text }
-                if let stop = confirm(question) { return stop }
+                if let stop = confirm(question) {
+                    if !text.isEmpty { phone.held = text }
+                    return stop
+                }
             }
             try await hands.press(pid: pid, window: window, keys: ["return"])
             (phone.draft, phone.place) = (false, nil)

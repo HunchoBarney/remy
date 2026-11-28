@@ -113,6 +113,14 @@ struct PhoneTests {
         #expect(PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: slack, app: "Slack") != nil)
     }
 
+    @Test func afterAYesTheSameTextTypedAgainIsTyped() async {
+        let fake = FakePhone(["chat": .init(lines: ["# general", "Message #general@250,1180"], returned: "chat")], start: "chat")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_type", ["text": "hi", "submit": true], yes: true).ok)
+        #expect(await driver.call("phone_type", ["text": "hi"]).ok)
+        #expect(fake.log == ["type hi", "keys return", "type hi"])
+    }
+
     @Test func typedTextAtTheBottomIsAMessageAndASearchAtTheTopIsNot() {
         let chat = FakePhone.texts(["Sam", "Online"])
         #expect(PhoneSafety.drafting("hi", before: chat, after: chat + FakePhone.texts(["hi@200,1180"]), size: FakePhone.size))
