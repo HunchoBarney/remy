@@ -171,6 +171,21 @@ test("KAR-239: forget everything asks first, and runs only on the person's own \
   assert.equal((await memory.recall("", 10)).length, 0);
 });
 
+test("only a request about forgetting counts as asking: app verbs and \"don't forget\" don't", async () => {
+  const memory = store();
+  await memory.remember("His sister is Priya.", "person");
+  for (const request of ["delete the spam emails", "clear my calendar for Friday", "remove that reminder", "don't forget my sister is Priya", "never forget this"]) {
+    const turn = { actions: [], forgotten: [], forgotAll: false, request } as any;
+    const forget = memoryTools(memory, turn).find((t) => t.name === "forget") as any;
+    assert.match(await forget.invoke({}, JSON.stringify({ about: "Priya" })), /didn't ask/, request);
+  }
+  for (const request of ["forget Priya", "please forget what I said about Priya", "delete what you know about Priya", "wipe your memory of Priya", "clear that fact"]) {
+    const turn = { actions: [], forgotten: [], forgotAll: false, request } as any;
+    const forget = memoryTools(memory, turn).find((t) => t.name === "forget") as any;
+    assert.doesNotMatch(await forget.invoke({}, JSON.stringify({ ids: [999] })), /didn't ask/, request);
+  }
+});
+
 test("JARA-139-04: forget runs only when the person's own words ask to forget, not on the model's word", async () => {
   const memory = store();
   const fact = await memory.remember("His sister is Priya.", "person");
