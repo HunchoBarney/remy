@@ -30,21 +30,33 @@ struct ReplacementSignIn {
         let pending = "install-token-recovery"
         guard let retired = read(active), await isMoved(retired), read(active) == retired else { throw .unreachable }
         let tag = HMAC<SHA256>.authenticationCode(for: Data(invite.utf8), using: SymmetricKey(data: Data(retired.utf8)))
-        let prefix = DeviceKey.base64url(Data(tag)) + "."
-        let saved = read(pending) ?? ""
+        let key = DeviceKey.base64url(Data(tag))
+        var candidates = read(pending)
+            .flatMap { Data(base64Encoded: $0) }
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        func saveCandidates() -> Bool {
+            guard let data = try? JSONEncoder().encode(candidates) else { return false }
+            return write(pending, data.base64EncodedString())
+        }
         let token: String
-        if saved.hasPrefix(prefix), saved.dropFirst(prefix.count).hasPrefix("jv1_") {
-            token = String(saved.dropFirst(prefix.count))
+        if let saved = candidates[key], saved.hasPrefix("jv1_") {
+            token = saved
         } else {
-            guard let fresh = try? await mint(), read(active) == retired,
-                  write(pending, prefix + fresh) else { throw .unreachable }
+            guard let fresh = try? await mint(), read(active) == retired else { throw .unreachable }
+            candidates[key] = fresh
+            guard saveCandidates() else { throw .unreachable }
             token = fresh
         }
         do {
             try await redeem(invite, token)
         } catch {
-            if case .replacementExpired = error, read(pending) == prefix + token {
-                _ = write(pending, "-")
+            switch error {
+            case .invalid, .usedUp, .replacementExpired:
+                if read(active) == retired {
+                    candidates.removeValue(forKey: key)
+                    _ = saveCandidates()
+                }
+            default: break
             }
             throw error
         }
