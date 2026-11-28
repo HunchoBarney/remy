@@ -6,9 +6,9 @@ export function remoteYesHome(list: string | undefined, home: string | undefined
   const entries = list.split(",").map((entry) => entry.trim().split("@")).filter(([id]) => id.trim() === home);
   if (entries.length !== 1) return false;
   const entry = entries[0];
-  if (entry.length === 1) return true;
+  if (entry.length !== 2) return false;
   const date = entry[1].trim();
-  if (entry.length !== 2 || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) return false;
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) return false;
   const expiry = Date.parse(date + "T00:00:00Z");
   return Number.isFinite(expiry) && new Date(expiry).toISOString().slice(0, 10) === date && now < expiry;
 }

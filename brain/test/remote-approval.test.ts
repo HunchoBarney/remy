@@ -15,7 +15,7 @@ test("the remote-yes home list expires at UTC midnight and fails closed on malfo
   const before = Date.parse("2027-01-08T23:59:59Z");
   const expiry = Date.parse("2027-01-09T00:00:00Z");
   assert.equal(remoteYesHome(` ${other}, ${demo}@2027-01-09 `, demo, before), true);
-  assert.equal(remoteYesHome(other, other, expiry), true);
+  assert.equal(remoteYesHome(other, other, expiry), false, "every entry must expire");
   assert.equal(remoteYesHome(`${demo}@2027-01-09`, demo, expiry), false);
   for (const list of [undefined, "", "on", other, `${demo}@2027-02-30`, `${demo}@`, `${demo}@2027-01-09,${demo}`]) {
     assert.equal(remoteYesHome(list, demo, before), false, list);

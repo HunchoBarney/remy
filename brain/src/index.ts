@@ -39,7 +39,7 @@ import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
-import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
+import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
 import { archiveReply, archiveResult, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
@@ -102,7 +102,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
 type Asking = { type: "asking"; id: string; prompt?: unknown; kind?: unknown; app?: unknown; host?: unknown };
 type ConfirmAnswer = { type: "confirm.answer"; id: string; yes: boolean; request?: string; action?: unknown; signature?: unknown; source?: unknown; quiet?: unknown; final?: unknown; speaker_verified?: unknown };
 const CLOUD_TARGET = "0".repeat(64);
-const remoteYesSource = (message: ConfirmAnswer, spoken: string | undefined) => message.source === undefined || message.source === "tap"
+const remoteYesSource = (message: ConfirmAnswer, spoken: string | undefined) => message.source === "tap"
   || (spoken === "on" && message.source === "spoken" && trustedSpeech(message) && message.speaker_verified === true);
 type RemoteOutcome = "yes" | "no" | "expired" | "refused" | "approval_key_required";
 type RemoteHold = {
@@ -1610,11 +1610,11 @@ export class Home extends DurableObject<Env> {
         if (cloud) {
           const { step } = cloud;
           if (pending.busy) return;
-          if (message.source === "spoken" && (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || pays(step))) {
+          if (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || (message.source === "spoken" && pays(step))) {
             return send({ type: "error", id: message.id, error: "tap_required" });
           }
           pending.busy = true;
-          const verdict = action?.tool === step.tool && action.arguments === step.args && attached(ws).keyed === true && message.action === step.action && remoteYesSource(message, this.env.REMOTE_YES_SPOKEN)
+          const verdict = action?.tool === step.tool && action.arguments === step.args && attached(ws).keyed === true && message.action === step.action
             ? await this.directory().verifyRemote(step, message.signature).catch(() => "refused" as const)
             : "refused";
           if (this.pendingConfirm !== pending) return;
@@ -2733,11 +2733,11 @@ export class Home extends DurableObject<Env> {
     }
     if (message.yes === false) return hold.finish("no");
     if (message.yes !== true || hold.busy || hold.step.expires <= Date.now()) return;
-    if (message.source === "spoken" && (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || pays(hold.step))) {
+    if (!remoteYesSource(message, this.env.REMOTE_YES_SPOKEN) || (message.source === "spoken" && pays(hold.step))) {
       ws.send(JSON.stringify({ type: "error", id: message.id, error: "tap_required" }));
       return;
     }
-    if (attached(ws).keyed !== true || message.action !== hold.step.action || !remoteYesSource(message, this.env.REMOTE_YES_SPOKEN)) return hold.finish("refused");
+    if (attached(ws).keyed !== true || message.action !== hold.step.action) return hold.finish("refused");
     hold.busy = true;
     const [requester, target] = await Promise.all([this.admitted(ws, true), this.admitted(hold.target, true)]);
     if (!requester || !target || !this.remoteLive(hold)) return hold.finish("refused");
@@ -3235,8 +3235,8 @@ export class Home extends DurableObject<Env> {
     const elsewhere = devices.filter((device) => device !== me);
     const picked = target(text, me, elsewhere);
     const mentioned = namedDevice(text, [me, ...elsewhere]);
-    const remoteCloud = remoteYesHome(this.env.REMOTE_YES_HOMES, attached(ws).home)
-      && (!sender || sender.kind !== "mac" || (mentioned !== undefined && mentioned !== me));
+    const mentionedKind = namedKind(text);
+    const remoteCloud = attached(ws).kind !== "mac" || (mentioned ? mentioned !== me : mentionedKind !== undefined && mentionedKind !== me.kind);
     const away = await Promise.all((picked ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
       const other = await this.link(socket, id, started, attached(socket).runs ? tag : undefined, ws);
@@ -3415,7 +3415,8 @@ export class Home extends DurableObject<Env> {
     if (!run.replaced && state === "confirm" && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
       const { tool, arguments: args } = turn.consentAction;
-      const step = node && home && keyed === true ? {
+      const enabled = remoteYesHome(this.env.REMOTE_YES_HOMES, home);
+      const step = enabled && node && home && keyed === true ? {
         confirm: confirm.id, requester: node, target: CLOUD_TARGET, home, tool, args,
         prompt: remoteText(reply, 301), expires: confirm.at + CONFIRM_TTL_MS, said: cloudLabel(tool), overLimit: this.remoteUsage.atLimit(node),
       } satisfies RemoteStep : undefined;
@@ -3425,8 +3426,9 @@ export class Home extends DurableObject<Env> {
         reply = step.prompt;
       } else {
         state = "error";
-        failure = keyed === true ? "approval_key_required" : "device_key_required";
-        reply = keyed === true ? "That action needs an approval key. I didn't run it." : "Approve that action on a verified device.";
+        failure = !enabled ? "remote_approval_disabled" : keyed === true ? "approval_key_required" : "device_key_required";
+        reply = !enabled ? "Remote approval isn’t enabled for this home. I didn’t run it."
+          : keyed === true ? "That action needs an approval key. I didn't run it." : "Approve that action on a verified device.";
       }
     }
     learning = learning && (await this.ctx.storage.get<boolean>("learning")) !== false;
