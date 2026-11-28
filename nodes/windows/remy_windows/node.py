@@ -33,6 +33,7 @@ from .tools import TOOLS, Call, Result, ToolBox, failed, strip_reserved
 log = logging.getLogger("remy.node")
 
 PROMPT_TIMEOUT_S = 290
+REPLACED_RETRY_S = 300  # after 4000, one more try this much later; then only the tray's Reconnect
 REMOTE_IDLE_S = 30  # the "working from" indicator goes once a remote run has had no call for this long
 CLOSE_REPLACED, CLOSE_REVOKED, CLOSE_WRONG_DEVICE = 4000, 4003, 4400
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -77,6 +78,8 @@ class Node:
         self.loop: asyncio.AbstractEventLoop | None = None
         self._send_lock = asyncio.Lock()
         self._stopping = False
+        self._wake: asyncio.Event | None = None
+        self._replaced = 0
 
     def hello(self) -> dict[str, Any]:
         return {"type": "hello", "device": {"kind": "windows", "name": self.name, "remote": True}, "tools": TOOLS,
@@ -92,15 +95,22 @@ class Node:
 
     async def run_forever(self) -> None:
         self.loop = asyncio.get_running_loop()
+        self._wake = asyncio.Event()
         delay = 1.0
         while not self._stopping:
             wait, delay = await self._connect_once(delay)
             if self._stopping:
                 break
-            await asyncio.sleep(wait * random.uniform(0.8, 1.2))
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), None if wait is None else wait * random.uniform(0.8, 1.2))
+                delay = 1.0
+            except asyncio.TimeoutError:
+                pass
 
-    async def _connect_once(self, delay: float) -> tuple[float, float]:
-        """One connection; returns (seconds to wait before the next, the next backoff)."""
+    async def _connect_once(self, delay: float) -> tuple[float | None, float]:
+        """One connection; returns (seconds to wait before the next, or None to wait for reconnect_now,
+        and the next backoff)."""
         self._set_state("connecting")
         kwargs: dict[str, Any] = {"additional_headers": {"Authorization": f"Bearer {self.token()}"},
                                   "open_timeout": 15, "ping_interval": 20, "max_size": 8 * 2**20,
@@ -138,8 +148,12 @@ class Node:
                 self._stopping = True
                 self._set_state("wrong_device")
                 return 0, delay
+            if code == CLOSE_REPLACED:
+                self._replaced += 1
+                self._set_state("replaced")
+                return (REPLACED_RETRY_S if self._replaced == 1 else None), delay
             self._set_state("offline")
-            return (max(delay, 2.0) if code == CLOSE_REPLACED else delay), min(delay * 2, 30)
+            return delay, min(delay * 2, 30)
         except (OSError, asyncio.TimeoutError, json.JSONDecodeError) as error:
             log.info("connection failed: %s", type(error).__name__)
             self._set_state("offline")
@@ -295,12 +309,26 @@ class Node:
 
         self.loop.call_soon_threadsafe(stop)
 
+    def reconnect_now(self) -> None:
+        """Connect again at once (the tray's Reconnect, after another copy of this install took over)."""
+        if self.loop is None:
+            return
+
+        def wake() -> None:
+            self._replaced = 0
+            if self._wake is not None:
+                self._wake.set()
+
+        self.loop.call_soon_threadsafe(wake)
+
     def shutdown(self) -> None:
         self._stopping = True
         if self.loop is None:
             return
 
         def close() -> None:
+            if self._wake is not None:
+                self._wake.set()
             self._drop_all()
             if self.ws is not None:
                 asyncio.ensure_future(self.ws.close())

@@ -241,7 +241,7 @@ def test_a_whole_session_logs_no_token(caplog):
     async def body():
         async with session() as (brain, node, _, _):
             await brain.run_call("computer", {"action": {"type": "screenshot"}})
-            await brain.close(4000)
+            await brain.close(1011)
             await brain.wait_connected(connects=2)
             return node.token()
 

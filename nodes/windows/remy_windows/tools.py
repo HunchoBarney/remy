@@ -9,7 +9,7 @@ holds the step while any question is open, runs the guards again, and checks
 the target is still the one decided on (the window, and the control under the
 point or in focus), so a yes only ever presses what it was asked about.
 
-The reserved keys (approved, approval, agent, private) are stripped from a
+The reserved keys (from, approved, approval, agent, private) are stripped from a
 call's arguments at every depth before anything reads them, and no other
 undefined argument is read: nothing in a call can carry a yes. A call from
 another device's request (it carries `from`) asks through the brain, on the
@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import concurrent.futures
+import hashlib
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -120,7 +121,7 @@ def failed(error: str) -> Result:
 
 
 DECLINED = Result(ok=False, error="declined")
-RESERVED_ARGS = {"approved", "approval", "agent", "private"}
+RESERVED_ARGS = {"from", "approved", "approval", "agent", "private"}
 
 
 def strip_reserved(value: Any) -> Any:
@@ -136,6 +137,11 @@ HELD = "Remy is waiting for your answer to a question on this PC, so it held thi
 CHANGED = "The screen changed before Remy acted, so it didn't. Take a new screenshot."
 STOPPED = "Stopped."
 Asker = Callable[[str], Awaitable[bool]]
+
+
+def _hash(line: str | None) -> str:
+    """What a yes for Enter is bound to: the whole command line, hashed."""
+    return hashlib.sha256((line or "").encode("utf-8", "surrogatepass")).hexdigest()
 
 
 class Refused(Exception):
@@ -166,6 +172,7 @@ class ToolBox:
         self.on_desktop = run_on or DesktopThread()
         self._apps: tuple[float, list[tuple[str, str]]] | None = None
         self._asking = 0
+        self._holder: str | None = None  # the call whose approved step is still on its way (glide, press)
 
     async def run(self, call: Call, ask: Asker) -> Result:
         handler = {
@@ -178,7 +185,10 @@ class ToolBox:
         async def counted(question: str) -> bool:
             self._asking += 1
             try:
-                return await ask(question)
+                yes = await ask(question)
+                if yes:
+                    self._holder = call.id
+                return yes
             finally:
                 self._asking -= 1
 
@@ -186,11 +196,16 @@ class ToolBox:
             return await handler(call, counted)
         except Refused as refusal:
             return failed(str(refusal))
+        finally:
+            if self._holder == call.id:
+                self._holder = None
 
     # ------------------------------------------------------------ guards
 
-    def _held(self) -> None:
-        if self._asking or self.surface.prompt_rects():
+    def _held(self, call_id: str | None = None) -> None:
+        """Every input waits while a question is open, and while another call's approved step is on its
+        way, from the yes to the end of its glide and press."""
+        if self._asking or self.surface.prompt_rects() or self._holder not in (None, call_id):
             raise Refused(HELD)
 
     def _point_guard(self, x: float, y: float) -> policy.WindowInfo | None:
@@ -215,13 +230,16 @@ class ToolBox:
             return ""
         return self.desktop.dialog_text(window.hwnd)
 
-    def _mouse_target(self, x: float, y: float, read_label: bool) -> tuple[policy.WindowInfo | None, str, str]:
+    def _mouse_target(self, x: float, y: float, read_label: bool
+                      ) -> tuple[policy.WindowInfo | None, str, str, str | None]:
+        """The window under the point and, for a press, the control's label, a generic button's dialog
+        text and the shell item's type (None when it isn't an item in Explorer or a file dialog)."""
         self._held()
         window = self._point_guard(x, y)
         if not read_label:
-            return window, "", ""
+            return window, "", "", None
         label = self.desktop.element_label_at(x, y)
-        return window, label, self._context(window, label)
+        return window, label, self._context(window, label), self.desktop.shell_item_at(x, y)
 
     def _key_target(self) -> tuple[policy.WindowInfo | None, policy.Focus, str, str | None]:
         """The foreground window, its focused control, a generic button's dialog text, and the
@@ -236,13 +254,13 @@ class ToolBox:
     def _final(self, call: Call, act: Callable[[], None], points: list[tuple[float, float]] = (),
                window: policy.WindowInfo | None = None, label: str | None = None,
                focus: policy.Focus | None = None, refocus: bool = False,
-               line: str | None = None) -> Callable[[], None]:
+               line_hash: str | None = None) -> Callable[[], None]:
         """The input job: dropped once the call is stopped, held while a question is open, guarded
         again, and only on the same target (window, control, and the command line a yes named)."""
         def run() -> None:
             if call.stopped:
                 raise Refused(STOPPED)
-            self._held()
+            self._held(call.id)
             for x, y in points:
                 self._point_guard(x, y)
             expected = window.hwnd if window else 0
@@ -259,13 +277,21 @@ class ToolBox:
                 self._focus_guard()
                 if self.desktop.focused_element().signature != focus.signature:
                     raise Refused(CHANGED)
-                if line is not None and self.desktop.command_line() != line:
+                if line_hash is not None and _hash(self.desktop.command_line()) != line_hash:
                     raise Refused(CHANGED)
             act()
         return run
 
-    async def _decide(self, decision: policy.Decision, ask: Asker) -> tuple[Result | None, bool]:
-        """(a result that ends the call, whether the person was asked)."""
+    async def _decide(self, decision: policy.Decision, ask: Asker, call: Call,
+                      line: str | None = None) -> tuple[Result | None, bool]:
+        """(a result that ends the call, whether the person was asked). For another device's request,
+        running a program or code (opening a file that runs, an IDE's run) is refused here, and so is
+        Enter on a command line that can't be read whole; only a yes on this PC approves those."""
+        if isinstance(decision, Ask) and call.origin and (
+                decision.runs == "program" or decision.runs == "command" and line is None):
+            what = "run a program or code" if decision.runs == "program" else "press Enter on a command it can't read"
+            return failed(f"Remy won't {what} on this PC for your {call.origin[:30]}. Do this step on the PC "
+                          "yourself."), False
         if isinstance(decision, Deny):
             return failed(decision.reason), False
         if isinstance(decision, Ask):
@@ -309,9 +335,9 @@ class ToolBox:
         if kind in ("click", "double_click", "move", "scroll"):
             x, y = self._point(action)
             presses = kind in ("click", "double_click")
-            window, label, context = await self.on_desktop(self._mouse_target, x, y, presses)
+            window, label, context, item = await self.on_desktop(self._mouse_target, x, y, presses)
             if presses:
-                stop, _ = await self._decide(policy.press_decision(label, context), ask)
+                stop, _ = await self._decide(policy.mouse_decision(kind, label, context, window, item), ask, call)
                 if stop:
                     return stop
             self._cursor(call, x, y, kind)
@@ -338,8 +364,8 @@ class ToolBox:
             if len(points) < 2:
                 return failed("A drag needs at least two points.")
             await self.on_desktop(self._point_guard, *points[-1])
-            window, label, context = await self.on_desktop(self._mouse_target, *points[0], True)
-            stop, _ = await self._decide(policy.press_decision(label, context), ask)
+            window, label, context, _ = await self.on_desktop(self._mouse_target, *points[0], True)
+            stop, _ = await self._decide(policy.press_decision(label, context), ask, call)
             if stop:
                 return stop
             self._cursor(call, *points[0], "move")
@@ -368,15 +394,12 @@ class ToolBox:
             window, focus, context, line = await self.on_desktop(self._key_target)
             decision = (policy.type_decision(text, focus, window, line) if kind == "type"
                         else policy.keypress_decision(names, focus, window, context, policy.command_text(line)))
-            if isinstance(decision, Ask) and decision.runs and call.origin and line is None:
-                return failed(f"Remy can't read the command line in this window, so it won't press Enter there "
-                              f"for your {call.origin[:30]}. Do this step on the PC yourself.")
-            stop, asked = await self._decide(decision, ask)
+            stop, asked = await self._decide(decision, ask, call, line)
             if stop:
                 return stop
             act = (lambda: d.type_text(text, lambda: call.stopped)) if kind == "type" else (lambda: d.press(names))
             await self.on_desktop(self._final(call, act, window=window, focus=focus, refocus=asked,
-                                              line=line if asked else None))
+                                              line_hash=_hash(line) if asked and line is not None else None))
             if kind == "type":
                 return Result(ok=True, text=f"Typed {len(text)} characters.")
             return Result(ok=True, text=f"Pressed {'+'.join(names)}.")
@@ -418,11 +441,14 @@ class ToolBox:
             return failed("open_app needs a name.")
         if reason := policy.never_reason(name):
             return failed(reason)
+        if any(c in name for c in "\\/:") or policy.executable_name(name):
+            return failed("open_app opens an app by its Start menu name, never a file or a path. To open a file, "
+                          "open it in Explorer, which asks first.")
         found = self.match_app(name, await self._start_apps())
         if found is None:
             return failed(f"No app named {name[:40]} is in this PC's Start menu.")
         app_name, path = found
-        stop, _ = await self._decide(policy.app_decision(app_name, path), ask)
+        stop, _ = await self._decide(policy.app_decision(app_name, path), ask, call)
         if stop:
             return stop
         d = self.desktop
@@ -446,7 +472,7 @@ class ToolBox:
         url = call.args.get("url")
         if not isinstance(url, str) or not url.strip():
             return failed("open_url needs a url.")
-        stop, _ = await self._decide(policy.url_decision(url), ask)
+        stop, _ = await self._decide(policy.url_decision(url), ask, call)
         if stop:
             return stop
         await self.on_desktop(self._final(call, lambda: self.desktop.open_url(url.strip())))

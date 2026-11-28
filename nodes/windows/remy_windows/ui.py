@@ -297,11 +297,13 @@ class RemoteBadge(PersonOnly):
 
 
 STATE_COLORS = {"connected": "#3ccf6e", "connecting": "#9a9aa2", "offline": "#9a9aa2",
-                "invite_required": "#f4b242", "revoked": "#e85262", "error": "#e85262", "wrong_device": "#e85262"}
+                "invite_required": "#f4b242", "revoked": "#e85262", "error": "#e85262", "wrong_device": "#e85262",
+                "replaced": "#f4b242"}
 STATE_TEXT = {"connected": "Connected to Remy", "connecting": "Connecting…", "offline": "Offline, retrying",
               "invite_required": "Waiting to be added to your home", "revoked": "This PC was removed from Remy",
               "error": "Can't reach Remy",
-              "wrong_device": "Remy knows this install as another kind of device, so it stopped. Reinstall Remy"}
+              "wrong_device": "Remy knows this install as another kind of device, so it stopped. Reinstall Remy",
+              "replaced": "Remy is running somewhere else on this PC"}
 
 
 def _tray_icon(color: str) -> QIcon:
@@ -329,7 +331,8 @@ class QtSurface(QObject, Surface):
     _remote = Signal(str, str)
     _remote_hide = Signal(str)
 
-    def __init__(self, on_stop: Callable[..., None], on_quit: Callable[[], None]):
+    def __init__(self, on_stop: Callable[..., None], on_quit: Callable[[], None],
+                 on_reconnect: Callable[[], None] = lambda: None):
         """on_stop(run=None): stop that run, or every run on this PC."""
         super().__init__()
         self.cursors: dict[str, CursorWindow] = {}
@@ -350,11 +353,14 @@ class QtSurface(QObject, Surface):
         self.tray = QSystemTrayIcon(_tray_icon(STATE_COLORS["connecting"]))
         menu = QMenu()
         self.status_action = QAction(STATE_TEXT["connecting"], menu, enabled=False)
+        self.reconnect_action = QAction("Reconnect", menu, visible=False)
+        self.reconnect_action.triggered.connect(on_reconnect)
         stop = QAction("Stop Remy on this PC", menu)
         stop.triggered.connect(lambda: on_stop())
         quit_ = QAction("Quit Remy", menu)
         quit_.triggered.connect(on_quit)
         menu.addAction(self.status_action)
+        menu.addAction(self.reconnect_action)
         menu.addSeparator()
         menu.addAction(stop)
         menu.addAction(quit_)
@@ -464,3 +470,4 @@ class QtSurface(QObject, Surface):
         self.tray.setIcon(_tray_icon(STATE_COLORS.get(state, "#9a9aa2")))
         self.tray.setToolTip("Remy: " + text)
         self.status_action.setText(text)
+        self.reconnect_action.setVisible(state == "replaced")

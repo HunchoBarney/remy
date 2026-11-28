@@ -30,7 +30,10 @@ class Deny:
 @dataclass(frozen=True)
 class Ask:
     question: str
-    runs: bool = False  # Enter where it runs a command: a remote yes needs the command text in the question
+    # "command": Enter where it runs a command line, which a remote yes may approve only when the question
+    # shows the whole line. "program": opening a file that runs, or an IDE's run or debug, which only a
+    # yes on this PC approves.
+    runs: str = ""
 
 
 Decision = Allow | Deny | Ask
@@ -194,6 +197,8 @@ class Focus:
     automation_id: str = ""
     secure: bool = False
     value: str | None = None
+    shell_item: bool = False  # an item in Explorer, on the desktop or in a file dialog: Enter opens it
+    item_path: str = ""  # the selected items' real paths (see opens_a_program), "" when unknown
 
     @property
     def signature(self) -> tuple[str, str, str, str]:
@@ -332,8 +337,69 @@ PRESSABLE = {"Button", "Hyperlink", "MenuItem", "SplitButton", "ListItem", "TabI
 GENERIC_CONFIRM = {"yes", "ok", "okay", "continue", "confirm", "proceed", "accept", "i agree", "agree", "done",
                    "next", "apply", "save", "replace", "yes to all", "allow", "retry", "finish"}
 PASTE_QUESTION = "Pasting shares what's on your clipboard, and Remy may read it from the screen. Paste it?"
+MENU_KEY_QUESTION = "A key pressed in an open menu runs the menu item it's the shortcut for. Do you want Remy to press it?"
+INPUT_TOOL_CHORDS = [({"win", "ctrl"}, "o"), ({"win", "ctrl"}, "s"), ({"win"}, "h"), ({"win", "ctrl"}, "enter"),
+                     ({"win", "ctrl"}, "n"), ({"win"}, "u")]
+RUN_KEYS = {"f5", "f8", "f9", "f10"}  # run, debug and step in script hosts and IDEs, with any modifiers
+EXECUTABLE_EXTENSIONS = {".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".exe",
+                         ".com", ".msi", ".msp", ".scr", ".pif", ".lnk", ".url", ".appref-ms", ".reg", ".cpl",
+                         ".psm1", ".jar", ".application"}
+OPEN_VERBS = {"open", "run as administrator", "run as different user", "open with", "run", "install", "merge",
+              "run with powershell", "open in new window", "open as portable"}
+MENU_CLASSES = {"#32768", "Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge", "PopupHost"}
+
+
+def opens_a_program(paths: str) -> bool:
+    """Opening this shell item may run something. paths is what the shell says the item is, by its real
+    path and never its display name (Explorer hides known extensions, so "x.bat" shows as "x"): one or
+    more full paths separated by "|", a folder's ending in a backslash. "" means it couldn't be told,
+    which counts as a program."""
+    if not paths.strip():
+        return True
+    return any(executable_name(path) or not path.endswith("\\") and "." not in path.rsplit("\\", 1)[-1]
+               for path in paths.split("|"))
+
+
+def open_question(name: str) -> str:
+    return (f"Opening \u201c{name.strip()[:60] or 'this item'}\u201d may run a program or script. "
+            "Do you want Remy to open it?")
+
+
+def executable_name(text: str) -> str | None:
+    """The file name typed into a save or rename box, when its extension runs as a program."""
+    name = text.strip().strip('"').rsplit("\\", 1)[-1].rsplit("/", 1)[-1].lower()
+    for extension in EXECUTABLE_EXTENSIONS:
+        if name.endswith(extension) and len(name) > len(extension):
+            return text.strip().strip('"')
+    return None
+
+
+def is_file_name_field(window: WindowInfo | None, focus: Focus) -> bool:
+    """A save dialog's File name box, or Explorer's rename box."""
+    if focus.automation_id == "1001" or normalize(focus.name).startswith("file name"):
+        return True
+    return (window is not None and window.process.lower() == "explorer.exe" and focus.control_type == "Edit"
+            and focus.automation_id not in ("SearchEditBox", "41477") and "address" not in focus.name.lower())
 TERMINAL_QUESTION = "This runs a command or starts a program in {app}. Do you want Remy to do it?"
+RUN_CODE_QUESTION = "This runs or debugs code in {app}. Do you want Remy to do it?"
+RUN_BUTTONS = ("run", "debug", "start debugging", "start without debugging", "run python file", "run code",
+               "execute", "run cell", "run all", "run selection")
 _PROMPT_PREFIX = re.compile(r"^(PS [^>\n]{0,200}> ?|[A-Za-z]:\\[^>\n]{0,200}> ?|>>> |\.\.\. |In \[\d+\]: |[^\s$#>]{0,80}[$#] )")
+
+
+def input_line(text: str | None) -> str | None:
+    """The whole command line at the bottom of a terminal's text: the last row that starts with a shell
+    prompt and every row after it joined (a long command wraps onto several rows). None when no prompt
+    is in sight, so the command can't be shown whole."""
+    if text is None:
+        return None
+    rows = [row.rstrip() for row in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    while rows and not rows[-1].strip():
+        rows.pop()
+    for start in range(len(rows) - 1, max(len(rows) - 60, -1), -1):
+        if _PROMPT_PREFIX.match(rows[start].lstrip()):
+            return "".join(rows[start:])[-4000:]
+    return None
 
 
 def command_text(line: str | None) -> str | None:
@@ -366,17 +432,28 @@ def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, 
     mods = {n for n in names if n in MODIFIERS}
     plain = [n for n in names if n not in MODIFIERS]
     enter_like = "enter" in plain or ("ctrl" in mods and any(k in ("m", "j") for k in plain))
+    for chord_mods, key in INPUT_TOOL_CHORDS:
+        if mods == chord_mods and plain == [key]:
+            return Deny("Refused: that shortcut turns on Windows' own input or reading tools (Narrator, the "
+                        "on-screen keyboard, voice typing), which Remy never uses.")
     if ("ctrl" in mods and "v" in plain) or ("shift" in mods and "insert" in plain) or ("win" in mods and "v" in plain):
         return Ask(PASTE_QUESTION)
     if "shift" in mods and "delete" in plain:
         return Ask(question("delete", "Shift+Delete") + " Shift+Delete skips the Recycle Bin.")
     if "alt" in mods and "s" in plain:
         return Ask(question("send", "Alt+S"))
-    if (enter_like or any(k in ("f5", "f8") for k in plain)) and runs_commands(window, focus):
+    if focus.control_type == "MenuItem" and len(plain) == 1 and len(plain[0]) == 1 and plain[0].isalnum() and (
+            not mods or mods <= {"shift", "alt"}):
+        return Ask(MENU_KEY_QUESTION)
+    if enter_like and focus.shell_item and opens_a_program(focus.item_path):
+        return Ask(open_question(focus.name), runs="program")
+    if any(k in RUN_KEYS for k in plain) and runs_commands(window, focus):
+        return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program")
+    if enter_like and runs_commands(window, focus):
         if command and (hit := denied_in_typed_payload(command, terminal=True)):
             return Deny(f"Refused: the command line runs {hit}. Shell-shaped input is yours to run, not Remy's.")
-        return Ask(run_question(window, command), runs=True)
-    if "ctrl" in mods and "enter" in plain:
+        return Ask(run_question(window, command), runs="command")
+    if "ctrl" in mods and "enter" in plain and "win" not in mods:
         return Ask(question("send", "Ctrl+Enter"))
     if enter_like and is_address_bar(window, focus):
         if focus.value is None:
@@ -396,6 +473,8 @@ def press_decision(label: str, context: str = "") -> Decision:
     text (context) says what it does."""
     if reason := never_reason(label):
         return Deny(reason)
+    if " paste " in f" {normalize(label)} ":
+        return Ask(PASTE_QUESTION)
     kind = consequence_of(label)
     if kind:
         return Ask(question(kind, label))
@@ -407,6 +486,20 @@ def press_decision(label: str, context: str = "") -> Decision:
     return ALLOW
 
 
+def mouse_decision(kind: str, label: str, context: str, window: WindowInfo | None,
+                   item_paths: str | None) -> Decision:
+    """A click or double-click. item_paths is not None when the point is on an item in Explorer, on the
+    desktop or in a file dialog (see opens_a_program); opening one counts as pressing Enter."""
+    if kind == "double_click" and item_paths is not None and opens_a_program(item_paths):
+        return Ask(open_question(label), runs="program")
+    if window is not None and window.class_name in MENU_CLASSES and normalize(label) in {normalize(v) for v in OPEN_VERBS}:
+        return Ask(open_question(label), runs="program")
+    if window is not None and window.process.lower() in SCRIPT_HOSTS and any(
+            normalize(label) == normalize(b) or normalize(label).startswith(normalize(b) + " ") for b in RUN_BUTTONS):
+        return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program")
+    return press_decision(label, context)
+
+
 def type_decision(text: str, focus: Focus, window: WindowInfo | None, line: str | None = None) -> Decision:
     """line: what's already on a terminal's input line, so the check covers the whole command."""
     if focus.secure:
@@ -416,6 +509,9 @@ def type_decision(text: str, focus: Focus, window: WindowInfo | None, line: str 
         return Deny(f"Refused: the text runs {hit}. Shell-shaped input is yours to type, not Remy's.")
     if reason := never_reason(text):
         return Deny(reason)
+    if is_file_name_field(window, focus) and (name := executable_name((focus.value or "") + text)):
+        return Ask(f"Saving or renaming a file as \u201c{name[-60:]}\u201d makes something that runs as a "
+                   "program when it's opened. Use that name?")
     if is_address_bar(window, focus) and looks_like_url(text):
         decision = address_decision(text)
         if not isinstance(decision, Allow):

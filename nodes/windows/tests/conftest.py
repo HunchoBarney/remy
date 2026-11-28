@@ -26,6 +26,7 @@ class FakeDesktop:
         self.at: WindowInfo | None = NOTEPAD
         self.front: WindowInfo | None = NOTEPAD
         self.label = ""
+        self.item: str | None = None  # shell_item_at(): an Explorer item's type, or None
         self.focused: Focus = EDITOR
         self.line: str | None = None  # what command_line() reads
         self.dialog = ""
@@ -72,6 +73,9 @@ class FakeDesktop:
 
     def element_label_at(self, x, y):
         return self.label
+
+    def shell_item_at(self, x, y):
+        return self.item
 
     def focused_element(self):
         return self.focused

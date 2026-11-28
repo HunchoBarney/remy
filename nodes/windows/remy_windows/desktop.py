@@ -14,7 +14,7 @@ import os
 import time
 from ctypes import wintypes
 
-from .policy import Focus, WindowInfo
+from .policy import Focus, WindowInfo, input_line
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -272,6 +272,74 @@ def element_label_at(x: float, y: float) -> str:
         return ""
 
 
+SHELL_VIEW_CLASSES = {"UIItemsView", "SHELLDLL_DefView", "DirectUIHWND", "Progman", "WorkerW"}
+
+
+def _is_shell_item(element) -> bool:
+    """A list item in Explorer, on the desktop or in a file dialog."""
+    try:
+        if element.control_type != "ListItem":
+            return False
+        parent = element.parent
+        for _ in range(4):
+            if parent is None:
+                return False
+            if parent.class_name in SHELL_VIEW_CLASSES:
+                return True
+            parent = parent.parent
+    except Exception:
+        return False
+    return False
+
+
+def shell_paths(root: int, name: str | None = None) -> str:
+    """What the shell says an item in the Explorer window (or the desktop) root is, by real path: the
+    items called name, or the selection when name is None, as full paths joined by "|", a folder's
+    ending in a backslash. Explorer hides known extensions, so a display name can match several files
+    ("x" for x.bat and x.txt), and all of them are listed. "" when it can't be told (a file dialog)."""
+    try:
+        import win32com.client
+
+        shell = win32com.client.Dispatch("Shell.Application")
+        if _class(root) in ("Progman", "WorkerW"):
+            views = [(shell.NameSpace(0), None)]
+        else:
+            views = [(window.Document.Folder, window.Document) for window in shell.Windows()
+                     if int(window.HWND) == int(root)]
+        items = []
+        for folder, document in views:
+            if name is None:
+                items += list(document.SelectedItems()) if document is not None else []
+                continue
+            for index, item in enumerate(folder.Items()):
+                if index >= 5000:
+                    break
+                if item.Name == name:
+                    items.append(item)
+        return "|".join(str(item.Path) + ("\\" if item.IsFolder else "") for item in items)
+    except Exception:
+        return ""
+
+
+def shell_item_at(x: float, y: float) -> str | None:
+    """The shell item under the point (a double-click there opens it), by its real paths (see
+    shell_paths); None when the point isn't on one."""
+    from pywinauto.uia_element_info import UIAElementInfo
+
+    px, py = to_physical(x, y)
+    try:
+        element = UIAElementInfo.from_point(px, py)
+        for _ in range(2):
+            if element is None:
+                return None
+            if _is_shell_item(element):
+                return shell_paths(root_window_at(x, y) or 0, element.name or "")
+            element = element.parent
+    except Exception:
+        return None
+    return None
+
+
 def focused_element() -> Focus:
     """The focused control: its name, type, class, automation id, whether it's a password box, and
     its value when it's an edit box (for the browser's address bar)."""
@@ -292,17 +360,19 @@ def focused_element() -> Focus:
                 value = str(get_elem_interface(raw, "Value").CurrentValue)
             except Exception:
                 value = None
+        shell_item = _is_shell_item(element)
         return Focus(name=(element.name or "").strip(), control_type=element.control_type or "",
                      class_name=element.class_name or "", automation_id=element.automation_id or "",
-                     secure=secure, value=value)
+                     secure=secure, value=value, shell_item=shell_item,
+                     item_path=shell_paths(foreground_hwnd()) if shell_item else "")
     except Exception:
         return Focus()
 
 
 def command_line() -> str | None:
-    """The last line of text in the focused control (a console, a terminal or an IDE's terminal),
-    which is where Enter runs: read through UI Automation's Text pattern, or the Value pattern for an
-    edit box. None when it can't be read."""
+    """The whole command line in the focused control (a console, a terminal or an IDE's terminal),
+    which is what Enter runs: from the last shell prompt to the end, wrapped rows joined, read through
+    UI Automation's Text pattern (or the Value pattern for an edit box). None when it can't be read."""
     from pywinauto.uia_defines import IUIA, get_elem_interface
 
     try:
@@ -315,8 +385,7 @@ def command_line() -> str | None:
             text = str(get_elem_interface(raw, "Value").CurrentValue)
     except Exception:
         return None
-    lines = [line.rstrip() for line in text[-20000:].replace("\r", "\n").split("\n") if line.strip()]
-    return lines[-1][-1000:] if lines else ""
+    return input_line(text[-20000:])
 
 
 def dialog_text(hwnd: int) -> str:

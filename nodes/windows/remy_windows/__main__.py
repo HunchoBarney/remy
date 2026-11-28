@@ -69,7 +69,8 @@ def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = Fa
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     holder: dict[str, Node] = {}
-    surface = QtSurface(on_stop=lambda run=None: holder["node"].stop_runs(run), on_quit=app.quit)
+    surface = QtSurface(on_stop=lambda run=None: holder["node"].stop_runs(run), on_quit=app.quit,
+                        on_reconnect=lambda: holder["node"].reconnect_now())
     node = holder["node"] = Node(url, get_token, ToolBox(surface), surface, name, _time_zone(),
                                  ssl_context=None if is_loopback(url) else token.tls_context())
 

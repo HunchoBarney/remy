@@ -130,15 +130,53 @@ def test_ended_cancels_that_runs_calls():
     run(body())
 
 
-def test_reconnects_after_replaced_4000():
+def test_replaced_4000_waits_and_reconnect_brings_it_back():
     async def body():
-        async with session() as (brain, node, _, _):
+        async with session() as (brain, node, surface, _):
             await brain.close(4000, "replaced")
+            await brain.until(lambda: node.state == "replaced")
+            await asyncio.sleep(1.5)
+            assert brain.connects == 1
+            node.reconnect_now()
             await brain.wait_connected(connects=2, timeout=10)
             assert len(brain.hellos) == 2 and hello_problems(brain.hellos[1]) == []
             result = await brain.run_call("list_windows", {})
             assert result["ok"] and "Notepad" in result["text"]
     run(body())
+
+
+def test_replaced_4000_retries_once_after_a_long_wait_then_stops(monkeypatch):
+    from remy_windows import node as node_module
+
+    monkeypatch.setattr(node_module, "REPLACED_RETRY_S", 0.5)
+
+    async def body():
+        async with session() as (brain, node, surface, _):
+            await brain.close(4000, "replaced")
+            await brain.wait_connected(connects=2, timeout=5)
+            await brain.close(4000, "replaced")
+            await brain.until(lambda: node.state == "replaced")
+            await asyncio.sleep(2)
+            assert brain.connects == 2 and surface.states[-1] == "replaced"
+    run(body())
+
+
+def test_a_second_copy_on_the_same_windows_user_exits():
+    import subprocess
+    import sys
+
+    from remy_windows.__main__ import _single_instance
+
+    holder = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, '.'); "
+                               "from remy_windows.__main__ import _single_instance; "
+                               "print(_single_instance(), flush=True); time.sleep(20)"],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "True"
+        assert _single_instance() is False
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 def test_disconnect_drops_calls_in_flight():
