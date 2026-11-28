@@ -129,6 +129,8 @@ export class Turn {
   toolMs = 0;
   /** Each tool call this turn, for the request log: tool, app, time and error class, never arguments or words. */
   steps: Step[] = [];
+  /** The apps the Mac reported open for this request, the only free-form app names a step may be stored with. */
+  openApps: string[] = [];
   /** Told the app of each step that names one, for the dashboard's runs going now. */
   working?: (app: string) => void;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
@@ -160,7 +162,7 @@ export class Turn {
       ...args, ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
     });
     this.toolMs += Date.now() - started;
-    const app = appOf(tool, args);
+    const app = appOf(tool, args, this.openApps);
     this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
     if (app) this.working?.(app);
     if (result.consent) {

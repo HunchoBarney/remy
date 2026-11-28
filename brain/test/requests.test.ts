@@ -102,20 +102,24 @@ test("a run going now shows its home and app, never a label made from what was s
   const stats = new RequestStats(memorySql());
   stats.started(A, "r1", NOW - 1000);
   stats.started(B, "stale", NOW - 40 * 60_000);
-  stats.working("r1", "Calendar");
-  assert.deepEqual(stats.live(NOW), [{ id: "r1", home: A, app: "Calendar", startedAt: NOW - 1000 }]);
+  stats.working(A, "r1", "Calendar");
+  stats.started(B, "r1", NOW - 500);
+  stats.working(B, "r1", "Notes");
+  assert.deepEqual(stats.live(NOW), [{ id: "r1", home: A, app: "Calendar", startedAt: NOW - 1000 }, { id: "r1", home: B, app: "Notes", startedAt: NOW - 500 }],
+    "the same request id in another home is its own run");
   stats.recorded(A, { id: "r1", at: NOW - 1000, app: "Calendar", outcome: "ok", ms: 1000, cents: 0, steps: 1 }, NOW);
-  assert.deepEqual(stats.live(NOW), []);
+  assert.deepEqual(stats.live(NOW).map((run) => run.home), [B]);
 });
 
 function brain() {
   const sql = memorySql();
-  const stats = new RequestStats(sql);
+  const accounts = new Accounts(sql);
+  const stats = new RequestStats(sql, (home) => accounts.revoked(home));
   const homes = new Map<string, TurnLog>([[A, new TurnLog(memorySql())], [OWNER, new TurnLog(memorySql())]]);
   const spend = new Spend(sql);
   const deps: ApiDeps = {
     checkInstall: async () => 200,
-    accounts: new Accounts(sql),
+    accounts,
     inbox: new Inbox(sql),
     adminToken: ADMIN,
     signOut: async () => {},
@@ -186,6 +190,23 @@ test("revoking a home clears its rollup, milestones and runs in the Directory", 
   assert.equal((await call(`/admin/accounts/${home}/revoke`, "POST")).status, 200);
   assert.deepEqual((await call("/admin/funnel")).body?.homes, []);
   assert.deepEqual((await call("/admin/live")).body?.runs, []);
+  const stats = deps.requests!.stats;
+  stats.recorded(home, { id: "late", at: Date.now(), app: "Safari", outcome: "ok", ms: 100, cents: 1, steps: 1 });
+  stats.started(home, "late2");
+  stats.milestone(home, "onboarded");
+  assert.deepEqual((await call("/admin/funnel")).body?.homes, [], "a request still running at revoke can't put its rows back");
+  assert.deepEqual((await call("/admin/live")).body?.runs, []);
+  assert.deepEqual(stats.homesSince(Date.now() - 86_400_000), []);
   void add;
   void sha256;
+});
+
+test("a stored app name is one the brain can vouch for, and an error class is a known code", () => {
+  assert.equal(appOf("click", { app: "Re: biopsy results from Dr Lee" }), "Other");
+  assert.equal(appOf("click", { app: "linear" }, ["Linear", "Safari"]), "Linear", "an app the Mac reported open");
+  assert.equal(appOf("open_app", { name: "spotify" }), "Spotify");
+  assert.equal(appOf("ACMEMERGER_GET_FILE"), "Other");
+  assert.equal(appOf("GOOGLECALENDAR_CREATE_EVENT"), "Google Calendar");
+  assert.equal(errorClass("acme_merger_nda", "tool_failed"), "tool_failed");
+  assert.equal(errorClass("Element_Not_Found", "tool_failed"), "element_not_found");
 });

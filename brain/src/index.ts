@@ -25,7 +25,7 @@ import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
-import { errorClass, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
+import { errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
@@ -212,7 +212,7 @@ export class Directory extends DurableObject<Env> {
   private readonly accounts = new Accounts(this.sql);
   private readonly inbox = new Inbox(this.sql);
   private readonly spend = new Spend(this.sql);
-  private readonly requests = new RequestStats(this.sql);
+  private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
 
   home(install: string): string | null {
     return this.accounts.home(install);
@@ -233,8 +233,8 @@ export class Directory extends DurableObject<Env> {
     this.requests.started(home, request);
   }
 
-  runWorking(request: string, app: string): void {
-    this.requests.working(request, app);
+  runWorking(home: string, request: string, app: string): void {
+    this.requests.working(home, request, app);
   }
 
   requestRecorded(home: string, row: TurnSummary): void {
@@ -307,6 +307,8 @@ export class Home extends DurableObject<Env> {
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
   private readonly turns = new TurnLog(this.ctx.storage.sql);
+  /** Set once its storage is being deleted, so a request still ending can't write a row back. */
+  private wiped = false;
   private memory?: { home: string; store: Memory };
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
@@ -403,11 +405,11 @@ export class Home extends DurableObject<Env> {
 
   /** The owner's dashboard reads this home's requests through the Directory's admin routes. */
   turnList(filter: TurnFilter): TurnSummary[] {
-    return this.turns.list(filter);
+    return this.wiped ? [] : this.turns.list(filter);
   }
 
   turn(id: string): TurnRow | null {
-    return this.turns.get(id);
+    return this.wiped ? null : this.turns.get(id);
   }
 
   /** Tells the Directory about a request in the background; nothing it throws, even before its promise, can fail the request. */
@@ -417,6 +419,7 @@ export class Home extends DurableObject<Env> {
 
   /** Keeps one request's row here and counts it in the Directory. */
   private recordTurn(home: string | undefined, row: TurnRow): void {
+    if (this.wiped || !isRequestId(row.id)) return;
     this.turns.add(row);
     if (home) this.tell((directory) => directory.requestRecorded(home, { ...row, steps: row.steps.length }));
   }
@@ -432,6 +435,7 @@ export class Home extends DurableObject<Env> {
    * storage kept, when Composio or Supermemory refuses, so the admin's revoke can be run again.
    */
   async wipe(home: string): Promise<void> {
+    this.wiped = true;
     await this.signOut();
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home))?.disconnectAll();
@@ -1469,6 +1473,7 @@ export class Home extends DurableObject<Env> {
       pushed?.(item);
     };
     const turn = new Turn(link, text);
+    turn.openApps = apps;
     const handoff = HANDOFF.test(text);
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;
@@ -1487,12 +1492,12 @@ export class Home extends DurableObject<Env> {
     };
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-    if (attachment.home) this.tell((directory) => directory.runStarted(attachment.home!, id));
+    if (attachment.home && isRequestId(id)) this.tell((directory) => directory.runStarted(attachment.home!, id));
     let workingIn: string | undefined;
     turn.working = (app) => {
       if (app === workingIn || !attachment.home) return;
       workingIn = app;
-      this.tell((directory) => directory.runWorking(id, app));
+      this.tell((directory) => directory.runWorking(attachment.home!, id, app));
     };
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
     const memory = this.memoryFor(attachment.home);

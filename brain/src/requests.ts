@@ -29,21 +29,52 @@ const short = (text: string, max = 40) => text.slice(0, max);
 
 export const isHome = (name: string) => name === OWNER || ACCOUNT.test(name) || /^install:[0-9a-f]{64}$/.test(name);
 
-/** The app a tool worked in: its `app` argument, the app `open_app` opened, or a cloud tool's toolkit (GMAIL_SEND_EMAIL is Gmail). */
-export function appOf(tool: string, args?: Record<string, unknown>): string | undefined {
+export const isRequestId = (id: string) => /^[A-Za-z0-9_-]{1,64}$/.test(id);
+
+const byName = (names: string[]) => new Map(names.map((name) => [name.toLowerCase(), name]));
+/** Mac apps a step may name without the Mac listing them open (open_app starts one). */
+const MAC_APPS = byName([
+  "Safari", "Google Chrome", "Chrome", "Arc", "Firefox", "Mail", "Messages", "Calendar", "Notes", "Reminders", "Music", "Spotify", "Finder",
+  "System Settings", "Photos", "Maps", "FaceTime", "Contacts", "Preview", "TextEdit", "Terminal", "Slack", "Notion", "Zoom", "Discord",
+  "WhatsApp", "Telegram", "Pages", "Numbers", "Keynote", "Xcode", "Visual Studio Code", "Microsoft Word", "Microsoft Excel", "Microsoft Outlook",
+  "Microsoft Teams", "App Store", "Podcasts", "TV", "Books", "News", "Stocks", "Weather", "Clock", "Calculator", "Shortcuts", "Home", "Freeform",
+]);
+/** Composio toolkits by the prefix of their tool names (GMAIL_SEND_EMAIL is Gmail). */
+const TOOLKITS = new Map(Object.entries({
+  gmail: "Gmail", googlecalendar: "Google Calendar", googledrive: "Google Drive", googledocs: "Google Docs", googlesheets: "Google Sheets",
+  googletasks: "Google Tasks", googlemeet: "Google Meet", outlook: "Outlook", slack: "Slack", notion: "Notion", github: "GitHub", gitlab: "GitLab",
+  linear: "Linear", jira: "Jira", confluence: "Confluence", trello: "Trello", asana: "Asana", todoist: "Todoist", clickup: "ClickUp",
+  spotify: "Spotify", dropbox: "Dropbox", onedrive: "OneDrive", box: "Box", discord: "Discord", twitter: "X", linkedin: "LinkedIn",
+  reddit: "Reddit", youtube: "YouTube", zoom: "Zoom", microsoftteams: "Microsoft Teams", airtable: "Airtable", figma: "Figma",
+  hubspot: "HubSpot", salesforce: "Salesforce", calendly: "Calendly", shopify: "Shopify", stripe: "Stripe", telegram: "Telegram",
+  whatsapp: "WhatsApp", zendesk: "Zendesk", intercom: "Intercom", mailchimp: "Mailchimp", supabase: "Supabase", composio: "Composio",
+}));
+
+/**
+ * The app a tool worked in, only ever a name the brain can vouch for, since the model fills `app` and could put
+ * anything there: an app the Mac reported open (`open`), a known Mac app, or a known toolkit; "Other" for the rest.
+ */
+export function appOf(tool: string, args?: Record<string, unknown>, open: string[] = []): string | undefined {
   const named = typeof args?.app === "string" ? args.app : tool === "open_app" && typeof args?.name === "string" ? args.name : undefined;
-  if (named?.trim()) return short(named.trim());
+  if (named?.trim()) {
+    const wanted = named.trim().toLowerCase();
+    return short(open.find((app) => app.toLowerCase() === wanted) ?? MAC_APPS.get(wanted) ?? "Other");
+  }
   if (!/^[A-Z][A-Z0-9]*_[A-Z0-9_]+$/.test(tool)) return undefined;
-  const kit = tool.split("_")[0].toLowerCase();
-  return kit.charAt(0).toUpperCase() + kit.slice(1);
+  return TOOLKITS.get(tool.split("_")[0].toLowerCase()) ?? "Other";
 }
 
-/** A short error class for what went wrong, never its message: a code as it is, a few known kinds, else `fallback`. */
+/** The error classes a step or request may be stored with; anything else becomes the fallback. */
+const CODES = new Set([
+  "not_found", "element_not_found", "timeout", "page_timeout", "denied", "permission_denied", "not_allowed", "app_busy", "app_failed", "app_error",
+  "app_not_running", "no_window", "cancelled", "invalid_arguments", "unknown_tool", "rate_limited", "tool_failed", "run_failed",
+]);
+
+/** A short error class for what went wrong, never its message: a known code, an error class's own name, a few known kinds, else `fallback`. */
 export function errorClass(value: unknown, fallback: string): string {
-  const text = typeof value === "string" ? value : value instanceof Error ? value.name : "";
-  const code = text.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
-  const named = text.includes("_") || /^[A-Z][A-Za-z]*(Error|Exception)$/.test(text);
-  if (named && /^[a-z][a-z0-9_]{2,40}$/.test(code)) return code;
+  if (value instanceof Error && /^[A-Z][A-Za-z]{1,30}(Error|Exception)$/.test(value.name)) return value.name.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
+  const text = typeof value === "string" ? value : value instanceof Error ? value.message : "";
+  if (CODES.has(text.trim().toLowerCase())) return text.trim().toLowerCase();
   if (/timed? ?out/i.test(text)) return "timeout";
   if (/not (be )?found|no such|couldn't find|can't find/i.test(text)) return "not_found";
   if (/denied|not allowed|permission|not permitted/i.test(text)) return "denied";
@@ -120,32 +151,36 @@ const summary = (row: Record<string, unknown>) => ({
 
 /** Every home's requests by day, the funnel's milestones and the runs going now, in the Directory. */
 export class RequestStats {
-  constructor(private readonly sql: Sql) {
+  /** @param revoked whether a home's account is revoked, so a request still running when it was can't put its rows back. */
+  constructor(private readonly sql: Sql, private readonly revoked: (home: string) => boolean = () => false) {
     sql.exec("CREATE TABLE IF NOT EXISTS request_days (home TEXT NOT NULL, day TEXT NOT NULL, app TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL, n INTEGER NOT NULL, cents REAL NOT NULL, ms INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (home, day, app, outcome, reason))");
     sql.exec("CREATE TABLE IF NOT EXISTS latency_days (home TEXT NOT NULL, day TEXT NOT NULL, bucket INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (home, day, bucket))");
     sql.exec("CREATE TABLE IF NOT EXISTS milestones (home TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (home, kind))");
-    sql.exec("CREATE TABLE IF NOT EXISTS live_runs (request TEXT PRIMARY KEY, home TEXT NOT NULL, app TEXT, since INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS live_runs (home TEXT NOT NULL, request TEXT NOT NULL, app TEXT, since INTEGER NOT NULL, PRIMARY KEY (home, request))");
   }
 
   /** The first time a home reached `kind`; later ones change nothing. */
   milestone(home: string, kind: Milestone, at = Date.now()): void {
+    if (this.revoked(home)) return;
     this.sql.exec("INSERT OR IGNORE INTO milestones (home, kind, at) VALUES (?, ?, ?)", home, kind, at);
   }
 
   /** No label: a run's label is made from what the person said. */
   started(home: string, request: string, at = Date.now()): void {
+    if (this.revoked(home)) return;
     this.sql.exec("DELETE FROM live_runs WHERE since < ?", at - LIVE_MS);
     this.sql.exec("INSERT OR REPLACE INTO live_runs (request, home, app, since) VALUES (?, ?, NULL, ?)", request, home, at);
   }
 
-  working(request: string, app: string): void {
-    this.sql.exec("UPDATE live_runs SET app = ? WHERE request = ?", short(app), request);
+  working(home: string, request: string, app: string): void {
+    this.sql.exec("UPDATE live_runs SET app = ? WHERE home = ? AND request = ?", short(app), home, request);
   }
 
   /** A request ended: count it, note the milestones it reached, and take it off the runs going now. */
   recorded(home: string, row: Omit<TurnRow, "steps" | "id"> & { id: string }, now = Date.now()): void {
     const day = utcDay(row.at);
-    this.sql.exec("DELETE FROM live_runs WHERE request = ?", row.id);
+    this.sql.exec("DELETE FROM live_runs WHERE home = ? AND request = ?", home, row.id);
+    if (this.revoked(home)) return;
     this.sql.exec("DELETE FROM request_days WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
     this.sql.exec("DELETE FROM latency_days WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
     this.sql.exec(`INSERT INTO request_days (home, day, app, outcome, reason, n, cents, ms, last) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
