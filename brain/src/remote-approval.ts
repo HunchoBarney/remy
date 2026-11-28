@@ -72,13 +72,13 @@ const OTHER_TOOL = /(^|_)(CREATE|UPDATE|ADD|EDIT|MOVE|RENAME|LABEL|MARK|STAR|PIN
 /**
  * The consequence label the brain gives its own cloud step (a Composio tool run for another device's request), which no
  * target labels (JARA-116 R-3): money, commerce, booking, ride and subscription toolkits and pay words are pay, then
- * send, reply, post and invite are send, delete, archive and remove are delete, ordinary writes are other, and any
+ * delete, archive and remove are delete, send, reply, post and invite are send, ordinary writes are other, and any
  * tool the map doesn't name is pay. Pass it as the step's `said`.
  */
 export function cloudLabel(tool: string): "pay" | "send" | "delete" | "other" {
   if (MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool)) return "pay";
-  if (SEND_TOOL.test(tool)) return "send";
   if (DELETE_TOOL.test(tool)) return "delete";
+  if (SEND_TOOL.test(tool)) return "send";
   return OTHER_TOOL.test(tool) ? "other" : "pay";
 }
 
