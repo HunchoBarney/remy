@@ -91,9 +91,14 @@ Set-Content -LiteralPath (Join-Path $App "remy_windows\build_info.py") -Encoding
     '"""Stamped by packaging/build.ps1."""', "", ('VERSION = "' + $Version + '"'), ('CHANNEL = "' + $Channel + '"'),
     ('COMMIT = "' + $Commit + '"'))
 
-Step "Brand images (from the pinned mark)"
+Step "Brand images and Remy.exe's icon (from the pinned mark)"
 $Brand = Join-Path $Build "brand"
 Run uv @("run", "--project", $Root, "python", "-I", (Join-Path $PSScriptRoot "brand_assets.py"), "images", $Brand)
+# Replacing the icon drops pythonw.exe's PSF signature from Remy.exe, which is then unsigned like the installer
+# (approved for the beta by JARA-116 until KAR-326's signing). The rewrite is brand_assets.py's own Win32
+# UpdateResource call: no extra tool, nothing downloaded.
+Run uv @("run", "--project", $Root, "python", "-I", (Join-Path $PSScriptRoot "brand_assets.py"), "exe-icon",
+         (Join-Path $App "Remy.exe"), (Join-Path $Brand "remy.ico"))
 
 $Python = Join-Path $App "python.exe"
 Step "Wake-word model (pinned zip and files)"

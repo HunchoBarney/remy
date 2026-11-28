@@ -6,7 +6,7 @@ You need 64-bit Windows 10 version 2004 (build 19041) or Windows 11, and an enab
 Get-FileHash -Algorithm SHA256 "$HOME\Downloads\RemySetup-<version>.exe"
 ```
 
-This beta is unsigned, so Windows may warn that it can't verify the publisher. Stop if the hash doesn't match or you don't recognize the source. Setup installs for your Windows user only and does not need administrator access.
+This beta is unsigned, so Windows may warn that it can't verify the publisher. Remy.exe itself is unsigned during the beta too, so a SmartScreen warning or a NotSigned status on it is expected. The installer's published SHA-256 is what you check. Stop if the hash doesn't match or you don't recognize the source. Setup installs for your Windows user only and does not need administrator access.
 
 1. Finish setup and open **Remy** from Start. Enter your invite or owner code. If you're already signed in to Remy on another device, select **Link another device** there and use the code it shows instead. Compare the four groups of the security code on both screens before tapping **Allow** on the other device. If they differ, don't approve.
 2. To try voice, open **Windows microphone settings** from Remy and allow microphone access for desktop apps. Say “Hey Remy” and wait for its listening indicator. Start with something harmless, such as “Open Notepad on my PC.” Consequential actions that ask for confirmation still need a person at the PC; a spoken yes won't answer a remote prompt.
