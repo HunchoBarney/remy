@@ -145,6 +145,8 @@ public struct CalEvent: Decodable, Equatable, Sendable, Identifiable {
     public let end: Double
     public let allDay: Bool?
     public let place: String?
+    /// The meeting's video link (Meet, Teams, Zoom), apart from its place.
+    public let link: String?
 }
 
 /// A calendar's id and colour, so an event can carry it.

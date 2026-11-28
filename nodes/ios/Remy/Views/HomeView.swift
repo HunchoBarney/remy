@@ -626,10 +626,9 @@ extension FeedItem {
 }
 
 extension CalEvent {
-    /// A meeting link, when the event's place is one.
+    /// The meeting's link, or its place when that's a link.
     var joinURL: URL? {
-        guard let place, place.hasPrefix("https://"), let url = URL(string: place) else { return nil }
-        return url
+        [link, place].lazy.compactMap { $0 }.filter { $0.hasPrefix("https://") }.compactMap(URL.init(string:)).first
     }
 
     /// "2:00 PM · Zoom · in 9 min".
