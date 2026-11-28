@@ -1,0 +1,86 @@
+import Foundation
+import Security
+import Testing
+@testable import Remy
+
+private actor FakeGoogleTVLink: GoogleTVFramedLink {
+    var pending: [Data]
+    private(set) var sent: [Data] = []
+
+    init(_ pending: [Data]) { self.pending = pending }
+
+    func send(_ data: Data) { sent.append(data) }
+
+    func receive(until deadline: ContinuousClock.Instant) throws -> GoogleTVMessage {
+        guard !pending.isEmpty else { throw ADBError.timedOut }
+        return try GoogleTVMessage(pending.removeFirst())
+    }
+}
+
+@MainActor
+struct GoogleTVTests {
+    private typealias Message = GoogleTVMessage
+
+    @Test func identityRoundTripsEntirelyInMemory() throws {
+        let identity = try GoogleTVIdentity.make()
+        let restored = try GoogleTVIdentity(certificate: identity.certificate, privateKey: identity.privateKey)
+        var certificate: SecCertificate?
+        #expect(SecIdentityCopyCertificate(restored.identity, &certificate) == errSecSuccess)
+        let cert = try #require(certificate)
+        #expect(SecCertificateCopyData(cert) as Data == identity.certificate)
+        #expect(GoogleTVWire.fingerprint(cert)?.count == 32)
+    }
+
+    @Test func malformedMessagesFailBeforeReadingOutsideTheFrame() {
+        #expect(throws: GoogleTVError.protocolError) { try Message(Data([0x0a, 0x02, 0x01])) }
+        #expect(throws: GoogleTVError.protocolError) { try Message(Data([0x08] + Array(repeating: 0xff, count: 10))) }
+        #expect(throws: GoogleTVError.protocolError) { try Message(Data([0x00])) }
+    }
+
+    @Test func pairingRequestsAHexCodeOnlyAfterConfigurationAndSendsNoProofOnCancel() async throws {
+        let link = FakeGoogleTVLink([11, 20, 31].map { field in
+            Message.integer(1, 2) + Message.integer(2, 200) + Message.bytes(field, Data())
+        })
+        await #expect(throws: GoogleTVError.code) {
+            try await GoogleTVPairingProtocol.run(link, clientCertificate: Data(), peerCertificate: Data()) { nil }
+        }
+        let sent = try await link.sent.map(Message.init)
+        #expect(sent.count == 3)
+        #expect(try sent[0].message(10)?.string(1) == "atvremote")
+        #expect(try sent[1].message(20)?.message(1)?.integer(2) == 6)
+        #expect(try sent[2].message(30)?.message(1)?.integer(1) == 3)
+    }
+
+    @Test func startupNegotiatesFeaturesAndRepliesToPing() async throws {
+        let link = FakeGoogleTVLink([
+            Message.bytes(1, Message.integer(1, 0xffff)),
+            Message.bytes(2, Data()),
+            Message.bytes(8, Message.integer(1, 125)),
+            Message.bytes(50, Message.integer(6, 30) + Message.integer(7, 12) + Message.integer(8, 1)),
+            Message.bytes(40, Message.integer(1, 1)),
+        ])
+        var remote = GoogleTVRemote(link: link)
+        try await remote.start()
+        #expect(remote.on == true)
+        #expect(remote.volume == .init(level: 12, max: 30, muted: true))
+        let sent = try await link.sent.map(Message.init)
+        #expect(try sent[0].message(1)?.integer(1) == 615)
+        #expect(try sent[1].message(2)?.integer(1) == 615)
+        #expect(try sent[2].message(9)?.integer(1) == 125)
+    }
+
+    @Test func unreadableSelectAndSubmitRequireConsentBeforeAWrite() async throws {
+        let link = FakeGoogleTVLink([Message.bytes(1, Message.integer(1, 0xffff)), Message.bytes(40, Message.integer(1, 1))])
+        var remote = GoogleTVRemote(link: link)
+        try await remote.start()
+        let confirm: (String) -> NodeResult? = { NodeResult(ok: false, consent: $0) }
+        let select = try await GoogleTV.command("tv_key", ["key": "select"], remote: &remote, confirm: confirm)
+        let submit = try await GoogleTV.command("tv_type", ["text": "title", "submit": true], remote: &remote, confirm: confirm)
+        #expect(select.consent?.contains("Select") == true)
+        #expect(submit.consent?.contains("Enter") == true)
+        #expect(await link.sent.count == 1)
+        #expect(try await GoogleTV.command("tv_key", ["key": "home"], remote: &remote, confirm: confirm).ok)
+        let last = try #require(await link.sent.last)
+        #expect(try Message(last).message(10)?.integer(1) == 3)
+    }
+}
