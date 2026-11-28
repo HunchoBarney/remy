@@ -56,7 +56,7 @@ struct TVPairingTests {
                                 pairGoogle: { _, code in
                                     let entered = await code()
                                     #expect(entered == "A1B2C3")
-                                }, isRoku: { _ in false }, isGoogleTV: { $0 == host }, isLG: { _ in false })
+                                }, isRoku: { _ in false }, isGoogleTV: { $0 == host }, isLG: { _ in false }, isSamsung: { _ in false })
         pairing.pick(address: host)
         #expect(await until(pairing) { $0 == .needsCode(tv, length: 6) })
         pairing.enter(code: "A1B2C3")
@@ -98,7 +98,7 @@ struct TVPairingTests {
 
     @Test func aTypedAddressOffHisNetworkAndATVThatNeverAllowsFail() async {
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in throw TVError.allowPrompt },
-                                isRoku: { _ in false }, isGoogleTV: { _ in false }, isLG: { _ in false })
+                                isRoku: { _ in false }, isGoogleTV: { _ in false }, isLG: { _ in false }, isSamsung: { _ in false })
         pairing.pick(address: "8.8.8.8")
         #expect(pairing.state == .failed(nil, "That isn't an address on this Wi-Fi."))
         pairing.pick(address: " 192.168.1.20 ")
@@ -109,11 +109,29 @@ struct TVPairingTests {
         #expect(await until(off) { $0 == .failed(tv, TVError.off("192.168.1.20").errorDescription!) })
     }
 
+    @Test func aTypedSamsungAddressUsesTheTVAllowPrompt() async {
+        let host = "192.168.1.62"
+        let tv = TVFound(name: host, host: host, brand: .samsung)
+        let pairing = TVPairing(pair: { _, _, _ in Issue.record("A Samsung TV went through ADB setup") },
+                                pairSamsung: { found, prompted in
+                                    #expect(found == tv)
+                                    prompted()
+                                    try await Task.sleep(for: .seconds(30))
+                                },
+                                isRoku: { _ in false }, isGoogleTV: { _ in false }, isLG: { _ in false },
+                                isSamsung: { $0 == host })
+        defer { pairing.cancel() }
+        pairing.pick(address: host)
+        #expect(await until(pairing) { $0 == .waitingForAllow(tv) })
+        #expect(TVPairing.homeMessage(pairing.state)?["brand"] as? String == "samsung")
+    }
+
     @Test func aTypedAddressWhereARokuAnswersIsSetUpAsARoku() async {
         let roku = TVFound(name: "192.168.1.60", host: "192.168.1.60", brand: .roku)
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in Issue.record("a Roku has no adb port"); return nil },
                                 pair: { _, _, _ in Issue.record("a Roku doesn't pair over adb") },
-                                pairRoku: { _ in }, isRoku: { $0 == "192.168.1.60" }, isGoogleTV: { _ in false }, isLG: { _ in false })
+                                pairRoku: { _ in }, isRoku: { $0 == "192.168.1.60" }, isGoogleTV: { _ in false },
+                                isLG: { _ in false }, isSamsung: { _ in false })
         pairing.pick(address: "192.168.1.60")
         #expect(await until(pairing) { $0 == .connected(roku) })
     }
@@ -221,7 +239,8 @@ struct TVPairingTests {
     @Test func turningTVOffStopsSetupAndClosesTheConnection() async {
         let defaults = UserDefaults(suiteName: "tv-off-\(UUID().uuidString)")!
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in },
-                                isRoku: { _ in false }, isGoogleTV: { _ in false }, isLG: { _ in false }, every: .milliseconds(10))
+                                isRoku: { _ in false }, isGoogleTV: { _ in false }, isLG: { _ in false },
+                                isSamsung: { _ in false }, every: .milliseconds(10))
         let tv = TVFound(name: "192.168.1.246", host: "192.168.1.246")
         #expect(await pairing.handle("tv.settings", ["on": true], defaults: defaults, disconnect: {}))
         _ = await pairing.handle("tv.pair", ["host": tv.host], defaults: defaults)

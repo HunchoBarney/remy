@@ -246,7 +246,8 @@ enum TVDiscovery {
         async let google = devices(type: googleType, brand: .googleTV, timeout: timeout, found: found)
         async let fire = devices(type: type, brand: .fireTV, timeout: timeout, found: found)
         async let lg = LGWebOS.discover(timeout: timeout, found: found)
-        let candidates = await fire + rokus + lg + google
+        async let samsung = SamsungTV.discover(timeout: timeout, found: found)
+        let candidates = await fire + rokus + lg + google + samsung
         var byHost: [String: TVFound] = [:]
         for device in candidates { byHost[device.host] = device }
         return byHost.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

@@ -3,7 +3,7 @@ import os
 import Testing
 @testable import Remy
 
-private actor FakeLG: LGWebOSLink {
+private actor FakeLG: TVWebSocketLink {
     private var replies: [String]
     private(set) var sent: [[String: JSONValue]] = []
 

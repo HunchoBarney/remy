@@ -186,6 +186,11 @@ final class NodeTools {
             case _ where TV.names.contains(tool):
                 if !TV.reads.contains(tool) { try claimTV() }
                 let settings = TVSettings(.standard)
+                if settings.brand == TVFound.Brand.samsung.rawValue {
+                    return await SamsungTV.run(tool, args, runIsActive: { !self.finished }) { question, step in
+                        self.confirm(question, step: step, approval: approval)
+                    }
+                }
                 if settings.brand == TVFound.Brand.lg.rawValue {
                     return await LGWebOS.run(tool, args, runIsActive: { !self.finished }) { question, step in
                         self.confirm(question, step: step, approval: approval)
@@ -200,8 +205,10 @@ final class NodeTools {
                    address != settings.host {
                     async let google = GoogleTV.answers(address)
                     async let lg = LGWebOS.answers(address)
+                    async let samsung = SamsungTV.identify(address)
                     if await google { return .failed(GoogleTVError.notPaired.localizedDescription) }
                     if await lg { return .failed(LGWebOSError.notPaired.localizedDescription) }
+                    if await samsung != nil { return .failed(TizenError.notPaired.localizedDescription) }
                 }
                 if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)

@@ -1,7 +1,7 @@
 import Foundation
 
 enum LGWebOSError: LocalizedError, Equatable {
-    case disconnected, timedOut, invalidReply, rejected, notPaired, identityChanged, storeFailed
+    case disconnected, timedOut, invalidReply, rejected, notPaired, storeFailed
 
     var errorDescription: String? {
         switch self {
@@ -10,15 +10,9 @@ enum LGWebOSError: LocalizedError, Equatable {
         case .invalidReply: "The LG TV sent a reply that Remy couldn’t use."
         case .rejected: "The LG TV didn’t allow that request."
         case .notPaired: "Set up your LG TV in Remy Home and choose Allow on the TV."
-        case .identityChanged: "This LG TV’s identity changed. Set it up again in Remy Home before using it."
         case .storeFailed: "Remy couldn’t save its LG TV pairing securely."
         }
     }
-}
-
-protocol LGWebOSLink: Sendable {
-    func send(_ frame: String) async throws
-    func receive(until deadline: ContinuousClock.Instant) async throws -> Data
 }
 
 struct LGWebOSProtocol {
@@ -28,10 +22,10 @@ struct LGWebOSProtocol {
         let payload: [String: JSONValue]?
     }
 
-    private let link: any LGWebOSLink
+    private let link: any TVWebSocketLink
     private var nextID = 0
 
-    init(link: any LGWebOSLink) { self.link = link }
+    init(link: any TVWebSocketLink) { self.link = link }
 
     func identify(timeout: Duration = .seconds(5)) async throws {
         try await send(["id": .string("hello"), "type": .string("hello"), "payload": .object([:])])

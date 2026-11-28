@@ -52,17 +52,19 @@ final class TVPairing {
     /// Whether a Roku answers at an address he typed, so it's set up as a Roku rather than a Fire TV.
     typealias IsRoku = @Sendable (_ host: String) async -> Bool
     typealias PairGoogle = @Sendable (_ tv: TVFound, _ code: @escaping @Sendable () async -> String?) async throws -> Void
-    typealias PairLG = @Sendable (_ tv: TVFound, _ prompted: @escaping @Sendable () -> Void) async throws -> Void
+    typealias PairPrompt = @Sendable (_ tv: TVFound, _ prompted: @escaping @Sendable () -> Void) async throws -> Void
 
     @ObservationIgnored private let find: Find
     @ObservationIgnored private let probe: Probe
     @ObservationIgnored private let pair: Pair
     @ObservationIgnored private let pairRoku: PairRoku
     @ObservationIgnored private let pairGoogle: PairGoogle
-    @ObservationIgnored private let pairLG: PairLG
+    @ObservationIgnored private let pairLG: PairPrompt
+    @ObservationIgnored private let pairSamsung: PairPrompt
     @ObservationIgnored private let isRoku: IsRoku
     @ObservationIgnored private let isGoogleTV: @Sendable (String) async -> Bool
     @ObservationIgnored private let isLG: @Sendable (String) async -> Bool
+    @ObservationIgnored private let isSamsung: @Sendable (String) async -> Bool
     @ObservationIgnored private let every: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var waitingCode: CheckedContinuation<String?, Never>?
@@ -74,16 +76,20 @@ final class TVPairing {
          pair: @escaping Pair = { tv, prompted, _ in try await TVLink.shared.pair(tv, promptWait: .seconds(120), prompted: prompted) },
          pairRoku: @escaping PairRoku = { _ = try await Roku.pair($0) },
          pairGoogle: @escaping PairGoogle = { tv, code in try await GoogleTV.pair(tv, code: code) },
-         pairLG: @escaping PairLG = { tv, prompted in try await LGWebOS.pair(tv, prompted: prompted) },
+         pairLG: @escaping PairPrompt = { tv, prompted in try await LGWebOS.pair(tv, prompted: prompted) },
+         pairSamsung: @escaping PairPrompt = { tv, prompted in try await SamsungTV.pair(tv, prompted: prompted) },
          isRoku: @escaping IsRoku = { await Roku.answers($0) },
          isGoogleTV: @escaping @Sendable (String) async -> Bool = { await GoogleTV.answers($0) },
          isLG: @escaping @Sendable (String) async -> Bool = { await LGWebOS.answers($0) },
+         isSamsung: @escaping @Sendable (String) async -> Bool = { await SamsungTV.identify($0) != nil },
          every: Duration = .seconds(2)) {
         (self.find, self.probe, self.pair, self.pairRoku, self.isRoku, self.every) = (find, probe, pair, pairRoku, isRoku, every)
         self.pairGoogle = pairGoogle
         self.isGoogleTV = isGoogleTV
         self.pairLG = pairLG
         self.isLG = isLG
+        self.pairSamsung = pairSamsung
+        self.isSamsung = isSamsung
     }
 
     /// Looks for TVs, and pairs with the only one.
@@ -120,14 +126,16 @@ final class TVPairing {
         }
         stop()
         let mine = attempt
-        task = Task { [weak self, isRoku, isGoogleTV, isLG] in
+        task = Task { [weak self, isRoku, isGoogleTV, isLG, isSamsung] in
             async let roku = isRoku(host)
             async let google = isGoogleTV(host)
             async let lg = isLG(host)
+            async let samsung = isSamsung(host)
             let brand: TVFound.Brand
             if await google { brand = .googleTV }
             else if await roku { brand = .roku }
             else if await lg { brand = .lg }
+            else if await samsung { brand = .samsung }
             else { brand = .fireTV }
             guard let self, self.attempt == mine, !Task.isCancelled else { return }
             self.pick(TVFound(name: host, host: host, brand: brand))
@@ -171,7 +179,8 @@ final class TVPairing {
         stop()
         if tv.brand == .roku { return runRoku(tv) }
         if tv.brand == .googleTV { return runGoogle(tv) }
-        if tv.brand == .lg { return runLG(tv) }
+        if tv.brand == .lg { return runPrompt(tv, using: pairLG) }
+        if tv.brand == .samsung { return runPrompt(tv, using: pairSamsung) }
         let mine = attempt
         task = Task { [weak self, probe, pair, every] in
             let giveUp = ContinuousClock.now + .seconds(900)
@@ -257,12 +266,12 @@ final class TVPairing {
         }
     }
 
-    private func runLG(_ tv: TVFound) {
+    private func runPrompt(_ tv: TVFound, using pair: @escaping PairPrompt) {
         let mine = attempt
         state = .connecting(tv)
-        task = Task { [weak self, pairLG] in
+        task = Task { [weak self, pair] in
             do {
-                try await pairLG(tv) {
+                try await pair(tv) {
                     Task { @MainActor [weak self] in
                         guard let self, self.attempt == mine else { return }
                         if case .connected = self.state { return }
@@ -325,6 +334,7 @@ extension TVPairing {
                     await TVLink.shared.forget()
                     KeychainGoogleTVPairing.forget()
                     LGWebOS.forget()
+                    SamsungTV.forget()
                 },
                 disconnect: () async -> Void = { await TVLink.shared.disconnect() }) async -> Bool {
         switch type {
@@ -334,6 +344,7 @@ extension TVPairing {
             if !on {
                 GoogleTV.invalidate()
                 LGWebOS.invalidate()
+                SamsungTV.invalidate()
                 cancel()
                 await disconnect()
             }
@@ -356,6 +367,7 @@ extension TVPairing {
         case "tv.forget":
             GoogleTV.invalidate()
             LGWebOS.invalidate()
+            SamsungTV.invalidate()
             cancel()
             await forget()
             return true
