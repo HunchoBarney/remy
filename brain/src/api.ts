@@ -97,10 +97,11 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       if (body instanceof Response) return body;
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
-      const [admitted] = await Promise.all([
+      const [admitted, ...demoted] = await Promise.all([
         setTier(deps.admission, token, tierFor(redeemed.account.id)),
         ...redeemed.signedOut.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")),
       ]);
+      if (demoted.includes(false)) console.error(JSON.stringify({ event: "demote_failed", installs: demoted.filter((ok) => !ok).length }));
       if (!admitted) {
         console.error(JSON.stringify({ event: "admit_failed" }));
         return error(503, "unavailable");
