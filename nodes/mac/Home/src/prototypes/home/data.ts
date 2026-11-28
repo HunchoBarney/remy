@@ -15,8 +15,8 @@ export const arms: Record<DeviceKind, { color: string; dir: readonly [number, nu
 }
 
 export const isLive = (r: Run) => r.state === "running" || r.state === "waiting"
-/** Runs and actions name their device by device_id; older ones carry only the label, and one with neither acted here. */
-export const acts = (x: { device_id?: string; device?: string }, d: Device) => (x.device_id ? x.device_id === d.id : x.device ? x.device === d.name : Boolean(d.this))
+/** Runs and actions name their device by device_id; a run without one falls back to its label, and an action without one ran in the brain, on no device. */
+export const acts = (x: { device_id?: string; device?: string }, d: Device) => (x.device_id ? x.device_id === d.id : x.device ? x.device === d.name : false)
 
 export interface Seen { d: Device; known: boolean; online: boolean; runs: Run[]; last?: TurnAction & { at: number }; status: string; stuck: boolean }
 

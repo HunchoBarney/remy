@@ -903,7 +903,7 @@ export class MockBrain implements Bridge {
     const activity = `a-desk-${clock()}`
     this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1, stage: { n: deskSteps.length, of: deskSteps.length }, changes: [{ app: "Notes", text: "Created “Standing desks under $600” with 3 picks", activity }, { app: "Safari", text: "Opened 4 tabs: Wirecutter, Uplift, Fully, Flexispot" }] })
     this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: true })
-    this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: Uplift V2 ($599), Fully Jarvis ($579) and Flexispot E7 ($449). The Uplift wins on stability.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
+    this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: Uplift V2 ($599), Fully Jarvis ($579) and Flexispot E7 ($449). The Uplift wins on stability.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”", device_id: MAC }] } }, 500)
   }
 
   /** Four more runs at once, so Working on shows six with their cursor colours. */
