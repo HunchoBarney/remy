@@ -20,7 +20,7 @@ UPDATE_EVERY_S = 6 * 3600
 def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool = False) -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    from . import account, autostart, build_info, config, desktop, devicekey, token, updates
+    from . import account, autostart, build_info, config, desktop, devicekey, preferences, token, updates
     from .node import Node, check_brain_url
     from .tools import ToolBox
     from .ui import HomeWindow, QtSurface
@@ -143,13 +143,21 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     home.brain_chosen.connect(choose_brain)
     home.autostart_toggled.connect(toggle_autostart)
 
+    def save_listening(on: bool) -> bool:
+        try:
+            preferences.set_listening(on)
+        except OSError as error:
+            log.warning("voice preference not saved: %s", type(error).__name__)
+            surface.notice("Remy isn't listening. Windows couldn't save this change; it may not stick after restart.")
+            return False
+        return on
+
     voice = None
     try:
-        from .voice import model
         from .voice import run as voice_run
 
-        model.verify()
-        voice = voice_run.start(loop, node, surface, lambda: get_token(register=False))
+        voice = voice_run.start(loop, node, surface, lambda: get_token(register=False),
+                                enabled=preferences.listening(), save_enabled=save_listening)
     except Exception as error:
         log.warning("voice off: %s", type(error).__name__)
 

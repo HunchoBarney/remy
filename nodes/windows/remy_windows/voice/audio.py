@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from contextlib import ExitStack
 from typing import Callable
 
 import numpy as np
@@ -208,16 +209,20 @@ class AudioEngine:
                 frame = self.output_frame(frames)
                 out[:] = frame[:, None]
 
-            inp = sd.InputStream(device=mic, samplerate=RATE, channels=1, dtype="int16", blocksize=FRAME,
-                                 extra_settings=settings, callback=captured)
-            channels = max(1, min(2, sd.query_devices(speaker)["max_output_channels"])) if speaker is not None else 2
-            out = sd.OutputStream(device=speaker, samplerate=RATE, channels=channels, dtype="int16",
-                                  blocksize=FRAME, extra_settings=settings, callback=played)
-            inp.start()
-            out.start()
-            self._streams = [inp, out]
-            if self.echo:
-                self.echo.delay(int((inp.latency + out.latency) * 1000))
+            with ExitStack() as rollback:
+                inp = sd.InputStream(device=mic, samplerate=RATE, channels=1, dtype="int16", blocksize=FRAME,
+                                     extra_settings=settings, callback=captured)
+                rollback.callback(inp.close)
+                channels = max(1, min(2, sd.query_devices(speaker)["max_output_channels"])) if speaker is not None else 2
+                out = sd.OutputStream(device=speaker, samplerate=RATE, channels=channels, dtype="int16",
+                                      blocksize=FRAME, extra_settings=settings, callback=played)
+                rollback.callback(out.close)
+                inp.start()
+                out.start()
+                if self.echo:
+                    self.echo.delay(int((inp.latency + out.latency) * 1000))
+                self._streams = [inp, out]
+                rollback.pop_all()
             self.heard_at = time.monotonic()
             log.info("audio_started in_ms=%d out_ms=%d", inp.latency * 1000, out.latency * 1000)
 
@@ -226,7 +231,6 @@ class AudioEngine:
             streams, self._streams = self._streams, []
         for stream in streams:
             try:
-                stream.stop()
                 stream.close()
             except Exception as error:
                 log.info("audio_stop_failed %s", type(error).__name__)

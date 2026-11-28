@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBox
 from . import config, cursor as look
 from .surface import Rect, Surface
 
+LISTEN_LABEL = "Listen for Hey Remy"
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
 
@@ -459,6 +461,9 @@ class HomeWindow(QWidget):
         update_row.addWidget(download)
         self.update_banner.hide()
         layout.addWidget(self.update_banner)
+
+        self.listen_for_wake = QCheckBox(LISTEN_LABEL, enabled=False)
+        layout.addWidget(self.listen_for_wake)
 
         if autostart is not None:
             self.autostart = QCheckBox("Open Remy when I sign in to Windows", checked=autostart)
