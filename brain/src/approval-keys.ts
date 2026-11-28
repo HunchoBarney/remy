@@ -88,12 +88,15 @@ export async function verifyApproval(alg: ApprovalAlg, key: string, signature: s
   }
 }
 
-/** A key's short fingerprint, which the device shows and the endorser or the dashboard shows beside it: 8 base32 characters of its SHA-256. */
-export function fingerprint(keySha: string): string {
+/**
+ * A key's short fingerprint, which the device shows and the endorser or the dashboard shows beside it: `groups` groups of
+ * 4 base32 characters from the start of its SHA-256, 20 bits a group.
+ */
+export function fingerprint(keySha: string, groups = 2): string {
   const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  const bits = BigInt(`0x${keySha.slice(0, 10)}`);
-  const chars = Array.from({ length: 8 }, (_, n) => ALPHABET[Number((bits >> BigInt(35 - 5 * n)) & 31n)]).join("");
-  return `${chars.slice(0, 4)}-${chars.slice(4)}`;
+  const bits = BigInt(`0x${keySha.slice(0, 5 * groups)}`);
+  const chars = Array.from({ length: 4 * groups }, (_, n) => ALPHABET[Number((bits >> BigInt(20 * groups - 5 * (n + 1))) & 31n)]).join("");
+  return chars.match(/.{4}/g)!.join("-");
 }
 
 /** How long a pending key waits to be trusted. */

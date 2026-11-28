@@ -7,7 +7,7 @@ import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/devic
 import { api, type ApiDeps } from "../src/api.ts";
 import { type InstallAdmin, OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
-import { type JoinAsk, LINK_ALPHABET, LINKS_PER_HOUR, linkCode, Links } from "../src/links.ts";
+import { FINGERPRINT_GROUPS, type JoinAsk, LINK_ALPHABET, LINKS_PER_HOUR, linkCode, Links } from "../src/links.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -61,9 +61,15 @@ function brain() {
     const reply = await api(new Request("https://brain/v1/account/redeem", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...proof }, body: JSON.stringify(body) }), deps);
     return { status: reply!.status, body: await reply!.json() as Record<string, any> };
   };
-  const shown = async (token: string) => fingerprint(await sha256(keys.get(token)!.key));
+  const shown = async (token: string) => fingerprint(await sha256(keys.get(token)!.key), FINGERPRINT_GROUPS);
   return { sql, accounts, deps, links: deps.links!, asked, tiers, redeem, shown };
 }
+
+test("the device-key fingerprint both screens show is 80 bits in 4 groups, matching the vector in docs/node-protocol.md", async () => {
+  const key = "BNcXIWzo2cxIhUAyuOnJTI9ixnFkpWjFqnN8wkp5JeWhAiMkb8rIXW6MXDVZ0UbtcMNXBnqBpSFqXlPmCtTpv2k";
+  assert.equal(await sha256(key), "20e22c6414f2a7c741e3e5bf740c28882e483494bb66af99ad44ed05dde2bb0d");
+  assert.equal(fingerprint(await sha256(key), FINGERPRINT_GROUPS), "EDRC-YZAU-6KT4-OQPD");
+});
 
 test("a link code reads however it's typed and never holds a letter that looks like another", () => {
   assert.equal(linkCode("k7q-2xp"), "K7Q2XP");
@@ -87,7 +93,7 @@ test("device link: a signed-in device mints a code, a new install redeems it and
   const waiting = await redeem(install(2), { code: minted.code.toLowerCase(), device: { kind: "windows", name: "Desk PC" } });
   assert.equal(waiting.status, 202);
   const print = await shown(install(2));
-  assert.match(print, /^[A-Z2-7]{4}-[A-Z2-7]{4}$/);
+  assert.match(print, /^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$/);
   assert.deepEqual(waiting.body, { waiting: true, expires_at: minted.expires, fingerprint: print }, "the new device shows its key's fingerprint");
   assert.equal(asked.length, 1);
   assert.deepEqual({ ...asked[0], link: undefined }, { link: undefined, by: mac, home: OWNER, install: pc, kind: "windows", name: "Desk PC", fingerprint: print, expires: minted.expires }, "and so does the Allow");
@@ -259,7 +265,7 @@ test("D-1: a minting device with no trusted approval key is offered nothing to e
   d.approvals.forget([d.mac]);
   const [offer] = d.dir.linkAsks(d.mac) as (JoinAsk & { approval?: unknown })[];
   assert.equal(offer.approval, undefined);
-  assert.equal(offer.fingerprint, fingerprint(await sha256("pc-device-key")));
+  assert.equal(offer.fingerprint, fingerprint(await sha256("pc-device-key"), FINGERPRINT_GROUPS));
   const decided = await d.dir.linkDecide(d.link, d.mac, true);
   assert.equal(decided?.endorsed, false);
   assert.equal(d.approvals.trusted(d.pc, OWNER), null, "its approval key stays pending");
