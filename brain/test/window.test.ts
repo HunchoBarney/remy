@@ -887,6 +887,30 @@ test("only the owner's home puts a task's tool-output calls on SERVICE_TIER; oth
   assert.deepEqual(await tiers(`install:${"a".repeat(64)}`), ["standard", "standard"]);
 });
 
+test("a reply carries each model call's input, cached, cache-write and output tokens", async () => {
+  const usages = [
+    { input_tokens: 5000, output_tokens: 40, total_tokens: 5040, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 4864 }, output_tokens_details: { reasoning_tokens: 0 } },
+    { input_tokens: 5200, output_tokens: 12, total_tokens: 5212, input_tokens_details: { cached_tokens: 4992, cache_write_tokens: 128 }, output_tokens_details: { reasoning_tokens: 0 } },
+  ];
+  let calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    const output = calls === 1
+      ? [{ type: "function_call", id: "fc1", call_id: "c1", name: "recall", arguments: "{}", status: "completed" }]
+      : [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Nothing yet.", annotations: [] }] }];
+    return Response.json({ id: `r${calls}`, object: "response", status: "completed", service_tier: "default", output, usage: usages[calls - 1] });
+  } };
+  const { say, sent } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  await say({ type: "request", id: "r", text: "what do you remember about me" });
+  const reply = sent.find((message) => message.type === "reply" && message.id === "r");
+  assert.deepEqual(reply.model.map(({ ms, ...tokens }: { ms: number }) => tokens), [
+    { input: 5000, cached: 0, cache_write: 4864, output: 40 },
+    { input: 5200, cached: 4992, cache_write: 128, output: 12 },
+  ]);
+  assert.ok(reply.model.every(({ ms }: { ms: number }) => typeof ms === "number" && ms >= 0));
+});
+
 test("a client keeps a requested service_tier only when it is the client's own tier", async () => {
   const sent = async (tier: string | undefined, asked: string) => {
     let body: Record<string, unknown> = {};
