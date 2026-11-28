@@ -95,6 +95,16 @@ async function home(script: (body: any) => unknown[] | Promise<unknown[]>, answe
   return { instance, tell, settled, connect, close, stored, pushes, directory, publicKey: key.publicKey };
 }
 
+/** What a push sealed for its install, opened with the key the brain gave the install at register. */
+async function opened(push: { body: any }, key: string, node: string) {
+  const aes = await crypto.subtle.importKey("raw", Buffer.from(key, "base64url"), "AES-GCM", false, ["decrypt"]);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: Buffer.from(push.body.remy.iv, "base64url"), additionalData: new TextEncoder().encode(node) }, aes, Buffer.from(push.body.remy.data, "base64url"));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+/** Everything a push sends Apple except the sealed data. */
+const outside = (push: { url: string; headers: Record<string, string>; body: any }) => JSON.stringify({ ...push, body: { ...push.body, remy: { ...push.body.remy, data: "" } } });
+
 const errors = (ws: Socket) => ws.sent.filter((message) => message.type === "error").map((message) => message.error);
 
 test("push.register takes a 64–200 character hex token and a known env, and nothing else", () => {
@@ -112,13 +122,18 @@ test("an iPhone's push.register is stored by its install's SHA-256 and replaced 
   const { tell, connect, stored } = await home(() => [say("ok")]);
   const phone = await connect("phone-1", IOS);
   await tell(phone, { type: "push.register", token: TOKEN, env: "sandbox", install: "f".repeat(64) });
-  assert.deepEqual(stored.get("push:" + "phone-1".padEnd(64, "0")), { token: TOKEN, env: "sandbox" }, "keyed by the socket's install, not by anything the node said");
-  assert.deepEqual(phone.sent.filter((message) => message.type === "push.registered"), [{ type: "push.registered", env: "sandbox" }]);
+  const first = stored.get("push:" + "phone-1".padEnd(64, "0")) as any;
+  assert.deepEqual({ ...first, key: undefined }, { token: TOKEN, env: "sandbox", key: undefined }, "keyed by the socket's install, not by anything the node said");
+  assert.match(first.key, /^[A-Za-z0-9_-]{43}$/, "a 256-bit key in base64url without padding");
+  assert.deepEqual(phone.sent.filter((message) => message.type === "push.registered"), [{ type: "push.registered", env: "sandbox", key: first.key }]);
   await tell(phone, { type: "push.register", token: "cd".repeat(40), env: "production" });
-  assert.deepEqual(stored.get("push:" + "phone-1".padEnd(64, "0")), { token: "cd".repeat(40), env: "production" });
+  const second = stored.get("push:" + "phone-1".padEnd(64, "0")) as any;
+  assert.deepEqual([second.token, second.env], ["cd".repeat(40), "production"]);
+  assert.notEqual(second.key, first.key, "registering again rotates the key");
+  assert.equal(phone.sent.filter((message) => message.type === "push.registered").at(-1).key, second.key);
   await tell(phone, { type: "push.register", token: "nothex", env: "sandbox" });
   assert.deepEqual(errors(phone), ["bad_push_token"]);
-  assert.deepEqual(stored.get("push:" + "phone-1".padEnd(64, "0")), { token: "cd".repeat(40), env: "production" }, "a bad register keeps the last good one");
+  assert.deepEqual(stored.get("push:" + "phone-1".padEnd(64, "0")), second, "a bad register keeps the last good one");
 
   const mac = await connect("mac-1", { device: "mac" });
   const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" } });
@@ -136,7 +151,7 @@ test("with any APNs secret missing nothing is sent and push_skipped is logged", 
   const transport: Transport = async () => { called++; return { status: 200 }; };
   try {
     for (const env of [{}, { APNS_KEY: "k", APNS_KEY_ID: "id" }, { APNS_KEY_ID: "id", APNS_TEAM_ID: "team" }]) {
-      assert.equal(await new Push(env, transport).send({ token: TOKEN, env: "sandbox" }, confirmPush("c1", "Send it?", Date.now())), "skipped");
+      assert.equal(await new Push(env, transport).send({ token: TOKEN, env: "sandbox", key: "k" }, "n", confirmPush("c1", "Send it?", Date.now())), "skipped");
     }
   } finally {
     console.log = log;
@@ -172,7 +187,7 @@ async function asking(leaves: boolean, readPhone = false) {
 }
 
 test("a confirm for an iPhone's request is pushed once its socket has closed, with the confirm's id and expiry; never while it's open", async () => {
-  const { pushes, publicKey, prompt, instance } = await asking(true);
+  const { pushes, publicKey, prompt, instance, stored } = await asking(true);
   assert.equal(pushes.length, 1);
   const [push] = pushes;
   assert.equal(push.url, "https://api.sandbox.push.apple.com/3/device/" + TOKEN);
@@ -183,11 +198,16 @@ test("a confirm for an iPhone's request is pushed once its socket has closed, wi
   assert.equal(push.headers["apns-expiration"], String(Math.floor(expires / 1000)));
   assert.equal(push.body.confirm, confirm.id);
   assert.equal(push.body.expires_at, expires);
-  assert.equal(push.body.aps.category, "REMY_CONFIRM");
-  assert.equal(push.body.aps["interruption-level"], "time-sensitive");
-  assert.equal(push.body.aps.alert.title, "Remy needs your yes");
-  assert.equal([...push.body.aps.alert.body].length, 180);
-  assert.ok(prompt.startsWith(push.body.aps.alert.body.slice(0, -1)));
+  assert.equal(push.headers["apns-collapse-id"], confirm.id);
+  assert.deepEqual(push.body.aps, { alert: { title: "Remy", body: "Remy needs your OK" }, category: "REMY_CONFIRM", "mutable-content": 1, sound: "default" });
+  assert.equal(push.body.remy.v, 1);
+  assert.equal(Buffer.from(push.body.remy.iv, "base64url").length, 12);
+  assert.ok(!/Sam|running late|Text/.test(outside(push)), "nothing outside the sealed data says what the step is");
+  const said = await opened(push, (stored.get("push:" + "phone-1".padEnd(64, "0")) as any).key, "phone-1".padEnd(64, "0"));
+  assert.equal(said.title, "Remy needs your yes");
+  assert.equal([...said.body].length, 180);
+  assert.ok(prompt.startsWith(said.body.slice(0, -1)));
+  await assert.rejects(opened(push, (stored.get("push:" + "phone-1".padEnd(64, "0")) as any).key, "phone-2".padEnd(64, "0")), "sealed to this install alone");
 
   const [bearer, jwt] = push.headers.authorization.split(" ");
   assert.equal(bearer, "bearer");
@@ -202,9 +222,9 @@ test("a confirm for an iPhone's request is pushed once its socket has closed, wi
 });
 
 test("a confirm from a run that read his iPhone is pushed without its prompt, which can hold codes and messages", async () => {
-  const { pushes, instance } = await asking(true, true);
+  const { pushes, instance, stored } = await asking(true, true);
   assert.equal(pushes.length, 1);
-  assert.equal(pushes[0].body.aps.alert.body, "A step needs your yes. Open Remy to see it.");
+  assert.equal((await opened(pushes[0], (stored.get("push:" + "phone-1".padEnd(64, "0")) as any).key, "phone-1".padEnd(64, "0"))).body, "A step needs your yes. Open Remy to see it.");
   assert.ok(!JSON.stringify(pushes[0].body).includes("Sam"));
   assert.ok((instance as any).pending.includes("Sam"), "the app still gets the prompt once it's open");
 });
@@ -251,7 +271,7 @@ test("a confirm for a Mac's request is never pushed", async () => {
 
 test("an iPhone's run goes on after its socket closes, and its reply is pushed; a reply it's there for isn't", async () => {
   let leave: (() => Promise<void>) | undefined;
-  const { tell, connect, close, settled, pushes } = await home(() => {
+  const { tell, connect, close, settled, pushes, stored } = await home(() => {
     void leave?.();
     leave = undefined;
     return [say("Your Mac is now in dark mode.")];
@@ -268,7 +288,10 @@ test("an iPhone's run goes on after its socket closes, and its reply is pushed; 
   await settled();
   assert.equal(pushes.length, 1);
   assert.equal(pushes[0].url, "https://api.push.apple.com/3/device/" + TOKEN);
-  assert.deepEqual(pushes[0].body, { aps: { alert: { title: "Remy", body: "Your Mac is now in dark mode." }, category: "REMY_REPLY" }, request: "r2" });
+  assert.deepEqual({ ...pushes[0].body, remy: undefined }, { aps: { alert: { title: "Remy", body: "Remy answered" }, category: "REMY_REPLY", "mutable-content": 1, sound: "default" }, request: "r2", remy: undefined });
+  assert.equal(pushes[0].headers["apns-collapse-id"], "r2");
+  assert.ok(!outside(pushes[0]).includes("dark mode"), "nothing outside the sealed data has the reply");
+  assert.deepEqual(await opened(pushes[0], (stored.get("push:" + "phone-1".padEnd(64, "0")) as any).key, "phone-1".padEnd(64, "0")), { title: "Remy", body: "Your Mac is now in dark mode." });
   assert.equal(pushes[0].headers["apns-expiration"], undefined);
 });
 
@@ -348,7 +371,7 @@ test("APNs' 410 or BadDeviceToken drops the stored token, and so does an install
   {
     const NEWER = "cd".repeat(32);
     const setup = await home(() => [say("Done.")], () => {
-      setup.stored.set("push:" + "phone-1".padEnd(64, "0"), { token: NEWER, env: "sandbox" });
+      setup.stored.set("push:" + "phone-1".padEnd(64, "0"), { token: NEWER, env: "sandbox", key: "newer" });
       return { status: 410, reason: "Unregistered" };
     });
     const phone = await setup.connect("phone-1", IOS);
@@ -358,7 +381,7 @@ test("APNs' 410 or BadDeviceToken drops the stored token, and so does an install
     await request;
     await setup.settled();
     assert.equal(setup.pushes.length, 1);
-    assert.deepEqual(setup.stored.get("push:" + "phone-1".padEnd(64, "0")), { token: NEWER, env: "sandbox" }, "a token registered while APNs refused the old one stays");
+    assert.deepEqual(setup.stored.get("push:" + "phone-1".padEnd(64, "0")), { token: NEWER, env: "sandbox", key: "newer" }, "a token registered while APNs refused the old one stays");
   }
 
   const { tell, connect, close, settled, stored, pushes, directory } = await home(() => [say("Done.")]);

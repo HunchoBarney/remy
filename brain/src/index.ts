@@ -31,7 +31,7 @@ import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsF
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
-import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, replyPush } from "./push.ts";
+import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, replyPush, sealKey } from "./push.ts";
 import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 
@@ -792,8 +792,9 @@ export class Home extends DurableObject<Env> {
           ws.send(JSON.stringify({ type: "error", error: "bad_push_token" }));
           break;
         }
-        await this.ctx.storage.put(pushKey(node), push);
-        ws.send(JSON.stringify({ type: "push.registered", env: push.env }));
+        const key = sealKey();
+        await this.ctx.storage.put(pushKey(node), { ...push, key } satisfies Registration);
+        ws.send(JSON.stringify({ type: "push.registered", env: push.env, key }));
         break;
       }
       case "place.mac": {
@@ -1529,7 +1530,7 @@ export class Home extends DurableObject<Env> {
     const bound = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).home(node).catch(() => undefined);
     if (bound === undefined) return;
     if (bound !== home) return void await this.ctx.storage.delete(pushKey(node));
-    if ((await this.push.send(to, note)) !== "gone") return;
+    if ((await this.push.send(to, node, note)) !== "gone") return;
     if ((await this.ctx.storage.get<Registration>(pushKey(node)))?.token === to.token) await this.ctx.storage.delete(pushKey(node));
   }
 
