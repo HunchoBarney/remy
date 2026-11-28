@@ -241,7 +241,10 @@ export function demoSource(): Source {
         caps: { home: 200, all: 2500 }, missing: [],
       };
     },
-    people: async () => s.people,
+    async people() {
+      const unused = new Set(s.invites.filter((invite) => invite.status === "unused").map((invite) => invite.id));
+      return s.people.filter((person) => !unused.has(person.id));
+    },
     invites: async () => s.invites,
     inbox: async () => s.inbox,
     async invite(name) {
@@ -252,6 +255,8 @@ export function demoSource(): Source {
     async reissue(id) {
       const invite = find(id);
       if (invite.status === "revoked") throw new SourceError(409, "revoked");
+      invite.status = "unused";
+      invite.installs = 0;
       const person = s.people.find((row) => row.id === id);
       if (person) person.installs = [];
       return issue({ id, ...(invite.name ? { name: invite.name } : {}) });

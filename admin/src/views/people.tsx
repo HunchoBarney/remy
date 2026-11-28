@@ -44,6 +44,7 @@ export function PeopleView() {
   const { data: overview } = useResource<Overview>("/api/overview");
   const { data: funnel } = useResource<{ funnel: Funnel | null }>("/api/funnel");
   const { params } = useRoute();
+  const [issued, setIssued] = useState<Issued & { title: string }>();
   const open = params.get("id") ?? undefined;
   const setOpen = (id?: string) => go("people", { id });
   if (!data) return <Loading error={error} retry={reload} />;
@@ -101,16 +102,21 @@ export function PeopleView() {
         </table>
         {!data.people.length && <Empty>No one yet</Empty>}
       </div>
-      {person && <PersonCard key={person.id} person={person} cap={cap} onClose={() => setOpen(undefined)} onChanged={reload} />}
+      {person && (
+        <PersonCard key={person.id} person={person} cap={cap} onClose={() => setOpen(undefined)} onChanged={reload}
+          onIssued={(code) => setIssued({ ...code, title: person.owner ? "Add a Mac to your home" : `New code for ${person.name}` })} />
+      )}
+      <Sheet open={!!issued} onOpenChange={(next) => !next && setIssued(undefined)} title={issued?.title ?? ""}>
+        {issued && <CodeReveal code={issued.code} note={issued.expires ? `Shown once · expires ${new Date(issued.expires).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" })}` : undefined} />}
+      </Sheet>
     </Card>
   );
 }
 
-function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: number; onClose: () => void; onChanged: () => void }) {
+function PersonCard({ person, cap, onClose, onChanged, onIssued }: { person: Person; cap: number; onClose: () => void; onChanged: () => void; onIssued: (code: Issued) => void }) {
   const [open, setOpen] = useState(true);
   const [confirm, setConfirm] = useState<"revoke" | "reissue" | { short: string }>();
   const [busy, setBusy] = useState(false);
-  const [issued, setIssued] = useState<Issued>();
   const [bind, setBind] = useState("");
   const [kind, setKind] = useState<DeviceKind | null>(null);
   const approvals = useResource<Approvals | null>("/api/approvals");
@@ -280,7 +286,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         <div className="mt-5 flex justify-end gap-2 border-t border-line px-6 py-4">
           <Button className="mr-auto" onClick={() => go("requests", { home: person.id, outcome: "all" })}>Requests</Button>
           {person.owner ? (
-            <Button variant="primary" disabled={busy} onClick={() => run(async () => (setIssued(await post<Issued>("/api/owner-code")), "Code ready"))}>Add a Mac</Button>
+            <Button variant="primary" disabled={busy} onClick={() => run(async () => (onIssued(await post<Issued>("/api/owner-code")), "Code ready"))}>Add a Mac</Button>
           ) : (
             <Button variant="danger" onClick={() => setConfirm("revoke")}>{person.revoked ? "Revoke again" : "Revoke and delete data"}</Button>
           )}
@@ -309,7 +315,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         action="Make new code"
         danger
         busy={busy}
-        onConfirm={() => run(async () => (setIssued(await post<Issued>(`/api/accounts/${person.id}/reissue`)), "Code ready"))}
+        onConfirm={() => run(async () => (onIssued(await post<Issued>(`/api/accounts/${person.id}/reissue`)), "Code ready"))}
       />
       <Confirm
         open={typeof confirm === "object"}
@@ -376,9 +382,6 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
           <p className="font-mono text-[13px]">{removing.slice(0, 16)}</p>
         </CeremonySheet>
       )}
-      <Sheet open={!!issued} onOpenChange={(next) => !next && setIssued(undefined)} title={person.owner ? "Add a Mac to your home" : `New code for ${person.name}`}>
-        {issued && <CodeReveal code={issued.code} note={issued.expires ? `Shown once · expires ${new Date(issued.expires).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" })}` : undefined} />}
-      </Sheet>
     </>
   );
 }

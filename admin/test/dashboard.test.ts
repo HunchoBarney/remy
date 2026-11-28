@@ -6,7 +6,7 @@ import { brainSource } from "../worker/brain.ts";
 import { demoSource } from "../worker/demo.ts";
 import { bodyHash } from "../worker/passkey.ts";
 import { accessIdentity, csrfToken } from "../worker/security.ts";
-import type { AuditEntry } from "../shared/types.ts";
+import type { Attention, AuditEntry, Issued, Relink } from "../shared/types.ts";
 import type { Passkey, Pending, Store } from "../worker/store.ts";
 
 const ORIGIN = "https://admin.example";
@@ -435,6 +435,48 @@ test("re-links expose only prefixes and match the current binding by full digest
   assert.deepEqual(await (await get("/api/relinks", brainSource(oldBrain))).json(), { relinks: null });
   const noInstalls = { fetch: async (url: string) => new URL(url).pathname === "/admin/relinks" ? brain.fetch(url) : missing() } as unknown as Fetcher;
   assert.equal((await get("/api/relinks", brainSource(noInstalls))).status, 502);
+});
+
+test("re-link recovery actions require CSRF and Touch ID, audit the prefix or account only, and clear demo bindings", async () => {
+  const { deps, log, store } = setup();
+  const get = async <T>(path: string) => (await (await handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), deps)).json()) as T;
+  const { relinks } = await get<Attention>("/api/attention");
+  const move = relinks[0];
+  assert.ok(move);
+  const { home, to } = move;
+  const target = `${home}/${to}`;
+  const signOut = `/api/homes/${home}/installs/${to}/revoke`;
+  const replacement = `/api/accounts/${home}/reissue`;
+  for (const path of [signOut, replacement]) {
+    for (const [headers, error] of [[{ "x-csrf-token": "" }, "csrf"], [{}, "step_up"]] as const) {
+      const reply = await handle(await post(path, headers), deps);
+      assert.equal(reply.status, 403);
+      assert.deepEqual(await reply.json(), error === "csrf" ? { error } : { error, action: path === signOut ? "install.revoke" : "invite.reissue", target: path === signOut ? target : home });
+    }
+  }
+  const moves = () => get<{ relinks: Relink[] }>(`/api/relinks?home=${home}`);
+  assert.equal((await moves()).relinks[0].bound, true);
+
+  const person = (await deps.source.people()).find((row) => row.id === home)!;
+  person.installs.push({ short: "abcdef012345", at: Date.now() });
+  log.length = 0;
+  await store.allow("install.revoke", target);
+  assert.equal((await handle(await post(signOut), deps)).status, 200);
+  assert.equal((await moves()).relinks[0].bound, false);
+  assert.ok(!(await get<Attention>("/api/attention")).relinks.some((row) => row.home === home));
+  assert.equal(person.installs.length, 1);
+
+  await store.allow("invite.reissue", home);
+  const reply = await handle(await post(replacement), deps);
+  assert.equal(reply.status, 200);
+  assert.match(((await reply.json()) as Issued).code, /^REMY-/);
+  assert.equal(person.installs.length, 0);
+  assert.ok(!(await deps.source.people()).some((row) => row.id === home));
+  assert.equal((await deps.source.invites()).find((row) => row.id === home)?.status, "unused");
+  assert.deepEqual(log.map(({ action, target, outcome }) => [action, target, outcome]), [
+    ["install.revoke", target, "started"], ["install.revoke", target, "ok"],
+    ["invite.reissue", home, "started"], ["invite.reissue", home, "ok"],
+  ]);
 });
 
 test("approval keys: the page sees prefixes, and the brain client trusts the one full install a prefix names with exactly the signed fields", async () => {
