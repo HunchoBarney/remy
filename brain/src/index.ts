@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
@@ -11,7 +11,7 @@ import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { api } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
@@ -30,7 +30,7 @@ import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
-import { type Device, deviceNote, deviceOf, KIND, type Kind, plain, prefixed, target, withoutDevice } from "./devices.ts";
+import { type Device, deviceNote, deviceOf, KIND, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, replyPush } from "./push.ts";
 import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
@@ -52,11 +52,11 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   /** The model and reasoning effort for the simple-ask lane (src/simple.ts). */
   SIMPLE_MODEL?: string;
   SIMPLE_EFFORT?: string;
-  /** The owner's admin command's bearer token (scripts/admin.mjs); without it there are no admin routes. */
-  ADMIN_TOKEN?: string;
-  /** "on" lets the admin command re-issue an account's code; off until admin calls leave the public URL (KAR-269). */
-  ADMIN_REISSUE?: string;
-  /** "on" lets the admin command put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
+  /** admin.mjs's bearer token on the public URL, good only for its reads and the backfill; without it the public URL has no admin routes. */
+  CLI_TOKEN?: string;
+  /** Workers' rate limiter for admin calls on the public URL, keyed by the caller's IP; without it they're all refused. */
+  ADMIN_RATE?: { limit(options: { key: string }): Promise<{ success: boolean }> };
+  /** "on" lets the dashboard put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
   ADMIN_OWNER_GRANT?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
   GAZE?: string;
@@ -120,7 +120,7 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** `checked`: when jarvis-keys last admitted its install. */
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean }
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
@@ -190,7 +190,19 @@ const CALLS_REFUSED = {
 const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
-const DIRECTORY_ROUTES = /^\/(admin\/|v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+/** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
+export function limitKey(ip: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped) return mapped[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...left, ...Array(Math.max(8 - left.length - right.length, 0)).fill("0"), ...right] : left;
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
 /** How often a connected install is checked with jarvis-keys again, so a revocation there closes its socket. */
 const RECHECK_MS = 5 * 60 * 1000;
 
@@ -213,6 +225,11 @@ export default {
         { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName("directory"));
+    if (pathname.startsWith("/admin/")) {
+      const { success } = (await env.ADMIN_RATE?.limit({ key: limitKey(request.headers.get("cf-connecting-ip") ?? "") })) ?? { success: false };
+      if (!success) return Response.json({ error: "rate_limited" }, { status: 429, headers: { "retry-after": "60" } });
+      return directory.admin(request, "cli");
+    }
     if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
@@ -231,6 +248,17 @@ export default {
 };
 
 /**
+ * The owner's dashboard (the remy-admin Worker) reaches the admin routes only through this entrypoint, bound by
+ * service binding: nothing from the internet can call it, so the binding is what authenticates the caller.
+ */
+export class BrainAdmin extends WorkerEntrypoint<Env> {
+  async fetch(request: Request): Promise<Response> {
+    if (!new URL(request.url).pathname.startsWith("/admin/")) return new Response("Not found\n", { status: 404 });
+    return this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).admin(request, "binding");
+  }
+}
+
+/**
  * Which home each install belongs to, by the SHA-256 of its token, and the
  * invited accounts (src/accounts.ts); what testers send the owner
  * (src/inbox.ts); and Composio's app catalog, one copy for every home.
@@ -245,6 +273,11 @@ export class Directory extends DurableObject<Env> {
 
   home(install: string): string | null {
     return this.accounts.home(install);
+  }
+
+  /** The kind of device an install was registered as (src/accounts.ts), or null when it isn't bound. */
+  kindOf(install: string, said: Kind): string | null {
+    return this.accounts.kind(install, said);
   }
 
   /** Whether a home may make another model call today, holding `hold` cents of its day when it may; the refusal when it may not. */
@@ -279,14 +312,22 @@ export class Directory extends DurableObject<Env> {
     this.requests.milestone(home, kind);
   }
 
-  /** Sign-in, feedback and crash reports from Macs, and the owner's admin command (src/api.ts). */
+  /** Sign-in, feedback and crash reports from Macs (src/api.ts). */
   async fetch(request: Request): Promise<Response> {
-    return (await api(request, {
+    return (await api(request, this.deps())) ?? new Response("Not found\n", { status: 404 });
+  }
+
+  /** The owner's admin routes (src/api.ts), from the dashboard over BrainAdmin or from admin.mjs on the public URL. */
+  admin(request: Request, via: AdminVia): Promise<Response> {
+    return admin(request, this.deps(), via);
+  }
+
+  private deps(): ApiDeps {
+    return {
       checkInstall: installStatus(this.env),
       accounts: this.accounts,
       inbox: this.inbox,
-      adminToken: this.env.ADMIN_TOKEN,
-      reissue: this.env.ADMIN_REISSUE === "on",
+      cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
@@ -298,7 +339,7 @@ export class Directory extends DurableObject<Env> {
         spend: (since) => this.spend.history(since),
       },
       wipe: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).wipe(home),
-    })) ?? new Response("Not found\n", { status: 404 });
+    };
   }
 
   catalog(request: CatalogRequest, statuses: Record<string, "connected" | "needs_auth" | "error">): Promise<CatalogPage> {
@@ -315,9 +356,7 @@ export class Directory extends DurableObject<Env> {
  */
 export class Home extends DurableObject<Env> {
   /** The calls waiting on a node, each with the connection and install it went to: only that install may answer it, from the newer connection an iPhone's call was sent on after it reconnected. */
-  private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; asking: (prompt?: string) => void }>();
-  /** Questions another device put to the requester for a step it holds (`asking`), by confirm id: the held call, the install asked, and the device holding it. */
-  private remote = new Map<string, { call: string; node?: string; target?: string }>();
+  private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; asking: () => void }>();
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
   private sending = new Set<string>();
   /** The runs going now, by request id. */
@@ -682,10 +721,21 @@ export class Home extends DurableObject<Env> {
           break;
         }
         const before = attached(ws);
+        if (before.install && before.node) {
+          const node = before.node;
+          const registered = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).kindOf(node, device.kind).catch(() => undefined);
+          if (registered !== device.kind) {
+            console.warn(JSON.stringify({ event: "wrong_device", install: node.slice(0, 12), said: device.kind, registered: registered ?? null }));
+            ws.send(JSON.stringify({ type: "error", error: "wrong_device" }));
+            ws.close(4400, "not the device this install was registered as");
+            break;
+          }
+        }
         await this.ctx.storage.put(toolsKey(before.node), message.tools ?? []);
         ws.serializeAttachment({
           ...before,
           device: KIND[device.kind].prefix, kind: device.kind, name: device.name, cancels: typeof message.device === "object" && message.device !== null,
+          remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
           timeZone: message.time_zone ?? "America/Los_Angeles",
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true,
         } satisfies Attachment);
@@ -717,7 +767,7 @@ export class Home extends DurableObject<Env> {
           break;
         }
         if (message.type === "asking") {
-          call.asking(typeof message.prompt === "string" ? message.prompt : undefined);
+          call.asking();
           break;
         }
         this.calls.delete(message.id);
@@ -1011,14 +1061,6 @@ export class Home extends DurableObject<Env> {
         return this.ctx.waitUntil(this.forecast(ws, false));
       }
       case "confirm.answer": {
-        const remote = this.remote.get(message.id);
-        if (remote) {
-          if (remote.node !== attached(ws).node) return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
-          this.remote.delete(message.id);
-          const holder = this.ctx.getWebSockets().find((other) => attached(other).conn === remote.target);
-          holder?.send(JSON.stringify({ type: "approval", id: remote.call, yes: message.yes === true }));
-          return send({ type: "confirm.cleared", id: message.id, outcome: holder ? (message.yes === true ? "yes" : "no") : "expired" });
-        }
         if (!this.pendingConfirm || this.pendingConfirm.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - this.pendingConfirm.at > CONFIRM_TTL_MS) {
           return send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
         }
@@ -1540,12 +1582,10 @@ export class Home extends DurableObject<Env> {
       const call = crypto.randomUUID();
       const going = this.runs.get(id);
       const abort = attachment.cancels ? going?.turn.abort.signal : undefined;
-      let asked: string | undefined;
       const settle = (result: NodeResult) => {
         clearTimeout(timer);
         abort?.removeEventListener("abort", stopped);
         if (going) going.asking = false;
-        if (asked && this.remote.delete(asked)) requester?.send(JSON.stringify({ type: "confirm.cleared", id: asked, outcome: "expired" }));
         this.calls.delete(call);
         resolve(result);
       };
@@ -1561,25 +1601,19 @@ export class Home extends DurableObject<Env> {
         conn: attachment.conn,
         node: attachment.node,
         resolve: (result) => { finished = Date.now(); settle(result); },
-        asking: (prompt) => {
+        asking: () => {
+          if (requester) {
+            console.warn(JSON.stringify({ event: "remote_step_refused", device: attachment.device ?? "mac" }));
+            ws.send(JSON.stringify({ type: "approval", id: call, yes: false }));
+            finished = Date.now();
+            return settle({ ok: false, error: `That step needs his yes, and a yes for the ${label} can't be given from the ${from} yet, so it didn't go ahead. Tell him to do it on the ${label} itself.` });
+          }
           if (going?.asking) return;
           clearTimeout(timer);
           timer = setTimeout(() => cancel({ ok: false, error: `Nobody answered the question for the ${label}, so it didn't go ahead.` }), ASKING_MS);
           if (going) going.asking = true;
           finished = Date.now();
-          if (requester) {
-            asked = crypto.randomUUID();
-            this.remote.set(asked, { call, node: attached(requester).node, target: attachment.conn });
-            const question = `On your ${label}: ${plain(String(prompt ?? ""), 300) || "a step that needs your yes"}`;
-            const expires = Date.now() + ASKING_MS;
-            const asker = attached(requester);
-            if (asker.kind === "ios") this.ctx.waitUntil(this.notify(asker.home, asker.node, confirmPush(asked, going?.turn.private ? PRIVATE_CONFIRM : question, expires)));
-            requester.send(JSON.stringify({
-              type: "confirm", id: asked, prompt: question, kind: "other",
-              device: attachment.device ?? "mac", remote: true, expires_at: expires,
-            }));
-          }
-          last = { state: "acting", device: attachment.device ?? "mac", step: requester ? `Waiting for your yes for the ${label}` : `Waiting for your yes on the ${label}` };
+          last = { state: "acting", device: attachment.device ?? "mac", step: `Waiting for your yes on the ${label}` };
           if (going) going.status = last;
           send();
         },
@@ -1651,18 +1685,12 @@ export class Home extends DurableObject<Env> {
    * hello. Another device is admitted afresh right before each call a request makes to it.
    */
   private devices(): Device[] {
-    const online: { conn: string; kind: Kind; name: string; at: number }[] = [];
+    const online: { conn: string; kind: Kind; name: string; at: number; remote: boolean }[] = [];
     for (const ws of this.ctx.getWebSockets()) {
-      const { conn, kind, name, at } = attached(ws);
-      if (conn && kind) online.push({ conn, kind, name: name ?? KIND[kind].label, at: at ?? 0 });
+      const { conn, kind, name, at, remote } = attached(ws);
+      if (conn && kind) online.push({ conn, kind, name: name ?? KIND[kind].label, at: at ?? 0, remote: remote === true });
     }
     return prefixed(online.sort((a, b) => a.at - b.at));
-  }
-
-  /** The kind of the other device a run holds a call on, waiting for a yes there. */
-  private deviceOn(run: Run): Kind | undefined {
-    for (const ws of this.ctx.getWebSockets()) if (run.on.has(attached(ws).conn ?? "")) return attached(ws).kind;
-    return undefined;
   }
 
   /** Whether run `from` is waiting, itself or through the runs it waits for, for run `to`: if so, `to` waiting for `from` would never end. */
@@ -1747,8 +1775,8 @@ export class Home extends DurableObject<Env> {
     const mine = this.pendingNode === attached(ws).node;
     const held = [...this.runs.values()].filter((run) => run.from === from && run.asking);
     if (held.length && (affirmative(text) || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {
-      const where = KIND[this.deviceOn(held[0]) ?? "windows"].label;
-      if (affirmative(text)) return void await this.say(ws, id, text, undefined, held.some((run) => run.on.size) ? `Tap Allow on the question to let the ${where} go ahead.` : `Answer the question on the ${where} itself.`);
+      const where = KIND[attached(ws).kind ?? "mac"].label;
+      if (affirmative(text)) return void await this.say(ws, id, text, undefined, `Answer the question on the ${where} itself.`);
       for (const run of held) {
         run.quiet = true;
         run.turn.abort.abort();
@@ -1815,7 +1843,7 @@ export class Home extends DurableObject<Env> {
       status(now);
     };
     const devices = this.devices();
-    const me = devices.find((device) => device.conn === from) ?? { conn: from ?? "", kind: "mac" as Kind, name: "Mac", prefix: "mac", label: "Mac" };
+    const me = devices.find((device) => device.conn === from) ?? { conn: from ?? "", kind: "mac" as Kind, name: "Mac", prefix: "mac", label: "Mac", remote: false };
     const elsewhere = devices.filter((device) => device !== me);
     const picked = target(text, me, elsewhere);
     const away = await Promise.all((picked ? [picked] : []).map(async (device) => {
@@ -1829,6 +1857,10 @@ export class Home extends DurableObject<Env> {
       };
       const call = other.call;
       other.call = async (tool, args) => {
+        if (!(await this.admitted(ws, true))) {
+          turn.abort.abort();
+          return { ok: false, error: `Your ${me.label} isn't signed in to Remy any more.` };
+        }
         if (!(await this.admitted(socket, true))) return { ok: false, error: `The ${device.label} isn't signed in to Remy any more.` };
         if (!run.on.has(device.conn)) {
           run.on.add(device.conn);

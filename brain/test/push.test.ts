@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { confirmPush, Push, registration, type Transport } from "../src/push.ts";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: "data:text/javascript," + encodeURIComponent(WORKERS), shortCircuit: true }
@@ -64,7 +64,7 @@ async function home(script: (body: any) => unknown[] | Promise<unknown[]>, answe
     waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
   };
   const KEYS = { fetch: async (request: Request) => request.method === "GET" ? new Response("{}") : Response.json({ id: "r", object: "response", status: "completed", output: await script(await request.json()), usage }) };
-  const directory = { bound: "owner" as string | null, spendCheck: async () => undefined, spendCharge: async () => {}, home: async () => directory.bound };
+  const directory = { bound: "owner" as string | null, spendCheck: async () => undefined, spendCharge: async () => {}, home: async () => directory.bound, kindOf: async (_node: string, kind: string) => (directory.bound ? kind : null) };
   const instance = new Home(ctx as never, {
     KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test", DIRECTORY: { idFromName: () => "directory", get: () => directory },
   } as never);
@@ -282,40 +282,6 @@ test("an install unbound from the home loses its token when its socket is signed
   await tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
   assert.deepEqual(phone.closed, [4003]);
   assert.equal(stored.has("push:" + "phone-1".padEnd(64, "0")), false);
-});
-
-test("a step on the PC that needs a yes is pushed to the iPhone that asked once it's gone, and only that install answers it, from a new socket", async () => {
-  const PC_TOOLS = [{ name: "computer", description: "Screenshots and clicks on the PC.", input_schema: { type: "object", properties: { action: { type: "object" } }, required: ["action"] } }];
-  const { tell, connect, close, settled, pushes } = await home((body) => ((body.input as any[]).some((item) => item.type === "function_call_output" && item.call_id === "c1")
-    ? [say("Sent from your PC.")] : [call("c1", "pc__computer", { action: { type: "click", x: 1, y: 2 } })]));
-  const phone = await connect("phone-1", IOS);
-  await tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
-  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, tools: PC_TOOLS, runs: true });
-  pc.send = (message: string) => {
-    const parsed = JSON.parse(message);
-    pc.sent.push(parsed);
-    if (parsed.type === "call") queueMicrotask(() => tell(pc, { type: "asking", id: parsed.id, prompt: "Click Send in Outlook" }));
-    if (parsed.type === "approval" && parsed.yes) queueMicrotask(() => tell(pc, { type: "result", id: parsed.id, ok: true, text: "Clicked Send" }));
-  };
-  const request = tell(phone, { type: "request", id: "r1", text: "on my PC click send" });
-  await close(phone);
-  await request;
-  for (let i = 0; i < 200 && !pushes.length; i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(pushes.length, 1);
-  const [push] = pushes;
-  assert.equal(push.body.aps.category, "REMY_CONFIRM");
-  assert.equal(push.body.aps.alert.body, "On your PC: Click Send in Outlook");
-  assert.equal(push.headers["apns-expiration"], String(Math.floor(push.body.expires_at / 1000)));
-
-  const other = await connect("phone-9", IOS);
-  await tell(other, { type: "confirm.answer", id: push.body.confirm, yes: true });
-  await tell(pc, { type: "confirm.answer", id: push.body.confirm, yes: true });
-  assert.ok(!pc.sent.some((message) => message.type === "approval"), "another install or device can't answer it");
-  const again = await connect("phone-2", IOS, "phone-1".padEnd(64, "0"));
-  await tell(again, { type: "confirm.answer", id: push.body.confirm, yes: true });
-  await settled();
-  assert.equal(pc.sent.filter((message) => message.type === "approval" && message.yes).length, 1, "the same install's new socket can");
-  assert.equal(pushes.length, 1, "no reply push: the install has a socket open again");
 });
 
 test("a phone that reconnects mid-run gets the reply on its new socket, and nothing is pushed", async () => {

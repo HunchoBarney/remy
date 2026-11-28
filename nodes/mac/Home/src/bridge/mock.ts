@@ -463,7 +463,7 @@ export class MockBrain implements Bridge {
       this.pendingBoot.push(message)
       return
     }
-    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete"]
+    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "feedback.send"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
       const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
@@ -734,6 +734,8 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "settings", settings: d.settings }, 1100)
       case "voice.start":
         return this.heyRemy()
+      case "feedback.send":
+        return this.emit({ type: "ok", id: message.id }, 600)
       case "request":
         return this.answer(message.id, message.text, "typed")
       case "open":

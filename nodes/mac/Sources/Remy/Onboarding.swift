@@ -1,0 +1,702 @@
+import AppKit
+import ApplicationServices
+import AVFoundation
+import CoreGraphics
+import RemyBuddy
+import SwiftUI
+
+/// What Remy needs from macOS, in the order first run asks for it.
+enum Permission: CaseIterable, Identifiable {
+    case microphone, accessibility, screenRecording, automation
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .microphone: "Microphone"
+        case .accessibility: "Accessibility"
+        case .screenRecording: "Screen Recording"
+        case .automation: "Automation"
+        }
+    }
+
+    var headline: String {
+        switch self {
+        case .microphone: "Let Remy hear you"
+        case .accessibility: "Let Remy use your apps"
+        case .screenRecording: "Let Remy see your screen"
+        case .automation: "Let Remy change settings"
+        }
+    }
+
+    var line: String {
+        switch self {
+        case .microphone: "It listens for “Hey Remy”, then for what you ask."
+        case .accessibility: "So it can click and type for you, when you ask."
+        case .screenRecording: "Only when a task needs it."
+        case .automation: "Things like dark mode and Do Not Disturb."
+        }
+    }
+
+    var granted: Bool {
+        switch self {
+        case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        case .accessibility: AXIsProcessTrusted()
+        case .screenRecording: CGPreflightScreenCaptureAccess()
+        case .automation: Automation.status() == .granted
+        }
+    }
+
+    /// Missing in a way first run can fix. Automation counts only when macOS
+    /// has an answer for System Events, so a Mac where it isn't running
+    /// doesn't open the window for it; a request asks then instead.
+    var missing: Bool {
+        guard self == .automation else { return !granted }
+        return [.denied, .notAsked].contains(Automation.status())
+    }
+
+    /// Whether pressing Allow raises the system's own prompt rather than opening System Settings.
+    var prompts: Bool {
+        switch self {
+        case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
+        case .automation: Automation.status() != .denied
+        default: false
+        }
+    }
+
+    var settingsURL: URL {
+        let pane = switch self {
+        case .microphone: "Privacy_Microphone"
+        case .accessibility: "Privacy_Accessibility"
+        case .screenRecording: "Privacy_ScreenCapture"
+        case .automation: "Privacy_Automation"
+        }
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
+    }
+
+    /// The system's own prompt when it still has one, else the Settings pane.
+    /// Accessibility and Screen Recording are registered first, so Remy is
+    /// already in the pane's list.
+    @MainActor
+    func ask() async {
+        switch self {
+        case .microphone where AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined:
+            _ = await AVCaptureDevice.requestAccess(for: .audio)
+            return
+        case .accessibility:
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        case .screenRecording:
+            CGRequestScreenCaptureAccess()
+        case .automation:
+            guard await Automation.ask() == .denied else { return }
+        default:
+            break
+        }
+        NSWorkspace.shared.open(settingsURL)
+    }
+}
+
+/// Automation is granted per target app. First run asks for System Events,
+/// which settings like dark mode and Do Not Disturb go through; the others
+/// (Spotify, Notes, Mail) are asked the first time a request uses them.
+enum Automation {
+    enum Status { case granted, denied, notAsked, unknown }
+
+    static let systemEvents = "com.apple.systemevents"
+
+    /// Never prompts unless asked to. macOS answers only while System Events runs.
+    nonisolated static func status(ask: Bool = false) -> Status {
+        let target = NSAppleEventDescriptor(bundleIdentifier: systemEvents)
+        guard let desc = target.aeDesc else { return .unknown }
+        switch Int(AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, ask)) {
+        case Int(noErr): return .granted
+        case errAEEventNotPermitted: return .denied
+        case errAEEventWouldRequireUserConsent: return .notAsked
+        default: return .unknown
+        }
+    }
+
+    /// Starts System Events in the background, then shows macOS's prompt for it.
+    static func ask() async -> Status {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        _ = try? await NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Library/CoreServices/System Events.app"),
+                                                          configuration: configuration)
+        return await Task.detached { status(ask: true) }.value
+    }
+}
+
+/// This install's account on the brain: an invite code redeemed on first
+/// run binds the install to its owner's home (JARA-91's /v1/account). The
+/// same code signs in again on a reinstall or another Mac.
+enum Account {
+    enum Status { case signedIn, signedOut, unknown }
+
+    enum RedeemError: Error {
+        case invalid, usedUp, otherAccount, rateLimited, unreachable
+
+        var message: String {
+            switch self {
+            case .invalid: "That code doesn't work."
+            case .usedUp: "That code is already in use on too many Macs."
+            case .otherAccount: "This Mac is signed in to another account."
+            case .rateLimited: "Too many tries. Wait a while and try again."
+            case .unreachable: "Remy can't reach its home. Try again."
+            }
+        }
+    }
+
+    /// Signed out only when the brain says so. A brain without accounts, or
+    /// one out of reach, never holds first run up.
+    static func status() async -> Status {
+        guard let (status, error) = await call("v1/account", method: "GET") else { return .unknown }
+        if status == 200 { return .signedIn }
+        return status == 404 && error == "no_account" ? .signedOut : .unknown
+    }
+
+    static func redeem(_ code: String) async throws(RedeemError) {
+        let body = try? JSONSerialization.data(withJSONObject: ["code": code.trimmingCharacters(in: .whitespacesAndNewlines)])
+        guard let (status, _) = await call("v1/account/redeem", method: "POST", body: body) else { throw .unreachable }
+        switch status {
+        case 200..<300: return
+        case 400: throw .invalid
+        case 409: throw .otherAccount
+        case 410: throw .usedUp
+        case 429: throw .rateLimited
+        default: throw .unreachable
+        }
+    }
+
+    private static func call(_ path: String, method: String, body: Data? = nil) async -> (Int, String?)? {
+        guard let token = try? await Services.installToken() else { return nil }
+        var request = URLRequest(url: Services.brain.appending(path: path), timeoutInterval: 6)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { return nil }
+        let error = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+        return (status, error)
+    }
+}
+
+/// First run: one window that signs in, then asks for each missing
+/// permission in turn with its live status, then waits to hear “Hey Remy”.
+/// A Mac that has everything never sees it. Screen Recording applies only
+/// in a new process, so Remy relaunches after it and picks up where it was.
+@MainActor
+@Observable
+final class Onboarding {
+    enum Step: Hashable {
+        case signIn
+        case permission(Permission)
+        case apps
+        case hello
+    }
+
+    static let resumeKey = "onboarding.inProgress"
+    /// Set once first run is finished, or was never needed; the brain hears it on hello as onboarded.
+    static let doneKey = "onboarding.done"
+
+    var steps: [Step] = []
+    var index = 0
+    var granted: Set<Permission> = []
+    var code = ""
+    var redeeming = false
+    var codeError: String?
+    var askedScreen = false
+    var heard = false
+    /// Remy's voice state while the window shows, for the mark.
+    var voice: RemyState = .idle
+    var level = 0.0
+    /// The apps step's tiles, over the brain's apps bridge.
+    let apps = AppConnections()
+
+    @ObservationIgnored private let check: (Permission) -> Bool
+    @ObservationIgnored let prompts: (Permission) -> Bool
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var window: NSWindow?
+    @ObservationIgnored private var poll: Task<Void, Never>?
+    @ObservationIgnored private var advancing: Task<Void, Never>?
+    @ObservationIgnored private var activeObserver: NSObjectProtocol?
+    @ObservationIgnored private var closeObserver: NSObjectProtocol?
+    @ObservationIgnored private var start: (() -> Void)?
+    @ObservationIgnored private var relaunching = false
+
+    init(check: @escaping (Permission) -> Bool = { $0.granted }, prompts: @escaping (Permission) -> Bool = { $0.prompts },
+         defaults: UserDefaults = .standard) {
+        self.check = check
+        self.prompts = prompts
+        self.defaults = defaults
+    }
+
+    var step: Step { steps.indices.contains(index) ? steps[index] : .hello }
+
+    /// What this Mac still needs, in order. Hello follows any other step, and
+    /// a first run that relaunched for Screen Recording always ends with it.
+    static func plan(account: Account.Status, missing: [Permission], resuming: Bool) -> [Step] {
+        var steps: [Step] = account == .signedOut ? [.signIn] : []
+        steps += missing.map(Step.permission)
+        if !steps.isEmpty || resuming { steps += [.apps, .hello] }
+        return steps
+    }
+
+    static func steps(defaults: UserDefaults = .standard) async -> [Step] {
+        plan(account: await Account.status(), missing: Permission.allCases.filter(\.missing),
+             resuming: defaults.bool(forKey: resumeKey))
+    }
+
+    /// Shows the window. The start closure arms the voice and the brain link:
+    /// at the hello step, or when the window closes before it.
+    func show(_ steps: [Step], start: @escaping () -> Void) {
+        self.steps = steps
+        self.start = start
+        index = 0
+        defaults.set(true, forKey: Self.resumeKey)
+        let window = Self.window()
+        let host = NSHostingView(rootView: OnboardingView(model: self))
+        host.sizingOptions = []
+        window.contentView = host
+        window.center()
+        self.window = window
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closed() }
+        }
+        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cameBack() }
+        }
+        poll = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                self?.refresh()
+            }
+        }
+        entered()
+    }
+
+    /// The first-run window: titled with only a close button, so the brand
+    /// sits beside it in the title bar.
+    static func window() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: OnboardingView.size),
+                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = "Set up Remy"
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.setFrame(NSRect(origin: .zero, size: OnboardingView.size), display: false)
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        return window
+    }
+
+    // MARK: actions
+
+    func redeem() async {
+        guard !redeeming, !code.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        redeeming = true
+        codeError = nil
+        defer { redeeming = false }
+        do {
+            try await Account.redeem(code)
+            advance()
+        } catch {
+            codeError = error.message
+        }
+    }
+
+    func allow(_ permission: Permission) async {
+        if permission == .screenRecording { askedScreen = true }
+        await permission.ask()
+        refresh()
+    }
+
+    func advance() {
+        advancing?.cancel()
+        advancing = nil
+        guard index + 1 < steps.count else { return finish() }
+        index += 1
+        entered()
+    }
+
+    func finish() {
+        defaults.removeObject(forKey: Self.resumeKey)
+        defaults.set(true, forKey: Self.doneKey)
+        window?.close()
+    }
+
+    /// Remy's voice state, from the app. Hearing the wake phrase passes the last step.
+    func voiceChanged(_ state: RemyState) {
+        voice = state
+        if step == .hello, state == .listening { heard = true }
+    }
+
+    // MARK: private
+
+    private func entered() {
+        if step == .apps || step == .hello { begin() }
+        if step == .apps { apps.refresh() }
+        refresh()
+    }
+
+    private func begin() {
+        let start = self.start
+        self.start = nil
+        start?()
+    }
+
+    /// Ticks off what's allowed, and moves on a beat after the current step's permission is.
+    private func refresh() {
+        guard case .permission(let current) = step else { return }
+        let now = check(current)
+        if now { granted.insert(current) } else { granted.remove(current) }
+        guard now, advancing == nil else { return }
+        let at = index
+        advancing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard let self, !Task.isCancelled, self.index == at else { return }
+            self.advance()
+        }
+    }
+
+    /// Back from System Settings after asking for Screen Recording: relaunch so it applies.
+    private func cameBack() {
+        if step == .apps { apps.cameBack() }
+        guard askedScreen, step == .permission(.screenRecording), !check(.screenRecording) else { return }
+        relaunching = true
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+    }
+
+    private func closed() {
+        poll?.cancel()
+        advancing?.cancel()
+        for observer in [activeObserver, closeObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
+        activeObserver = nil
+        closeObserver = nil
+        window = nil
+        if !relaunching { defaults.removeObject(forKey: Self.resumeKey) }
+        begin()
+    }
+}
+
+struct OnboardingView: View {
+    /// The whole window, title bar included: the brand sits in the title bar beside the close button.
+    static let size = CGSize(width: 520, height: 410)
+    static let titleBar: CGFloat = 32
+
+    @Bindable var model: Onboarding
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var codeFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            RemyBrand()
+                .frame(height: Self.titleBar)
+                .padding(.leading, 34)
+            ZStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 0) {
+                    stage.frame(maxWidth: .infinity, minHeight: model.step == .apps ? 240 : 200, maxHeight: model.step == .apps ? 240 : 200)
+                    copy.padding(.top, 22)
+                }
+                .id(model.index)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .opacity.combined(with: .offset(x: 28)),
+                    removal: .opacity.combined(with: .offset(x: -28))))
+            }
+            .frame(maxWidth: .infinity, alignment: .top)
+            Spacer(minLength: 0)
+            footer
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(alignment: .top) { DitherBand().frame(height: 250) }
+        .ignoresSafeArea()
+        .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0), value: model.index)
+    }
+
+    private var face: RemyState {
+        guard model.step == .hello else { return .idle }
+        return model.heard ? .done : model.voice
+    }
+
+    // MARK: stage
+
+    @ViewBuilder private var stage: some View {
+        switch model.step {
+        case .signIn:
+            DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: 340, y: 150), to: InviteTicket.target, leaves: true)) { frame in
+                InviteTicket(code: $model.code, focused: $codeFocused, press: frame.on) { Task { await model.redeem() } }
+                    .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.red) }
+            }
+        case .permission(let permission):
+            PermissionDemo(permission: permission, prompts: model.prompts(permission), granted: model.granted.contains(permission))
+        case .apps:
+            DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: AppGrid.width + 30, y: 170), to: AppGrid.target, leaves: true)) { frame in
+                AppGrid(apps: model.apps, press: (1 - frame.press) / 0.14)
+                    .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.blue) }
+            }
+        case .hello:
+            HelloStage(state: face, level: model.level, heard: model.heard)
+        }
+    }
+
+    // MARK: copy
+
+    private var copy: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(headline).font(.system(size: 22, weight: .semibold))
+            Text(line).font(.system(size: 13)).foregroundStyle(lineIsError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            if case .permission(let permission) = model.step {
+                status(model.granted.contains(permission) ? "Allowed" : waiting(permission), done: model.granted.contains(permission))
+                    .padding(.top, 8)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 32)
+    }
+
+    private var headline: String {
+        switch model.step {
+        case .signIn: "Welcome to Remy"
+        case .permission(let permission): permission.headline
+        case .apps: "Connect your apps"
+        case .hello: model.heard ? "You're all set" : "Say “Hey Remy”"
+        }
+    }
+
+    private var line: String {
+        switch model.step {
+        case .signIn: model.codeError ?? "Enter the code from your invite."
+        case .permission(let permission): permission.line
+        case .apps: model.apps.note ?? "Connect the apps you live in. Remy only touches them when you ask."
+        case .hello:
+            if model.heard { "Ask for anything, any time." }
+            else if case .error(let why) = model.voice { why ?? "Remy can't hear you." }
+            else { "Try it now." }
+        }
+    }
+
+    private var lineIsError: Bool {
+        switch model.step {
+        case .signIn: model.codeError != nil
+        case .hello: !model.heard && { if case .error = model.voice { true } else { false } }()
+        default: false
+        }
+    }
+
+    private func waiting(_ permission: Permission) -> String {
+        permission == .screenRecording && model.askedScreen ? "Remy restarts when you come back" : "Not allowed"
+    }
+
+    private func status(_ text: String, done: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundStyle(done ? Color.green : Color.secondary)
+                .contentTransition(.symbolEffect(.replace))
+            Text(text).contentTransition(.opacity)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: done)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: footer
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            dots
+            Spacer()
+            switch model.step {
+            case .signIn:
+                Button {
+                    Task { await model.redeem() }
+                } label: {
+                    if model.redeeming { ProgressView().controlSize(.small).frame(width: 64) } else { Text("Continue").frame(minWidth: 64) }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.code.trimmingCharacters(in: .whitespaces).isEmpty || model.redeeming)
+            case .permission(let permission):
+                if model.granted.contains(permission) {
+                    Button("Continue") { model.advance() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Not now") { model.advance() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    Button(model.prompts(permission) ? "Allow" : "Open System Settings") { Task { await model.allow(permission) } }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+            case .apps:
+                if !model.apps.anyConnected {
+                    Button("Not now") { model.advance() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Continue") { model.advance() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            case .hello:
+                if model.heard {
+                    Button("Done") { model.finish() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Skip") { model.finish() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .controlSize(.large)
+        .padding(.horizontal, 32)
+        .padding(.bottom, 24)
+    }
+
+    private var dots: some View {
+        HStack(spacing: 5) {
+            ForEach(model.steps.indices, id: \.self) { index in
+                Capsule()
+                    .fill(index <= model.index ? Color.primary.opacity(0.7) : Color.primary.opacity(0.15))
+                    .frame(width: index == model.index ? 16 : 6, height: 6)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Step \(model.index + 1) of \(model.steps.count)")
+    }
+}
+
+/// Sign-in: the invite as a ticket holding the real code field, marked with
+/// the mark's four colours. The cursor shows where to type, then steps aside.
+private struct InviteTicket: View {
+    static let target = CGPoint(x: 58, y: 60)
+
+    @Binding var code: String
+    var focused: FocusState<Bool>.Binding
+    let press: Double
+    let submit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 3) {
+                        ForEach([AgentColor.red, AgentColor.green, AgentColor.blue, AgentColor.pink], id: \.self) { Circle().fill($0).frame(width: 5, height: 5) }
+                    }
+                    Text("INVITE CODE")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(1.2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(height: 12)
+                TextField("REMY-XXXX-XXXX", text: $code)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15, design: .monospaced))
+                    .focused(focused)
+                    .onSubmit(submit)
+                    .onAppear { focused.wrappedValue = true }
+                    .padding(.horizontal, 10)
+                    .frame(width: 260, height: 32)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(focused.wrappedValue ? 0.9 : 0.25 + 0.5 * press), lineWidth: focused.wrappedValue ? 2 : 1))
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 28)
+            .padding(.vertical, 22)
+        }
+        .frame(width: 310, height: 98)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
+    }
+}
+
+/// A permission step: the prompt or Settings pane the user is about to see,
+/// with the cursor in the step's colour doing what they'll do. Once macOS
+/// says yes, the control turns on and the cursor leaves.
+private struct PermissionDemo: View {
+    let permission: Permission
+    let prompts: Bool
+    let granted: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let prompt = prompts && [.microphone, .automation].contains(permission)
+        let size = prompt ? PromptMock.size : SettingsMock.size
+        let target = prompt ? PromptMock.target : SettingsMock.target
+        DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: size.width + 50, y: size.height + 30), to: target)) { frame in
+            mock(prompt: prompt, on: granted ? 1 : frame.on, press: granted ? 0 : (1 - frame.press) / 0.14)
+                .overlay(alignment: .topLeading) {
+                    CursorLayer(frame: frame, color: color).opacity(granted ? 0 : 1)
+                }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.35, bounce: 0), value: granted)
+    }
+
+    @ViewBuilder private func mock(prompt: Bool, on: Double, press: Double) -> some View {
+        if prompt {
+            switch permission {
+            case .automation: PromptMock(title: "“Remy” wants access to control “System Events”.", detail: "So it can change settings when you ask.", press: press)
+            default: PromptMock(title: "“Remy” would like to access the microphone.", detail: "It listens for “Hey Remy”.", press: press)
+            }
+        } else {
+            switch permission {
+            case .microphone:
+                SettingsMock(pane: "Microphone", symbol: "mic.fill", tint: .orange, detail: "Allow the apps below to use the microphone.", row: "Remy", on: on)
+            case .accessibility:
+                SettingsMock(pane: "Accessibility", symbol: "accessibility", tint: .blue, detail: "Allow the apps below to control your computer.", row: "Remy", on: on)
+            case .screenRecording:
+                SettingsMock(pane: "Screen & System Audio Recording", symbol: "record.circle", tint: .red, detail: "Allow the apps below to record the screen.", row: "Remy", on: on)
+            case .automation:
+                SettingsMock(pane: "Automation", symbol: "gearshape.2.fill", tint: .gray, detail: "Allow Remy to control these apps.", row: "System Events", on: on)
+            }
+        }
+    }
+
+    private var color: Color {
+        switch permission {
+        case .microphone: AgentColor.green
+        case .accessibility: AgentColor.blue
+        case .screenRecording: AgentColor.pink
+        case .automation: AgentColor.red
+        }
+    }
+}
+
+/// The last step: Remy itself, listening, with the mark's four colours as
+/// its voice meter. The meter follows the voice level directly, unanimated.
+private struct HelloStage: View {
+    let state: RemyState
+    let level: Double
+    let heard: Bool
+
+    var body: some View {
+        VStack(spacing: 18) {
+            RemyFace(size: 76, state: state, level: level)
+            HStack(spacing: 5) {
+                ForEach(Array(zip([AgentColor.red, AgentColor.green, AgentColor.blue, AgentColor.pink], [0.7, 1, 0.85, 0.6]).enumerated()), id: \.offset) { _, bar in
+                    Capsule()
+                        .fill(bar.0)
+                        .frame(width: 6, height: heard ? 6 : 6 + 22 * min(max(level, 0), 1) * bar.1)
+                }
+            }
+            .frame(height: 28)
+        }
+    }
+}

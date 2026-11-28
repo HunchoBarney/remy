@@ -1,4 +1,5 @@
 import type { Accounts } from "./accounts.ts";
+import { KIND } from "./devices.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
@@ -12,8 +13,8 @@ export interface ApiDeps {
   checkInstall(token: string): Promise<number>;
   accounts: Accounts;
   inbox: Inbox;
-  /** The admin command's bearer token (the ADMIN_TOKEN secret); without it there are no admin routes. */
-  adminToken?: string;
+  /** admin.mjs's bearer token on the public URL (the CLI_TOKEN secret); without it the public URL has no admin routes. */
+  cliToken?: string;
   /** Today's spend counter (src/spend.ts). */
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
@@ -28,13 +29,8 @@ export interface ApiDeps {
   /** Signs out a removed account's home and deletes its apps, memory and storage. */
   wipe?(home: string): Promise<void>;
   /**
-   * Whether the owner may re-issue an account's code (ADMIN_REISSUE = "on"). A reissue hands the account's home to
-   * whoever redeems the new code, so it stays off until admin calls leave the public URL (KAR-269).
-   */
-  reissue?: boolean;
-  /**
    * Whether the admin command may put a Mac in the owner's home, by owner code or by hash (ADMIN_OWNER_GRANT = "on").
-   * Off by default, so ADMIN_TOKEN alone can't grant the owner's home: turning it on needs the Cloudflare account.
+   * Off by default, so the dashboard alone can't grant the owner's home: turning it on needs the Cloudflare account.
    */
   ownerGrant?: boolean;
   /** jarvis-keys' InstallAdmin, which admits installs; without it (local runs) nothing is admitted there. */
@@ -103,7 +99,6 @@ async function readJSON(request: Request, limit: number): Promise<Record<string,
 export async function api(request: Request, deps: ApiDeps): Promise<Response | null> {
   const { pathname } = new URL(request.url);
   const method = request.method;
-  if (pathname.startsWith("/admin/")) return admin(request, pathname, method, deps);
   const route = `${method} ${pathname}`;
   if (!["GET /v1/account", "POST /v1/account/redeem", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
   const token = bearer(request);
@@ -255,9 +250,31 @@ async function admit(deps: ApiDeps, dry: boolean) {
   return { dry, total: rows.length, ok: rows.filter((row) => row.ok).length, installs: rows };
 }
 
-async function admin(request: Request, pathname: string, method: string, deps: ApiDeps): Promise<Response> {
-  if (!deps.adminToken) return new Response("Not found\n", { status: 404 });
-  if ((await sha256(bearer(request))) !== (await sha256(deps.adminToken))) return error(401, "unauthorized");
+/**
+ * Where an admin call came from: the owner's dashboard over the brain's BrainAdmin service binding, which no request
+ * from the internet can reach, or admin.mjs on the public URL with CLI_TOKEN.
+ */
+export type AdminVia = "binding" | "cli";
+
+/**
+ * What admin.mjs may do on the public URL: read accounts, usage and installs, and run the backfill. Feedback, crash
+ * reports, inviting, reissuing, revoking, wiping and granting the owner's home are the dashboard's, over the binding,
+ * and so is every route added later.
+ */
+const CLI_ROUTES = /^(GET \/admin\/(accounts|usage|installs)|POST \/admin\/admit)$/;
+
+/** The owner's admin routes (`/admin/*`), for the dashboard over the binding or the narrower set admin.mjs may call. */
+export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  const method = request.method;
+  if (via === "cli") {
+    if (!deps.cliToken) return new Response("Not found\n", { status: 404 });
+    if ((await sha256(bearer(request))) !== (await sha256(deps.cliToken))) {
+      console.error(JSON.stringify({ event: "admin_unauthorized" }));
+      return error(401, "unauthorized");
+    }
+    if (!CLI_ROUTES.test(`${method} ${pathname}`)) return error(403, "binding_only");
+  }
   const limit = Math.min(Math.max(Number(new URL(request.url).searchParams.get("limit")) || 50, 1), 500);
   if (method === "POST" && pathname === "/admin/invites") {
     const body = await readJSON(request, JSON_BYTES);
@@ -271,7 +288,6 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
   const reissue = /^\/admin\/accounts\/([^/]+)\/code$/.exec(pathname);
   if (method === "POST" && reissue) {
-    if (!deps.reissue) return error(403, "reissue_off");
     if (!reissue[1].startsWith("acct_")) return error(404, "not_found");
     const holders = deps.accounts.installs(reissue[1]).map((row) => row.install);
     const demoted = await Promise.all(holders.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")));
@@ -315,7 +331,8 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && (owned || pathname === "/admin/owner-code") && !deps.ownerGrant) return error(403, "owner_grant_off");
   if (method === "POST" && owned) {
     const install = owned[1];
-    if (!HASH.test(install)) return error(400, "invalid");
+    const kind = new URL(request.url).searchParams.get("kind");
+    if (!HASH.test(install) || (kind !== null && !Object.hasOwn(KIND, kind))) return error(400, "invalid");
     const bound = deps.accounts.home(install);
     if (bound && bound !== OWNER && !bound.startsWith("install:")) return error(409, "already_bound");
     if (deps.admission) {
@@ -336,8 +353,9 @@ async function admin(request: Request, pathname: string, method: string, deps: A
     }
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);
-    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
-    return json({ install, home: OWNER, tier: "developer" });
+    if (kind) deps.accounts.setKind(install, kind);
+    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(kind ? { kind } : {}) }));
+    return json({ install, home: OWNER, tier: "developer", ...(kind ? { kind } : {}) });
   }
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
   if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));

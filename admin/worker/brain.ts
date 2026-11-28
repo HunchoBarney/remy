@@ -31,12 +31,12 @@ const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10);
 /** Not on this brain yet: a route that isn't deployed answers 404 with plain text. */
 class Missing extends Error {}
 
-/** The brain's /admin routes over the service binding, with the ADMIN_TOKEN it already checks. */
-export function brainSource(brain: Fetcher, token: string): Source {
+/** The brain's /admin routes on its BrainAdmin entrypoint; the service binding is what lets the dashboard in, so there's no token. */
+export function brainSource(brain: Fetcher): Source {
   async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
     const reply = await brain.fetch(`https://remy-brain${path}`, {
       method,
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: body === undefined ? {} : { "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const json = /application\/json/.test(reply.headers.get("content-type") ?? "") ? ((await reply.json()) as Record<string, unknown>) : undefined;

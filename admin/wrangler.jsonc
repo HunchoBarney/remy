@@ -1,6 +1,7 @@
 // remy-admin: the owner's dashboard. Cloudflare Access must sit in front of it (see README.md);
 // the Worker also checks the Access token itself, so without Access nothing gets in.
-// Secrets (wrangler secret put): ADMIN_TOKEN (the brain's), CSRF_SECRET (32+ random bytes).
+// Secrets (wrangler secret put): CSRF_SECRET (32+ random bytes), and PASSKEY_ENROLL only while setting up Touch ID.
+// The brain's /admin routes exist only on its BrainAdmin entrypoint, reached through this binding (KAR-269).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "remy-admin",
@@ -13,7 +14,7 @@
   "observability": { "enabled": true, "logs": { "invocation_logs": false } },
   "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "AdminStore" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AdminStore"] }],
-  "services": [{ "binding": "BRAIN", "service": "remy-brain" }],
+  "services": [{ "binding": "BRAIN", "service": "remy-brain", "entrypoint": "BrainAdmin" }],
   "vars": {
     // Set at deploy, not here: the repository is public.
     "OWNER_EMAIL": "",
