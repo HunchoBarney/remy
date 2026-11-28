@@ -177,7 +177,9 @@ class ToolBox:
         self._apps: tuple[float, list[tuple[str, str]]] | None = None
         self._asking = 0
         self._holder: str | None = None  # the call whose approved step is still on its way (glide, press)
-        self._typed: dict[int, str] = {}  # per window where Enter runs a command: what Remy typed since its last Enter
+        # Where Enter last ran a command (its window and focused control) and what Remy typed there since its
+        # last Enter. Any other target, and any click, starts it over: a terminal's tabs share one window.
+        self._typed: tuple[tuple, str] | None = None
 
     async def run(self, call: Call, ask: Asker) -> Result:
         handler = {
@@ -245,7 +247,8 @@ class ToolBox:
         if not read_label:
             return window, policy.Element(), "", None, None
         element = self.desktop.element_at(x, y)
-        menu = element.control_type == "MenuItem" or window is not None and window.class_name in policy.MENU_CLASSES
+        menu = element.control_type in ("MenuItem", "Button", "SplitButton") or (
+            window is not None and window.class_name in policy.MENU_CLASSES)
         return (window, element, self._context(window, element.name), self.desktop.shell_item_at(x, y),
                 self.desktop.selected_paths() if menu else None)
 
@@ -258,7 +261,7 @@ class ToolBox:
         focus = self.desktop.focused_element()
         context = self._context(window, focus.name) if focus.control_type in policy.PRESSABLE else ""
         line = self.desktop.terminal_text() if policy.runs_commands(window, focus) else None
-        selection = self.desktop.selected_paths() if focus.control_type == "MenuItem" else None
+        selection = self.desktop.selected_paths() if focus.control_type in ("MenuItem", "Button", "SplitButton") else None
         return window, focus, context, line, selection
 
     def _final(self, call: Call, act: Callable[[], None], points: list[tuple[float, float]] = (),
@@ -346,8 +349,12 @@ class ToolBox:
             x, y = self._point(action)
             presses = kind in ("click", "double_click")
             window, element, context, item, selection = await self.on_desktop(self._mouse_target, x, y, presses)
+            button = action.get("button") if action.get("button") in ("left", "right", "middle") else "left"
             if presses:
-                decision = policy.mouse_decision(kind, element, context, window, item, d.open_handler, selection)
+                self._typed = None
+                owner = await self.on_desktop(d.foreground) if selection is not None else None
+                decision = policy.mouse_decision(kind, element, context, window, item, d.open_handler, selection,
+                                                 owner, button)
                 stop, _ = await self._decide(decision, ask, call)
                 if stop:
                     return stop
@@ -361,7 +368,6 @@ class ToolBox:
                 dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
                 await self.on_desktop(self._final(call, lambda: d.scroll(x, y, dx, dy), **check))
                 return Result(ok=True, text=f"Scrolled at ({x:.0f}, {y:.0f}).")
-            button = action.get("button") if action.get("button") in ("left", "right", "middle") else "left"
             count = 2 if kind == "double_click" else 1
             await self.on_desktop(self._final(call, lambda: d.click(x, y, button, count), **check))
             return Result(ok=True, text=f"{'Double-clicked' if count == 2 else 'Clicked'} at ({x:.0f}, {y:.0f}).")
@@ -374,9 +380,14 @@ class ToolBox:
                     points.append(self._point({"x": point[0], "y": point[1]}))
             if len(points) < 2:
                 return failed("A drag needs at least two points.")
+            self._typed = None
             await self.on_desktop(self._point_guard, *points[-1])
-            window, element, context, _, selection = await self.on_desktop(self._mouse_target, *points[0], True)
-            decision = policy.mouse_decision("drag", element, context, window, None, d.open_handler, selection)
+            window, element, context, start, selection = await self.on_desktop(self._mouse_target, *points[0], True)
+            end_window, end, _, end_item, _ = await self.on_desktop(self._mouse_target, *points[-1], True)
+            owner = await self.on_desktop(d.foreground) if selection is not None else None
+            decision = policy.stricter(
+                policy.mouse_decision("drag", element, context, window, None, d.open_handler, selection, owner),
+                policy.drop_decision(start, end_item, end, end_window))
             stop, _ = await self._decide(decision, ask, call)
             if stop:
                 return stop
@@ -405,7 +416,8 @@ class ToolBox:
                     return failed(str(error))
             window, focus, context, line, selection = await self.on_desktop(self._key_target)
             terminal = window is not None and policy.runs_commands(window, focus)
-            typed = self._typed.get(window.hwnd) if terminal else None
+            target = (window.hwnd, focus.signature) if terminal else None
+            typed = self._typed[1] if terminal and self._typed and self._typed[0] == target else None
             decision = (policy.type_decision(text, focus, window, typed, d.open_handler) if kind == "type"
                         else policy.keypress_decision(names, focus, window, context, typed, d.open_handler, selection))
             stop, asked = await self._decide(decision, ask, call)
@@ -414,10 +426,12 @@ class ToolBox:
             act = (lambda: d.type_text(text, lambda: call.stopped)) if kind == "type" else (lambda: d.press(names))
             await self.on_desktop(self._final(call, act, window=window, focus=focus, refocus=asked,
                                               line_hash=_hash(line) if asked and line is not None else None))
-            if terminal:
+            if not terminal:
+                self._typed = None
+            else:
                 entered = "\n" in text or "\r" in text if kind == "type" else "enter" in names
                 after = text.replace("\r", "\n").rsplit("\n", 1)[-1] if kind == "type" else ""
-                self._typed[window.hwnd] = after if entered else (typed or "") + (text if kind == "type" else "")
+                self._typed = (target, after if entered else (typed or "") + (text if kind == "type" else ""))
             if kind == "type":
                 return Result(ok=True, text=f"Typed {len(text)} characters.")
             return Result(ok=True, text=f"Pressed {'+'.join(names)}.")

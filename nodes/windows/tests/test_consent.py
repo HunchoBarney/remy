@@ -143,7 +143,8 @@ def test_s01_an_interpreter_never_counts_as_a_viewer(who):
 
 def test_s01_a_viewer_counts_only_for_the_types_it_shows():
     assert policy.opens_a_program("C:\\x\\a.inf", lambda extension: "notepad.exe")
-    assert policy.opens_a_program("C:\\x\\a.html", lambda extension: "chrome.exe")
+    for extension in (".html", ".htm", ".svg", ".xml", ".mht", ".url"):
+        assert policy.opens_a_program("C:\\x\\a" + extension, lambda _: "chrome|chrome.exe"), extension
     assert not policy.opens_a_program("C:\\x\\a.pdf", lambda extension: "chrome.exe")
     assert policy.opens_a_program("C:\\x\\a.txt")
 
@@ -298,3 +299,132 @@ def test_url_an_address_bar_remy_cant_read_is_only_this_pcs_to_approve():
     searched = Focus(OMNIBOX.name, OMNIBOX.control_type, OMNIBOX.class_name, value="weather in sf")
     assert keys("enter", window=CHROME, focus=searched) == Allow()
     assert policy.type_decision("https://www.google.com/search?q=x", OMNIBOX, CHROME) == Allow()
+
+
+# ---- X-01: drags ----
+
+
+def drag_on(desktop, origin=None, ask=None):
+    kwargs = {"origin": origin} if ask is None else {"origin": origin, "ask": ask}
+    return call_on(make_toolbox(desktop=desktop), {"type": "drag", "path": [[5, 5], [500, 500]]}, **kwargs)
+
+
+def two_points(desktop, start, end, start_item=None, end_item=None):
+    desktop.elements = lambda x, y: start if x < 100 else end
+    desktop.items = lambda x, y: start_item if x < 100 else end_item
+
+
+@pytest.mark.parametrize("end_item,target", [("C:\\Windows\\py.exe", "py.exe"), ("C:\\x\\run.bat", "run.bat"),
+                                             ("C:\\x\\notes.txt", "notes"), ("C:\\x\\sub\\", "sub"), (None, "Startup"),
+                                             (None, "Inbox")])
+def test_x01_dragging_a_file_asks_names_the_target_and_is_refused_remotely(end_item, target):
+    desktop = FakeDesktop()
+    desktop.at = EXPLORER
+    two_points(desktop, Element("notes.txt", "ListItem"), Element(target, "ListItem"), "C:\\x\\notes.txt", end_item)
+    asked = []
+    result = drag_on(desktop, origin="Mac")
+    assert not result.ok and "program" in result.error and desktop.actions == []
+    assert drag_on(desktop, ask=asker(asked)).ok and f"\u201c{target}\u201d" in asked[0]
+
+
+def test_x01_a_drag_that_ends_on_a_file_asks_and_one_between_named_controls_goes_ahead():
+    decision = policy.drop_decision(None, "C:\\Windows\\py.exe", Element("py.exe", "ListItem"), EXPLORER)
+    assert isinstance(decision, Ask) and decision.runs == "program"
+    assert policy.drop_decision(None, None, Element("Volume", "Slider"), NOTEPAD) == Allow()
+    assert policy.drop_decision(None, "C:\\x\\sub\\", Element("sub", "ListItem"), EXPLORER) == Allow()
+    assert policy.drop_decision(None, None, Element("", "Pane"), NOTEPAD).runs == "unnamed"
+    desktop = FakeDesktop()
+    two_points(desktop, Element("Volume", "Thumb"), Element("Volume", "Slider"))
+    assert drag_on(desktop, origin="Mac").ok and len(desktop.actions) == 1
+
+
+# ---- X-02: every menu item while a file is selected ----
+
+VBS = "C:\\x\\a.vbs"
+EXPLORER_MENU = WindowInfo(30, "explorer.exe", "#32768", hwnd=42)
+
+
+@pytest.mark.parametrize("label,container", [
+    ("Open with Command Prompt", "Menu"), ("Test", "Menu"), ("Repair", "Menu"), ("Install", "Menu"), ("Edit", "Menu"),
+    ("Run in Sandbox", "Menu"), ("Python", "Open with"), ("Notepad", "Open with"), ("Mail recipient", "Send to"),
+    ("Nearby sharing", "Share"), ("Open in Terminal", "Menu"), ("Print", "Menu"),
+])
+def test_x02_while_a_file_is_selected_every_menu_item_but_a_few_asks_by_click_and_by_enter(label, container):
+    item = Element(label, "MenuItem", container="Menu", container_name=container)
+    for window in (FILE_DIALOG_MENU, EXPLORER_MENU):
+        decision = click(item, window, selection=VBS)
+        assert isinstance(decision, Ask) and decision.runs == "program", window
+    focused = Focus(label, "MenuItem", container="Menu", container_name=container, menu_class="#32768")
+    dialog = WindowInfo(12, "notepad.exe", "#32770", "Open", hwnd=12)
+    for owner, selection in ((dialog, ""), (EXPLORER, VBS)):
+        decision = keys("enter", window=owner, focus=focused, selection=selection)
+        assert isinstance(decision, Ask) and decision.runs == "program", owner
+
+
+@pytest.mark.parametrize("label", ["Copy", "Cut", "Rename", "Properties", "New folder", "View", "Sort by", "Refresh"])
+def test_x02_the_harmless_few_go_ahead(label):
+    item = Element(label, "MenuItem", container="Menu")
+    assert click(item, EXPLORER_MENU, selection=VBS) == Allow()
+    dialog = WindowInfo(12, "notepad.exe", "#32770", "Open", hwnd=12)
+    assert keys("enter", window=dialog, focus=Focus(label, "MenuItem", container="Menu", menu_class="#32768"),
+                selection="") == Allow()
+
+
+def test_x02_open_with_send_to_and_share_ask_even_for_folders_and_paste_keeps_its_question():
+    for label, container in (("Open with", "Menu"), ("Compressed (zipped) folder", "Send to"), ("Share", "Menu")):
+        decision = click(Element(label, "MenuItem", container="Menu", container_name=container), EXPLORER_MENU,
+                         selection="C:\\x\\sub\\")
+        assert decision.runs == "program", label
+    assert click(Element("Paste", "MenuItem", container="Menu"), EXPLORER_MENU, selection=VBS).question == (
+        policy.PASTE_QUESTION)
+
+
+def test_x02_explorers_command_bar_asks_while_a_file_is_selected():
+    bar = lambda label: Element(label, "Button", container="ToolBar")
+    assert click(bar("Share"), EXPLORER, selection=VBS).runs == "program"
+    assert click(bar("Set as background"), EXPLORER, selection="C:\\x\\a.png").runs == "program"
+    assert click(bar("Copy"), EXPLORER, selection=VBS) == Allow()
+    assert click(bar("Set as background"), EXPLORER, selection="C:\\x\\sub\\") == Allow()
+    desktop = FakeDesktop()
+    desktop.at, desktop.front, desktop.label, desktop.kind, desktop.selection = EXPLORER, EXPLORER, "Rotate right", "Button", VBS
+    result = call_on(make_toolbox(desktop=desktop), CLICK, origin="Mac")
+    assert not result.ok and desktop.actions == []
+
+
+# ---- X-03: one click can open ----
+
+
+def test_x03_a_single_left_click_on_a_file_counts_as_opening_it():
+    item = Element("run", "ListItem")
+    decision = policy.mouse_decision("click", item, "", EXPLORER, "C:\\x\\run.bat", opener)
+    assert isinstance(decision, Ask) and decision.runs == "program"
+    assert policy.mouse_decision("click", item, "", EXPLORER, "C:\\x\\run.bat", opener, button="right") == Allow()
+    assert policy.mouse_decision("click", item, "", EXPLORER, "C:\\x\\a.png", opener) == Allow()
+    desktop = FakeDesktop()
+    desktop.at, desktop.label, desktop.kind, desktop.item = EXPLORER, "run", "ListItem", "C:\\x\\run.bat"
+    result = call_on(make_toolbox(desktop=desktop), CLICK, origin="Mac")
+    assert not result.ok and desktop.actions == []
+
+
+# ---- X-04: what Remy typed belongs to one terminal tab ----
+
+
+def test_x04_what_remy_typed_starts_over_when_the_focus_or_a_click_moves():
+    desktop = FakeDesktop()
+    terminal = WindowInfo(10, "WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS", "PowerShell", hwnd=10)
+    desktop.front, desktop.focused = terminal, Focus("PowerShell", "Text", "TermControl")
+    asked = []
+    toolbox = make_toolbox(desktop=desktop)
+    assert call_on(toolbox, {"type": "type", "text": "git status"}, ask=asker(asked)).ok
+    desktop.focused = Focus("Ubuntu", "Text", "TermControl")
+    assert call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=asker(asked)).ok
+    assert "git status" not in asked[-1] and "can't read whole" in asked[-1]
+    desktop.focused = Focus("PowerShell", "Text", "TermControl")
+    assert call_on(toolbox, {"type": "type", "text": "dir"}, ask=asker(asked)).ok
+    desktop.label = "Bold"
+    assert call_on(toolbox, CLICK, ask=asker(asked)).ok
+    assert call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=asker(asked)).ok
+    assert "\u201cdir\u201d" not in asked[-1]
+    assert call_on(toolbox, {"type": "type", "text": "ls"}, ask=asker(asked)).ok
+    assert call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=asker(asked)).ok
+    assert "\u201cls\u201d" in asked[-1]

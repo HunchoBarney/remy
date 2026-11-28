@@ -254,7 +254,8 @@ _LABELLED_PARENTS = {"Button", "Hyperlink", "MenuItem", "SplitButton", "ListItem
 def _element(element) -> Element:
     parent = element.parent
     return Element(name=(element.name or "").strip(), control_type=element.control_type or "",
-                   class_name=element.class_name or "", container=(parent.control_type or "") if parent else "")
+                   class_name=element.class_name or "", container=(parent.control_type or "") if parent else "",
+                   container_name=(parent.name or "").strip() if parent else "")
 
 
 def element_at(x: float, y: float) -> Element:
@@ -415,6 +416,7 @@ def focused_element() -> Focus:
                      secure=secure, value=value, shell_item=shell_item,
                      item_path=shell_paths(foreground_hwnd()) if shell_item else "",
                      container=(parent.control_type or "") if parent else "",
+                     container_name=(parent.name or "").strip() if parent else "",
                      menu_class=_menu_class(element) if menu_item else "")
     except Exception:
         return Focus()

@@ -135,14 +135,19 @@ class _InputSource(ctypes.Structure):
     _fields_ = [("deviceType", ctypes.c_int), ("originId", ctypes.c_int)]
 
 
+IMO_HARDWARE = 1
+
+
 def input_is_from_person() -> bool:
-    """True when the input message being handled came from hardware or the
-    system (the on-screen keyboard), not SendInput or a posted message. The
-    node's own clicks and keys are SendInput, so they can never answer."""
+    """True only when the input message being handled came from a hardware mouse, keyboard, pen or
+    touch screen (IMO_HARDWARE). Input injected with SendInput (LLMHF_INJECTED, whatever its integrity
+    level), posted messages, UIAccess tools that report as the system (the on-screen keyboard, Voice
+    Access) and input whose source Windows can't report are all dropped. The node's own clicks and keys
+    are SendInput, so they can never answer."""
     source = _InputSource()
     if not user32.GetCurrentInputMessageSource(ctypes.byref(source)):
         return False
-    return source.originId in (1, 4)
+    return source.originId == IMO_HARDWARE
 
 
 class PersonOnly(QWidget):
@@ -330,6 +335,7 @@ class QtSurface(QObject, Surface):
     _state = Signal(str, str)
     _remote = Signal(str, str)
     _remote_hide = Signal(str)
+    _notice = Signal(str)
 
     def __init__(self, on_stop: Callable[..., None], on_quit: Callable[[], None],
                  on_reconnect: Callable[[], None] = lambda: None):
@@ -348,6 +354,7 @@ class QtSurface(QObject, Surface):
         self._ask.connect(self._on_ask)
         self._close.connect(self._on_close)
         self._state.connect(self._on_state)
+        self._notice.connect(lambda text: self.tray.showMessage("Remy", text))
         self._remote.connect(self._on_remote)
         self._remote_hide.connect(self._on_remote_hide)
         self.tray = QSystemTrayIcon(_tray_icon(STATE_COLORS["connecting"]))
@@ -391,6 +398,9 @@ class QtSurface(QObject, Surface):
 
     def set_state(self, state, detail=""):
         self._state.emit(state, detail)
+
+    def notice(self, text):
+        self._notice.emit(text)
 
     def show_remote(self, run, device):
         self._remote.emit(run, device)

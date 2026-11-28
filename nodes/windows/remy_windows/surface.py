@@ -34,6 +34,9 @@ class Surface:
     def set_state(self, state: str, detail: str = "") -> None:
         pass
 
+    def notice(self, text: str) -> None:
+        """Tell the person something that needs no answer, such as why a relayed confirm was declined."""
+
     def show_remote(self, run: str, device: str) -> None:
         """Show "Remy is working from <device>" while that run, asked for on another device, acts here."""
 

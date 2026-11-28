@@ -548,7 +548,7 @@ def test_a_cancel_from_the_brain_marks_the_call_stopped():
 
 # ---- a confirm relayed to the PC as the requester (Windows Hello, KAR-292, isn't built yet) ----
 
-def test_a_relayed_confirm_is_declined_and_never_shown():
+def test_a_relayed_confirm_without_the_v3_fields_is_declined_and_never_shown():
     async def body():
         async with session("yes") as (brain, _, surface, _):
             await brain.send({"type": "confirm", "id": "k1", "prompt": "On your Mac: Send the email to Sam?",
@@ -654,11 +654,12 @@ def test_r01_a_file_is_judged_by_its_real_path_not_its_display_name():
                                  opener) == Allow()
 
 
-def test_r01_folders_and_documents_open_and_a_single_click_only_selects():
+def test_r01_folders_and_documents_open_and_a_single_click_counts_as_opening():
     item = lambda name: Element(name, "ListItem")
     assert policy.mouse_decision("double_click", item("Projects"), "", EXPLORER, "C:\\d\\Projects\\") == Allow()
     assert policy.mouse_decision("double_click", item("notes"), "", EXPLORER, "C:\\d\\notes.txt", opener) == Allow()
-    assert policy.mouse_decision("click", item("run"), "", EXPLORER, "") == Allow()
+    assert policy.mouse_decision("click", item("run"), "", EXPLORER, "").runs == "program"
+    assert policy.mouse_decision("click", item("run"), "", EXPLORER, "", button="right") == Allow()
 
 
 @pytest.mark.parametrize("verb", ["Open", "Run as administrator", "Open with", "Install", "Merge"])

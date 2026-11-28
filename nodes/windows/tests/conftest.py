@@ -29,6 +29,8 @@ class FakeDesktop:
         self.kind = "Button"  # element_at()'s control type
         self.handlers: dict[str, str] = {".txt": "notepad.exe", ".png": "photos.exe"}  # open_handler()
         self.selection = ""  # selected_paths()
+        self.elements = None  # element_at() by point, when set
+        self.items = None  # shell_item_at() by point, when set
         self.item: str | None = None  # shell_item_at(): an Explorer item's type, or None
         self.focused: Focus = EDITOR
         self.line: str | None = None  # what command_line() reads
@@ -75,16 +77,16 @@ class FakeDesktop:
         return self.line
 
     def element_at(self, x, y):
-        return Element(self.label, self.kind)
+        return Element(self.label, self.kind) if self.elements is None else self.elements(x, y)
+
+    def shell_item_at(self, x, y):
+        return self.item if self.items is None else self.items(x, y)
 
     def open_handler(self, extension):
         return self.handlers.get(extension, "")
 
     def selected_paths(self):
         return self.selection
-
-    def shell_item_at(self, x, y):
-        return self.item
 
     def focused_element(self):
         return self.focused
@@ -159,6 +161,7 @@ class ScriptedSurface(Surface):
         self.rects: list = []
         self.states: list[str] = []
         self.remote: list[tuple] = []
+        self.notices: list[str] = []
 
     def show_cursor(self, run, slot, label, x, y, action):
         self.cursors.append((run, slot, label, x, y, action))
@@ -182,6 +185,9 @@ class ScriptedSurface(Surface):
 
     def show_remote(self, run, device):
         self.remote.append(("show", run, device))
+
+    def notice(self, text):
+        self.notices.append(text)
 
     def hide_remote(self, run):
         self.remote.append(("hide", run))

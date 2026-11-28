@@ -207,6 +207,7 @@ class Focus:
     shell_item: bool = False  # an item in Explorer, on the desktop or in a file dialog: Enter opens it
     item_path: str = ""  # the selected items' real paths (see opens_a_program), "" when unknown
     container: str = ""  # the parent's control type: MenuBar for a menu bar's own items
+    container_name: str = ""  # the parent's name: "Open with" for the items of that submenu
     menu_class: str = ""  # a menu item's: the class of the top-level window its menu is in, "" when unknown
 
     @property
@@ -226,6 +227,7 @@ class Element:
     control_type: str = ""
     class_name: str = ""
     container: str = ""
+    container_name: str = ""
 
 # ---- windows the agent never acts on ----
 
@@ -528,18 +530,78 @@ def or_unnamed(decision: Decision, name: str, control_type: str, window: WindowI
     return Ask(decision.question if isinstance(decision, Ask) else unnamed_question(name), runs="unnamed")
 
 
-def menu_decision(label: str, control_type: str, container: str, menu_class: str,
-                  selection: str | None) -> Decision | None:
-    """A press on a menu item: Open, Run, Open with, Run as administrator (OPEN_VERBS) in any menu, or any
-    item in a menu whose window class isn't one of MENU_CLASSES, may open or run the selected file, unless
-    everything selected is a folder. selection: the owner window's selected items (see opens_a_program)."""
-    if not (control_type == "MenuItem" and container != "MenuBar" or menu_class in MENU_CLASSES):
+# While a file may be what a menu or Explorer's command bar acts on, only these go ahead.
+HARMLESS_MENU_ITEMS = {"copy", "cut", "paste", "rename", "properties", "new folder", "view", "sort", "sort by",
+                       "refresh"}
+HARMLESS_RIBBON_ITEMS = HARMLESS_MENU_ITEMS | {"back", "forward", "up", "see more"}
+ALWAYS_ASK_MENUS = ("open with", "send to", "share")  # and everything inside them
+
+
+def has_file(selection: str | None) -> bool:
+    return any(path.strip() and not path.endswith("\\") for path in (selection or "").split("|"))
+
+
+def shell_context(selection: str | None, window: WindowInfo | None, owner: WindowInfo | None) -> bool:
+    """A file may be what a menu item acts on: a selected item isn't a folder, or nothing selected could be
+    read and the menu is Explorer's or a dialog's (a file dialog's shell view can't be read)."""
+    if (selection or "").strip():
+        return has_file(selection)
+    return any(w is not None and (w.process.lower() == "explorer.exe" or w.class_name == "#32770")
+               for w in (window, owner))
+
+
+def menu_decision(label: str, control_type: str, container: str, container_name: str, menu_class: str,
+                  selection: str | None, window: WindowInfo | None, owner: WindowInfo | None) -> Decision | None:
+    """A press on a menu item, or on Explorer's command bar while a file is selected. Open with, Send to,
+    Share and everything inside them may open, run or send a file. While a file may be what it acts on
+    (shell_context), every item but HARMLESS_MENU_ITEMS may run it. Otherwise Open, Run and the other
+    OPEN_VERBS may, and so may any item of a menu whose window class isn't one of MENU_CLASSES, unless
+    everything selected is a folder. window: where the menu is; owner: the foreground window;
+    selection: its selected shell items (see opens_a_program)."""
+    words = normalize(label)
+    in_menu = control_type == "MenuItem" and container != "MenuBar" or menu_class in MENU_CLASSES
+    ribbon = (not in_menu and window is not None and window.process.lower() == "explorer.exe"
+              and window.class_name == "CabinetWClass" and control_type in ("Button", "SplitButton", "MenuItem")
+              and has_file(selection))
+    if not in_menu and not ribbon:
         return None
+    runs = Ask(open_question(label or "this menu item"), runs="program")
+    if any(words.startswith(m) or normalize(container_name).startswith(m) for m in ALWAYS_ASK_MENUS):
+        return runs
+    if ribbon:
+        return None if words in HARMLESS_RIBBON_ITEMS else runs
+    if shell_context(selection, window, owner):
+        return None if words in HARMLESS_MENU_ITEMS else runs
     if all_folders(selection):
         return None
-    if normalize(label) in {normalize(v) for v in OPEN_VERBS} or menu_class not in MENU_CLASSES:
-        return Ask(open_question(label or "this menu item"), runs="program")
+    if words in {normalize(v) for v in OPEN_VERBS} or menu_class not in MENU_CLASSES:
+        return runs
     return None
+
+
+DROP_QUESTION = ("Dropping {what} onto \u201c{target}\u201d can open, run, move or send it. Do you want Remy to "
+                 "drop it there?")
+
+
+def drop_decision(start_paths: str | None, end_paths: str | None, end: Element,
+                  window: WindowInfo | None) -> Decision:
+    """Where a drag ends. Dragging a file, a shortcut or a folder from Explorer, the desktop or a file dialog
+    always asks, naming where it lands: onto a program, a script or a shortcut it runs that with the file,
+    and into Startup, Run, Task or system folders it changes what runs. Any drag that ends on a file asks
+    too. Otherwise the drop point is judged like a press there."""
+    target = (end.name or "").strip()[:60] or "that spot"
+    if start_paths is not None:
+        return Ask(DROP_QUESTION.format(what="files", target=target), runs="program")
+    if end_paths is not None and not all_folders(end_paths):
+        return Ask(DROP_QUESTION.format(what="this", target=target), runs="program")
+    return or_unnamed(press_decision(end.name), end.name, end.control_type, window)
+
+
+def stricter(first: Decision, second: Decision) -> Decision:
+    """The decision that binds more: a refusal, then a question only this PC answers, then any question."""
+    rank = lambda d: 3 if isinstance(d, Deny) else 2 if isinstance(d, Ask) and d.runs in ONLY_HERE else int(
+        isinstance(d, Ask))
+    return first if rank(first) >= rank(second) else second
 
 
 def key_name(key: str) -> str:
@@ -573,9 +635,9 @@ def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, 
         return Ask(MENU_KEY_QUESTION.format(item=focus.name.strip()[:60] or "an item"), runs="program")
     if enter_like and focus.shell_item and opens_a_program(focus.item_path, handler):
         return Ask(open_question(focus.name), runs="program")
-    if presses and focus.control_type == "MenuItem" and (menu := menu_decision(
-            focus.name, focus.control_type, focus.container, focus.menu_class or (window.class_name if window else ""),
-            selection)):
+    if presses and focus.control_type in ("MenuItem", "Button", "SplitButton") and (menu := menu_decision(
+            focus.name, focus.control_type, focus.container, focus.container_name,
+            focus.menu_class or (window.class_name if window else ""), selection, window, window)):
         return menu
     if any(k in RUN_KEYS for k in plain) and runs_commands(window, focus):
         return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program")
@@ -617,15 +679,18 @@ def press_decision(label: str, context: str = "") -> Decision:
 
 
 def mouse_decision(kind: str, element: Element, context: str, window: WindowInfo | None,
-                   item_paths: str | None, handler: Handler | None = None, selection: str | None = None) -> Decision:
+                   item_paths: str | None, handler: Handler | None = None, selection: str | None = None,
+                   owner: WindowInfo | None = None, button: str = "left") -> Decision:
     """A click, a double-click or a drag's start. item_paths is not None when the point is on an item in
     Explorer, on the desktop or in a file dialog (see opens_a_program); opening one counts as pressing
-    Enter. selection: the foreground window's selected shell items, for a menu item."""
+    Enter, and a single left click counts as opening it, since Explorer can be set to open on one click.
+    selection: the foreground window's (owner's) selected shell items, for a menu item."""
     label = element.name
-    if kind == "double_click" and item_paths is not None and opens_a_program(item_paths, handler):
+    opens = kind == "double_click" or kind == "click" and button == "left"
+    if opens and item_paths is not None and opens_a_program(item_paths, handler):
         return Ask(open_question(label), runs="program")
-    if menu := menu_decision(label, element.control_type, element.container, window.class_name if window else "",
-                             selection):
+    if menu := menu_decision(label, element.control_type, element.container, element.container_name,
+                             window.class_name if window else "", selection, window, owner):
         return menu
     if window is not None and window.process.lower() in SCRIPT_HOSTS and any(
             normalize(label) == normalize(b) or normalize(label).startswith(normalize(b) + " ") for b in RUN_BUTTONS):
