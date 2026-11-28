@@ -21,11 +21,13 @@ export function screenWrite(tool: string, args: Record<string, unknown>): boolea
 /** A control that sends, pays, deletes or publishes: pressing it again would do it twice. */
 const CONSEQUENTIAL = /\b(send|pay|payment|buy|purchase|order|checkout|check out|delete|remove|trash|erase|post|publish|share|submit|reply|forward|transfer|book|confirm|unsubscribe|donate|tip)\b/i;
 
-/** A press, menu item or batch on such a control, by what its args name or what the driver reported it pressed. */
+/**
+ * A press, menu item or batch on such a control, by what its args name or what the driver reported it pressed. A computer-tool
+ * click names no control (the Mac reports only "Clicked."), so every one counts: it could be an unlabelled Send icon.
+ */
 export function consequentialPress(tool: string, args: Record<string, unknown>, report: string): boolean {
-  const press = ["click", "double_click", "invoke_menu", "run_steps"].includes(tool)
-    || (tool === "computer" && ["click", "double_click"].includes((args.action as { type?: string } | undefined)?.type ?? ""));
-  return press && CONSEQUENTIAL.test(`${JSON.stringify(args)} ${report}`);
+  if (tool === "computer") return ["click", "double_click"].includes((args.action as { type?: string } | undefined)?.type ?? "");
+  return ["click", "double_click", "invoke_menu", "run_steps"].includes(tool) && CONSEQUENTIAL.test(`${JSON.stringify(args)} ${report}`);
 }
 
 /** The last screen write nothing has confirmed yet, which the check looks at. */
