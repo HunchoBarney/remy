@@ -1486,7 +1486,7 @@ export class Home extends DurableObject<Env> {
         const { apps, result } = await (async () => {
           const apps = await this.apps(home);
           const ran = stop?.signal.aborted ? undefined
-            : this.local(action, { home, signal: stop?.signal, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action);
+            : this.local(action, { home, signal: stop?.signal, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = ran ? await settle(ran)
             : { ok: false, text: stop?.signal.aborted ? "Stopped before the step was sent." : "Cloud apps aren't available." };
           return { apps, result };
@@ -1495,10 +1495,10 @@ export class Home extends DurableObject<Env> {
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
         const unsure = result.unsure === true;
         const name = app?.name ?? "The app";
-        const actions = [`${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed" : "failed"}`];
-        const turn = this.transcript.add({ who: "remy", text: result.ok ? "Done." : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : "That didn't work.", actions });
+        const actions = [`${action.tool}: ${unsure ? "unconfirmed" : result.ok ? "done" : "failed"}`];
+        const turn = this.transcript.add({ who: "remy", text: unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : result.ok ? "Done." : "That didn't work.", actions });
         const history = await this.history();
-        history.push(system(`The person approved this in the Home window. ${action.tool}: ${result.ok ? "done" : unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : `failed (${untrusted(app?.name ?? "app", result.text.slice(0, 160))})`}`), assistant(turn.text));
+        history.push(system(`The person approved this in the Home window. ${action.tool}: ${unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : result.ok ? "done" : `failed (${untrusted(app?.name ?? "app", result.text.slice(0, 160))})`}`), assistant(turn.text));
         await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
         await this.schedule();
         send({ type: "turn", turn });
@@ -1811,7 +1811,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Runs an approved action the home does itself rather than an app; undefined for an app's own action. */
-  private local(action: AppAction, context: Local = {}): Promise<{ ok: boolean; text: string }> | undefined {
+  private local(action: AppAction, context: Local = {}): Promise<{ ok: boolean; text: string; unsure?: boolean }> | undefined {
     if (action.tool === REMY_BULK) return this.bulk(action, context);
     if (action.tool === REMY_BULK_UNDO) return this.unbulk(action, context);
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
@@ -1840,31 +1840,32 @@ export class Home extends DurableObject<Env> {
   }
 
   /** One yes to a bulk change (src/bulk.ts): it runs in batches, the home keeps its undo, and its receipt goes to the run, whose Undo takes it back. */
-  private async bulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
+  private async bulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
     const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const bulk = action.arguments as unknown as Parameters<typeof runBulk>[1];
     this.inboxScan = undefined;
-    const done = await runBulk((tool, args) => apps.execute(tool, args), bulk, {
+    const done = await runBulk((tool, args) => apps.execute(tool, args, context.signal), bulk, {
       signal: context.signal, progress: (n, of) => context.status?.(`Working: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")} ${bulk.noun}`),
     });
     console.log(JSON.stringify({ event: "bulk_ran", app: bulk.app, tool: bulk.tool, done: done.done, ok: done.ok, ...(done.unsure ? { unsure: true } : {}) }));
     const item = activity({ app: String(bulk.app), text: done.receipt, undoable: false, afterYes: true, verified: false });
     if (done.restore) this.undos.keep(item.id, done.restore);
     context.receipt?.(item);
-    return { ok: done.ok, text: done.text };
+    return { ok: done.ok, text: done.text, ...(done.unsure ? { unsure: true } : {}) };
   }
 
   /** One yes to an unsubscribe: a one-click POST or an email to each sender's list address, with one receipt. */
-  private async unsubscribe(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
+  private async unsubscribe(action: AppAction, context: Local): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
     const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const post = async (url: string) => {
-      const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", redirect: "manual", signal: AbortSignal.timeout(15_000) });
+      const deadline = AbortSignal.timeout(15_000);
+      const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", redirect: "manual", signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline });
       return reply.status < 400;
     };
     context.status?.("Unsubscribing");
-    const done = await runUnsubscribe((tool, args) => apps.execute(tool, args), post, (action.arguments.targets ?? []) as Unsubscribe[]);
+    const done = await runUnsubscribe((tool, args) => apps.execute(tool, args, context.signal), post, (action.arguments.targets ?? []) as Unsubscribe[], context.signal);
     context.receipt?.(activity({ app: "gmail", text: done.text, undoable: false, afterYes: true, verified: false }));
     return done;
   }
@@ -1874,7 +1875,7 @@ export class Home extends DurableObject<Env> {
     const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     this.inboxScan = undefined;
-    return undoBulk((tool, args) => apps.execute(tool, args), action.arguments, {
+    return undoBulk((tool, args) => apps.execute(tool, args, context.signal), action.arguments, {
       progress: (n, of) => context.status?.(`Undoing: ${n.toLocaleString("en-US")} of ${of.toLocaleString("en-US")}`),
     });
   }
@@ -1900,14 +1901,15 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The undo kept for receipt `id`, once he said yes to it; that receipt then shows it was undone. */
-  private async undoReceipt(id: string, context: Local): Promise<{ ok: boolean; text: string }> {
+  private async undoReceipt(id: string, context: Local): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
     const action = id ? this.undos.take(id) : undefined;
     if (!action || !builtUndo(action)) return { ok: false, text: "That change can't be undone any more." };
     const result = await settle(this.unbulk(action, context));
     console.log(JSON.stringify({ event: "bulk_undone", app: action.arguments.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
     if (!result.ok) {
       this.undos.keep(id, action);
-      return { ok: false, text: result.unsure ? "The app didn't say whether everything went back. Check it, then ask me again." : "The app didn't take it, so not everything went back. Ask me again in a moment." };
+    return result.unsure ? { ok: false, unsure: true, text: "The app didn't say whether everything went back. Check it, then ask me again." }
+      : { ok: false, text: "The app didn't take it, so not everything went back. Ask me again in a moment." };
     }
     this.undos.undone(undefined, id);
     context.updated?.({ id, at: Date.now(), app: String(action.arguments.app ?? "remy"), text: String(action.arguments.receipt ?? "Changed"), undoable: false, undone: true });

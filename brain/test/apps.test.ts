@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asksFirst, ComposioApps, ComposioError, question, shown, tooLarge } from "../src/apps.ts";
+import { asksFirst, ComposioApps, ComposioError, question, settle, shown, tooLarge } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
 import { type Bulk, REMY_BULK, runBulk, undoBulk } from "../src/bulk.ts";
@@ -129,6 +129,48 @@ test("one Composio session per home, open to every toolkit, and remade once if C
   drop();
   assert.deepEqual(await apps.run({ tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } }), { ok: true, text: '{"messages":[{"subject":"Hi"}]}', data: { messages: [{ subject: "Hi" }] } });
   assert.deepEqual(calls.slice(-1)[0], { method: "POST", path: "/tool_router/session/trs_2/execute", body: { tool_slug: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } } });
+});
+
+test("Stop during Composio session lookup or refresh suppresses dispatch", async () => {
+  for (const retry of [false, true]) {
+    const stop = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    const apps = new ComposioApps("key", "owner", {
+      get: async () => {
+        if (!retry) { waiting.resolve(); await release.promise; }
+        return "saved";
+      },
+      put: async () => { waiting.resolve(); await release.promise; },
+    }, async (input) => {
+      const path = new URL(String(input)).pathname;
+      assert.ok(path.endsWith("/execute"));
+      writes.push(path);
+      return new Response(null, { status: 404 });
+    });
+    const result = settle(apps.run({ tool: "GMAIL_SEND_EMAIL", arguments: {} }, stop.signal));
+    await waiting.promise;
+    stop.abort();
+    release.resolve();
+    assert.deepEqual(await result, { ok: false, text: "Stopped before the step was sent." });
+    assert.equal(writes.length, retry ? 1 : 0, "only an already refused attempt may have reached the provider");
+  }
+});
+
+test("Stop after Composio dispatch keeps the write outcome unconfirmed", async () => {
+  const stop = new AbortController();
+  const dispatched = Promise.withResolvers<void>();
+  const apps = new ComposioApps("key", "owner", { get: async () => "saved", put: async () => {} }, async (_input, init) => {
+    const response = Promise.withResolvers<Response>();
+    init?.signal?.addEventListener("abort", () => response.reject(init.signal?.reason), { once: true });
+    dispatched.resolve();
+    return response.promise;
+  });
+  const result = settle(apps.run({ tool: "GMAIL_SEND_EMAIL", arguments: {} }, stop.signal));
+  await dispatched.promise;
+  stop.abort();
+  assert.deepEqual(await result, { ok: false, unsure: true, text: "The app didn't say whether it went through." });
 });
 
 test("any app in Composio's catalog connects by name, with its managed auth config made only if it's missing", async () => {

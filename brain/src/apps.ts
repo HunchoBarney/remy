@@ -171,6 +171,8 @@ export function settle(ran: Promise<{ ok: boolean; text: string; data?: unknown 
 /** Longer than feed.send's own 20 s limit, so a slow send is still judged by the send guard first. */
 export const COMPOSIO_TIMEOUT_MS = 60_000;
 
+const stoppedBeforeDispatch = () => new Error("Stopped before the step was sent.");
+
 /** How each app counts and filters on its own side, added to find's answer so a count never comes from one page. */
 const COUNTS: Record<string, string> = {
   GMAIL: "GMAIL_GET_LABEL with a label id (INBOX, UNREAD, SPAM, CATEGORY_PROMOTIONS) gives the exact messagesTotal and messagesUnread; a search's resultSizeEstimate is only an estimate. Narrow a fetch with Gmail search in query: in:inbox, from:doordash, is:unread, category:promotions, older_than:1y.",
@@ -294,9 +296,10 @@ export class ComposioApps implements Apps {
   ) {}
 
   /** Every call to Composio, abandoned with a TimeoutError once `timeout` passes, so a hung read can't hold up the home. */
-  private request(method: string, path: string, body?: unknown): Promise<Response> {
+  private request(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+    const deadline = AbortSignal.timeout(this.timeout);
     return this.send(`${API}${path}`, {
-      method, signal: AbortSignal.timeout(this.timeout),
+      method, signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       headers: { "x-api-key": this.apiKey, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -327,15 +330,16 @@ export class ComposioApps implements Apps {
     }
   }
 
-  private async session(): Promise<string> {
+  private async session(signal?: AbortSignal): Promise<string> {
     const saved = await this.store.get();
+    if (signal?.aborted) throw stoppedBeforeDispatch();
     if (saved) return saved;
     const reply = await this.request("POST", "/tool_router/session", {
       user_id: this.user,
       manage_connections: { enable: false },
       workbench: { enable: false },
       instant: false,
-    });
+    }, signal);
     if (!reply.ok) throw new ComposioError(reply.status, "/tool_router/session", await failure(reply));
     const { session_id } = (await reply.json()) as { session_id: string };
     await this.store.put(session_id);
@@ -343,15 +347,23 @@ export class ComposioApps implements Apps {
   }
 
   /** Calls the home's session, starting a new one once if Composio has dropped it. */
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     for (let attempt = 0; ; attempt++) {
-      const reply = await this.request(method, `/tool_router/session/${await this.session()}${path}`, body);
+      const session = await this.session(signal).catch((error) => {
+        if (signal?.aborted) throw stoppedBeforeDispatch();
+        throw error;
+      });
+      if (signal?.aborted) throw stoppedBeforeDispatch();
+      const reply = await this.request(method, `/tool_router/session/${session}${path}`, body, signal);
       if ((reply.status === 404 || reply.status === 410) && attempt === 0) {
         await this.store.put(undefined);
         continue;
       }
       if (!reply.ok) throw new ComposioError(reply.status, path, await failure(reply));
-      return (await reply.json().catch(() => ({}))) as T;
+      return (await reply.json().catch(() => {
+        signal?.throwIfAborted();
+        return {};
+      })) as T;
     }
   }
 
@@ -434,8 +446,8 @@ export class ComposioApps implements Apps {
   }
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
-  async execute(tool: string, args: Record<string, unknown>): Promise<unknown> {
-    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args });
+  async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    const done = await this.call<{ result_type: string; data?: unknown }>("POST", "/execute", { tool_slug: tool, arguments: args }, signal);
     if (done.result_type !== "completed") throw Object.assign(new Error(`${tool} answered ${done.result_type}`), { name: "AppError" });
     const data = done.data as { data?: unknown; successful?: unknown } | undefined;
     if (data && typeof data === "object" && data.successful === false) throw Object.assign(new Error(`${tool} wasn't successful`), { name: "AppError" });
@@ -475,9 +487,9 @@ export class ComposioApps implements Apps {
     return { slug, name: toolkit?.name ?? slug };
   }
 
-  async run(action: AppAction): Promise<{ ok: boolean; text: string; data?: unknown }> {
+  async run(action: AppAction, signal?: AbortSignal): Promise<{ ok: boolean; text: string; data?: unknown }> {
     const done = await this.call<{ result_type: string; data?: unknown; error?: string | null; message?: string }>(
-      "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments });
+      "POST", "/execute", { tool_slug: action.tool, arguments: action.arguments }, signal);
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
     if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };
     return { ok: true, text: shown(done.data), data: done.data };
