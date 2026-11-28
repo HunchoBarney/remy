@@ -46,6 +46,7 @@
     <key>NSBonjourServices</key>
     <array>
         <string>_amzn-wplay._tcp</string>
+        <string>_androidtvremote2._tcp</string>
     </array>
     <!-- Sparkle 2 auto-update (RELEASE.md). SUPublicEDKey is the public half of the key
          scripts/release/sparkle-keys.sh keeps in the owner's login Keychain; without it Remy never

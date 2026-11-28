@@ -57,6 +57,7 @@ export interface NodeLink {
   device: string;
   /** The install's token SHA-256, the device's id in the home's device list; unset for a connection the Worker didn't route. */
   id?: string;
+  remoteYes?: boolean;
   /** What the device is (src/devices.ts); a node that didn't say is a Mac. */
   kind?: Kind;
   /** The short word for it in steps and notes ("PC"), and the prefix its tools carry while it isn't the requester's device. */
@@ -244,7 +245,7 @@ export class Turn {
       this.did(`${where}: refused, not a web address`, node);
       return { ok: false, error: `Only http and https addresses can be opened on the ${node.label ?? node.device} from another device.` };
     }
-    if (gated(tool, args)) {
+    if (gated(tool, args) && !node.remoteYes) {
       this.did(`${where}: refused, it needs a yes there`, node);
       return { ok: false, error: `A step on the ${node.label ?? node.device} that needs his yes can't be approved from another device yet, so it didn't go ahead. Tell him to do it on the ${node.label ?? node.device} itself.` };
     }

@@ -43,6 +43,11 @@ enum Keychain {
         teamID == nil ? toolWrite(account, value, replacing: replacing) : itemWrite(account, value, replacing: replacing)
     }
 
+    static func delete(_ account: String) {
+        if teamID != nil { SecItemDelete(itemQuery(account) as CFDictionary) }
+        _ = run(["delete-generic-password", "-s", toolService, "-a", account])
+    }
+
     /// Every item Remy keeps, in both stores. For "Remove Remy…".
     static func deleteAll() -> [String] {
         var failures: [String] = []

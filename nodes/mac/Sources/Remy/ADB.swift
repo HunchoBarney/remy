@@ -333,11 +333,12 @@ final class TCPTransport: ADBTransport, @unchecked Sendable {
 
     private init(_ connection: NWConnection) { self.connection = connection }
 
-    static func open(host: String, port: UInt16 = 5555, timeout: Duration = .seconds(4)) async throws -> TCPTransport {
+    static func open(host: String, port: UInt16 = 5555, timeout: Duration = .seconds(4),
+                     tls: NWProtocolTLS.Options? = nil) async throws -> TCPTransport {
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = max(1, Int(timeout.components.seconds))
         tcp.noDelay = true
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: nil, tcp: tcp))
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: tls, tcp: tcp))
         let transport = TCPTransport(connection)
         let done = OSAllocatedUnfairLock(initialState: false)
         try await withThrowingTaskGroup(of: Void.self) { group in

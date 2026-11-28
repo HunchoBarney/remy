@@ -38,8 +38,11 @@ def test_signed_bytes_are_the_brains():
 
 
 def test_fingerprint_is_172s_format():
+    sent = "BNcXIWzo2cxIhUAyuOnJTI9ixnFkpWjFqnN8wkp5JeWhAiMkb8rIXW6MXDVZ0UbtcMNXBnqBpSFqXlPmCtTpv2k"
+    assert sha256_hex(sent) == "20e22c6414f2a7c741e3e5bf740c28882e483494bb66af99ad44ed05dde2bb0d"
+    assert devicekey.fingerprint(sent) == "EDRC-YZAU-6KT4-OQPD"
     base_point = b"\x04" + G[0].to_bytes(32, "big") + G[1].to_bytes(32, "big")
-    assert devicekey.fingerprint(devicekey.b64url(base_point)) == "YNRZ-ZXZ7"
+    assert devicekey.fingerprint(devicekey.b64url(base_point)) == "YNRZ-ZXZ7-AZLQ-HKBM"
     key = new_key()
     key.renew()
     assert key.fingerprint() == devicekey.fingerprint(key.public_key())

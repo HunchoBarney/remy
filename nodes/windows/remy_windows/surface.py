@@ -27,6 +27,9 @@ class Surface:
     def close_prompt(self, call_id: str) -> None:
         pass
 
+    def ask_confirm(self, call_id: str, prompt: str, label: str, answer: Callable[[bool], None]) -> None:
+        self.ask(call_id, prompt, label, 0, answer)
+
     def prompt_rects(self) -> list[Rect]:
         """Where consent prompts are on screen, in logical pixels. Thread-safe."""
         return []
@@ -42,3 +45,20 @@ class Surface:
 
     def hide_remote(self, run: str) -> None:
         pass
+
+    def ask_join(self, join_id: str, name: str, kind: str, fingerprint: str, answer: Callable[[bool], None]) -> None:
+        """Show "Allow <name> to join your home?" with the new device's key fingerprint, on the consent
+        prompt (hardware taps only); call answer(True/False) once. close_prompt(join_id) closes it unanswered."""
+        answer(False)
+
+    def set_can_link(self, can: bool) -> None:
+        """Whether to offer Link another device: only while the brain lists devices.link for this socket."""
+
+    def show_link_code(self, code: str, seconds: float) -> None:
+        """Show a link code for another device to type, for at most seconds."""
+
+    def link_failed(self, text: str) -> None:
+        pass
+
+    def set_fingerprint(self, fingerprint: str) -> None:
+        """This install's short ID (the start of its token's SHA-256), for the owner to add the PC by."""
