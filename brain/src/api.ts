@@ -445,6 +445,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "POST" && reset) {
     if (!HASH.test(reset[1])) return error(400, "invalid");
     deps.devices.forget([reset[1]]);
+    deps.approvals.forget([reset[1]]);
     console.log(JSON.stringify({ event: "device_key_reset", install: reset[1].slice(0, 12) }));
     return json({ install: reset[1], deviceKey: false });
   }
@@ -487,6 +488,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);
+    deps.approvals.forget([install]);
     if (kind) deps.accounts.setKind(install, kind);
     console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(kind ? { kind } : {}) }));
     return json({ install, home: OWNER, tier: "developer", ...(kind ? { kind } : {}) });

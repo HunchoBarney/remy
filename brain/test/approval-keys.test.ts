@@ -262,6 +262,15 @@ test("removing an install, reissuing a code and revoking an account drop approva
   await redeem(install(2), kim.code, await approvalKey());
   assert.equal((await dashboard(`/admin/installs/${await hash(2)}/revoke`, {})).status, 200);
   assert.equal(deps.approvals.list().trusted.length, 0);
+  const lee = await deps.accounts.invite({});
+  await redeem(install(3), lee.code, await approvalKey());
+  assert.equal((await dashboard(`/admin/installs/${await hash(3)}/device-key/reset`, {})).status, 200);
+  assert.equal(deps.approvals.list().trusted.length, 0, "a device-key reset drops it too");
+  const ann = await deps.accounts.invite({});
+  await redeem(install(4), ann.code, await approvalKey());
+  deps.accounts.unbind(await hash(4));
+  assert.equal((await dashboard(`/admin/installs/${await hash(4)}/owner`, {})).status, 200);
+  assert.deepEqual(deps.approvals.list(), { trusted: [], pending: [] }, "moving an install into the owner's home drops its key");
 });
 
 test("two first redeems racing with different device keys: one registers and the other is refused, never told to re-link", async () => {
