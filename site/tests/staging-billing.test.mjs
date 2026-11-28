@@ -1,10 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { handleStagingBilling } from "../src/lib/staging-billing.ts";
+import {
+  createStagingBillingRequest,
+  handleStagingBilling,
+} from "../src/lib/staging-billing.ts";
 
 const origin = "https://preview.example.test";
 const code = "synthetic_handoff_not_a_real_token_123456789";
 const checkout = { code, action: "checkout", plan: "remy", interval: "month" };
+
+test("the browser POST preserves Origin without sending the page URL or following redirects", async () => {
+  for (const billing of [checkout, { code, action: "portal" }]) {
+    const req = createStagingBillingRequest(origin, billing);
+    assert.equal(req.url, `${origin}/api/staging-billing`);
+    assert.equal(req.method, "POST");
+    assert.equal(req.mode, "same-origin");
+    assert.equal(req.referrer, "");
+    assert.equal(req.referrerPolicy, "strict-origin");
+    assert.equal(req.redirect, "error");
+    assert.equal(req.cache, "no-store");
+    assert.equal(req.headers.get("content-type"), "application/json");
+    assert.deepEqual(await req.json(), billing);
+  }
+});
 
 function request(
   body = JSON.stringify(checkout),

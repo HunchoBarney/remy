@@ -7,6 +7,7 @@ import { hasBillingHandoff, takeBillingHandoff } from "@/lib/billing-handoff";
 import { remyPrices } from "@/lib/pricing";
 import {
   billingHeaders,
+  createStagingBillingRequest,
   getBillingBrain,
   getStripeUrl,
   type BillingChoice,
@@ -88,16 +89,12 @@ function Billing() {
     if (!code) return;
     setState("opening");
     try {
-      const response = await fetch("/api/staging-billing", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, ...choice }),
-        mode: "same-origin",
-        redirect: "error",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
-        signal: AbortSignal.timeout(20_000),
-      });
+      const response = await fetch(
+        createStagingBillingRequest(window.location.origin, {
+          code,
+          ...choice,
+        }),
+      );
       if (response.status === 410) {
         setState("expired");
         return;

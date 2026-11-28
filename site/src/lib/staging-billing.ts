@@ -34,6 +34,23 @@ export function isBillingCode(code: unknown): code is string {
   );
 }
 
+export function createStagingBillingRequest(
+  origin: string,
+  billing: BillingRequest,
+) {
+  return new Request(new URL("/api/staging-billing", origin), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(billing),
+    mode: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    referrer: "",
+    referrerPolicy: "strict-origin",
+    signal: AbortSignal.timeout(20_000),
+  });
+}
+
 export function getStripeUrl(
   action: BillingChoice["action"],
   candidate: unknown,
