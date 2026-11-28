@@ -25,7 +25,7 @@ const SHOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAA
  * One request on a Mac with the screen allowed: the model answers its nth call with model(n), an output or a status to
  * fail with, and the node answers each tool call with node(tool, args).
  */
-async function request(text: string, model: (n: number) => unknown[] | number, node: (tool: string, args: any) => Record<string, unknown>) {
+async function request(text: string, model: (n: number) => unknown[] | number, node: (tool: string, args: any) => Record<string, unknown>, prepare?: (home: any) => void) {
   const stored = new Map<string, unknown>();
   const work: Promise<unknown>[] = [];
   const ctx = {
@@ -53,6 +53,7 @@ async function request(text: string, model: (n: number) => unknown[] | number, n
     KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test",
     DIRECTORY: { idFromName: () => "directory", get: () => directory },
   } as never);
+  prepare?.(home);
   const sent: any[] = [];
   const calls: [string, any][] = [];
   const ws = {
@@ -121,6 +122,16 @@ test("KAR-320: a click that misses, or an app another run holds, isn't a broken 
     assert.equal(screenOffered(bodies[1]), true);
     assert.deepEqual([reply.text, reply.state], ["I couldn't click it.", "done"]);
   }
+});
+
+test("KAR-320: a screenshot of an app another run holds isn't retried or taken for a broken screen", async () => {
+  const { reply, bodies, calls } = await request("what's in Mail", (n) => (n === 1 ? look : said("Mail is busy with another run.")),
+    () => ({ ok: false, error: "Mail is in use by another run.", busy: { app: "Mail", run: "other" } }),
+    (home) => home.waits.set("other", "r"));
+  assert.equal(screenshots(calls), 1, "a busy app isn't asked again");
+  assert.equal(bodies.length, 2, "no fallback run");
+  assert.equal(screenOffered(bodies[1]), true);
+  assert.deepEqual([reply.text, reply.state], ["Mail is busy with another run.", "done"]);
 });
 
 test("KAR-320: a model 5xx before anything was done is retried once; after a step it isn't, and the reply says to check", async () => {
