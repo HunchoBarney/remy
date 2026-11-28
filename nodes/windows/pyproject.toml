@@ -1,6 +1,6 @@
 [project]
 name = "remy-windows"
-version = "0.1.0"
+version = "0.1.2"
 description = "Remy's Windows node: runs the brain's tool calls on this PC with a visible agent cursor."
 requires-python = ">=3.12,<3.14"
 dependencies = [
