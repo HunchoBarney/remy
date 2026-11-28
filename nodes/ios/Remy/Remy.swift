@@ -246,7 +246,6 @@ final class Remy {
                 guard link.send(["type": "approval_key.register", "id": nextID("key"), "alg": "es256", "key": made.key, "signature": made.signature]) else {
                     throw RemyError("Remy isn't connected, so nothing was sent.")
                 }
-                UserDefaults.standard.set(true, forKey: "approvalKeyRegistered")
             }
             let signature = try ApprovalKey.approve(confirm: confirm.id, nonce: approval.nonce, requester: install, target: approval.target,
                                                     expires: expires, action: approval.action, context: context)
@@ -360,8 +359,12 @@ final class Remy {
                 if id.contains("-send-") { sending.removeAll() }
                 if id.contains("-draft-") { drafting.removeAll() }
             }
-            if message["error"]?.string == "approval_key_required" { UserDefaults.standard.set(false, forKey: "approvalKeyRegistered") }
+            if ["approval_key_required", "approval_key_invalid"].contains(message["error"]?.string) {
+                UserDefaults.standard.set(false, forKey: "approvalKeyRegistered")
+            }
             notice = message["error"]?.string
+        case "approval_key.registered":
+            UserDefaults.standard.set(true, forKey: "approvalKeyRegistered")
         case "approval_key.challenge":
             guard let id = message["id"]?.string else { return }
             waitingNonces.removeValue(forKey: id)?.resume(returning: message["nonce"]?.string)
