@@ -9,8 +9,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/config.sh"
-account="${REMY_WINDOWS_KEY_ACCOUNT:-remy-windows}"
-public_key="${REMY_WINDOWS_PUBLIC_KEY:-Q4nVcnwbWovw9SzDaHpy9WaQV2U1AdzIT0YMdStcayc=}"
+public_key="Q4nVcnwbWovw9SzDaHpy9WaQV2U1AdzIT0YMdStcayc="
 download_base="${REMY_WINDOWS_DOWNLOAD_BASE:-https://updates.heyremy.net}"
 fail() { echo "publish-windows: $1" >&2; exit 1; }
 
@@ -29,24 +28,26 @@ name="$(basename "$EXE")"
 version="${BASH_REMATCH[1]}"
 [ -f "$EXE" ] || fail "no installer at $EXE"
 [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "'$SHA256' isn't a SHA-256"
-echo "$SHA256  $EXE" | shasum -a 256 -c --status - || fail "$EXE doesn't have SHA-256 $SHA256"
-url="$download_base/windows/$name"
-size="$(stat -f %z "$EXE")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+installer="$work/$name"
+cp -- "$EXE" "$installer"
+echo "$SHA256  $installer" | shasum -a 256 -c --status - || fail "$EXE doesn't have SHA-256 $SHA256"
+url="$download_base/windows/$name"
+size="$(stat -f %z "$installer")"
 printf 'remy-windows-update\n%s\n%s\n%s\n%s' "$version" "$url" "$SHA256" "$size" > "$work/manifest"
 
 if [ "$sign_only" = 1 ]; then
     tools="$work/Sparkle"
     "$here/fetch-sparkle-tools.sh" "$tools" >&2
-    "$tools/bin/sign_update" --account "$account" -p "$EXE"
-    "$tools/bin/sign_update" --account "$account" -p "$work/manifest"
+    "$tools/bin/sign_update" --account remy-windows -p "$installer"
+    "$tools/bin/sign_update" --account remy-windows -p "$work/manifest"
     exit 0
 fi
 
 MINIMUM="$3" NOTES="$4" SIGNATURES="$5"
 [ -n "$MINIMUM" ] && [ -n "$NOTES" ] || fail "give the minimum Windows version and one line of notes"
-node - "$public_key" "$SIGNATURES" "$EXE" "$work/manifest" > "$work/verified" <<'JS' || fail "installer or manifest signature does not verify against the Windows update key"
+node - "$public_key" "$SIGNATURES" "$installer" "$work/manifest" > "$work/verified" <<'JS' || fail "installer or manifest signature does not verify against the Windows update key"
 const { createPublicKey, verify } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const [publicKey, signaturesPath, installer, manifest] = process.argv.slice(2);
@@ -75,7 +76,7 @@ sys.exit(0 if key(sys.argv[2]) > key(live) else "publish-windows: %s is not newe
     *) fail "$REMY_UPDATES_BASE/windows/latest.json answered $status" ;;
 esac
 
-"$here/r2.sh" put "$EXE" "windows/$name" application/vnd.microsoft.portable-executable
+"$here/r2.sh" put "$installer" "windows/$name" application/vnd.microsoft.portable-executable
 curl -fsSL "$url" -o "$work/served.exe"
 echo "$SHA256  $work/served.exe" | shasum -a 256 -c --status - || fail "$url doesn't serve the installer's bytes"
 

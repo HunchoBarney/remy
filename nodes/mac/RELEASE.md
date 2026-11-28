@@ -245,8 +245,9 @@ file holds only the two public signatures, not the key.
 scripts/release/publish-windows.sh --sign RemySetup-0.1.0.exe <sha256> > signatures.txt
 ```
 
-Then the publisher verifies both signatures with the embedded public key
-before writing anything to R2. It does not access the Windows signing key.
+Then the publisher uses Node.js to verify both signatures with the public key
+embedded in the Windows app before writing anything to R2. It does not access
+the Windows signing key.
 
 ```sh
 scripts/release/publish-windows.sh RemySetup-0.1.0.exe <sha256> "<minimum Windows version>" "One line of notes" signatures.txt
