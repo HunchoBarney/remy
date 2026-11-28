@@ -638,6 +638,7 @@ export class Home extends DurableObject<Env> {
   private readonly screenSessions = new Map<string, Session>();
   /** Screen messages are handled one at a time, so an offer is relayed before the candidates sent after it. */
   private screenQueue: Promise<void> = Promise.resolve();
+  private screenLosing: Promise<void> = Promise.resolve();
   /** Ended sessions whose credentials are being revoked, which a sweep waits for. */
   private readonly screenReleases = new Map<string, Promise<boolean>>();
   /** Set once its storage is being deleted, so a request still ending can't write a row back. */
@@ -2106,25 +2107,32 @@ export class Home extends DurableObject<Env> {
         };
         const still = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[from.node]?.[viewerNode];
         if (still?.key !== viewerKey || still.at !== pairs[viewerNode].at) return refused("unpaired", `His ${KIND[ends.viewer].label} was unpaired from his ${KIND[ends.source].label}.`);
+        if (turn.abort.signal.aborted) return refused("cancelled", "He stopped the request.");
         this.screenSessions.set(session.id, session);
         await this.screenKeep(session);
-        session.timers.push(setTimeout(() => this.screenEnd(session, "expired"), SESSION_MS));
-        const where = `his ${KIND[ends.source].label}'s screen on his ${KIND[ends.viewer].label}`;
-        if (!(await this.screenAsk(session, me))) return `He didn't say yes on his ${KIND[ends.source].label}, so ${where} isn't showing.`;
-        session.state = "joining";
-        console.log(JSON.stringify({ event: "screen_started", session: session.id.slice(0, 8), source: ends.source, viewer: ends.viewer }));
-        if (to) {
-          await this.screenBegin(session);
-          return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
+        const cancel = () => { if (session.state !== "live") this.screenEnd(session, "cancelled"); };
+        turn.abort.signal.addEventListener("abort", cancel, { once: true });
+        try {
+          session.timers.push(setTimeout(() => this.screenEnd(session, "expired"), SESSION_MS));
+          const where = `his ${KIND[ends.source].label}'s screen on his ${KIND[ends.viewer].label}`;
+          if (!(await this.screenAsk(session, me))) return `He didn't say yes on his ${KIND[ends.source].label}, so ${where} isn't showing.`;
+          session.state = "joining";
+          console.log(JSON.stringify({ event: "screen_started", session: session.id.slice(0, 8), source: ends.source, viewer: ends.viewer }));
+          if (to) {
+            await this.screenBegin(session);
+            return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
+          }
+          session.launcher = mine.conn;
+          session.timers.push(setTimeout(() => { if (session.state === "joining") this.screenEnd(session, "viewer_missing"); }, JOIN_MS));
+          const launched = await turn.call("tv_screen", { action: "launch", session: session.id }, "Opening Remy Screens on the TV");
+          if (!launched.ok) {
+            this.screenEnd(session, "launch_failed");
+            return `Couldn't open it on the TV: ${untrusted(turn.node.device, launched.error ?? "unknown error")}`;
+          }
+          return `Opening ${where}.`;
+        } finally {
+          turn.abort.signal.removeEventListener("abort", cancel);
         }
-        session.launcher = mine.conn;
-        session.timers.push(setTimeout(() => { if (session.state === "joining") this.screenEnd(session, "viewer_missing"); }, JOIN_MS));
-        const launched = await turn.call("tv_screen", { action: "launch", session: session.id }, "Opening Remy Screens on the TV");
-        if (!launched.ok) {
-          this.screenEnd(session, "launch_failed");
-          return `Couldn't open it on the TV: ${untrusted(turn.node.device, launched.error ?? "unknown error")}`;
-        }
-        return `Opening ${where}.`;
       },
       layout: async ({ size, corner, session: named }) => {
         const session = this.screenFor(attached(ws).conn, named);
@@ -2245,7 +2253,14 @@ export class Home extends DurableObject<Env> {
    * Sessions storage holds that memory doesn't, which a restart lost: each is counted, marked ended and announced to every
    * device. Only local storage, never the TURN provider, so a caller about to close sockets doesn't wait on it.
    */
-  private async screenLost(): Promise<void> {
+  private screenLost(): Promise<void> {
+    const next = this.screenLosing.then(() => this.screenLostNow());
+    this.screenLosing = next.catch(() => {});
+    return next;
+  }
+
+  /** One pass of screenLost, which runs them one at a time. */
+  private async screenLostNow(): Promise<void> {
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
     const lost = Object.keys(held).filter((session) => !held[session].ended && !this.screenSessions.has(session) && !this.screenReleases.has(session));
     if (!lost.length) return;
@@ -2372,13 +2387,17 @@ export class Home extends DurableObject<Env> {
     }
   }
 
-  /** Stop from a session member, or from a keyed socket naming the session. It skips the rate bucket and the screen queue, so it always lands. */
+  /**
+   * Stop from a session member, or from a keyed socket naming the session. It skips the rate bucket and the screen queue,
+   * so it always lands. When it matches nothing live, sessions a restart lost are ended (screenLost) and then revoked.
+   */
   private screenStop(ws: WebSocket, message: ScreenMessage & { type: "screen.stop" }): void {
     const me = attached(ws);
     const member = (session: Session) => me.conn !== undefined && (session.source.conn === me.conn || session.viewer.conn === me.conn || session.launcher === me.conn);
     const sessions = typeof message.session === "string" ? [this.screenSessions.get(message.session)].filter((session): session is Session => session !== undefined && (member(session) || me.keyed === true))
       : [...this.screenSessions.values()].filter(member);
     for (const session of sessions) this.screenEnd(session, "stopped");
+    if (!sessions.length) this.ctx.waitUntil(this.screenLost().then(() => this.screenSweep()));
   }
 
   /** The brain closes a socket: what it held ends now, since webSocketClose may never fire for a close the server made. */

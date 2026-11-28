@@ -636,3 +636,48 @@ test("a Stop whose revoke fails, and a session stopped while its TURN credential
     globalThis.fetch = real;
   }
 });
+
+test("Stop as the first message after a restart ends the persisted share on both ends and revokes it", async () => {
+  const user = "ab".repeat(24);
+  const { asked, fetcher } = turnFetch(user, () => 204);
+  const real = globalThis.fetch;
+  globalThis.fetch = fetcher;
+  try {
+    const { tell, settled, connect, instance, stored } = home(showOnPhone, TURN_ENV);
+    const mac = await connect("a1", MAC, 1);
+    const phone = await connect("b2", PHONE, 2);
+    asks(mac, tell);
+    await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+    await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+    await settled();
+    const [start] = of(mac, "screen.start");
+    for (const session of (instance as any).screenSessions.values()) for (const timer of session.timers) clearTimeout(timer);
+    (instance as any).screenSessions.clear();
+    (instance as any).screenQueue = new Promise(() => {});
+    await tell(phone, { type: "screen.stop", session: start.session });
+    await settled();
+    for (const ws of [mac, phone]) assert.deepEqual(of(ws, "screen.ended").map((message) => [message.session, message.reason]), [[start.session, "lost"]]);
+    assert.equal(asked.filter((url) => url.endsWith(`/credentials/${user}/revoke`)).length, 2);
+    assert.deepEqual(stored.get("screenTurn"), {});
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("stopping the run while the sending device is asked withdraws the prompt, and a yes after it starts nothing", async () => {
+  const { tell, settled, connect, bodies } = home(showOnPhone);
+  const mac = await connect("a1", MAC, 1);
+  const phone = await connect("b2", PHONE, 2);
+  await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+  await settled();
+  await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+  await until(() => of(mac, "screen.ask").length === 1);
+  const [ask] = of(mac, "screen.ask");
+  await tell(mac, { type: "stop" });
+  await until(() => of(mac, "screen.ended").length === 1);
+  assert.deepEqual(of(mac, "screen.ended").map((message) => [message.session, message.reason]), [[ask.session, "cancelled"]], "the sender hears the prompt is withdrawn");
+  await tell(mac, { type: "screen.answer", session: ask.session, yes: true });
+  await settled();
+  assert.equal(of(mac, "screen.start").length + of(phone, "screen.view").length, 0);
+  assert.ok(bodies.length >= 1);
+});
