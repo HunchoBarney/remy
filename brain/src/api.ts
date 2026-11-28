@@ -19,6 +19,11 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Signs out a removed account's home and deletes its apps, memory and storage. */
   wipe?(home: string): Promise<void>;
+  /**
+   * Whether the admin command may put a Mac in the owner's home, by owner code or by hash (ADMIN_OWNER_GRANT = "on").
+   * Off by default, so ADMIN_TOKEN alone can't grant the owner's home: turning it on needs the Cloudflare account.
+   */
+  ownerGrant?: boolean;
   /** jarvis-keys' InstallAdmin, which admits installs; without it (local runs) nothing is admitted there. */
   admission?: InstallAdmin;
 }
@@ -195,6 +200,7 @@ async function admin(request: Request, pathname: string, method: string, deps: A
     return json({ install, home, revoked: true });
   }
   const owned = /^\/admin\/installs\/([^/]+)\/owner$/.exec(pathname);
+  if (method === "POST" && (owned || pathname === "/admin/owner-code") && !deps.ownerGrant) return error(403, "owner_grant_off");
   if (method === "POST" && owned) {
     const install = owned[1];
     if (!HASH.test(install)) return error(400, "invalid");
@@ -211,8 +217,10 @@ async function admin(request: Request, pathname: string, method: string, deps: A
       if (state.revoked) return error(410, "revoked");
     }
     if (!(await setTier(deps.admission, { tokenHash: install }, "developer"))) return error(502, "keys_unavailable");
+    if (deps.accounts.home(install) !== bound) return error(409, "already_bound");
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);
+    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
     return json({ install, home: OWNER, tier: "developer" });
   }
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
