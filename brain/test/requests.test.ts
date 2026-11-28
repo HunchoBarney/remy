@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { Turn } from "../src/agent.ts";
 import { admin, type ApiDeps } from "../src/api.ts";
+import { DeviceKeys } from "../src/devices.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
 import { appOf, errorClass, recording, RequestStats, type Step, TurnLog, turnRow } from "../src/requests.ts";
@@ -121,6 +122,7 @@ function brain() {
   const deps: ApiDeps = {
     checkInstall: async () => 200,
     accounts,
+    devices: new DeviceKeys(sql),
     inbox: new Inbox(sql),
     cliToken: "cli-secret",
     signOut: async () => {},

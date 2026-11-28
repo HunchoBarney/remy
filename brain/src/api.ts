@@ -1,4 +1,5 @@
 import type { Accounts } from "./accounts.ts";
+import { type DeviceKeys, sentProof } from "./devices.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
@@ -11,6 +12,10 @@ export interface ApiDeps {
   /** jarvis-keys' answer for this install token: 200, or the status it refused it with. */
   checkInstall(token: string): Promise<number>;
   accounts: Accounts;
+  /** Each install's device key and challenge (src/devices.ts). */
+  devices: DeviceKeys;
+  /** Whether redeem refuses an install with no device key (DEVICE_KEYS = "required"). */
+  deviceKeysRequired?: boolean;
   inbox: Inbox;
   /** admin.mjs's bearer token on the public URL (the CLI_TOKEN secret); without it the public URL has no admin routes. */
   cliToken?: string;
@@ -99,7 +104,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const { pathname } = new URL(request.url);
   const method = request.method;
   const route = `${method} ${pathname}`;
-  if (!["GET /v1/account", "POST /v1/account/redeem", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
+  if (!["GET /v1/account", "POST /v1/account/redeem", "POST /v1/device/challenge", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
   const token = bearer(request);
   if (!INSTALL_TOKEN.test(token)) return error(401, "unknown_install");
   const status = await deps.checkInstall(token);
@@ -115,6 +120,8 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     case "POST /v1/account/redeem": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
+      const refusal = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
+      if (refusal) return error(401, refusal);
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
       const [admitted, ...demoted] = await Promise.all([
@@ -128,6 +135,8 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       }
       return json({ account: redeemed.account });
     }
+    case "POST /v1/device/challenge":
+      return json(deps.devices.challenge(install));
     case "POST /v1/feedback": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;

@@ -9,6 +9,8 @@
  */
 export const OWNER = "owner";
 
+import { type DeviceRefusal, type SentProof, sentProof } from "./devices.ts";
+
 /** An invited person's account id, which is also the name of their home. */
 export const ACCOUNT = /^acct_[0-9a-f]{20}$/;
 
@@ -39,6 +41,8 @@ export const tierFor = (home: string | null): InstallTier => (home === OWNER ? "
 export interface Directory {
   /** The home an install is bound to, if any. */
   home(install: string): Promise<string | null>;
+  /** Checks the device proof a connection carries for an install (src/devices.ts); null admits it. */
+  proof(install: string, sent: SentProof): Promise<DeviceRefusal | null>;
 }
 
 export interface Routing {
@@ -65,6 +69,8 @@ export async function route(request: Request, routing: Routing): Promise<Route> 
   if (status !== 200) return { refused: 503, reason: "Remy's service is unavailable" };
   const install = await sha256(token);
   const bound = await routing.directory.home(install);
-  if (bound === OWNER || (bound && ACCOUNT.test(bound))) return { home: bound, install: token };
-  return { refused: 403, reason: INVITE_REQUIRED };
+  if (bound !== OWNER && !(bound && ACCOUNT.test(bound))) return { refused: 403, reason: INVITE_REQUIRED };
+  const refusal = await routing.directory.proof(install, sentProof(request));
+  if (refusal) return { refused: 401, reason: refusal };
+  return { home: bound, install: token };
 }

@@ -11,7 +11,7 @@ function fakes(statuses: Record<string, number> = {}): Routing & { homes: Map<st
   return {
     homes,
     checkInstall: async (token) => statuses[token] ?? 200,
-    directory: { home: async (key) => homes.get(key) ?? null },
+    directory: { home: async (key) => homes.get(key) ?? null, proof: async () => null },
   };
 }
 
