@@ -41,8 +41,8 @@ function setup(attachment: Record<string, unknown>, env: Record<string, unknown>
   const sent: any[] = [];
   const ws = { serializeAttachment() {}, deserializeAttachment: () => structuredClone({ home: "owner", device: "mac", timeZone: "UTC", screen: true, ...attachment }), send: (message: string) => { sent.push(JSON.parse(message)); } };
   /** Sends a request and waits until it is running or answered, so requests start in the order sent. */
-  const say = async (id: string, text: string) => {
-    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, text }));
+  const say = async (id: string, text: string, via?: "typed") => {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, text, via }));
     const running = (home as unknown as { runs: Map<string, unknown> }).runs;
     for (let i = 0; i < 400 && !running.has(id) && !sent.some((message) => message.type === "reply" && message.id === id); i++) await new Promise((resolve) => setTimeout(resolve, 5));
   };
@@ -227,7 +227,7 @@ test("JARA-174: when a second question is asked while the first still waits, a b
     ask("Delete Lunch?");
     ask("Delete Dinner?");
     const asked = state().pendingConfirm!.id;
-    await say("r1", "yes");
+    await say("r1", "yes", "typed");
     await settle(() => replies(sent).some((reply) => reply.id === "r1"));
     assert.equal(replies(sent).find((reply) => reply.id === "r1")?.text, CONTESTED_YES);
     assert.deepEqual(sent.find((message) => message.type === "confirm.cleared"), { type: "confirm.cleared", id: asked, outcome: "expired" });
