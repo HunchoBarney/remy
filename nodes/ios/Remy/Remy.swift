@@ -51,7 +51,8 @@ final class Remy {
     private var pushToken: String?
 
     private init() {
-        link = NodeLink(token: { try await Services.installToken() }, hello: Remy.hello)
+        link = NodeLink(token: { try await Services.installToken() },
+                        proof: { try await DeviceKey.headers(purpose: "node", token: $0) }, hello: Remy.hello)
         link.onState = { [weak self] in self?.linked($0) }
         link.onMessage = { [weak self] in self?.receive($0) }
         voice.onRequest = { [weak self] id, text in self?.request(id: id, text: text, via: "voice") }
@@ -87,7 +88,8 @@ final class Remy {
         signInError = nil
         defer { signingIn = false }
         do {
-            account = try await AccountAPI.redeem(code: code, token: try await Services.installToken())
+            let token = try await Services.installToken()
+            account = try await AccountAPI.redeem(code: code, token: token, proof: try await DeviceKey.headers(purpose: "redeem", token: token))
             self.code = ""
             UserDefaults.standard.set(true, forKey: "signedIn")
             phase = .ready
@@ -164,6 +166,8 @@ final class Remy {
             if let pushToken { link.send(["type": "push.register", "token": pushToken, "env": Notifications.pushEnvironment]) }
         case .signedOut:
             PushContent.forget()
+            Services.forgetInstall()
+            UserDefaults.standard.set(false, forKey: "approvalKeyRegistered")
             phase = .signedOut
             account = nil
             UserDefaults.standard.set(false, forKey: "signedIn")

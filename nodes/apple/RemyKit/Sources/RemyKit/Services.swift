@@ -27,6 +27,14 @@ public enum Services {
         SHA256Hex.of(try await installToken())
     }
 
+    /// Signed out for good (revoked or unbound): the next sign-in starts as a
+    /// new install with new keys, since a device key registers only on a new token's first sign-in.
+    @MainActor public static func forgetInstall() {
+        Keychain.delete("install-token")
+        DeviceKey.forget()
+        ApprovalKey.forget()
+    }
+
     private static func register() async throws -> String {
         var request = URLRequest(url: keys.appending(path: "v1/installs"))
         request.httpMethod = "POST"

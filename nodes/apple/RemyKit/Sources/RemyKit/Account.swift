@@ -17,6 +17,7 @@ public enum AccountAPI {
             switch (status, code) {
             case (410, _): "That code has expired or was already used. Make a new one on your Mac."
             case (409, _): "This iPhone is already signed in to another home."
+            case (401, "device_proof_required"), (401, "device_proof_invalid"), (401, "device_key_required"): "Remy couldn't confirm this iPhone. Try again."
             case (400, _): "That code isn't right. Check it and try again."
             case (429, _): "Too many tries. Wait a few minutes, then try again."
             case (401, _): "Remy doesn't know this iPhone yet. Try again."
@@ -35,10 +36,12 @@ public enum AccountAPI {
         return try account(data: data, status: status)
     }
 
-    public static func redeem(code: String, token: String, session: URLSession = .shared) async throws -> Account {
+    /// `proof`: the device key's headers for "redeem", so the brain registers the key with this sign-in.
+    public static func redeem(code: String, token: String, proof: [String: String], session: URLSession = .shared) async throws -> Account {
         var request = URLRequest(url: Services.brain.appending(path: "v1/account/redeem"))
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        for (name, value) in proof { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code])
         let (data, response) = try await session.data(for: request)

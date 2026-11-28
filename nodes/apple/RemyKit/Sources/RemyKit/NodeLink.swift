@@ -4,8 +4,9 @@ import os
 /// The device's one WebSocket to its home's brain (docs/node-protocol.md):
 /// it says hello as its kind, keeps the link alive with pings, reconnects
 /// with backoff, and hands every brain message to `onMessage`. A close with
-/// 4003, or a 401 or 403 at connect, means this install is signed out, and
-/// the link stops until it's started again.
+/// 4003, a 403 at connect, or a second 401 in a row (the first can be a stale
+/// device proof) means this install is signed out, and the link stops until
+/// it's started again. A 4401 (device key reset) just reconnects with a fresh proof.
 @MainActor
 public final class NodeLink {
     public enum State: Equatable, Sendable { case offline, connecting, online, signedOut }
@@ -19,16 +20,23 @@ public final class NodeLink {
     public var onMessage: ((JSONValue) -> Void)?
 
     private let token: @MainActor () async throws -> String
+    private let proof: @MainActor (String) async throws -> [String: String]
     private let hello: @MainActor () -> [String: Any]
+    /// 401s in a row at connect: one can be a stale proof, two mean the install isn't admitted.
+    private var refusals = 0
     private var socket: URLSessionWebSocketTask?
     private var running = false
     private var generation = 0
     private var backoff = 1.0
     private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
+    /// `proof`: the device key's headers for a connect, fresh each time.
     /// `hello`: the message this device opens with, built fresh on each connect.
-    public init(token: @escaping @MainActor () async throws -> String, hello: @escaping @MainActor () -> [String: Any]) {
+    public init(token: @escaping @MainActor () async throws -> String,
+                proof: @escaping @MainActor (String) async throws -> [String: String] = { _ in [:] },
+                hello: @escaping @MainActor () -> [String: Any]) {
         self.token = token
+        self.proof = proof
         self.hello = hello
     }
 
@@ -85,6 +93,8 @@ public final class NodeLink {
                 guard generation == self.generation else { return }
                 var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                for (name, value) in try await proof(token) { request.setValue(value, forHTTPHeaderField: name) }
+                guard generation == self.generation else { return }
                 let socket = URLSession.shared.webSocketTask(with: request)
                 self.socket = socket
                 socket.resume()
@@ -104,7 +114,9 @@ public final class NodeLink {
                 do {
                     try await receive(on: socket, generation)
                 } catch {
-                    refused = Self.signedOut(socket)
+                    let status = (socket.response as? HTTPURLResponse)?.statusCode
+                    refusals = status == 401 ? refusals + 1 : 0
+                    refused = socket.closeCode.rawValue == 4003 || status == 403 || refusals >= 2
                     throw error
                 }
             } catch {
@@ -126,13 +138,6 @@ public final class NodeLink {
         }
     }
 
-    /// The brain refused this install: closed 4003 once connected, or 401/403 at the upgrade.
-    private static func signedOut(_ socket: URLSessionWebSocketTask) -> Bool {
-        if socket.closeCode.rawValue == 4003 { return true }
-        let status = (socket.response as? HTTPURLResponse)?.statusCode
-        return status == 401 || status == 403
-    }
-
     private func receive(on socket: URLSessionWebSocketTask, _ generation: Int) async throws {
         while running, generation == self.generation {
             let message = try await socket.receive()
@@ -145,6 +150,7 @@ public final class NodeLink {
             guard let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { continue }
             if value["type"]?.string == "ready" {
                 backoff = 1
+                refusals = 0
                 state = .online
                 resolveWaiters(true)
             }
