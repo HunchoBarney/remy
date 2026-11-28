@@ -178,10 +178,6 @@ final class PhoneVoice {
             heard = ""
             partial = ""
             inFlight = (delegation.id, text, now)
-            guard text.isEmpty else {
-                onRequest?(delegation.id, text)
-                return
-            }
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(Int(Self.trailing * 1000)))
                 guard let self, let flight = self.inFlight, flight.id == delegation.id else { return }
