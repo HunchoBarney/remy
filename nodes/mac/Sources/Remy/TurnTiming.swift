@@ -69,10 +69,14 @@ struct TurnLog {
         if turn.wake != nil, turn.listening == nil { turn.listening = now }
     }
 
+    /// Live's input transcript can arrive after Remy's first words, so the
+    /// audio clock decides: only speech that starts after Remy began answering
+    /// is the person speaking again.
     mutating func heard(_ delta: LiveTranscriptDelta) -> [String: Any]? {
         let waiting = turn.delegated != nil && turn.replied == nil
-        let done = turn.firstAudioMs != nil && !waiting ? end() : nil
-        if turn.firstAudioMs == nil { turn.speechEndMs = max(turn.speechEndMs ?? 0, delta.endMs) }
+        let again = turn.firstAudioMs.map { delta.startMs >= $0 } ?? false
+        let done = again && !waiting ? end() : nil
+        if turn.firstAudioMs.map({ delta.endMs <= $0 }) ?? true { turn.speechEndMs = max(turn.speechEndMs ?? 0, delta.endMs) }
         return done
     }
 
