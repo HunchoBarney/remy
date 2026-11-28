@@ -220,7 +220,7 @@ const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
 const DRAFTS_AT_ONCE = 10;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link"];
+const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -1033,7 +1033,7 @@ export class Home extends DurableObject<Env> {
         }
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : [])] }));
         const place = await homePlace(this.ctx.storage);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));

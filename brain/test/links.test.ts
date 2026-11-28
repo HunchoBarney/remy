@@ -433,7 +433,9 @@ test("minting a code, answering a join and removing a device need a keyed socket
   assert.deepEqual(calls, []);
   await tell(mac, { type: "devices.list", id: "k4" });
   assert.equal(last(mac, "devices").id, "k4");
+  assert.ok(!last(mac, "features").types.includes("devices.link"), "an unkeyed socket isn't offered linking");
   const keyed = await connect(MAC, { kind: "mac", name: "Mac" });
+  assert.ok(last(keyed, "features").types.includes("devices.link"), "a keyed one is");
   await tell(keyed, { type: "devices.link", id: "k5" });
   assert.equal(last(keyed, "devices.link").code, "K7Q2XP");
 });
