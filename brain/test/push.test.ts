@@ -166,6 +166,51 @@ test("only an install registered as an iPhone gets iPhone behaviour: a hello tha
   assert.equal(aborted, true, "its run stops with its socket, like any other device's");
 });
 
+test("a phone that reconnected stops its own run with a bare stop from its new socket", async () => {
+  let again: Socket | undefined;
+  let phone: Socket;
+  let aborted: boolean | undefined;
+  const setup = await home(async () => {
+    if (!again) {
+      const run = [...(setup.instance as any).runs.values()][0];
+      await setup.close(phone);
+      again = await setup.connect("phone-2", IOS, "phone-1".padEnd(64, "0"));
+      const pc = await setup.connect("pc-1", { device: { kind: "windows", name: "PC" } });
+      await setup.tell(pc, { type: "stop" });
+      assert.equal(run.turn.abort.signal.aborted, false, "another device's bare stop doesn't reach it");
+      await setup.tell(again, { type: "stop" });
+      aborted = run.turn.abort.signal.aborted;
+    }
+    return [say("Done.")];
+  });
+  phone = await setup.connect("phone-1", IOS);
+  await setup.tell(phone, { type: "request", id: "r1", text: "turn on dark mode" });
+  await setup.settled();
+  assert.equal(aborted, true);
+  assert.deepEqual(again!.sent.filter((message) => message.type === "reply").map((message) => message.text), ["Okay, I stopped."]);
+});
+
+test("a sign-out stops every run the install asked for, one whose socket has already gone too", async () => {
+  let phone: Socket;
+  let aborted: boolean | undefined;
+  const setup = await home(async () => {
+    if (aborted === undefined) {
+      const run = [...(setup.instance as any).runs.values()][0];
+      await setup.close(phone);
+      assert.equal(run.turn.abort.signal.aborted, false, "the app going to the background doesn't stop it");
+      await setup.instance.signOut();
+      aborted = run.turn.abort.signal.aborted;
+    }
+    return [say("Done.")];
+  });
+  phone = await setup.connect("phone-1", IOS);
+  await setup.tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
+  await setup.tell(phone, { type: "request", id: "r1", text: "turn on dark mode" });
+  await setup.settled();
+  assert.equal(aborted, true);
+  assert.equal(setup.pushes.length, 0, "a stopped run's reply isn't pushed");
+});
+
 test("with any APNs secret missing nothing is sent and push_skipped is logged", async () => {
   const logged: string[] = [];
   const log = console.log;

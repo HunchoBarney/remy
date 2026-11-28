@@ -124,8 +124,9 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; registered?: Kind }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
+/** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
-interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean; from?: string; on: Set<string>; asking?: boolean }
+interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean; from?: string; node?: string; on: Set<string>; asking?: boolean }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
@@ -577,12 +578,13 @@ export class Home extends DurableObject<Env> {
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
   async signOut(): Promise<void> {
     for (const ws of this.ctx.getWebSockets()) await this.signedOut(ws);
+    for (const run of this.runs.values()) run.turn.abort.abort();
   }
 
-  /** Signs one connection out (4003): its install's push token goes, and the runs it asked for stop, an iPhone's too. */
+  /** Signs one connection out (4003): its install's push token goes, and every run its install asked for stops, an iPhone's from a socket already gone too. */
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node } = attached(ws);
-    for (const run of this.runs.values()) if (run.from === conn) run.turn.abort.abort();
+    for (const run of this.runs.values()) if (run.from === conn || (node !== undefined && run.node === node)) run.turn.abort.abort();
     if (node) await this.ctx.storage.delete(pushKey(node));
     ws.close(4003, "signed out");
   }
@@ -780,8 +782,9 @@ export class Home extends DurableObject<Env> {
       case "stop": {
         const run = typeof message.run === "string" ? this.runs.get(message.run) : undefined;
         if (message.run !== undefined && !run) break;
-        const { conn } = attached(ws);
-        for (const going of run ? [run] : [...this.runs.values()].filter((going) => going.from === conn || (conn !== undefined && going.on.has(conn)))) going.turn.abort.abort();
+        const { conn, node, registered } = attached(ws);
+        const asked = (going: Run) => going.from === conn || (registered === "ios" && node !== undefined && going.node === node);
+        for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) going.turn.abort.abort();
         break;
       }
       case "push.register": {
@@ -1778,7 +1781,8 @@ export class Home extends DurableObject<Env> {
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
     const mine = this.pendingNode === attached(ws).node;
-    const held = [...this.runs.values()].filter((run) => run.from === from && run.asking);
+    const { node: install, registered } = attached(ws);
+    const held = [...this.runs.values()].filter((run) => (run.from === from || (registered === "ios" && install !== undefined && run.node === install)) && run.asking);
     if (held.length && (affirmative(text) || /^\s*(?:no|nope|don't|do not|cancel|never mind)[\s.!]*$/i.test(text))) {
       const where = KIND[attached(ws).kind ?? "mac"].label;
       if (affirmative(text)) return void await this.say(ws, id, text, undefined, `Answer the question on the ${where} itself.`);
@@ -1840,7 +1844,7 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = undefined;
       this.pendingRun = undefined;
     }
-    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, on: new Set() };
+    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set() };
     this.runs.set(id, run);
     const status = link.status;
     link.status = (now) => {
