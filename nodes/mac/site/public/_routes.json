@@ -1,5 +1,5 @@
 {
   "version": 1,
-  "include": ["/appcast.xml", "/Remy*"],
+  "include": ["/appcast.xml", "/Remy*", "/windows/*"],
   "exclude": []
 }

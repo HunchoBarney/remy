@@ -161,8 +161,9 @@ function build(now: number): State {
     { id: `acct_${hex(random, 20)}`, name: "Old test code", status: "revoked", issuedAt: now - 11 * DAY_MS, installs: 0 },
   ];
   invites.sort((a, b) => b.issuedAt - a.issuedAt);
+  const senders = people.filter((person) => !person.owner);
   const feedback: Feedback[] = FEEDBACK.map((text, i) => ({
-    id: crypto.randomUUID(), day: utcDay(now - Math.floor(i * 1.6) * DAY_MS), text, version: "0.9.3", build: String(412 - i), os: "macOS 26.1", requests: 0,
+    id: crypto.randomUUID(), person: senders[i % senders.length].name, day: utcDay(now - Math.floor(i * 1.6) * DAY_MS), text, version: "0.9.3", build: String(412 - i), os: "macOS 26.1", requests: 0,
     ...(GAZE[i] ? { gaze: GAZE[i] } : {}),
   }));
   const crashes: Crash[] = days.flatMap((day) => (day.crashes ? [{ id: crypto.randomUUID(), day: day.day, version: "0.9.2", build: "398", os: "macOS 26.1", arch: "arm64", bytes: 48_000 + Math.round(random() * 90_000) }] : [])).reverse();
@@ -173,7 +174,7 @@ function build(now: number): State {
     const row = requests.find((request) => request.app === app && request.reason === reason && !request.attached);
     if (!row) continue;
     Object.assign(row, { attached: true, text, feedbackId: feedback[Number(index)].id });
-    Object.assign(feedback[Number(index)], { requests: 1, requestIds: [row.id] });
+    Object.assign(feedback[Number(index)], { requests: 1, requestIds: [row.id], person: row.person });
   }
   const journeys = new Map<string, Funnel["people"][number]>();
   for (const invite of invites) {

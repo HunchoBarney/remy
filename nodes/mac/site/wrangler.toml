@@ -1,6 +1,6 @@
 # The Pages project remy-updates (https://remy-updates.pages.dev): a bare
 # download page, and the Sparkle appcast and DMGs from the R2 bucket
-# remy-updates through functions/[[path]].js. Deploy with
+# remy-updates (and the Windows installer and latest.json) through functions/[[path]].js. Deploy with
 # scripts/release/deploy-site.sh.
 name = "remy-updates"
 pages_build_output_dir = "public"
