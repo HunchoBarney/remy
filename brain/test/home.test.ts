@@ -110,3 +110,28 @@ test("JARA-139-11: a connection whose install jarvis-keys has since revoked is c
   assert.deepEqual(closed, [4003, 4003], "an install the Directory no longer binds to this home is closed too");
   assert.deepEqual(sent, []);
 });
+
+test("a recheck that can't reach jarvis-keys or the Directory keeps the connection and still runs its message", async () => {
+  const stored = new Map<string, unknown>();
+  const ctx = { storage: { sql: memorySql(), get: async (key: string) => stored.get(key), put: async (key: string, value: unknown) => { stored.set(key, value); } }, getWebSockets: () => [], waitUntil: () => {} };
+  let keysDown = true;
+  const KEYS = { fetch: async () => { if (keysDown) throw new Error("service binding unavailable"); return new Response("{}"); } };
+  const DIRECTORY = { idFromName: (name: string) => name, get: () => ({ home: async () => { throw new Error("directory unavailable"); } }) };
+  let attachment: Record<string, unknown> = { home: `acct_${"1".repeat(20)}`, install: "jv1_x", checked: Date.now() - 6 * 60 * 1000 };
+  const closed: number[] = [];
+  const ws = {
+    serializeAttachment: (value: Record<string, unknown>) => { attachment = structuredClone(value); },
+    deserializeAttachment: () => structuredClone(attachment),
+    send: () => {},
+    close: (code: number) => { closed.push(code); },
+  };
+  const home = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", DIRECTORY } as never);
+  const checked = attachment.checked;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "memory.learning", id: "m1", on: false }));
+  assert.equal(stored.get("learning"), false, "the message ran while jarvis-keys was down");
+  keysDown = false;
+  await home.webSocketMessage(ws as never, JSON.stringify({ type: "memory.learning", id: "m2", on: true }));
+  assert.equal(stored.get("learning"), true, "the message ran while the Directory was down");
+  assert.deepEqual(closed, []);
+  assert.equal(attachment.checked, checked, "an unanswered recheck is asked again on the next message");
+});

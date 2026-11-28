@@ -392,9 +392,15 @@ export class Home extends DurableObject<Env> {
       return true;
     }
     if (Date.now() - attachment.checked < RECHECK_MS) return true;
-    const status = await installStatus(this.env)(attachment.install);
-    const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-    if (status === 401 || status === 403 || (status === 200 && (await directory.home(await sha256(attachment.install))) !== attachment.home)) {
+    let status: number;
+    let bound: string | null = null;
+    try {
+      status = await installStatus(this.env)(attachment.install);
+      if (status === 200) bound = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).home(await sha256(attachment.install));
+    } catch {
+      return true;
+    }
+    if (status === 401 || status === 403 || (status === 200 && bound !== attachment.home)) {
       ws.close(4003, "signed out");
       return false;
     }
