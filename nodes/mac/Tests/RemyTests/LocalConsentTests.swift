@@ -411,15 +411,93 @@ final class LocalConsentTests: XCTestCase {
     /// KAR-308 voice rule: a fetch hides behind no global option or version number, and a question behind no name or filler.
     func testFetchesCodeAfterGlobalOptionsAndVersionedTools() {
         for command in ["git --no-pager fetch", "git -C ~/src clone repo", "cargo +nightly install ripgrep", "pip3.12 install requests",
-                        "docker run -it alpine", "nix run nixpkgs#hello", "gh release download v1", "pipenv install"] {
+                        "docker run -it alpine", "nix run nixpkgs#hello", "gh release download v1", "pipenv install",
+                        "ssh staging", "rsync -a build staging:/", "nc localhost 443", "docker ps", "podman ps",
+                        "open intranet.example", "open https://example.zip", "open staging:9", "open [::1]:8080", "open 192.0.2.1"] {
             XCTAssertTrue(CodeSurfaces.fetchesCode(command), command)
         }
-        for command in ["git status", "git log --oneline", "go test ./...", "python3 script.py", "docker ps"] {
+        for command in ["git status", "git log --oneline", "go test ./...", "python3 script.py"] {
             XCTAssertFalse(CodeSurfaces.fetchesCode(command), command)
         }
         XCTAssertFalse(CodeSurfaces.named("rm -rf build", in: "Remy, what does rm -rf build do", spoken: true))
         XCTAssertFalse(CodeSurfaces.named("ls", in: "do I need to run ls", spoken: true))
+        XCTAssertFalse(CodeSurfaces.named("ls", in: "please tell me if ls is safe", spoken: true))
+        XCTAssertFalse(CodeSurfaces.named("ls", in: "run ls or would it show hidden files", spoken: true))
+        XCTAssertFalse(CodeSurfaces.named("ls", in: "I ran ls earlier", spoken: true))
+        XCTAssertFalse(CodeSurfaces.named("ls -A", in: "run ls -a", spoken: true))
+        XCTAssertTrue(CodeSurfaces.named("ls -A", in: "run ls -a"), "typed matching is unchanged")
         XCTAssertTrue(CodeSurfaces.named("ls", in: "Remy, run ls", spoken: true))
+    }
+
+    func testAudioThatStopsBeforeTheTranscriptStillBlocksTheCapture() {
+        var history = RoomAudioHistory()
+        XCTAssertFalse(history.wasQuiet(since: 1))
+        history.sample(false, at: 2)
+        XCTAssertTrue(history.wasQuiet(since: 3))
+        history.sample(false, at: 5, changed: true)
+        history.sample(false, at: 6)
+        XCTAssertFalse(history.wasQuiet(since: 4), "a short clip was already over when the listener read output")
+        XCTAssertTrue(history.wasQuiet(since: 5.5))
+        history.sample(nil, at: 7)
+        XCTAssertFalse(history.wasQuiet(since: 8))
+        history.sample(false, at: 9)
+        XCTAssertFalse(history.wasQuiet(since: 8), "the listener was unreadable during the capture")
+        XCTAssertTrue(history.wasQuiet(since: 10))
+    }
+
+    func testProvisionalYesDoesNotLeaveTheTranscriptCollector() throws {
+        let start = ContinuousClock.now
+        let deadline = start + .milliseconds(600)
+        var request = VoiceRequest(id: "delegation", offsetMs: 500, fragments: [
+            LiveTranscriptDelta(text: "yes", startMs: 100, endMs: 200),
+        ], spokenThrough: [], readyAt: deadline)
+        XCTAssertNil(request.finalized(at: start))
+        request.fragments.append(LiveTranscriptDelta(text: ", but not now", startMs: 200, endMs: 450))
+        XCTAssertNil(request.finalized(at: deadline - .milliseconds(1)))
+        let final = try XCTUnwrap(request.finalized(at: deadline))
+        XCTAssertEqual(final.request, "yes, but not now")
+        XCTAssertFalse(LocalConsent.isYes(final.request))
+    }
+
+    func testAnEarlyCommandOnlyGetsAuthorityFromUnchangedQuietSpeech() async {
+        let consent = LocalConsent()
+        let instruction = "run git status"
+        consent.stageSpeech(instruction, run: "quiet")
+        XCTAssertTrue(consent.stagedSpeechMayName("git status", run: "quiet"))
+        XCTAssertFalse(consent.stagedSpeechMayName("", run: "quiet"))
+        XCTAssertFalse(consent.stagedSpeechMayName("git pull", run: "quiet"))
+        XCTAssertNil(consent.said("quiet"))
+        let waiting = expectation(description: "the code gate has reached the speech wait")
+        var released = false
+        let waiter = Task {
+            waiting.fulfill()
+            released = await consent.waitForSpeech("quiet")
+        }
+        await fulfillment(of: [waiting], timeout: 1)
+        XCTAssertFalse(released, "the gate cannot proceed on provisional speech")
+        consent.settleSpeech(instruction, run: "quiet", quiet: true)
+        await waiter.value
+        XCTAssertTrue(released)
+        XCTAssertTrue(CodeSurfaces.named("git status", in: consent.said("quiet"), spoken: consent.spoke("quiet")))
+
+        consent.stageSpeech(instruction, run: "corrected")
+        consent.settleSpeech("don't run git status", run: "corrected", quiet: true)
+        XCTAssertNil(consent.said("corrected"))
+        consent.stageSpeech(instruction, run: "noisy")
+        consent.settleSpeech(instruction, run: "noisy", quiet: false)
+        XCTAssertNil(consent.said("noisy"))
+
+        consent.stageSpeech(instruction, run: "stopped")
+        let stopping = expectation(description: "the stopped code gate has reached the speech wait")
+        let stopped = Task {
+            stopping.fulfill()
+            return await consent.waitForSpeech("stopped")
+        }
+        await fulfillment(of: [stopping], timeout: 1)
+        consent.settleSpeech(nil, run: "stopped", quiet: false)
+        let mayContinue = await stopped.value
+        XCTAssertFalse(mayContinue)
+        XCTAssertNil(consent.said("stopped"))
     }
 
     /// KAR-308 voice rule: words heard while Remy was speaking may be Remy, or the room under it.

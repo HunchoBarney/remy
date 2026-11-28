@@ -67,8 +67,10 @@ class FakeDesktop:
     def foreground_hwnd(self):
         return self.front.hwnd if self.front else 0
 
-    def front_app(self):
-        return (self.front.process if self.front else ""), self.host
+    def front_app(self, hwnd=None):
+        known = [self.at, self.front, *(i for _, i in self.windows)]
+        window = next((i for i in known if i is not None and i.hwnd == hwnd), None) if hwnd else self.front
+        return (window.process if window else ""), self.host
 
     def visible_windows(self):
         return list(self.windows if self.shown is None else self.shown)
@@ -171,6 +173,10 @@ class ScriptedSurface(Surface):
         self.states: list[str] = []
         self.remote: list[tuple] = []
         self.notices: list[str] = []
+        self.joins: list[tuple] = []
+        self.can_link: list[bool] = []
+        self.link_codes: list[tuple] = []
+        self.link_errors: list[str] = []
 
     def show_cursor(self, run, slot, label, x, y, action):
         self.cursors.append((run, slot, label, x, y, action))
@@ -182,6 +188,20 @@ class ScriptedSurface(Surface):
         self.asked.append((call_id, prompt))
         if self.answer != "hold":
             answer(self.answer == "yes")
+
+    def ask_join(self, join_id, name, kind, fingerprint, answer):
+        self.joins.append((join_id, name, kind, fingerprint))
+        if self.answer != "hold":
+            answer(self.answer == "yes")
+
+    def set_can_link(self, can):
+        self.can_link.append(can)
+
+    def show_link_code(self, code, seconds):
+        self.link_codes.append((code, seconds))
+
+    def link_failed(self, text):
+        self.link_errors.append(text)
 
     def close_prompt(self, call_id):
         self.closed.append(call_id)

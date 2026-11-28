@@ -57,6 +57,7 @@ export interface NodeLink {
   device: string;
   /** The install's token SHA-256, the device's id in the home's device list; unset for a connection the Worker didn't route. */
   id?: string;
+  remoteYes?: boolean;
   /** What the device is (src/devices.ts); a node that didn't say is a Mac. */
   kind?: Kind;
   /** The short word for it in steps and notes ("PC"), and the prefix its tools carry while it isn't the requester's device. */
@@ -171,6 +172,8 @@ export class Turn {
 
   /** The other device he named, whose tools the agent sees with their prefix. */
   others: NodeLink[] = [];
+  /** The screens tool, offered only when his own words ask to see, resize or close a screen (src/screens.ts). */
+  screens?: Tool;
   /** The node's error from the last screenshot or screen action that failed, until a screenshot works again. */
   screenFailed?: string;
   /** The screen can't be used this turn, so the agent is built without the computer tool or cua-driver's tools. */
@@ -242,7 +245,7 @@ export class Turn {
       this.did(`${where}: refused, not a web address`, node);
       return { ok: false, error: `Only http and https addresses can be opened on the ${node.label ?? node.device} from another device.` };
     }
-    if (gated(tool, args)) {
+    if (gated(tool, args) && !node.remoteYes) {
       this.did(`${where}: refused, it needs a yes there`, node);
       return { ok: false, error: `A step on the ${node.label ?? node.device} that needs his yes can't be approved from another device yet, so it didn't go ahead. Tell him to do it on the ${node.label ?? node.device} itself.` };
     }
@@ -624,7 +627,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough, ...elsewhere],
+    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...(turn.screens ? [turn.screens] : []), ...passthrough, ...elsewhere],
   });
 }
 

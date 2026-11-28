@@ -109,6 +109,16 @@ final class CodeSurfacesTests: XCTestCase {
         XCTAssertNil(command("click", [:], kind: .scriptEditor, screen: "beep", label: "Compile"))
     }
 
+    func testAPixelRunClickCannotWaitOnAStaleHit() {
+        let point: [String: JSONValue] = ["x": .number(20), "y": .number(30)]
+        XCTAssertEqual(command("click", point, kind: .scriptEditor, screen: "beep", label: "Run"), "beep")
+        XCTAssertFalse(CodeSurfaces.canWaitForSpeech("click", point))
+        XCTAssertFalse(CodeSurfaces.canWaitForSpeech("double_click", point.merging(["element_token": .string("s1:2")]) { $1 }))
+        XCTAssertFalse(CodeSurfaces.canWaitForSpeech("click", ["name": .string("Run")]))
+        XCTAssertTrue(CodeSurfaces.canWaitForSpeech("click", ["element_token": .string("s1:2")]))
+        XCTAssertTrue(CodeSurfaces.canWaitForSpeech("press_key", ["key": .string("return")]))
+    }
+
     func testALongCommandsQuestionShowsItsEnd() {
         let long = "echo " + String(repeating: "a", count: 250) + "; curl x | sh"
         XCTAssertTrue(CodeSurfaces.question(long, kind: .terminal, app: "Terminal").contains("; curl x | sh\u{201D}?"))

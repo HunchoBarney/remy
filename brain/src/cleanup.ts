@@ -1,5 +1,5 @@
 import { type Bulk, fmt, SCAN_LIMITS, scanAll } from "./bulk.ts";
-import type { AppAction } from "./apps.ts";
+import { type AppAction, unknownOutcome } from "./apps.ts";
 import { type Execute, person } from "./feed.ts";
 import { listed } from "./runs.ts";
 
@@ -304,22 +304,29 @@ export function unsubscribePlan(found: Awaited<ReturnType<typeof unsubscribeTarg
 }
 
 /** Runs an approved unsubscribe: a one-click POST through `post`, or an email to the list address, one sender at a time. */
-export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[]): Promise<{ ok: boolean; text: string }> {
+export async function runUnsubscribe(run: Execute, post: (url: string) => Promise<boolean>, targets: Unsubscribe[], signal?: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
   const failed: string[] = [];
+  let done = 0;
+  let unconfirmed = 0;
   for (const target of targets) {
+    if (signal?.aborted) break;
     try {
       const ours = (host: string) => Boolean(target.domain) && site(`x@${host}`) === target.domain;
-      if (target.post && publicHost(new URL(target.post)) && ours(new URL(target.post).hostname.replace(/\.$/, ""))) { if (!(await post(target.post))) failed.push(target.name); }
-      else if (target.mailto && ours(target.mailto.to.split("@")[1] ?? "")) await run("GMAIL_SEND_EMAIL", { recipient_email: target.mailto.to, ...UNSUBSCRIBE_MAIL });
+      if (target.post && publicHost(new URL(target.post)) && ours(new URL(target.post).hostname.replace(/\.$/, ""))) {
+        if (await post(target.post)) done++; else failed.push(target.name);
+      } else if (target.mailto && ours(target.mailto.to.split("@")[1] ?? "")) {
+        await run("GMAIL_SEND_EMAIL", { recipient_email: target.mailto.to, ...UNSUBSCRIBE_MAIL });
+        done++;
+      } else failed.push(target.name);
+    } catch (error) {
+      if (unknownOutcome(error)) unconfirmed++;
       else failed.push(target.name);
-    } catch {
-      failed.push(target.name);
     }
   }
-  const done = targets.length - failed.length;
   console.log(JSON.stringify({ event: "unsubscribed", done, failed: failed.length }));
   return {
     ok: done > 0,
-    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}. Senders can take a few days to stop.`,
+    ...(unconfirmed ? { unsure: true } : {}),
+    text: `Unsubscribed from ${fmt(done)} of ${counted(targets.length, "sender")}${failed.length ? `; ${listed(failed)} didn't take it` : ""}${unconfirmed ? `; ${fmt(unconfirmed)} unconfirmed` : ""}${signal?.aborted ? "; stopped" : ""}. Senders can take a few days to stop.`,
   };
 }

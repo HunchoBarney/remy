@@ -17,6 +17,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from .. import build_info
+
 MODEL_NAME = "vosk-model-small-en-us-0.15"
 MODEL_URL = f"https://alphacephei.com/vosk/models/{MODEL_NAME}.zip"
 MODEL_SHA256 = "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
@@ -28,9 +30,10 @@ class ModelError(Exception):
 
 
 def model_dir() -> Path:
-    """REMY_VOSK_MODEL, else %LOCALAPPDATA%\\Remy\\vosk\\<model>; the installer puts it there."""
     if override := os.environ.get("REMY_VOSK_MODEL"):
         return Path(override)
+    if build_info.CHANNEL != "source":
+        return Path(__file__).resolve().parents[2] / "vosk" / MODEL_NAME
     return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Remy" / "vosk" / MODEL_NAME
 
 

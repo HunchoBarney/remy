@@ -159,13 +159,14 @@ def _app_id(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
-def front_app() -> tuple[str, str | None]:
-    """The front app for an asking: a packaged app's AppUserModelID, else its program's file name (for a
+def front_app(hwnd: int | None = None) -> tuple[str, str | None]:
+    """The app a step acts on, for an asking: hwnd's top-level window when the step's target is known,
+    else the foreground window. A packaged app's AppUserModelID, else its program's file name (for a
     packaged app in ApplicationFrameHost, the app inside it); and, when it's a browser, the host its
     address bar shows (see policy.page_host), else None. Nothing is guessed."""
     from .policy import BROWSERS, page_host
 
-    hwnd = foreground_hwnd()
+    hwnd = hwnd or foreground_hwnd()
     pid = _pid(hwnd) if hwnd else 0
     process = process_name(pid) if pid else ""
     if process.lower() == "applicationframehost.exe":
