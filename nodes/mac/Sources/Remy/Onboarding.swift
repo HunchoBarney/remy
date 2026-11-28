@@ -190,7 +190,7 @@ enum Account {
     enum RelinkResult { case registered, retry, refused }
 
     enum RedeemError: Error {
-        case invalid, usedUp, otherAccount, rateLimited, unreachable
+        case invalid, usedUp, otherAccount, rateLimited, unreachable, replacementExpired
 
         /// A link code from another device reads differently when it's spent or wrong.
         func message(link: Bool = false) -> String {
@@ -200,6 +200,7 @@ enum Account {
             case .otherAccount: "This Mac is signed in to another account."
             case .rateLimited: "Too many tries. Wait a while and try again."
             case .unreachable: "Remy can't reach its home. Try again."
+            case .replacementExpired: "This sign-in attempt expired. Try again with your new invite."
             }
         }
     }
@@ -233,6 +234,26 @@ enum Account {
         let proof = (try? await DeviceKey.redeemHeaders()) ?? [:]
         guard let (status, _) = await call("v1/account/redeem", method: "POST", body: body, headers: proof) else { throw .unreachable }
         try check(status)
+    }
+
+    static func redeemReplacement(_ code: String, token: String) async throws(RedeemError) {
+        guard let proof = try? await DeviceKey.redeemHeaders(token: token) else {
+            if let (status, _) = await call("v1/account", method: "GET", token: token), status == 401 || status == 410 {
+                throw .replacementExpired
+            }
+            throw .unreachable
+        }
+        guard let body = try? JSONSerialization.data(withJSONObject: ["code": code]),
+              let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: proof, token: token) else { throw .unreachable }
+        if status == 401, reply["error"] as? String == "unknown_install" { throw .replacementExpired }
+        if status == 410, reply["error"] as? String == "moved" { throw .replacementExpired }
+        try check(status)
+        guard status == 200, let id = (reply["account"] as? [String: Any])?["id"] as? String else { throw .unreachable }
+        if reply["device_key"] as? String == "registered" { return }
+        guard reply["device_key"] == nil,
+              let (status, account) = await call("v1/account", method: "GET", token: token),
+              status == 200, account["device_key"] as? String == "registered",
+              (account["account"] as? [String: Any])?["id"] as? String == id else { throw .unreachable }
     }
 
     /// Signs `token`, a re-link's new install token, in with a re-link code and this Mac's device key; whether its key registered.
@@ -336,6 +357,7 @@ final class Onboarding {
     var code = ""
     var redeeming = false
     var codeError: String?
+    var recoveryMessage: String?
     /// Permissions first run sent to System Settings this run.
     var asked: Set<Permission> = []
     var heard = false
@@ -404,10 +426,15 @@ final class Onboarding {
     /// Shows the window. The start closure arms the voice and the brain link:
     /// at the hello step, or when the window closes before it.
     func show(_ steps: [Step], start: @escaping () -> Void) {
+        if recoveryMessage != nil, let window {
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         self.steps = steps
         self.start = start
         index = 0
-        defaults.set(true, forKey: Self.resumeKey)
+        if recoveryMessage == nil { defaults.set(true, forKey: Self.resumeKey) }
         let window = Self.window()
         let host = NSHostingView(rootView: OnboardingView(model: self))
         host.sizingOptions = []
@@ -434,6 +461,11 @@ final class Onboarding {
         entered()
     }
 
+    func showRecovery(_ message: String, onRecovered: @escaping () -> Void) {
+        recoveryMessage = message
+        show([.signIn], start: onRecovered)
+    }
+
     /// The first-run window: titled with only a close button, so the brand
     /// sits beside it in the title bar.
     static func window() -> NSWindow {
@@ -458,10 +490,17 @@ final class Onboarding {
         codeError = nil
         defer { redeeming = false }
         do {
-            try await Account.redeem(code)
-            advance()
+            if recoveryMessage != nil {
+                try await ReplacementSignIn.live.signIn(code)
+                code = ""
+                window?.close()
+                begin()
+            } else {
+                try await Account.redeem(code)
+                advance()
+            }
         } catch {
-            codeError = error.message(link: Account.isLinkCode(code))
+            codeError = error.message(link: recoveryMessage == nil && Account.isLinkCode(code))
         }
     }
 
@@ -497,7 +536,7 @@ final class Onboarding {
     // MARK: private
 
     private func entered() {
-        defaults.set(step.key, forKey: Self.stepKey)
+        if recoveryMessage == nil { defaults.set(step.key, forKey: Self.stepKey) }
         if [.apps, .devices, .hello].contains(step) { begin() }
         if step == .apps { apps.refresh() }
         if step == .devices { devices.start() }
@@ -567,6 +606,11 @@ final class Onboarding {
         closeObserver = nil
         terminateObserver = nil
         window = nil
+        if recoveryMessage != nil {
+            code = ""
+            codeError = nil
+            return
+        }
         if !quitting {
             defaults.removeObject(forKey: Self.resumeKey)
             defaults.removeObject(forKey: Self.stepKey)
@@ -625,6 +669,8 @@ struct OnboardingView: View {
 
     @ViewBuilder private var stage: some View {
         switch model.step {
+        case .signIn where model.recoveryMessage != nil:
+            InviteTicket(code: $model.code, focused: $codeFocused, press: 0) { Task { await model.redeem() } }
         case .signIn:
             DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: 340, y: 150), to: InviteTicket.target, leaves: true)) { frame in
                 InviteTicket(code: $model.code, focused: $codeFocused, press: frame.on) { Task { await model.redeem() } }
@@ -664,7 +710,7 @@ struct OnboardingView: View {
 
     private var headline: String {
         switch model.step {
-        case .signIn: "Welcome to Remy"
+        case .signIn: model.recoveryMessage == nil ? "Welcome to Remy" : "Recover your sign-in"
         case .permission(let permission): permission.headline
         case .apps: "Connect your apps"
         case .devices: "Add your devices"
@@ -674,7 +720,7 @@ struct OnboardingView: View {
 
     private var line: String {
         switch model.step {
-        case .signIn: model.codeError ?? "Enter the code from your invite, or from Remy on another device."
+        case .signIn: model.codeError ?? model.recoveryMessage ?? "Enter the code from your invite, or from Remy on another device."
         case .permission(let permission): permission.line
         case .apps: model.apps.note ?? "Connect the apps you live in. Remy only touches them when you ask."
         case .devices: "Use Remy on your other devices too. You can add them later in Home."
@@ -721,7 +767,9 @@ struct OnboardingView: View {
                 Button {
                     Task { await model.redeem() }
                 } label: {
-                    if model.redeeming { ProgressView().controlSize(.small).frame(width: 64) } else { Text("Continue").frame(minWidth: 64) }
+                    if model.redeeming { ProgressView().controlSize(.small).frame(width: 64) } else {
+                        Text(model.recoveryMessage == nil ? "Continue" : "Sign in").frame(minWidth: 64)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)

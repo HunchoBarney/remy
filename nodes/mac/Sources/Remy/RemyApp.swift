@@ -36,6 +36,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
     /// Sign-in reopens at most once a launch, so closing it doesn't loop.
     private var askedToSignIn = false
+    private var movedSignInMessage: String?
+    private lazy var recoveryOnboarding = Onboarding(tv: tvPairing)
+    private lazy var recoveryItem = menuItem("Recover sign-in…", #selector(recoverSignIn))
     private let feedback = FeedbackWindow()
     private var started = false
     private lazy var brain = BrainLink(tools: tools)
@@ -205,8 +208,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// The brain stopped taking this Mac (its account was signed in on
-    /// another Mac): stop retrying and show the sign-in step again. A token
-    /// another device re-linked away reads as moved, which only the Remy team can sort out.
+    /// another Mac): stop retrying and show the right sign-in step for its account status.
     private func signInAgain() {
         guard !askedToSignIn else { return }
         Task {
@@ -222,8 +224,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if case .moved(let at) = status, !askedToSignIn {
                 askedToSignIn = true
                 brain.stop()
+                voice.disarm()
                 let time = at.map { " at " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
-                show(.error("Your sign-in moved to another device\(time). Contact the Remy team."))
+                let message = "Your sign-in moved to another device\(time). Contact the Remy team for a new invite code."
+                movedSignInMessage = message
+                recoveryItem.isHidden = false
+                show(.error(message))
+                recoverSignIn()
                 return
             }
             guard status == .signedOut, !askedToSignIn else { return }
@@ -235,6 +242,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onboarding.show([.signIn]) { [weak self] in
                 guard let self, !self.paused else { return }
                 self.brain.start()
+            }
+        }
+    }
+
+    @objc private func recoverSignIn() {
+        guard let message = movedSignInMessage else { return }
+        recoveryOnboarding.showRecovery(message) { [weak self] in
+            guard let self else { return }
+            self.movedSignInMessage = nil
+            self.recoveryItem.isHidden = true
+            self.askedToSignIn = false
+            self.show(.idle)
+            if !self.paused {
+                self.brain.start()
+                self.startVoice()
             }
         }
     }
@@ -268,6 +290,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brainLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(brainLine)
+        recoveryItem.isHidden = true
+        menu.addItem(recoveryItem)
         menu.addItem(.separator())
         pauseItem.target = self
         menu.addItem(pauseItem)
@@ -330,6 +354,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             voice.disarm()
             eyes.pause()
             show(.idle)
+        } else if let message = movedSignInMessage {
+            show(.error(message))
+            recoverSignIn()
         } else {
             brain.start()
             startVoice()
