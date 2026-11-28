@@ -51,7 +51,8 @@ final class Voice {
     private var heard: [LiveTranscriptDelta] = []
     private var spoke: [Int] = []
     /// When Live spoke, on the transcript clock, and whether another app played sound since the last request: a request
-    /// heard over either may be the room, so it never names a command or says yes (KAR-308).
+    /// heard over either may be the room, so it never names a command or says yes (KAR-308). Live's speech is kept until
+    /// the next delegation, since the words of a request usually arrive after its own delegation.
     private var speech: [Range<Int>] = []
     private var noisy = false
     private var working: Set<String> = []
@@ -402,8 +403,8 @@ final class Voice {
             let split = Addressed.split(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke)
             let quiet = !noisy && RoomAudio.othersPlaying() == false && !Self.overlaps(mine, speech)
             noisy = false
+            if let previous = inFlight?.offsetMs { speech.removeAll { $0.upperBound <= previous } }
             inFlight = (delegation.id, mine, delegation.offsetMs, spoke, now, quiet)
-            speech.removeAll { $0.upperBound <= delegation.offsetMs }
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
             spoke.removeAll { $0 <= delegation.offsetMs }
             if !split.request.isEmpty {
