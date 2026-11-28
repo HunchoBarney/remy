@@ -27,6 +27,9 @@ class Surface:
     def close_prompt(self, call_id: str) -> None:
         pass
 
+    def ask_confirm(self, call_id: str, prompt: str, label: str, answer: Callable[[bool], None]) -> None:
+        self.ask(call_id, prompt, label, 0, answer)
+
     def prompt_rects(self) -> list[Rect]:
         """Where consent prompts are on screen, in logical pixels. Thread-safe."""
         return []

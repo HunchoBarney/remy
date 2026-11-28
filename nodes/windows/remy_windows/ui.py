@@ -194,7 +194,7 @@ class PromptWindow(PersonOnly):
     ARM_S = 0.7
 
     def __init__(self, prompt: str, label: str, slot: int, answer: Callable[[bool], None], fingerprint: str = "",
-                 yes_text: str = "Yes", no_text: str = "Not now"):
+                 yes_text: str = "Yes", no_text: str = "Not now", tap_only: bool = False):
         """fingerprint: a device-link Allow prompt's key fingerprint, shown large for comparing."""
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
@@ -203,6 +203,7 @@ class PromptWindow(PersonOnly):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._answer = answer
         self._answered = False
+        self._tap_only = tap_only
         self.shown_at: float | None = None
         color = QColor(*look.slot_color(slot))
         self.setStyleSheet(
@@ -253,7 +254,7 @@ class PromptWindow(PersonOnly):
         return self.shown_at is not None and time.monotonic() - self.shown_at >= self.ARM_S
 
     def keyPressEvent(self, event) -> None:
-        if event.isAutoRepeat() or not self.isActiveWindow():
+        if self._tap_only or event.isAutoRepeat() or not self.isActiveWindow():
             return
         if event.key() == Qt.Key.Key_Y:
             self.settle(True)
@@ -276,6 +277,9 @@ class PromptWindow(PersonOnly):
         self.close()
 
     def closeEvent(self, event) -> None:
+        if self._tap_only and not self._answered:
+            event.ignore()
+            return
         if not self._answered:
             self._answered = True
             self._answer(False)
@@ -445,6 +449,7 @@ class HomeWindow(QWidget):
         update_row = QHBoxLayout(self.update_banner)
         update_row.setContentsMargins(0, 0, 0, 0)
         self.update_text = QLabel("", wordWrap=True)
+        self.update_text.setTextFormat(Qt.TextFormat.PlainText)
         download = QPushButton("Download")
         download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.download_url)))
         update_row.addWidget(self.update_text, 1)
@@ -456,6 +461,9 @@ class HomeWindow(QWidget):
             self.autostart = QCheckBox("Open Remy when I sign in to Windows", checked=autostart)
             self.autostart.toggled.connect(self.autostart_toggled.emit)
             layout.addWidget(self.autostart)
+            microphone = QPushButton("Windows microphone settings", objectName="quiet")
+            microphone.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("ms-settings:privacy-microphone")))
+            layout.addWidget(microphone)
 
         if brains:
             layout.addWidget(QLabel("Developer build: brain", objectName="warn"))
@@ -466,7 +474,7 @@ class HomeWindow(QWidget):
             layout.addWidget(self.brains)
 
         footer = QHBoxLayout()
-        footer.addWidget(QLabel("Remy keeps working from the tray when this window is closed.", objectName="muted"), 1)
+        footer.addWidget(QLabel("Remy stays in the tray when closed.", objectName="muted", wordWrap=True), 1)
         self.sign_out = QPushButton("Sign out / start over", objectName="quiet")
         self.sign_out.clicked.connect(self.sign_out_requested.emit)
         footer.addWidget(self.sign_out)
@@ -474,7 +482,13 @@ class HomeWindow(QWidget):
         self.set_state("connecting", "")
 
     def _redeem(self) -> None:
+        if not self.signin_button.isEnabled():
+            return
         self.signin_button.setEnabled(False)
+        self.code.setEnabled(False)
+        self.sign_out.setEnabled(False)
+        if hasattr(self, "brains"):
+            self.brains.setEnabled(False)
         self.signin_message.setText("Signing in…")
         self.signin_message.show()
         self.redeem_requested.emit(self.code.text())
@@ -545,6 +559,10 @@ class HomeWindow(QWidget):
     def set_redeem_result(self, ok: bool, message: str) -> None:
         self._wait_until = 0.0
         self.signin_button.setEnabled(True)
+        self.code.setEnabled(True)
+        self.sign_out.setEnabled(True)
+        if hasattr(self, "brains"):
+            self.brains.setEnabled(True)
         self.signin_message.setText(message)
         self.signin_message.show()
         if ok:
@@ -592,6 +610,7 @@ class QtSurface(QObject, Surface):
     _hide = Signal(str)
     _hide_all = Signal()
     _ask = Signal(str, str, str, int, object)
+    _ask_confirm = Signal(str, str, str, object)
     _close = Signal(str)
     _state = Signal(str, str)
     _remote = Signal(str, str)
@@ -611,15 +630,15 @@ class QtSurface(QObject, Surface):
         """on_stop(run=None): stop that run, or every run on this PC."""
         super().__init__()
         self.home = home
-        self.last_state = "connecting"
-        self._fingerprint.connect(lambda f: self.home and self.home.set_fingerprint(f))
         self._ask_join.connect(self._on_ask_join)
-        self._can_link.connect(lambda can: self.home and self.home.set_can_link(can))
-        self._link_code.connect(lambda code, seconds: self.home and self.home.show_link_code(code, seconds))
-        self._link_failed.connect(lambda text: self.home and self.home.link_failed(text))
-        self._waiting.connect(lambda fp, seconds: self.home and self.home.set_waiting(fp, seconds))
+        if home is not None:
+            self._fingerprint.connect(home.set_fingerprint, Qt.ConnectionType.QueuedConnection)
+            self._can_link.connect(home.set_can_link, Qt.ConnectionType.QueuedConnection)
+            self._link_code.connect(home.show_link_code, Qt.ConnectionType.QueuedConnection)
+            self._link_failed.connect(home.link_failed, Qt.ConnectionType.QueuedConnection)
+            self._waiting.connect(home.set_waiting, Qt.ConnectionType.QueuedConnection)
+            self._redeemed.connect(home.set_redeem_result, Qt.ConnectionType.QueuedConnection)
         self._update.connect(self._on_update)
-        self._redeemed.connect(lambda ok, m: self.home and self.home.set_redeem_result(ok, m))
         self.cursors: dict[str, CursorWindow] = {}
         self.prompts: dict[str, PromptWindow] = {}
         self.waiting: list[tuple[str, PromptWindow]] = []
@@ -633,6 +652,7 @@ class QtSurface(QObject, Surface):
         self._hide.connect(self._on_hide)
         self._hide_all.connect(self._on_hide_all)
         self._ask.connect(self._on_ask)
+        self._ask_confirm.connect(self._on_ask_confirm)
         self._close.connect(self._on_close)
         self._state.connect(self._on_state)
         self._notice.connect(lambda text: self.tray.showMessage("Remy", text))
@@ -676,6 +696,9 @@ class QtSurface(QObject, Surface):
     def ask(self, call_id, prompt, label, slot, answer):
         self._ask.emit(call_id, prompt, label, slot, answer)
 
+    def ask_confirm(self, call_id, prompt, label, answer):
+        self._ask_confirm.emit(call_id, prompt, label, answer)
+
     def close_prompt(self, call_id):
         self._close.emit(call_id)
 
@@ -710,7 +733,7 @@ class QtSurface(QObject, Surface):
     def link_failed(self, text):
         self._link_failed.emit(text)
 
-    def waiting(self, fingerprint: str, seconds: float) -> None:
+    def show_join_wait(self, fingerprint: str, seconds: float) -> None:
         self._waiting.emit(fingerprint, float(seconds))
 
     def set_update(self, version: str, notes: str, url: str) -> None:
@@ -762,11 +785,16 @@ class QtSurface(QObject, Surface):
         self.waiting.append((call_id, PromptWindow(prompt, label, slot, settled, **options)))
         self._next_prompt()
 
+    @Slot(str, str, str, object)
+    def _on_ask_confirm(self, call_id, prompt, label, answer):
+        self._on_ask(call_id, prompt, label, 0, answer, tap_only=True)
+
+    @Slot(str, str, str, str, object)
     def _on_ask_join(self, join_id, name, kind, fingerprint, answer):
         """The device-link Allow prompt is the consent prompt itself: hardware taps only, armed after
         ARM_S, one at a time, out of screen captures, and covered by the guard on Remy's own windows."""
         self._on_ask(join_id, f"Allow {name} to join your home?", f"new {kind}", 0, answer,
-                     fingerprint=fingerprint, yes_text="Allow", no_text="Don't allow")
+                     fingerprint=fingerprint, yes_text="Allow", no_text="Don't allow", tap_only=True)
 
     def _next_prompt(self) -> None:
         """One question on screen at a time, each armed afresh, so stacked questions can't be answered

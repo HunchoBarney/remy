@@ -18,7 +18,7 @@ def installed_exe() -> Path | None:
 
 
 def command(exe: Path) -> str:
-    return f'"{exe}" -I -m remy_windows app --startup'
+    return f'"{exe}" -I -B -m remy_windows app --startup'
 
 
 def enabled(key: str = RUN_KEY) -> bool:

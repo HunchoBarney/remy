@@ -179,10 +179,10 @@ class Node:
         self._wake = asyncio.Event()
         delay = 1.0
         while not self._stopping:
+            self._wake.clear()
             wait, delay = await self._connect_once(delay)
             if self._stopping:
                 break
-            self._wake.clear()
             try:
                 await asyncio.wait_for(self._wake.wait(), None if wait is None else wait * random.uniform(0.8, 1.2))
                 delay = 1.0
@@ -199,9 +199,10 @@ class Node:
             log.warning("no install token: %s", error)
             self._set_state("error", "Couldn't register this PC with Remy")
             return delay, min(delay * 2, 300)
-        if not self._fingerprint:
-            self._fingerprint = sha256_hex(token)[:12]
-            self.surface.set_fingerprint(self._fingerprint)
+        fingerprint = sha256_hex(token)[:12]
+        if fingerprint != self._fingerprint:
+            self._fingerprint = fingerprint
+            self.surface.set_fingerprint(fingerprint)
         headers = {"Authorization": f"Bearer {token}"}
         if self.device_key is not None:
             try:
@@ -464,7 +465,7 @@ class Node:
         def answered(yes: bool) -> None:
             loop.call_soon_threadsafe(self._confirm_answered, confirm_id, yes is True)
 
-        self.surface.ask(f"confirm:{confirm_id}", shown, device or "another device", 0, answered)
+        self.surface.ask_confirm(f"confirm:{confirm_id}", shown, device or "another device", answered)
 
     def _confirm_answered(self, confirm_id: str, yes: bool) -> None:
         entry = self.confirms.pop(confirm_id, None)

@@ -48,12 +48,11 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     home = HomeWindow(build_info.VERSION, autostart.enabled() if exe else None,
                       config.brain_choices() if config.developer_build() else None, "")
     loop = asyncio.new_event_loop()
-    holder: dict = {}
-    surface = QtSurface(on_stop=lambda run=None: holder["node"].stop_runs(run), on_quit=app.quit,
-                        on_reconnect=lambda: holder["node"].reconnect_now(), home=home)
-    node = holder["node"] = Node(state["url"], get_token, ToolBox(surface), surface, name, time_zone,
-                                 ssl_context=token.tls_context(),
-                                 device_key=devicekey.DeviceKey(name=config.key_name(state["url"])))
+    surface = QtSurface(on_stop=lambda run=None: node.stop_runs(run), on_quit=app.quit,
+                        on_reconnect=lambda: node.reconnect_now(), home=home)
+    node = Node(state["url"], get_token, ToolBox(surface), surface, name, time_zone,
+                ssl_context=token.tls_context(), device_key=devicekey.DeviceKey(name=config.key_name(state["url"])))
+    stopping = threading.Event()
 
     def restart_connection() -> None:
         def close() -> None:
@@ -63,17 +62,24 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         node.reconnect_now()
 
     def redeem(code: str) -> None:
+        if node.state != "invite_required":
+            surface.redeemed(False, "Click Start over before signing in with a new code.")
+            return
+        url, key = state["url"], node.device_key
+
         def work() -> None:
             try:
                 install = get_token()
             except token.RegistrationError:
                 surface.redeemed(False, "Remy couldn't register this PC. Check its internet connection and try again.")
                 return
-            result = account.sign_in(devicekey.http_base(state["url"]), install, code, node.device_key, name,
-                                     on_waiting=surface.waiting)
-            surface.redeemed(result.ok, result.message)
+            result = account.sign_in(devicekey.http_base(url), install, code, key, name,
+                                     on_waiting=surface.show_join_wait, sleep=stopping.wait, stopped=stopping.is_set)
             if result.ok:
                 node.reconnect_now()
+            elif result.relink:
+                loop.call_soon_threadsafe(node._set_state, devicekey.RELINK)
+            surface.redeemed(result.ok, result.message)
         threading.Thread(target=work, name="sign-in", daemon=True).start()
 
     def sign_out() -> None:
@@ -111,8 +117,6 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         voice = voice_run.start(loop, node, surface, get_token)
     except Exception as error:
         log.warning("voice off: %s", type(error).__name__)
-
-    stopping = threading.Event()
 
     def check_updates() -> None:
         stopping.wait(30)

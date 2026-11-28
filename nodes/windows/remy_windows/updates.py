@@ -62,8 +62,16 @@ def newer(manifest: object, current: str = build_info.VERSION, public_key: str =
     offered, mine = version_key(manifest["version"]), version_key(current)
     if offered is None or mine is None or offered <= mine:
         return None
-    url = urlsplit(manifest["url"])
-    if url.scheme != "https" or url.hostname not in config.UPDATE_HOSTS:
+    raw = manifest["url"]
+    if "\\" in raw or any(ord(c) < 0x21 or ord(c) == 0x7F for c in raw):
+        return None
+    try:
+        url = urlsplit(raw)
+        port = url.port
+    except ValueError:
+        return None
+    if (url.scheme != "https" or url.hostname not in config.UPDATE_HOSTS or url.username is not None
+            or port not in (None, 443)):
         return None
     notes = manifest.get("notes")
     return Update(version=manifest["version"], url=manifest["url"], notes=notes[:200] if isinstance(notes, str) else "")

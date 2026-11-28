@@ -13,4 +13,3 @@ LINK_CODE = re.compile(r"[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}")
 # A link code works for 10 minutes; nothing about one stays on screen longer.
 LINK_MAX_S = 600
 KINDS = {"mac": "Mac", "windows": "Windows PC", "ios": "iPhone", "tv": "TV"}
-

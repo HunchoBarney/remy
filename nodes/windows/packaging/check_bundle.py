@@ -10,34 +10,41 @@ import sys
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent.parent / "tests"
-# Ours by name, anywhere; any test file or tests directory inside our own package.
 NEVER = {path.name.lower() for path in TESTS.rglob("*") if path.is_file() and "__pycache__" not in path.parts}
-TEST_FILE = re.compile(r"(test_.*|.*_test|conftest|e2e.*)\.py[cw]?$", re.I)
+TEST_FILE = re.compile(r"(test_.*|.*_test|conftest|e2e(?:[_-].*)?)\.py[ciw]?$", re.I)
+TEST_DIRS = {"test", "tests", "__pycache__"}
+
+
+def test_artifact(path: Path) -> bool:
+    if path.is_dir():
+        return path.name.lower() in TEST_DIRS
+    return bool(TEST_FILE.fullmatch(path.name))
 
 
 def problems(root: Path) -> list[str]:
     found = []
     for path in root.rglob("*"):
         relative = path.relative_to(root).as_posix()
-        if path.is_file() and path.name.lower() in NEVER:
-            found.append(f"{relative}: a file from tests/")
-        if path.is_file() and re.search(r"e2e", path.name, re.I):
-            found.append(f"{relative}: an end-to-end module")
-        if "remy_windows" in path.relative_to(root).parts or path.parent == root:
-            if path.is_dir() and path.name.lower() in ("tests", "test"):
-                found.append(f"{relative}: a tests directory")
-            if path.is_file() and TEST_FILE.match(path.name):
-                found.append(f"{relative}: a test module")
-    if (root / "tests").exists():
-        found.append("tests/: the test directory")
+        if test_artifact(path) or (path.is_file() and path.name.lower() in NEVER):
+            found.append(f"{relative}: a test artifact")
     return found
 
 
-def main(roots: list[str]) -> int:
-    if not NEVER:
-        print("check_bundle: tests/ is empty, so the check can't know what to look for.", file=sys.stderr)
+def main(args: list[str]) -> int:
+    if args[:1] == ["--strip-wheel-tests"]:
+        import shutil
+
+        for path in sorted(Path(args[1]).rglob("*"), key=lambda path: -len(path.parts)):
+            if test_artifact(path):
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+        return 0
+    if not NEVER or not args or not all(Path(root).is_dir() for root in args):
+        print("check_bundle: expected tests/ in the source and existing bundle directories.", file=sys.stderr)
         return 2
-    found = [f"{root}: {problem}" for root in roots for problem in problems(Path(root))]
+    found = [f"{root}: {problem}" for root in args for problem in problems(Path(root))]
     for line in found:
         print(line, file=sys.stderr)
     print(f"check_bundle: {'FAILED' if found else 'ok'} ({len(NEVER)} test file names checked)")

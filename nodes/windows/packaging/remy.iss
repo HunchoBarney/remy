@@ -40,21 +40,17 @@ Type: filesandordirs; Name: "{app}\remy_windows"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "{#ModelDir}\*"; DestDir: "{localappdata}\Remy\vosk\{#ModelName}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#ModelDir}\*"; DestDir: "{app}\vosk\{#ModelName}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{userprograms}\Remy"; Filename: "{app}\Remy.exe"; Parameters: "-I -m remy_windows app"; WorkingDir: "{app}"
+Name: "{userprograms}\Remy"; Filename: "{app}\Remy.exe"; Parameters: "-I -B -m remy_windows app"; WorkingDir: "{app}"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Remy"; ValueData: """{app}\Remy.exe"" -I -m remy_windows app --startup"; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Remy"; ValueData: """{app}\Remy.exe"" -I -B -m remy_windows app --startup"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\Remy.exe"; Parameters: "-I -m remy_windows app"; WorkingDir: "{app}"; Description: "Open Remy"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\Remy.exe"; Parameters: "-I -B -m remy_windows app"; WorkingDir: "{app}"; Description: "Open Remy"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 ; Stops Remy and forgets this install's tokens (one per brain), TPM keys and open-at-sign-in entry.
-Filename: "{app}\python.exe"; Parameters: "-I -m remy_windows uninstall-cleanup"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "RemyCleanup"
-
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}"
-Type: filesandordirs; Name: "{localappdata}\Remy\vosk"
+Filename: "{app}\python.exe"; Parameters: "-I -B -m remy_windows uninstall-cleanup"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "RemyCleanup"
