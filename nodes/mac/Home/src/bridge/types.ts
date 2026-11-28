@@ -61,7 +61,14 @@ export interface CatalogCategory { id: string; name: string; count: number }
 export interface AppPermission { app: string; granted: boolean }
 /** Eye tracking on this Mac: its one toggle, whether it has calibrated, and the camera permission. */
 export interface EyesSettings { on: boolean; calibrated: boolean; camera: "allowed" | "denied" | "ask" | "unavailable" }
-export interface Settings { hotkey: string; apps: AppPermission[]; eyes?: EyesSettings }
+export type TvBrand = "fire_tv" | "roku" | "google_tv" | "samsung" | "lg" | "apple_tv"
+/** A TV on this network. brand defaults to fire_tv. */
+export interface Tv { name: string; host: string; brand?: TvBrand }
+/** TV control: present only when the brain allows it for this home. tv is the paired TV. */
+export interface TvSettings { on: boolean; tv?: Tv }
+/** Where a pairing is. The native side keeps re-checking through needs_debugging and waiting_for_allow, so each moves on by itself. */
+export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "needs_code" | "connected" | "failed"
+export interface Settings { hotkey: string; apps: AppPermission[]; eyes?: EyesSettings; tv?: TvSettings }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 /** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
 export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number }
@@ -103,6 +110,10 @@ export type NodeIn =
   | { type: "quick"; items: QuickAction[] }
   | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }
+  /** Every TV a scan has found so far; done when the browse ends. */
+  | { type: "tv.found"; tvs: Tv[]; done: boolean }
+  /** length: how many characters the code shown on the TV has, while needs_code. */
+  | { type: "tv.pairing"; host: string; state: TvPairState; brand?: TvBrand; length?: number; message?: string }
   | { type: "ok"; id: string }
 
 export type Inbound = BrainIn | NodeIn
@@ -159,6 +170,13 @@ export type NodeOut =
   | { type: "pause"; id: string; on: boolean }
   | { type: "eyes.settings"; id: string; on: boolean }
   | { type: "eyes.calibrate"; id: string }
+  | { type: "tv.settings"; id: string; on: boolean }
+  | { type: "tv.scan"; id: string }
+  | { type: "tv.pair"; id: string; host: string; name?: string }
+  | { type: "tv.code"; id: string; host: string; code: string }
+  | { type: "tv.forget"; id: string }
+  /** Stops a scan or a pairing that's still retrying: sent when setup closes. */
+  | { type: "tv.cancel"; id: string }
   | { type: "place.set"; id: string; place: Place }
   | { type: "permission.request"; id: string; app: string }
   | { type: "open"; id: string; target: string }

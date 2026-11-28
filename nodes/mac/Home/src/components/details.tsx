@@ -19,6 +19,7 @@ import { InlineError } from "./inline-error"
 import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { SourceIcon } from "./source-icon"
+import { TVSetup } from "./tv-setup"
 
 export const suggestionKinds = {
   nudge: { label: "Heads up", dot: "bg-blue" },
@@ -348,6 +349,14 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
   )
 }
 
+function TvCard({ container, open }: CardProps) {
+  return (
+    <DetailCard open={open} onOpenChange={onOpenChange} container={container} layoutId={morphId({ kind: "tv", id: "setup" })} title="TV" size="sm">
+      <TVSetup onDone={close} />
+    </DetailCard>
+  )
+}
+
 export function DetailHost({ container, go }: { container: HTMLElement | null; go: (view: View) => void }) {
   const current = useDetail()
   const { feed, suggestions, tasks } = useRemyState()
@@ -356,6 +365,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   const detail = current ?? last
   const open = current !== null
   if (!detail) return null
+  if (detail.kind === "tv") return <TvCard container={container} open={open} />
   if (detail.kind === "feed") {
     const item = feed.find((f) => f.id === detail.id)
     return item ? <Thread key={item.id} item={item} container={container} open={open} caret={detail.caret} /> : null

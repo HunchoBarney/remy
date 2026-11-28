@@ -209,10 +209,12 @@ actor ADBSession {
 
     /// Connects and authenticates: signs the device's token with \`key\`; when the device doesn't know the key yet,
     /// sends it and waits up to \`promptWait\` for him to accept the prompt on the TV.
-    static func connect(_ transport: ADBTransport, key: ADBKey, name: String, promptWait: Duration) async throws -> ADBSession {
+    /// `offered` runs when the key goes to the device, which is when the TV shows its prompt.
+    static func connect(_ transport: ADBTransport, key: ADBKey, name: String, promptWait: Duration,
+                        offered: (@Sendable () -> Void)? = nil) async throws -> ADBSession {
         let session = ADBSession(transport)
         do {
-            try await session.handshake(key: key, name: name, promptWait: promptWait)
+            try await session.handshake(key: key, name: name, promptWait: promptWait, offered: offered)
         } catch {
             transport.close()
             throw error
@@ -220,7 +222,7 @@ actor ADBSession {
         return session
     }
 
-    private func handshake(key: ADBKey, name: String, promptWait: Duration) async throws {
+    private func handshake(key: ADBKey, name: String, promptWait: Duration, offered onOffer: (@Sendable () -> Void)?) async throws {
         try await write(ADBMessage(command: ADBMessage.cnxn, arg0: 0x0100_0001, arg1: 256 * 1024, payload: Data("host::\0".utf8)))
         var signed = false, offered = false
         while true {
@@ -244,6 +246,7 @@ actor ADBSession {
                     offered = true
                     Self.log.notice("adb_key_offered")
                     try await write(ADBMessage(command: ADBMessage.auth, arg0: ADBMessage.publicKey, arg1: 0, payload: try key.publicKey(name: name)))
+                    onOffer?()
                 } else {
                     throw ADBError.notAllowed
                 }
