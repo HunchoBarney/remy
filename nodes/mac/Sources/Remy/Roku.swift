@@ -405,7 +405,7 @@ enum RokuDiscovery {
     /// Every Roku that answers within `timeout`, named the way it names itself, each told to `found` as it answers.
     static func all(timeout: Duration = .seconds(3), link: RokuLink = RokuHTTP(),
                     found: @escaping @Sendable (TVFound) -> Void) async -> [TVFound] {
-        let hosts = await Task.detached { search(for: timeout) }.value
+        let hosts = await Task.detached { TVSSDP.search("roku:ecp", for: timeout, host: host(fromReply:)) }.value
         return await withTaskGroup(of: TVFound.self) { group in
             for host in hosts {
                 group.addTask {
@@ -423,17 +423,32 @@ enum RokuDiscovery {
 
     /// The Roku's address in an SSDP reply, from its LOCATION header, or nil for anything that isn't a Roku on his network.
     static func host(fromReply reply: String) -> String? {
-        guard reply.range(of: "roku:ecp", options: .caseInsensitive) != nil else { return nil }
+        TVSSDP.host(fromReply: reply, service: "roku:ecp")
+    }
+}
+
+enum TVSSDP {
+    static func host(fromReply reply: String, service: String) -> String? {
+        var location: URL?
+        var namesService = false
         for line in reply.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "location" else { continue }
-            return URL(string: parts[1].trimmingCharacters(in: .whitespaces))?.host.flatMap(TV.cleanHost)
+            let fields = line.split(separator: ":", maxSplits: 1)
+            guard fields.count == 2 else { continue }
+            let value = fields[1].trimmingCharacters(in: .whitespaces)
+            switch fields[0].trimmingCharacters(in: .whitespaces).lowercased() {
+            case "location": location = URL(string: value)
+            case "st": namesService = namesService || value.caseInsensitiveCompare(service) == .orderedSame
+            case "usn": namesService = namesService || value.lowercased().hasSuffix("::" + service.lowercased())
+            default: break
+            }
         }
-        return nil
+        guard namesService, let location, ["http", "https"].contains(location.scheme?.lowercased() ?? ""),
+              location.user == nil, location.password == nil else { return nil }
+        return location.host.flatMap(TV.cleanHost)
     }
 
     /// Sends the M-SEARCH twice and collects the addresses that reply.
-    private static func search(for timeout: Duration) -> [String] {
+    static func search(_ service: String, for timeout: Duration, host: (String) -> String?) -> [String] {
         let socket = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard socket >= 0 else { return [] }
         defer { close(socket) }
@@ -446,7 +461,7 @@ enum RokuDiscovery {
         group.sin_family = sa_family_t(AF_INET)
         group.sin_port = in_port_t(1900).bigEndian
         group.sin_addr.s_addr = inet_addr("239.255.255.250")
-        let message = Array("M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: \"ssdp:discover\"\r\nST: roku:ecp\r\nMX: 2\r\n\r\n".utf8)
+        let message = Array("M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: \"ssdp:discover\"\r\nST: \(service)\r\nMX: 2\r\n\r\n".utf8)
         func send() {
             _ = withUnsafePointer(to: &group) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(socket, message, message.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
@@ -457,14 +472,14 @@ enum RokuDiscovery {
         var again = ContinuousClock.now + timeout / 3
         var hosts: [String] = []
         var buffer = [UInt8](repeating: 0, count: 2048)
-        while ContinuousClock.now < end {
+        while ContinuousClock.now < end, !Task.isCancelled {
             if ContinuousClock.now >= again {
                 send()
                 again = end
             }
             let count = recv(socket, &buffer, buffer.count, 0)
             guard count > 0 else { continue }
-            if let host = host(fromReply: String(decoding: buffer[0..<count], as: UTF8.self)), !hosts.contains(host) { hosts.append(host) }
+            if let host = host(String(decoding: buffer[0..<count], as: UTF8.self)), !hosts.contains(host) { hosts.append(host) }
         }
         return hosts
     }
