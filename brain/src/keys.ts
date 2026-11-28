@@ -85,8 +85,31 @@ export function replyCents(model: string, reply: unknown, now = Date.now()): num
  * and charged, once per call that was let through, with what it cost: 0 when it failed.
  */
 export interface Budget {
-  check(): Promise<string | undefined>;
-  charge(cents: number, checkedAt: number): void;
+  /** Whether the call may run, holding `hold` cents (holdCents) of the home's day when it may. */
+  check(hold: number): Promise<string | undefined>;
+  charge(cents: number, hold: number, checkedAt: number): void;
+}
+
+/** The least a model call holds, about jarvis-keys' own hold. */
+export const HOLD_FLOOR_CENTS = 5;
+/** Tokens an image in the input is held at: the node's screenshots are at most 1280 px. */
+const IMAGE_TOKENS = 1600;
+
+/**
+ * The most a call can cost, held against its home's day while it runs: its input as if none were cached (text at
+ * about 4 characters a token, each image at IMAGE_TOKENS), its whole output allowance and a web search, at its
+ * tier's price, and never less than HOLD_FLOOR_CENTS. Its reply settles it to what it cost.
+ */
+export function holdCents(body: Record<string, unknown>, now = Date.now()): number {
+  const price = PRICES[String(body.model ?? "")] ?? PRICES["gpt-6.2-sol"];
+  const tier = String(body.service_tier ?? "default");
+  const multiplier = tier === "ultrafast" && now >= ULTRAFAST_RISE.at ? ULTRAFAST_RISE.multiplier : TIER_MULTIPLIERS[tier] ?? 1;
+  let images = 0;
+  const text = JSON.stringify([body.instructions, body.input, body.tools]).replace(/data:image\/[^"]+/g, () => (images++, ""));
+  const input = Math.ceil(text.length / 4) + images * IMAGE_TOKENS;
+  const output = Number(body.max_output_tokens) || MAX_OUTPUT_TOKENS;
+  const searches = JSON.stringify(body.tools ?? []).includes("web_search") ? WEB_SEARCH_CENTS : 0;
+  return Math.max(HOLD_FLOOR_CENTS, (multiplier * (input * price.input + output * price.output)) / 1e6 + searches);
 }
 
 const untilMidnightUTC = (now: number) => Math.ceil((86_400_000 - (now % 86_400_000)) / 1000);
@@ -100,14 +123,9 @@ const TOOL_OUTPUTS = new Set(["computer_call_output", "function_call_output"]);
 export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget): OpenAI {
   const send = keysFetch(env);
   const shaped: typeof fetch = async (input, init) => {
-    const checkedAt = Date.now();
-    const refused = await budget?.check();
-    if (refused) {
-      return Response.json({ error: { code: refused, message: limitReply({ code: refused }) } },
-        { status: 429, headers: { "retry-after": String(untilMidnightUTC(Date.now())) } });
-    }
     let body = init?.body;
     let model = "";
+    let hold = HOLD_FLOOR_CENTS;
     if (typeof body === "string") {
       const parsed = JSON.parse(body) as Record<string, unknown>;
       model = String(parsed.model ?? "");
@@ -120,7 +138,14 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       if (tier && (asked === tier || TOOL_OUTPUTS.has(last?.type ?? ""))) parsed.service_tier = tier;
       if (stats && parsed.service_tier) stats.tiered++;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
+      hold = holdCents(parsed);
       body = JSON.stringify(parsed);
+    }
+    const checkedAt = Date.now();
+    const refused = await budget?.check(hold);
+    if (refused) {
+      return Response.json({ error: { code: refused, message: limitReply({ code: refused }) } },
+        { status: 429, headers: { "retry-after": String(untilMidnightUTC(Date.now())) } });
     }
     const started = Date.now();
     if (stats) stats.calls++;
@@ -137,7 +162,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       }
     } finally {
-      budget?.charge(cost, checkedAt);
+      budget?.charge(cost, hold, checkedAt);
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });

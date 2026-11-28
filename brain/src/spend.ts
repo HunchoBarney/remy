@@ -8,16 +8,17 @@ export const DEFAULT_CAPS: Caps = { home: 200, all: 2500 };
 /** Why a model call was refused: the home's allowance, or the whole beta's. */
 export type Refusal = "beta_daily_limit" | "beta_service_limit";
 
-/** What a model call holds against its home's day until its reply says what it cost: about jarvis-keys' own 5¢ hold. */
-export const HOLD_CENTS = 5;
 
 /** The paid services a home calls besides the model, each metered per home. */
 export type Service = "composio" | "supermemory";
 /**
  * What one call costs the brain, in cents, charged to the home's day with its model calls: Composio bills $0.0003 a
- * tool call (README); Supermemory's per-call price is an estimate.
+ * tool call (README), and Supermemory $0.10 per 1,000 operations (its searches cost less, its document writes more:
+ * INGEST_CENTS_PER_CHAR).
  */
 export const CALL_CENTS: Record<Service, number> = { composio: 0.03, supermemory: 0.01 };
+/** What Supermemory bills to take in a document beyond the call: $0.005 per 1,000 tokens of text, at about 4 characters a token. */
+export const INGEST_CENTS_PER_CHAR = 0.5 / 1000 / 4;
 /** Calls a home may make to each service in a UTC day, a backstop under the cents caps: a tester's, and the owner's, whose cents aren't capped. */
 export const CALLS_PER_DAY: Record<Service, { home: number; owner: number }> = {
   composio: { home: 3000, owner: 20000 },

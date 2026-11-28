@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
-import { keysClient, replyCents } from "../src/keys.ts";
+import { holdCents, keysClient, replyCents } from "../src/keys.ts";
 import { type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
@@ -1984,4 +1984,46 @@ test("JARA-139-12: a model call over midnight UTC gives its hold back to the day
   spend.settle(tester, 1, 5, heldAt, now);
   assert.equal(spend.usage(DEFAULT_CAPS, heldAt).homes.find((row) => row.home === tester)?.cents ?? 0, 0);
   assert.equal(spend.usage(DEFAULT_CAPS, now).homes.find((row) => row.home === tester)?.cents, 1);
+});
+
+test("JARA-139-12: a model call holds what it could cost at most, so big calls checked at once can't all pass under the cap", async () => {
+  const body = { model: "gpt-6.2-sol", input: "x".repeat(600_000), max_output_tokens: 4000 };
+  assert.ok(holdCents(body) >= 34, String(holdCents(body)));
+  assert.equal(holdCents({ model: "gpt-6.2-sol", input: "hi", max_output_tokens: 10 }), 5);
+  assert.ok(holdCents({ model: "gpt-6.2-sol", input: [{ type: "input_image", image_url: "data:image/png;base64," + "A".repeat(400_000) }] }) < 10);
+  const shared = directory();
+  const tester = "acct_" + "4".repeat(20);
+  shared.spend.charge(tester, 180);
+  const checks = await Promise.all([1, 2, 3, 4].map(() => shared.get().spendCheck(tester, holdCents(body))));
+  assert.equal(checks.filter((refused) => refused === undefined).length, 1);
+});
+
+test("JARA-139-07: the window's rate is kept in storage, so a Home woken from hibernation doesn't start with a full bucket, and place updates share it", async () => {
+  const first = home();
+  for (let n = 0; n < 60; n++) await first.say({ type: "quick.pin", id: `q${n}`, text: "weather", pinned: true });
+  assert.equal(first.sent.filter((message) => message.type === "error").length, 0);
+  const woken = new (first.instance.constructor as any)({ storage: (first.instance as any).ctx.storage, getWebSockets: () => [], waitUntil: () => {} }, (first.instance as any).env);
+  const sent: any[] = [];
+  const ws = { serializeAttachment() {}, deserializeAttachment: () => ({ home: "owner" }), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  await woken.webSocketMessage(ws, JSON.stringify({ type: "quick.pin", id: "late", text: "weather", pinned: true }));
+  assert.deepEqual(sent, [{ type: "error", id: "late", error: "Too many requests at once. Try again in a moment." }]);
+  await woken.webSocketMessage(ws, JSON.stringify({ type: "place.mac", place: { city: "Oslo", country: "NO", lat: 59.9, lon: 10.7 } }));
+  assert.equal(first.stored.get("placeMac"), undefined);
+});
+
+test("JARA-139-07: a Supermemory document is charged for its size on top of the call", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({})) as typeof fetch;
+  try {
+    const shared = directory();
+    const tester = "acct_" + "3".repeat(20);
+    const { instance, work } = home({ DIRECTORY: shared, SUPERMEMORY_API_KEY: "key" });
+    const send = (instance as any).metered("supermemory", tester) as typeof fetch;
+    await send("https://api.supermemory.ai/v3/ns/remy:x/document", { method: "POST", body: "x".repeat(40_000) });
+    await Promise.all(work);
+    const cents = shared.spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)!.cents;
+    assert.ok(cents >= 5 && cents < 5.2, String(cents));
+  } finally {
+    globalThis.fetch = original;
+  }
 });

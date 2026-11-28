@@ -15,7 +15,7 @@ import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
-import { caps, type CallRefusal, HOLD_CENTS, type Refusal as SpendRefusal, type Service, Spend } from "./spend.ts";
+import { caps, type CallRefusal, INGEST_CENTS_PER_CHAR, type Refusal as SpendRefusal, type Service, Spend } from "./spend.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
@@ -301,8 +301,6 @@ export class Home extends DurableObject<Env> {
   private allowances = new Map<Service, { day: string; left: number }>();
   /** The Directory take in flight for each service, which calls that find the allowance empty wait on together. */
   private refills = new Map<Service, Promise<CallRefusal | undefined>>();
-  /** The rate buckets for window messages and requests (`allow`). */
-  private buckets = new Map<keyof typeof RATES, { tokens: number; at: number }>();
 
   /** The home's memory: Supermemory over the SQLite facts when there's a key, the facts alone otherwise. */
   private memoryFor(home: string | undefined): Memory {
@@ -378,11 +376,11 @@ export class Home extends DurableObject<Env> {
   private budget(home: string | undefined): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-    const hold = home === OWNER ? 0 : HOLD_CENTS;
     return {
-      check: async () => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
-      charge: (cents, checkedAt) => {
-        if (cents || hold) this.ctx.waitUntil(directory.spendCharge(home, cents, hold, checkedAt));
+      check: async (hold) => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
+      charge: (cents, hold, checkedAt) => {
+        const held = home === OWNER ? 0 : hold;
+        if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt));
       },
     };
   }
@@ -400,6 +398,10 @@ export class Home extends DurableObject<Env> {
         const held = this.allowances.get(service);
         if (held?.day === day && held.left > 0) {
           held.left--;
+          const body = init?.body;
+          if (service === "supermemory" && init?.method === "POST" && typeof body === "string" && String(input).endsWith("/document")) {
+            this.ctx.waitUntil(this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).spendCharge(home, body.length * INGEST_CENTS_PER_CHAR));
+          }
           return fetch(input, init);
         }
         let refill = this.refills.get(service);
@@ -420,17 +422,21 @@ export class Home extends DurableObject<Env> {
     };
   }
 
-  /** Whether one more message of `kind` fits the home's rate (RATES); a full bucket is refilled at its rate. */
-  private allow(kind: keyof typeof RATES): boolean {
+  /**
+   * Whether one more message of `kind` fits the home's rate (RATES); a bucket refills at its rate. The buckets live in
+   * storage, so a hibernated Home doesn't wake with them full.
+   */
+  private async allow(kind: keyof typeof RATES): Promise<boolean> {
     const now = Date.now();
     const { burst, perMinute } = RATES[kind];
-    const bucket = this.buckets.get(kind) ?? { tokens: burst, at: now };
+    const buckets = (await this.ctx.storage.get<Partial<Record<keyof typeof RATES, { tokens: number; at: number }>>>("rateBuckets")) ?? {};
+    const bucket = buckets[kind] ?? { tokens: burst, at: now };
     bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 60_000) * perMinute);
     bucket.at = now;
-    this.buckets.set(kind, bucket);
-    if (bucket.tokens < 1) return false;
-    bucket.tokens--;
-    return true;
+    const allowed = bucket.tokens >= 1;
+    if (allowed) bucket.tokens--;
+    await this.ctx.storage.put("rateBuckets", { ...buckets, [kind]: bucket });
+    return allowed;
   }
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
@@ -512,6 +518,7 @@ export class Home extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
+    if ((message.type === "hello" || message.type === "place.mac") && !(await this.allow("window"))) return;
     switch (message.type) {
       case "hello":
         await this.ctx.storage.put(NODE_TOOLS, message.tools ?? []);
@@ -555,7 +562,7 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "request": {
-        if (!this.allow("request")) {
+        if (!(await this.allow("request"))) {
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [] }));
           break;
         }
@@ -606,7 +613,7 @@ export class Home extends DurableObject<Env> {
       case "suggestion.act":
       case "suggestion.feedback":
       case "suggestions.settings":
-        if (!this.allow("window")) {
+        if (!(await this.allow("window"))) {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           break;
         }
