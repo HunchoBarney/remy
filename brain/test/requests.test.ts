@@ -20,6 +20,8 @@ test("a step keeps the tool, app, time and an error class, never the arguments o
   await turn.call("click", { app: "Messages", element_token: "e12", text: "hi Sam" }, "Clicking Send");
   assert.deepEqual(turn.steps.map(({ ms: _, ...step }) => step), [{ tool: "click", app: "Messages", ok: false, error: "not_found" }]);
   assert.equal(errorClass("Sam's phone didn't answer", "tool_failed"), "tool_failed");
+  assert.equal(errorClass("Sam", "tool_failed"), "tool_failed", "a one-word error may be a name, so it's never a code");
+  assert.equal(errorClass(Object.assign(new Error("x"), { name: "TimeoutError" }), "run_failed"), "timeout_error");
   assert.equal(errorClass("element_not_found", "x"), "element_not_found");
   assert.equal(appOf("GMAIL_SEND_EMAIL"), "Gmail");
   assert.equal(appOf("open_app", { name: "Spotify" }), "Spotify");
@@ -80,7 +82,7 @@ test("the Directory counts failures by app and reason with last week's total, an
   assert.equal(overview.days.at(-1)?.failed, 1);
   assert.equal(overview.activeToday, 1);
   assert.equal(overview.activeWeek, 2);
-  assert.deepEqual(overview.latencyMs, { p50: 2000, p95: 30_000 });
+  assert.deepEqual(overview.latencyMs, { avg: 7375, p50: 2000, p95: 30_000 });
   assert.deepEqual(overview.topApps, [{ app: "Safari", requests: 3 }, { app: "Spotify", requests: 1 }]);
   stats.forget(A);
   assert.deepEqual(stats.funnel().map((entry) => entry.home), [B]);
@@ -154,14 +156,16 @@ test("admin request routes need the admin token, merge homes newest first, and s
   assert.deepEqual((await call(`/admin/requests?home=${A}&outcome=failed`)).body?.requests.map((row: { id: string }) => row.id), ["a1"]);
   for (const bad of ["home=../x", "outcome=gone", "since=soon", "app=%3Cscript%3E"]) assert.equal((await call(`/admin/requests?${bad}`)).status, 400, bad);
 
-  const attached = await call(`/admin/homes/${A}/requests/a1`);
+  const attached = await call("/admin/requests/a1");
   assert.equal(attached.body?.feedback.text, "it clicked the wrong thing");
   assert.deepEqual(attached.body?.steps, [{ tool: "click", app: "Safari", ms: 500, ok: false, error: "not_found" }]);
-  const plain = await call(`/admin/homes/${A}/requests/a2`);
+  const plain = await call(`/admin/requests/a2?home=${A}`);
   assert.equal(plain.body?.attached, false);
   assert.equal(plain.body?.feedback, undefined);
-  assert.equal((await call(`/admin/homes/${A}/requests/nope`)).status, 404);
-  assert.equal((await call("/admin/homes/someone/requests/a1")).status, 400);
+  assert.equal(attached.body?.home, A);
+  assert.equal((await call("/admin/requests/nope")).status, 404);
+  assert.equal((await call(`/admin/requests/a1?home=${OWNER}`)).status, 404);
+  assert.equal((await call("/admin/requests/a1?home=someone")).status, 400);
 
   const overview = (await call("/admin/overview")).body!;
   assert.deepEqual([overview.days.at(-1).testerCents, overview.days.at(-1).ownerCents], [40, 15]);

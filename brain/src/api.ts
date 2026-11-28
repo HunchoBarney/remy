@@ -130,12 +130,21 @@ async function requestRoutes(pathname: string, query: URLSearchParams, limit: nu
     const attached = attachments(inbox);
     return json({ requests: rows.map((row) => ({ ...row, attached: attached.has(row.id) })) });
   }
-  const one = /^\/admin\/homes\/([^/]+)\/requests\/([^/]+)$/.exec(pathname);
+  const one = /^\/admin\/requests\/([^/]+)$/.exec(pathname);
   if (one) {
-    const [, home, id] = one;
-    if (!isHome(home) || !REQUEST.test(id)) return error(400, "invalid");
-    const row = await requests.get(home, id);
-    if (!row) return error(404, "not_found");
+    const [, id] = one;
+    const named = query.get("home") ?? undefined;
+    if ((named !== undefined && !isHome(named)) || !REQUEST.test(id)) return error(400, "invalid");
+    let found: { home: string; row: TurnRow } | undefined;
+    for (const home of named ? [named] : requests.stats.homesSince(now - 30 * DAY_MS)) {
+      const row = await requests.get(home, id);
+      if (row) {
+        found = { home, row };
+        break;
+      }
+    }
+    if (!found) return error(404, "not_found");
+    const { home, row } = found;
     const feedback = attachments(inbox).get(id);
     return json({ ...row, home, attached: !!feedback, ...(feedback ? { feedback } : {}) });
   }

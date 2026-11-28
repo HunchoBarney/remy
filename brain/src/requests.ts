@@ -42,7 +42,8 @@ export function appOf(tool: string, args?: Record<string, unknown>): string | un
 export function errorClass(value: unknown, fallback: string): string {
   const text = typeof value === "string" ? value : value instanceof Error ? value.name : "";
   const code = text.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
-  if (/^[a-z][a-z0-9_]{2,40}$/.test(code) && code !== "error") return code;
+  const named = text.includes("_") || /^[A-Z][A-Za-z]*(Error|Exception)$/.test(text);
+  if (named && /^[a-z][a-z0-9_]{2,40}$/.test(code)) return code;
   if (/timed? ?out/i.test(text)) return "timeout";
   if (/not (be )?found|no such|couldn't find|can't find/i.test(text)) return "not_found";
   if (/denied|not allowed|permission|not permitted/i.test(text)) return "denied";
@@ -120,7 +121,7 @@ const summary = (row: Record<string, unknown>) => ({
 /** Every home's requests by day, the funnel's milestones and the runs going now, in the Directory. */
 export class RequestStats {
   constructor(private readonly sql: Sql) {
-    sql.exec("CREATE TABLE IF NOT EXISTS request_days (home TEXT NOT NULL, day TEXT NOT NULL, app TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL, n INTEGER NOT NULL, cents REAL NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (home, day, app, outcome, reason))");
+    sql.exec("CREATE TABLE IF NOT EXISTS request_days (home TEXT NOT NULL, day TEXT NOT NULL, app TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL, n INTEGER NOT NULL, cents REAL NOT NULL, ms INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (home, day, app, outcome, reason))");
     sql.exec("CREATE TABLE IF NOT EXISTS latency_days (home TEXT NOT NULL, day TEXT NOT NULL, bucket INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (home, day, bucket))");
     sql.exec("CREATE TABLE IF NOT EXISTS milestones (home TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (home, kind))");
     sql.exec("CREATE TABLE IF NOT EXISTS live_runs (request TEXT PRIMARY KEY, home TEXT NOT NULL, app TEXT, since INTEGER NOT NULL)");
@@ -147,9 +148,9 @@ export class RequestStats {
     this.sql.exec("DELETE FROM live_runs WHERE request = ?", row.id);
     this.sql.exec("DELETE FROM request_days WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
     this.sql.exec("DELETE FROM latency_days WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
-    this.sql.exec(`INSERT INTO request_days (home, day, app, outcome, reason, n, cents, last) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-      ON CONFLICT (home, day, app, outcome, reason) DO UPDATE SET n = n + 1, cents = cents + excluded.cents, last = MAX(last, excluded.last)`,
-      home, day, row.app, row.outcome, row.reason ?? "", row.cents, row.at);
+    this.sql.exec(`INSERT INTO request_days (home, day, app, outcome, reason, n, cents, ms, last) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+      ON CONFLICT (home, day, app, outcome, reason) DO UPDATE SET n = n + 1, cents = cents + excluded.cents, ms = ms + excluded.ms, last = MAX(last, excluded.last)`,
+      home, day, row.app, row.outcome, row.reason ?? "", row.cents, Math.round(row.ms), row.at);
     this.sql.exec("INSERT INTO latency_days (home, day, bucket, n) VALUES (?, ?, ?, 1) ON CONFLICT (home, day, bucket) DO UPDATE SET n = n + 1",
       home, day, BUCKETS.findIndex((top) => row.ms <= top));
     this.sql.exec("INSERT INTO milestones (home, kind, at) VALUES (?, 'first_request', ?) ON CONFLICT (home, kind) DO UPDATE SET at = MIN(at, excluded.at)", home, row.at);
@@ -200,11 +201,13 @@ export class RequestStats {
     return [...homes].map(([home, at]) => ({ home, ...at }));
   }
 
-  /** Per UTC day over the last `days`, oldest first, then this week's figures. Latency is read off a histogram, so it's the bucket's upper bound. */
+  /** Per UTC day over the last `days`, oldest first, then this week's figures. Average latency is exact; p50 and p95 are read off a histogram, so each is its bucket's upper bound. */
   overview(days: number, now = Date.now()) {
     const labels = Array.from({ length: days }, (_, n) => utcDay(now - (days - 1 - n) * DAY));
     const week = utcDay(now - 6 * DAY);
-    const rows = this.sql.exec("SELECT home, day, app, outcome, n, cents, last FROM request_days WHERE day >= ?", labels[0]).toArray();
+    const rows = this.sql.exec("SELECT home, day, app, outcome, n, cents, ms, last FROM request_days WHERE day >= ?", labels[0]).toArray();
+    const thisWeek = rows.filter((row) => (row.day as string) >= week);
+    const weekCount = thisWeek.reduce((sum, row) => sum + Number(row.n), 0);
     const perDay = labels.map((day) => {
       const today = rows.filter((row) => row.day === day);
       const count = (outcome: Outcome) => today.filter((row) => row.outcome === outcome).reduce((sum, row) => sum + Number(row.n), 0);
@@ -231,7 +234,7 @@ export class RequestStats {
       days: perDay,
       activeToday: perDay.at(-1)?.active ?? 0,
       activeWeek: new Set(rows.filter((row) => (row.day as string) >= week).map((row) => row.home)).size,
-      latencyMs: total ? { p50: at(0.5), p95: at(0.95) } : null,
+      latencyMs: total && weekCount ? { avg: Math.round(thisWeek.reduce((sum, row) => sum + Number(row.ms), 0) / weekCount), p50: at(0.5), p95: at(0.95) } : null,
       topApps: [...apps].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([app, requests]) => ({ app, requests })),
       homes,
     };
