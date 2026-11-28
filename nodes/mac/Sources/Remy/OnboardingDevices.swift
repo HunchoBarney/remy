@@ -127,7 +127,7 @@ final class DeviceLinks {
             guard let id, id == asked else { break }
             asked = nil
             answerWait?.cancel()
-            if let code = message["code"] as? String, let page = (message["url"] as? String).flatMap(URL.init(string:)), page.scheme == "https" {
+            if let code = message["code"] as? String, let page = (message["url"] as? String).flatMap(URL.init(string:)), page.scheme == "https", page.host?.isEmpty == false {
                 let expires = (message["expires_at"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? now().addingTimeInterval(600)
                 link = Link(code: code, url: page, expires: expires)
                 note = nil
