@@ -24,7 +24,7 @@ export function accessIdentity(config: { team?: string; aud?: string; owner?: st
     try {
       const { payload } = await jwtVerify(token, keys, {
         issuer: `https://${team}`, audience: aud, algorithms: ["RS256"],
-        requiredClaims: ["exp", "iat", "sub", "email"], maxTokenAge: "24h", clockTolerance: 60,
+        requiredClaims: ["exp", "iat", "sub", "email"], maxTokenAge: "1h", clockTolerance: 60,
       });
       const email = typeof payload.email === "string" ? payload.email.toLowerCase() : "";
       if (!email || email !== owner.trim().toLowerCase()) return null;

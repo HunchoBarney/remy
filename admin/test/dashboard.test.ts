@@ -123,6 +123,11 @@ test("Access: only a valid token for this application and the owner's email gets
     assert.equal(await ask(await sign({ email: "owner@example.com" }, "other-app")), null);
     assert.equal(await ask(await sign({ email: "owner@example.com" }, "aud1", "https://evil.cloudflareaccess.com")), null);
     assert.equal(await identify(new Request(ORIGIN)), null);
+    const now = Math.floor(Date.now() / 1000);
+    const stale = await new SignJWT({ email: "owner@example.com" }).setProtectedHeader({ alg: "RS256", kid: "k1" }).setIssuer("https://remy.cloudflareaccess.com").setAudience("aud1").setSubject("u1").setIssuedAt(now - 2 * 3600).setExpirationTime(now + 3600).sign(privateKey);
+    assert.equal(await ask(stale), null, "a token older than the one-hour session is refused");
+    const ageless = await new SignJWT({ email: "owner@example.com" }).setProtectedHeader({ alg: "RS256", kid: "k1" }).setIssuer("https://remy.cloudflareaccess.com").setAudience("aud1").setSubject("u1").setExpirationTime("1h").sign(privateKey);
+    assert.equal(await ask(ageless), null, "a token with no iat is refused");
     assert.equal(await accessIdentity({ team: "", aud: "aud1", owner: "o" })(new Request(ORIGIN, { headers: { "cf-access-jwt-assertion": await sign({ email: "o" }) } })), null);
   } finally {
     globalThis.fetch = realFetch;
