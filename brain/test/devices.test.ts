@@ -113,6 +113,14 @@ test("KAR-286 migration: two first proofs racing across the signature check regi
   assert.equal(devices.key(hash), mac.key);
 });
 
+test("KAR-286: a key or signature that isn't base64url of any bytes is refused as invalid, not thrown", async () => {
+  const { connect, challenge, signIn } = brain();
+  const mac = await deviceKey();
+  await signIn(install(1));
+  assert.deepEqual(await connect(install(1), { key: "A", proof: await mac.sign("node", await challenge(install(1)), install(1)) }), { refused: 401, reason: "device_proof_invalid" });
+  assert.deepEqual(await connect(install(1), { key: mac.key, proof: `${await challenge(install(1))}.A` }), { refused: 401, reason: "device_proof_invalid" });
+});
+
 test("KAR-286: with DEVICE_KEYS=required an install with no key is refused, and one that proves a key is admitted and registered", async () => {
   const { connect, proven, signIn } = brain({ required: true });
   const mac = await deviceKey();

@@ -85,10 +85,10 @@ export class DeviceKeys {
 
 /** Whether `signature` (raw r‖s, base64url) is `key`'s (an uncompressed P-256 point, base64url) ECDSA-SHA256 signature of `message`. */
 async function verify(key: string, signature: string, message: Uint8Array<ArrayBuffer>): Promise<boolean> {
-  const point = bytes(key);
-  const sig = bytes(signature);
-  if (point?.length !== 65 || point[0] !== 4 || sig?.length !== 64) return false;
   try {
+    const point = bytes(key);
+    const sig = bytes(signature);
+    if (point?.length !== 65 || point[0] !== 4 || sig?.length !== 64) return false;
     const imported = await crypto.subtle.importKey("raw", point, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
     return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, imported, sig, message);
   } catch {
