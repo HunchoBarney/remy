@@ -38,7 +38,7 @@ const MAX_CRASH_REPORT_BYTES = 512 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
-type Env = { Variables: { installID: string; spentCents: number } };
+type Env = { Variables: { installID: string; spentCents: number; liveSlot: string } };
 
 const TOKEN = /^jv1_[A-Za-z0-9_-]{43}$/;
 const RESPONSES_FIELDS_ALLOWED = new Set([
@@ -790,7 +790,9 @@ export function createApp(deps: Deps) {
    * refunded in full. A Responses call also holds an in-flight slot until it
    * settles. The call and its settlement run under `waitUntil`, so a client
    * that hangs up mid-call doesn't skip settlement; if the runtime ends it
-   * anyway, the ledger keeps the whole reserve.
+   * anyway, the ledger keeps the whole reserve. A metered Live call also takes
+   * a session slot, which the refund frees unless the handler opened its
+   * session.
    */
   const admitted = (route: Route, reserve: number | ((c: Context<Env>) => Promise<number>)): MiddlewareHandler<Env> => async (c, next) => {
     const token = bearer(c);
@@ -799,24 +801,38 @@ export function createApp(deps: Deps) {
     const admittedAt = now();
     const live = route === "live" && config.metering.enabled;
     const inFlight = route === "responses" ? crypto.randomUUID() : undefined;
+    const slot = live
+      ? { id: crypto.randomUUID(), perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
+      : undefined;
     const result = await ledger.admit({
-      tokenHash: await sha256Hex(token), route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight,
+      tokenHash: await sha256Hex(token), route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot,
     });
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
     c.set("spentCents", 0);
+    if (slot) c.set("liveSlot", slot.id);
     const settled = (async () => {
       try {
         await next();
       } finally {
         await ledger.charge({
-          installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight,
+          installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight, slot: slot?.id,
         });
       }
     })();
     deps.waitUntil?.(settled.catch(() => {}));
     await settled;
   };
+
+  /**
+   * What a Live session is charged at admission. A metered one holds its
+   * longest wait for a first usage report plus the cap's grace period at the
+   * active rate, until that report replaces it; an unmetered one pays its
+   * flat price.
+   */
+  const liveReserve = config.metering.enabled
+    ? (config.metering.activeCentsPerMinute * (config.metering.graceSeconds + config.metering.reportGapSeconds)) / 60
+    : config.prices.liveSessionCents;
 
   /**
    * Opens a GPT-Live WebRTC session for the Mac's SDP offer and returns
@@ -828,7 +844,7 @@ export function createApp(deps: Deps) {
    * refused before any upstream call, and a created session is metered
    * from its sideband instead of charged a flat price.
    */
-  app.post("/v1/live/sessions", admitted("live", config.prices.liveSessionCents), async (c) => {
+  app.post("/v1/live/sessions", admitted("live", liveReserve), async (c) => {
     if (config.metering.enabled) {
       const status = await ledger.liveStatus(c.get("installID"), now());
       if (status.capped) return fail(c, liveLimit(status.periodEnds, now()));
@@ -904,11 +920,12 @@ export function createApp(deps: Deps) {
       return fail(c, { status: 502, code: "upstream_error", message: "The model provider returned no SDP answer." });
     }
     if (config.metering.enabled) {
+      await ledger.openLiveSession({ slot: c.get("liveSlot"), sessionID });
       deps.startMeter({
         sessionID, installID: c.get("installID"), ...(speaksFirst ? { maxSeconds: config.metering.speaksFirstMaxSeconds } : {}),
       });
     }
-    else c.set("spentCents", config.prices.liveSessionCents);
+    c.set("spentCents", liveReserve);
     return c.body(text, 201, { "content-type": "application/json" });
   });
 

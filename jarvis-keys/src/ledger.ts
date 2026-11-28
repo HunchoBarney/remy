@@ -167,6 +167,14 @@ export const SCHEMA = [
     network TEXT NOT NULL
   )`,
   "CREATE INDEX IF NOT EXISTS install_networks_network ON install_networks (network)",
+  `CREATE TABLE IF NOT EXISTS live_open (
+    slot TEXT PRIMARY KEY,
+    install_id TEXT NOT NULL,
+    session_id TEXT,
+    cents REAL NOT NULL,
+    opened_at INTEGER NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS live_open_session ON live_open (session_id)",
 ];
 
 const DAY = 86_400_000;
@@ -302,11 +310,16 @@ export class Ledger {
    * A call admitted with an `inFlight` id also takes one of the install's
    * and the service's in-flight slots until `charge` settles it with that
    * id, or until it expires.
+   * A metered Live session also takes `slot`: it's refused while the
+   * install has `perInstall` sessions open or the service `global`, and
+   * otherwise the reserve stays held on the slot until the session's first
+   * usage report. Slots opened a day ago or more no longer count.
    */
   admit(input: {
     tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string;
+    slot?: { id: string; perInstall: number; global: number };
   }): { installID: string } | Denial {
-    const { route, reserveCents, limits, now, live = false, inFlight } = input;
+    const { route, reserveCents, limits, now, live = false, inFlight, slot } = input;
     const found = this.lookup(input);
     if ("status" in found) return found;
     const install = { id: found.installID };
@@ -345,6 +358,27 @@ export class Ledger {
         return { status: 503, code: "service_busy", message: "Remy's service is busy. Try again shortly.", retryAfter: 5 };
       }
     }
+    if (slot) {
+      this.sql.all("DELETE FROM live_open WHERE opened_at <= ?", now - DAY);
+      const open = this.sql.all<{ total: number; mine: number }>(
+        "SELECT COUNT(*) AS total, COALESCE(SUM(install_id = ?), 0) AS mine FROM live_open", install.id)[0];
+      if (open.mine >= slot.perInstall) {
+        return {
+          status: 429,
+          code: "live_sessions_limited",
+          message: "This Mac has too many Live voice sessions open. End one and try again.",
+          retryAfter: 60,
+        };
+      }
+      if (open.total >= slot.global) {
+        return {
+          status: 503,
+          code: "service_busy",
+          message: "Remy's Live voice is busy right now. Try again in a moment.",
+          retryAfter: 60,
+        };
+      }
+    }
     const minute = Math.floor(now / MINUTE);
     const account = this.sql.all<{ account_id: string }>(
       "SELECT account_id FROM install_accounts WHERE install_id = ?", install.id)[0]?.account_id;
@@ -360,8 +394,36 @@ export class Ledger {
     if (inFlight !== undefined) {
       this.sql.all("INSERT INTO in_flight (id, install_id, started_at) VALUES (?, ?, ?)", inFlight, install.id, now);
     }
+    if (slot) {
+      this.sql.all("INSERT INTO live_open (slot, install_id, cents, opened_at) VALUES (?, ?, ?, ?)",
+        slot.id, install.id, reserveCents, now);
+    }
     this.charge({ installID: install.id, cents: reserveCents, now, live });
     return { installID: install.id };
+  }
+
+  /** Records the Live session a slot admitted, so its usage reports and its end find the slot. */
+  openLiveSession(input: { slot: string; sessionID: string }): void {
+    this.sql.all("UPDATE live_open SET session_id = ? WHERE slot = ?", input.sessionID, input.slot);
+  }
+
+  /** Frees an ended Live session's slot, refunding any reserve it still holds. */
+  endLiveSession(input: { sessionID: string }): void {
+    this.releaseHold(input.sessionID);
+    this.sql.all("DELETE FROM live_open WHERE session_id = ?", input.sessionID);
+  }
+
+  /**
+   * Refunds the reserve a Live session's slot still holds, on the day it
+   * was booked, so a session opened before midnight doesn't free the next
+   * day's spend. The slot stays open with nothing held.
+   */
+  private releaseHold(sessionID: string): void {
+    for (const held of this.sql.all<{ slot: string; install_id: string; cents: number; opened_at: number }>(
+      "SELECT slot, install_id, cents, opened_at FROM live_open WHERE session_id = ? AND cents != 0", sessionID)) {
+      this.sql.all("UPDATE live_open SET cents = 0 WHERE slot = ?", held.slot);
+      this.charge({ installID: held.install_id, cents: -held.cents, now: held.opened_at, live: true });
+    }
   }
 
   /** Finds a registered, unrevoked install by its token's hash, without charging or counting. */
@@ -561,7 +623,9 @@ export class Ledger {
    * report counts once. An increase whose window, from the last report (or
    * `startedAt`) to now, spans a UTC month boundary is split between the two
    * months in proportion to the time on each side. Live spend counts toward
-   * the global cap but not the install's daily cap. `capped` is true once
+   * the global cap but not the install's daily cap. The first report
+   * releases the reserve the session's slot held since admission, so spend
+   * never counts both. `capped` is true once
    * the month's minutes are used up, the day's global spend reaches
    * `globalDailyCents`, or, for an install in the anonymous pool, the
    * pool's spend reaches `anonymousDailyCents`, so the meter hangs up in
@@ -598,6 +662,7 @@ export class Ledger {
       add(utcPeriod(since), (seconds - prior.seconds) * before);
       add(utcPeriod(now), (seconds - prior.seconds) * (1 - before));
     }
+    this.releaseHold(sessionID);
     this.charge({ installID, cents: cents - prior.cents, now, live: true });
     const status = this.liveStatus(installID, now);
     const day = utcDay(now);
@@ -631,10 +696,12 @@ export class Ledger {
    * Adds `cents` to the install's (its Mac's, see `spendScope`) and the
    * global spend for the day, and to the anonymous pool's for an install in
    * it; negative refunds. `live` spend is booked as `live:<scope>`, outside
-   * the daily cap. `inFlight` frees the slot the call was admitted with.
+   * the daily cap. `inFlight` frees the slot the call was admitted with, and
+   * `slot` frees a Live admission whose session never opened.
    */
-  charge(input: { installID: string; cents: number; now: number; live?: boolean; inFlight?: string }): void {
+  charge(input: { installID: string; cents: number; now: number; live?: boolean; inFlight?: string; slot?: string }): void {
     if (input.inFlight !== undefined) this.sql.all("DELETE FROM in_flight WHERE id = ?", input.inFlight);
+    if (input.slot !== undefined) this.sql.all("DELETE FROM live_open WHERE slot = ? AND session_id IS NULL", input.slot);
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
     const own = this.spendScope(input.installID);
@@ -735,6 +802,7 @@ export class Ledger {
 export type LedgerClient = {
   [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "setTier" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setCustomer" | "applyBilling" | "setAccountTier"
-    | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"]:
+    | "claimSubscription" | "settleDuplicate" | "keptSubscription" | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"
+    | "openLiveSession" | "endLiveSession"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;
 };

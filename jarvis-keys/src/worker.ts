@@ -63,6 +63,8 @@ export class LedgerObject extends DurableObject<Env> {
   countSpeaksFirst(input: Parameters<Ledger["countSpeaksFirst"]>[0]) { return this.ledger.countSpeaksFirst(input); }
   noteWebhookFailure(now: number) { return this.ledger.noteWebhookFailure(now); }
   dueAlerts(input: Parameters<Ledger["dueAlerts"]>[0]) { return this.ledger.dueAlerts(input); }
+  openLiveSession(input: Parameters<Ledger["openLiveSession"]>[0]) { return this.ledger.openLiveSession(input); }
+  endLiveSession(input: Parameters<Ledger["endLiveSession"]>[0]) { return this.ledger.endLiveSession(input); }
 }
 
 const ALERT_TEXT: Record<Alert["kind"], (alert: Alert) => [string, string]> = {
@@ -166,7 +168,11 @@ export class LiveMeter extends DurableObject<Env> {
         anonymousDailyCents: config.limits.anonymousDailyCents, ...usage,
       }),
       wakeAt: (at) => (at === null ? storage.deleteAlarm() : storage.setAlarm(at)),
-      save: (state) => (state.done ? storage.deleteAll() : storage.put("state", state)),
+      save: async (state) => {
+        if (!state.done) return storage.put("state", state);
+        await ledger.endLiveSession({ sessionID: session.sessionID });
+        await storage.deleteAll();
+      },
     }, (await storage.get("state")) as MeterState | undefined);
     return this.meter;
   }

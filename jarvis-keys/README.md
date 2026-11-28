@@ -32,7 +32,14 @@ sideband (`/v1/live/sessions/{id}/attach`) and reads the cumulative
 snapshot, so replays and out-of-order events never double-count, and charges
 real cents to the global daily spend as usage arrives instead of the flat
 `LIVE_SESSION_CENTS` (not to the install's daily cap, which the monthly
-minutes replace for Live). Both the cap and the cost use OpenAI's billed
+minutes replace for Live). Until its first usage report, a session holds
+`LIVE_REPORT_GAP_SECONDS` plus `CAP_GRACE_SECONDS` at the active rate (10¢
+by default) against the global spend, refunded on the day it was booked, so
+open sessions can't run past `GLOBAL_DAILY_CENTS` unseen. At most
+`LIVE_SESSIONS_PER_INSTALL` sessions per install (429
+`live_sessions_limited`) and `LIVE_SESSIONS_GLOBAL` in all (503
+`service_busy`) are open at once; a slot frees when its meter finishes, or
+a day after it opened. Both the cap and the cost use OpenAI's billed
 `seconds`, in which a Standby second already counts 0.4, priced at
 `LIVE_ACTIVE_CENTS_PER_MINUTE`. Usage reported across midnight UTC at a month's end is split
 between the two months in proportion to the time on each side. Once an
@@ -85,7 +92,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `rate_limited`, `daily_limit`, `service_daily_limit`, `registration_limited`,
-`live_limit`, `speaks_first_limit`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
+`live_limit`, `speaks_first_limit`, `live_sessions_limited`, `service_busy`, `unknown_tier`, `sign_in_unavailable`, `sign_in_rejected`, `bad_request`,
 `crash_reports_unavailable`, `alert_not_delivered`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
 `billing_unavailable`, `signed_out`, `already_subscribed`, `trial_used`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `too_large`, `upstream_busy`,
 `upstream_error`.
@@ -133,6 +140,8 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `LIVE_WARN_FRACTION` | 0.8 | Reported as `warnAt` |
 | `LIVE_ACTIVE_CENTS_PER_MINUTE` | 5 | Price of a billed Live second, per minute (OpenAI's $0.05), charged to the daily spend |
 | `CAP_GRACE_SECONDS` | 60 | Longest a capped session runs on without a pause |
+| `LIVE_REPORT_GAP_SECONDS` | 60 | Longest expected wait for a session's first usage report; with `CAP_GRACE_SECONDS` it sizes the reserve each metered session holds until then |
+| `LIVE_SESSIONS_PER_INSTALL` / `LIVE_SESSIONS_GLOBAL` | 2 / 50 | Metered Live sessions open at once per install, and across all installs |
 | `LIVE_SPEAKS_FIRST_PER_DAY` / `LIVE_SPEAKS_FIRST_MAX_SECONDS` | 30 / 120 | `speaks_first` sessions per Mac per UTC day, and how long one runs before its meter closes it |
 | `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
 | `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |

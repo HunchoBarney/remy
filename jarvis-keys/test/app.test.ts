@@ -28,6 +28,7 @@ function harness(vars: Record<string, string> = {}, options: {
       "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "setTier", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setCustomer", "applyBilling", "setAccountTier",
       "claimSubscription", "settleDuplicate", "keptSubscription", "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts",
+      "openLiveSession", "endLiveSession",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
   ) as LedgerClient;
   const meters: { sessionID: string; installID: string }[] = [];
@@ -1098,7 +1099,7 @@ describe("Live metering and tiers", () => {
     expect(response.status).toBe(201);
     expect(await body(response)).toEqual({ session: { id: "live_fixture" }, transport: { type: "webrtc", sdp: "v=0 answer" } });
     expect(h.meters).toEqual([{ sessionID: "live_fixture", installID }]);
-    expect(await spent(h)).toBe(0);
+    expect(await spent(h)).toBe(10);
     h.setReply(() => new Response("down", { status: 500 }));
     expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(502);
     expect(h.meters).toHaveLength(1);
@@ -1185,6 +1186,9 @@ describe("Live metering and tiers", () => {
       graceSeconds: 60,
       speaksFirstPerDay: 30,
       speaksFirstMaxSeconds: 120,
+      reportGapSeconds: 60,
+      sessionsPerInstall: 2,
+      sessionsGlobal: 50,
     });
     for (const tiers of ["not json", "[]", "{}", '{"a":{"liveMinutes":-1,"tasks":1,"priceUSD":1}}', '{"a":{"tasks":1,"priceUSD":1}}',
       '{"a":{"liveMinutes":1,"tasks":1.5,"priceUSD":1}}']) {
@@ -1818,8 +1822,8 @@ describe("backend hardening (KAR-107)", () => {
     expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
     expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
     const usage = await spent(h);
-    expect(usage.globalCents).toBeCloseTo(100.5, 6);
-    expect(usage.top).toEqual([{ installID: `live:${installID}`, cents: 100 }, { installID, cents: 0.5 }]);
+    expect(usage.globalCents).toBeCloseTo(110.5, 6);
+    expect(usage.top).toEqual([{ installID: `live:${installID}`, cents: 110 }, { installID, cents: 0.5 }]);
     for (let i = 0; i < 19; i++) await h.request("/v1/jev", { token, body: jev });
     const over = await h.request("/v1/jev", { token, body: jev });
     expect((await body(over)).error.code).toBe("daily_limit");
@@ -1939,5 +1943,107 @@ describe("backend hardening (KAR-107)", () => {
     expect(due()).toEqual([]);
     h.advance(86_400_000);
     expect(due()).toEqual([]);
+  });
+});
+
+describe("Live session holds and concurrency (C-03)", () => {
+  const spent = async (h: ReturnType<typeof harness>) => (await body(await h.admin("/admin/usage", "GET"))).globalCents;
+  const open = (h: ReturnType<typeof harness>) =>
+    h.db.prepare("SELECT install_id, session_id, cents FROM live_open ORDER BY opened_at, rowid").all();
+  const created = (id: string) => Response.json({ session: { id }, transport: { type: "webrtc", sdp: "v=0 answer" } }, { status: 201 });
+  const numbered = (h: ReturnType<typeof harness>) => {
+    let next = 0;
+    h.setReply(() => created(`live_${++next}`));
+  };
+
+  it("holds each open metered session's reserve, so spend plus open holds stops admission at GLOBAL_DAILY_CENTS", async () => {
+    const h = harness({ LIVE_METERING: "1", LIVE_SESSIONS_GLOBAL: "1000" });
+    numbered(h);
+    const hold = 10;
+    let opened = 0;
+    let refused: Response | undefined;
+    for (let i = 0; i < 30 && !refused; i++) {
+      h.setIP(`198.51.100.${i}`);
+      const { token } = await h.register();
+      for (let j = 0; j < 2 && !refused; j++) {
+        const response = await h.request("/v1/live/sessions", { token, body: live });
+        if (response.status === 201) opened += 1;
+        else refused = response;
+      }
+    }
+    expect(opened).toBe(h.config.limits.globalDailyCents / hold);
+    expect(refused?.status).toBe(503);
+    expect((await body(refused!)).error.code).toBe("service_daily_limit");
+    expect(h.calls).toHaveLength(opened);
+    expect(await spent(h)).toBe(500);
+    expect(h.db.prepare("SELECT COUNT(*) AS sessions, SUM(cents) AS cents FROM live_open").get())
+      .toEqual({ sessions: 50, cents: 500 });
+  });
+
+  it("caps concurrent metered sessions per install and in all, until one ends or a day passes", async () => {
+    const h = harness({ LIVE_METERING: "1", LIVE_SESSIONS_GLOBAL: "3" });
+    numbered(h);
+    const a = await h.register();
+    const b = await h.register();
+    const create = (token: string) => h.request("/v1/live/sessions", { token, body: live });
+    expect((await create(a.token)).status).toBe(201);
+    expect((await create(a.token)).status).toBe(201);
+    const perInstall = await create(a.token);
+    expect(perInstall.status).toBe(429);
+    expect((await body(perInstall)).error.code).toBe("live_sessions_limited");
+    expect((await create(b.token)).status).toBe(201);
+    const global = await create(b.token);
+    expect(global.status).toBe(503);
+    expect((await body(global)).error.code).toBe("service_busy");
+    expect(h.calls).toHaveLength(3);
+    expect(await spent(h)).toBe(30);
+    await h.local.endLiveSession({ sessionID: "live_1" });
+    expect(await spent(h)).toBe(20);
+    expect(open(h)).toHaveLength(2);
+    expect((await create(a.token)).status).toBe(201);
+    expect((await create(b.token)).status).toBe(503);
+    h.advance(86_400_000);
+    expect((await create(b.token)).status).toBe(201);
+    expect(open(h)).toEqual([{ install_id: b.installID, session_id: "live_5", cents: 10 }]);
+  });
+
+  it("releases a session's hold at its first usage report, once, on the day it was booked", async () => {
+    const h = harness({ LIVE_METERING: "1" });
+    const { installID, token } = await h.register();
+    h.setClock(Date.UTC(2026, 10, 20, 23, 59, 30));
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(201);
+    expect(await spent(h)).toBe(10);
+    const report = (weightedSeconds: number, cents: number) =>
+      h.local.addLiveUsage({ installID, sessionID: "live_fixture", weightedSeconds, cents, now: h.now() });
+    const days = () => h.db.prepare("SELECT day, cents FROM spend WHERE scope = 'global' ORDER BY day").all();
+    h.advance(60_000);
+    report(60, 5);
+    expect(days()).toEqual([{ day: "2026-11-20", cents: 0 }, { day: "2026-11-21", cents: 5 }]);
+    report(60, 5);
+    report(90, 7.5);
+    expect(days()).toEqual([{ day: "2026-11-20", cents: 0 }, { day: "2026-11-21", cents: 7.5 }]);
+    expect(open(h)).toEqual([{ install_id: installID, session_id: "live_fixture", cents: 0 }]);
+    h.local.endLiveSession({ sessionID: "live_fixture" });
+    expect(open(h)).toEqual([]);
+    expect(await spent(h)).toBe(7.5);
+  });
+
+  it("refunds a metered session that fails to open and frees its slot", async () => {
+    const h = harness({ LIVE_METERING: "1", LIVE_SESSIONS_PER_INSTALL: "1" });
+    const { token } = await h.register();
+    const create = (extra: Record<string, unknown> = {}) => h.request("/v1/live/sessions", { token, body: { ...live, ...extra } });
+    h.setReply(() => new Response("down", { status: 500 }));
+    expect((await create()).status).toBe(502);
+    h.setReply(() => Response.json({ error: { message: "Bad offer." } }, { status: 400 }));
+    expect((await create()).status).toBe(400);
+    h.setReply(() => Response.json({ session: {} }, { status: 201 }));
+    expect((await create()).status).toBe(502);
+    expect((await create({ voice: "nobody" })).status).toBe(400);
+    expect(await spent(h)).toBe(0);
+    expect(open(h)).toEqual([]);
+    h.setReply(() => created("live_ok"));
+    expect((await create()).status).toBe(201);
+    expect(open(h)).toHaveLength(1);
+    expect(await spent(h)).toBe(10);
   });
 });

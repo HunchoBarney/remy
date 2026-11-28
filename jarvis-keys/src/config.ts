@@ -48,6 +48,16 @@ export interface Config {
     speaksFirstPerDay: number;
     /** How long such a session may run before the meter closes it, since it never returns to Standby. */
     speaksFirstMaxSeconds: number;
+    /**
+     * The longest expected wait for a session's first usage report. Each
+     * metered session holds this plus `graceSeconds` at the active rate
+     * against the global spend until that report arrives.
+     */
+    reportGapSeconds: number;
+    /** Metered Live sessions one install may have open at once. */
+    sessionsPerInstall: number;
+    /** Metered Live sessions open at once across all installs. */
+    sessionsGlobal: number;
   };
 }
 
@@ -246,6 +256,9 @@ export function loadConfig(env: Record<string, unknown>): Config {
       graceSeconds: number("CAP_GRACE_SECONDS", 60),
       speaksFirstPerDay: number("LIVE_SPEAKS_FIRST_PER_DAY", 30),
       speaksFirstMaxSeconds: number("LIVE_SPEAKS_FIRST_MAX_SECONDS", 120),
+      reportGapSeconds: number("LIVE_REPORT_GAP_SECONDS", 60),
+      sessionsPerInstall: number("LIVE_SESSIONS_PER_INSTALL", 2),
+      sessionsGlobal: number("LIVE_SESSIONS_GLOBAL", 50),
     },
   };
 }
