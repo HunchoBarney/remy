@@ -59,7 +59,7 @@ interface Env extends KeysEnv, BrainEnv {
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean }
+  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; looking_at?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -105,7 +105,7 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 /** `suggestions`: the window asked for this suggestion shape (`suggestions.get {shape: 2}`), so it gets `suggestion` pushes. */
 /** `runs`: the node runs several agent runs at once, each with its own cursor; without it a new request stops the one in progress. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean; runs?: boolean; phone?: boolean }
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
@@ -445,7 +445,7 @@ export class Home extends DurableObject<Env> {
         ws.serializeAttachment({
           ...(ws.deserializeAttachment() as Partial<Attachment> | null),
           device: message.device, timeZone: message.time_zone ?? "America/Los_Angeles",
-          screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true,
+          screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true,
         } satisfies Attachment);
         await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
         await this.schedule();
@@ -1182,6 +1182,7 @@ export class Home extends DurableObject<Env> {
       tools: (await this.ctx.storage.get<NodeTool[]>(NODE_TOOLS)) ?? [],
       screen: attachment.screen ?? true,
       phone: attachment.phone === true && attachment.home === OWNER,
+      tv: attachment.tv === true && attachment.home === OWNER,
       call: async (tool, args) => {
         recent.push(`${tool} ${JSON.stringify(args)}`);
         if (recent.length > 3) recent.shift();

@@ -18,6 +18,7 @@ import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
+import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
@@ -52,6 +53,8 @@ export interface NodeLink {
   screen: boolean;
   /** Whether the node drives the owner's iPhone through iPhone Mirroring (his flag on, and his home only). */
   phone?: boolean;
+  /** Whether the node drives the owner's Fire TV over adb (his flag on, and his home only). */
+  tv?: boolean;
   call(tool: string, args: Record<string, unknown>): Promise<NodeResult>;
   status(status: Status): void;
   /** A receipt for the Home window's Activity. */
@@ -67,6 +70,8 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
   if (tool === "window") return args.action === "quit_app";
   if (tool === "system") return args.action === "wifi" && args.on === false;
   if (tool === "set_bluetooth") return args.on === false;
+  if (tool === "tv_type") return args.submit === true;
+  if (tool === "tv_key") return Array.isArray(args.keys) && args.keys.some((key) => ["select", "ok", "center", "enter"].includes(String(key)));
   if (tool === "computer") {
     const kind = (args.action as { type?: string } | undefined)?.type ?? "";
     return ["click", "double_click", "type", "keypress", "drag"].includes(kind);
@@ -402,7 +407,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   return new Agent({
     name: "Remy",
-    instructions: [instructions(new Date(), timeZone, turn.node.screen), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(new Date(), timeZone, turn.node.screen), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -414,7 +419,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...passthrough],
+    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough],
   });
 }
 

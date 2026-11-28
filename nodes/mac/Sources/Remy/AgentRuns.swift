@@ -75,6 +75,8 @@ struct AgentRun: Sendable, Equatable {
 @MainActor
 enum AppLocks {
     private static var owners: [pid_t: String] = [:]
+    /// Devices outside the Mac that one run drives at a time, such as the TV.
+    private static var devices: [String: String] = [:]
 
     /// Claims the app with `pid` for `run`; false when another run holds it.
     static func claim(_ pid: pid_t, for run: String) -> Bool {
@@ -83,11 +85,20 @@ enum AppLocks {
         return true
     }
 
+    /// Claims a device such as the TV for `run`; false when another run holds it.
+    static func claim(device: String, for run: String) -> Bool {
+        if let owner = devices[device], owner != run { return false }
+        devices[device] = run
+        return true
+    }
+
     static func release(_ run: String) {
         owners = owners.filter { $0.value != run }
+        devices = devices.filter { $0.value != run }
     }
 
     static func owner(of pid: pid_t) -> String? { owners[pid] }
+    static func owner(ofDevice device: String) -> String? { devices[device] }
 
     /// The app that owns window `id`, from the window server.
     static func app(ofWindow id: Int) -> pid_t? {
@@ -111,8 +122,12 @@ struct WindowWithoutApp: LocalizedError {
 struct AppTaken: LocalizedError {
     let pid: pid_t
     let run: String
-    var app: String { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "that app" }
+    /// A device outside the Mac, such as the TV, when that's what the other run holds.
+    var device: String?
+    var app: String { device ?? NSRunningApplication(processIdentifier: pid)?.localizedName ?? "that app" }
     var errorDescription: String? {
-        "Another Remy agent is working in \(app), so I left it alone. Try again when it's done, or work in another app."
+        device != nil
+            ? "Another Remy agent is using the \(app), so I left it alone. Try again when it's done."
+            : "Another Remy agent is working in \(app), so I left it alone. Try again when it's done, or work in another app."
     }
 }
