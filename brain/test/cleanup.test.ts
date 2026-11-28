@@ -489,6 +489,27 @@ test("a canceled or expired plan cannot be used from a stale card after eviction
   }
 });
 
+test("only the requester's Stop cancels a saved cleanup and its stale card after eviction", async () => {
+  const fake = gmail(SMALL);
+  const home = cleanupHome(fake, { reask: true });
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "stop-plan", text: "clean up my Gmail", via: "typed" });
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  const reads = fake.executed.length;
+  home.restart();
+  await home.say({ type: "stop", run: "another-run" });
+  home.attach({ node: "other-mac", conn: "other-connection" });
+  await home.say({ type: "stop", run: "stop-plan" });
+  assert.ok(!home.sent.some((message) => message.type === "confirm.cleared"));
+  home.attach({ node: "fixture-mac", conn: "fixture-new-connection" });
+  await home.say({ type: "stop", run: "stop-plan" });
+  assert.deepEqual(home.sent.at(-1), { type: "confirm.cleared", id: confirm.id, outcome: "no" });
+  home.restart();
+  await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap" });
+  assert.equal(home.sent.at(-1).outcome, "expired");
+  assert.equal(fake.executed.length, reads);
+});
+
 test("switching Gmail accounts after planning refuses the old archive without touching either account", async () => {
   const fake = gmail(SMALL);
   const home = cleanupHome(fake, { reask: true });

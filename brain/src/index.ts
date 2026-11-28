@@ -266,7 +266,7 @@ type SavedCleanup = {
   node: string;
   prompt: string;
   action: AppAction;
-  run: { label: string; slot: number };
+  run: { id: string; label: string; slot: number };
   confirm: { id: string; at: number; sent: Record<string, unknown> };
   contested: boolean;
 };
@@ -671,7 +671,7 @@ export class Home extends DurableObject<Env> {
   /** The node's key for `pending`, which only its approved step carries back. */
   private pendingToken?: string;
   /** The run that stopped to ask `pending`, whose label and colour its approval carries on. */
-  private pendingRun?: { label: string; slot: number };
+  private pendingRun?: SavedCleanup["run"];
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
   private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean };
@@ -1216,14 +1216,20 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "stop": {
-        const cloud = this.pendingConfirm?.cloud;
+        const pending = this.pendingConfirm;
+        const cloud = pending?.cloud;
         if (cloud && (message.run === cloud.run || (message.run === undefined && cloud.requester === ws))) this.cancelCloudConfirm();
+        const { conn, node, registered } = attached(ws);
+        if (pending && !cloud && node && node === this.pendingNode && isCleanup(this.pendingAction)
+            && (message.run === undefined || message.run === this.pendingRun?.id)) {
+          this.clearConfirm();
+          ws.send(JSON.stringify({ type: "confirm.cleared", id: pending.id, outcome: "no" }));
+        }
         for (const [write, stop] of this.remoteWrites) {
           if (message.run === write.run || (message.run === undefined && write.requester === ws)) stop.abort();
         }
         const run = typeof message.run === "string" ? this.runs.get(message.run) : undefined;
         if (message.run !== undefined && !run) break;
-        const { conn, node, registered } = attached(ws);
         const asked = (going: Run) => going.from === conn || (registered === "ios" && node !== undefined && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
           going.stopped = true;
@@ -3420,7 +3426,7 @@ export class Home extends DurableObject<Env> {
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;
       this.pendingAction = turn.consentAction;
-      this.pendingRun = tag;
+      const runTag = this.pendingRun = { ...tag, id };
       this.pendingConfirm = confirm;
       const tool = this.pendingAction?.tool ?? "";
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
@@ -3434,7 +3440,7 @@ export class Home extends DurableObject<Env> {
         } : {}),
       };
       if (!this.wiped && !confirm.cloud && this.pendingNode && isCleanup(this.pendingAction)) {
-        const saved: SavedCleanup = { node: this.pendingNode, prompt: reply, action: this.pendingAction, run: tag,
+        const saved: SavedCleanup = { node: this.pendingNode, prompt: reply, action: this.pendingAction, run: runTag,
           confirm: { id: confirm.id, at: confirm.at, sent: this.pendingConfirm.sent }, contested: this.pendingContested };
         this.ctx.storage.sql.exec("INSERT OR REPLACE INTO cleanup_confirm (slot, expires, plan) VALUES (1, ?, ?)", confirm.at + CONFIRM_TTL_MS, JSON.stringify(saved));
         this.savedCleanup = true;
