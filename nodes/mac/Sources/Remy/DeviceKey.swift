@@ -31,17 +31,21 @@ enum DeviceKey {
         try await headers("node", token: token)
     }
 
-    /// This install's key fingerprint, XXXX-XXXX: the first 40 bits of the SHA-256 of its X-Remy-Device-Key value, in
-    /// RFC 4648 base32, as the brain shows it. Nil without a Secure Enclave.
+    /// This install's key fingerprint, XXXX-XXXX-XXXX-XXXX: the first 80 bits of the SHA-256 of its X-Remy-Device-Key
+    /// value, in RFC 4648 base32, as the brain shows it (docs/node-protocol.md). Nil without a Secure Enclave.
     static func fingerprint() -> String? {
         (try? key()).map { fingerprint(of: header(for: $0)) }
     }
 
-    static func fingerprint(of keyHeader: String) -> String {
+    nonisolated static func fingerprint(of keyHeader: String) -> String {
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
-        let bits = SHA256.hash(data: Data(keyHeader.utf8)).prefix(5).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-        let chars = (0..<8).map { alphabet[Int(bits >> UInt64(35 - 5 * $0) & 31)] }
-        return String(chars[0..<4]) + "-" + String(chars[4...])
+        let bytes = Array(SHA256.hash(data: Data(keyHeader.utf8)).prefix(10)) + [0]
+        let chars = (0..<16).map { n in
+            let bit = 5 * n
+            let pair = UInt16(bytes[bit / 8]) << 8 | UInt16(bytes[bit / 8 + 1])
+            return alphabet[Int(pair >> (11 - bit % 8) & 31)]
+        }
+        return stride(from: 0, to: 16, by: 4).map { String(chars[$0..<$0 + 4]) }.joined(separator: "-")
     }
 
     /// The text a proof signs: `remy-device-v1\n<node|redeem>\n<nonce>\n<install sha256>`.

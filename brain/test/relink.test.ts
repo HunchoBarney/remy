@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts, RELINK_MS } from "../src/accounts.ts";
-import { api, type ApiDeps } from "../src/api.ts";
+import { api, type ApiDeps, relinkOpen } from "../src/api.ts";
 import { ApprovalKeys } from "../src/approval-keys.ts";
 import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/device-keys.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
@@ -25,8 +25,14 @@ function brain() {
   const calls: string[] = [];
   const notices: string[] = [];
   const closed: string[] = [];
+  let canRevoke = true;
   const admission = {
-    revoke: async ({ tokenHash }: { tokenHash: string }) => { calls.push(`revoke ${tokenHash.slice(0, 6)}`); revoked.add(tokenHash); return { ok: true }; },
+    revoke: async ({ tokenHash }: { tokenHash: string }) => {
+      calls.push(`revoke ${tokenHash.slice(0, 6)}`);
+      if (!canRevoke) return { ok: false, error: "unavailable" };
+      revoked.add(tokenHash);
+      return { ok: true };
+    },
     setTier: async (ref: string | { tokenHash: string }, tier: string) => {
       const tokenHash = typeof ref === "string" ? await sha256(ref) : ref.tokenHash;
       calls.push(`tier ${tokenHash.slice(0, 6)} ${tier}`);
@@ -36,6 +42,7 @@ function brain() {
   const deps: ApiDeps = {
     checkInstall: async (sent) => (revoked.has(await sha256(sent)) ? 401 : 200), accounts: new Accounts(sql), devices: new DeviceKeys(sql),
     approvals: new ApprovalKeys(sql), passkeys: new OwnerPasskeys(sql), inbox: new Inbox(sql), admission: admission as never,
+    deviceRelinkUntil: new Date(Date.now() + 60_000).toISOString(),
     notify: async (home, text) => { notices.push(`${home}: ${text}`); }, reverify: async (_home, install) => { closed.push(install); },
   };
   const call = async (path: string, sent: string, init: { body?: unknown; headers?: Record<string, string> } = {}) => {
@@ -53,14 +60,17 @@ function brain() {
     const proof = `${nonce}.${await key.sign(proofMessage("redeem", nonce, await sha256(sent)))}`;
     return call("/v1/account/redeem", sent, { body: { code }, headers: { [DEVICE_KEY]: key.header, [DEVICE_PROOF]: proof } });
   };
-  return { deps, call, redeem, calls, notices, closed, revoked };
+  return { deps, call, redeem, calls, notices, closed, revoked,
+    age: (install: string) => sql.exec("UPDATE homes SET at = ? WHERE install = ?", Date.now() - 2 * 86_400_000, install),
+    allowRevoke: (allowed: boolean) => { canRevoke = allowed; } };
 }
 
 test("a keyless Mac re-links itself: its new token proves the Secure Enclave key the old socket proved and takes over the account, and the old token is revoked first", async () => {
-  const { deps, call, redeem, calls, notices, closed } = brain();
+  const { deps, call, redeem, calls, notices, closed, age } = brain();
   const sam = await deps.accounts.invite({ name: "Sam" });
   assert.equal((await redeem(token(1), sam.code)).status, 200);
   const old = await sha256(token(1));
+  age(old);
   deps.accounts.kind(old, "mac", "Sam's MacBook");
   assert.equal((await call("/v1/account", token(1))).body.device_key, "none");
   const mac = await enclave();
@@ -76,20 +86,21 @@ test("a keyless Mac re-links itself: its new token proves the Secure Enclave key
   assert.deepEqual(deps.accounts.device(fresh), { kind: "mac", name: "Sam's MacBook" }, "the kind it was pinned to and its name move with it");
   assert.equal(deps.devices.key(fresh), mac.header);
   assert.deepEqual(closed, [old]);
-  assert.deepEqual(notices, [`${sam.account.id}: This Mac secured its sign-in.`]);
+  assert.deepEqual(notices, [`${sam.account.id}: This Mac secured its sign-in. Install ${fresh.slice(0, 12)}.`]);
   assert.equal((await call("/v1/account", token(2))).body.device_key, "registered");
-  assert.deepEqual(await call("/v1/account", token(1)), { status: 410, body: { error: "moved" } }, "the old token reads as moved, not signed out");
+  assert.deepEqual(await call("/v1/account", token(1)), { status: 410, body: { error: "moved", at: deps.accounts.movedAt(old) } }, "the old token reads as moved, not signed out");
   assert.deepEqual(deps.accounts.relinks().map((row) => [row.from, row.to, row.home]), [[old, fresh, sam.account.id]]);
-  assert.deepEqual(await deps.accounts.relinkCode(old, mac.header), { error: "no_account" }, "a moved install gets no second code");
+  assert.deepEqual(await deps.accounts.relinkCode(old, mac.header), { error: "already_relinked" }, "a moved install gets no second code");
   const again = await redeem(token(2), issued.code);
   assert.equal(again.status, 401, "a retry still has to prove the key");
 });
 
 test("a re-link code works only with the key that asked for it, once, from a new token, for 10 minutes", async () => {
-  const { deps, redeem } = brain();
+  const { deps, redeem, age } = brain();
   const { code } = await deps.accounts.ownerCode();
   await redeem(token(1), code);
   const old = await sha256(token(1));
+  age(old);
   const mac = await enclave();
   const issued = await deps.accounts.relinkCode(old, mac.header);
   assert.ok("code" in issued);
@@ -100,20 +111,54 @@ test("a re-link code works only with the key that asked for it, once, from a new
   assert.equal((await redeem(token(3), issued.code, mac)).status, 410, "spent");
   const sam = await deps.accounts.invite({});
   await redeem(token(4), sam.code);
-  const late = await deps.accounts.relinkCode(await sha256(token(4)), mac.header, Date.now() - RELINK_MS - 1);
+  const secondOld = await sha256(token(4));
+  age(secondOld);
+  const late = await deps.accounts.relinkCode(secondOld, mac.header, Date.now() - RELINK_MS - 1);
   assert.ok("code" in late);
   assert.equal((await redeem(token(5), late.code, mac)).status, 410, "expired");
   assert.equal(deps.devices.key(await sha256(token(5))), null, "a refused re-link registers no key");
 });
 
 test("re-link codes: none for an install that isn't signed in, and each request counts against the redeem limit", async () => {
-  const { deps, redeem } = brain();
+  const { deps, redeem, age } = brain();
   assert.deepEqual(await deps.accounts.relinkCode(await sha256(token(1)), "k"), { error: "no_account" });
   const sam = await deps.accounts.invite({});
   await redeem(token(1), sam.code);
   const old = await sha256(token(1));
-  for (let n = 0; n < 10; n++) assert.ok("code" in (await deps.accounts.relinkCode(old, "k")));
+  assert.deepEqual(await deps.accounts.relinkCode(old, "k"), { error: "too_recent" });
+  age(old);
+  assert.ok("code" in (await deps.accounts.relinkCode(old, "k")));
+  for (let n = 0; n < 9; n++) assert.deepEqual(await deps.accounts.relinkCode(old, "k"), { error: "pending" });
   assert.deepEqual(await deps.accounts.relinkCode(old, "k"), { error: "rate_limited" });
   deps.accounts.revoke(sam.account.id);
   assert.deepEqual(await deps.accounts.relinkCode(old, "k"), { error: "no_account" }, "a revoked account");
+});
+
+test("self re-link is off by default, stops at the deadline or required mode, and never admits the new token before revocation", async () => {
+  const { deps, redeem, call, age, allowRevoke, notices } = brain();
+  const sam = await deps.accounts.invite({});
+  await redeem(token(1), sam.code);
+  const old = await sha256(token(1));
+  age(old);
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(old, mac.header);
+  assert.ok("code" in issued);
+  const cutoff = deps.deviceRelinkUntil;
+  deps.deviceRelinkUntil = undefined;
+  assert.equal((await redeem(token(2), issued.code, mac)).body.error, "relink_closed");
+  deps.deviceRelinkUntil = cutoff;
+  deps.deviceKeysRequired = true;
+  assert.equal((await redeem(token(2), issued.code, mac)).body.error, "relink_closed");
+  deps.deviceKeysRequired = false;
+  const now = Date.now();
+  assert.equal(relinkOpen(cutoff, false, now + 60_000), false);
+  allowRevoke(false);
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 503);
+  assert.equal((await call("/v1/account", token(2))).status, 503);
+  assert.deepEqual(notices, []);
+  allowRevoke(true);
+  deps.deviceRelinkUntil = undefined;
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 200, "an already-started move is recoverable across the cutoff");
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 200, "the success response can be retried");
+  assert.equal(notices.length, 1);
 });

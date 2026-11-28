@@ -52,7 +52,7 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS sign_ins (account TEXT NOT NULL, install TEXT NOT NULL, PRIMARY KEY (account, install))");
     sql.exec("CREATE TABLE IF NOT EXISTS redeem_tries (install TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (install, hour))");
     sql.exec("CREATE TABLE IF NOT EXISTS owner_codes (code TEXT PRIMARY KEY, expires INTEGER NOT NULL, install TEXT)");
-    sql.exec("CREATE TABLE IF NOT EXISTS relinks (install TEXT PRIMARY KEY, home TEXT NOT NULL, key TEXT NOT NULL, code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, moved_to TEXT, at INTEGER)");
+    sql.exec("CREATE TABLE IF NOT EXISTS relinks (install TEXT PRIMARY KEY, home TEXT NOT NULL, key TEXT NOT NULL, code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, moved_to TEXT UNIQUE, at INTEGER, finished_at INTEGER)");
     try {
       sql.exec(`ALTER TABLE accounts ADD COLUMN code_install TEXT DEFAULT '${LEGACY}'`);
       sql.exec("UPDATE accounts SET code_install = (SELECT install FROM homes WHERE home = accounts.id) WHERE EXISTS (SELECT 1 FROM homes WHERE home = accounts.id)");
@@ -227,27 +227,33 @@ export class Accounts {
    * Mac can redeem it. A new code replaces one that wasn't used; an install that already moved gets none. Each request
    * counts against the install's redeem tries.
    */
-  async relinkCode(install: string, key: string, now = Date.now()): Promise<{ code: string; expires_at: number } | { error: "no_account" | "already_relinked" | "rate_limited" }> {
+  async relinkCode(install: string, key: string, now = Date.now()): Promise<{ code: string; expires_at: number } | { error: "no_account" | "already_relinked" | "rate_limited" | "too_recent" | "pending" }> {
+    if (this.movedAt(install) !== null) {
+      console.log(JSON.stringify({ event: "relink_already_moved", install: install.slice(0, 12) }));
+      return { error: "already_relinked" };
+    }
     const home = this.home(install);
     if (!home || (home !== OWNER && !this.account(install))) return { error: "no_account" };
-    if (this.moved(install)) return { error: "already_relinked" };
+    const bound = this.sql.exec("SELECT at FROM homes WHERE install = ?", install).toArray()[0];
+    if (!bound || Number(bound.at) + 86_400_000 > now) return { error: "too_recent" };
     const hour = Math.floor(now / HOUR);
     if (Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", install, hour).toArray()[0]?.count ?? 0) >= TRIES_PER_HOUR) return { error: "rate_limited" };
     this.sql.exec("INSERT INTO redeem_tries (install, hour, count) VALUES (?, ?, 1) ON CONFLICT (install, hour) DO UPDATE SET count = count + 1", install, hour);
     const plain = newCode();
     const code = await sha256(plain);
-    if (this.home(install) !== home || this.moved(install)) return { error: "no_account" };
-    this.sql.exec("INSERT OR REPLACE INTO relinks (install, home, key, code, expires, moved_to, at) VALUES (?, ?, ?, ?, ?, NULL, NULL)", install, home, key, code, now + RELINK_MS);
+    if (this.home(install) !== home || this.movedAt(install) !== null) return { error: "no_account" };
+    const issued = this.sql.exec("INSERT INTO relinks (install, home, key, code, expires) VALUES (?, ?, ?, ?, ?) ON CONFLICT (install) DO UPDATE SET home = excluded.home, key = excluded.key, code = excluded.code, expires = excluded.expires WHERE relinks.expires < ? AND relinks.moved_to IS NULL RETURNING install", install, home, key, code, now + RELINK_MS, now).toArray();
+    if (!issued.length) return { error: "pending" };
     console.log(JSON.stringify({ event: "relink_code", install: install.slice(0, 12) }));
     return { code: shown(plain), expires_at: now + RELINK_MS };
   }
 
   /** The re-link a code is for, if it's one: the old install, its home and the key it must be redeemed with. */
-  async relinking(code: string): Promise<{ install: string; home: string; key: string; expires: number; movedTo: string | null } | null> {
+  async relinking(code: string): Promise<{ install: string; home: string; key: string; expires: number; movedTo: string | null; finished: boolean } | null> {
     const plain = normalizeCode(code);
     if (!plain) return null;
-    const row = this.sql.exec("SELECT install, home, key, expires, moved_to FROM relinks WHERE code = ?", await sha256(plain)).toArray()[0];
-    return row ? { install: String(row.install), home: String(row.home), key: String(row.key), expires: Number(row.expires), movedTo: (row.moved_to as string | null) ?? null } : null;
+    const row = this.sql.exec("SELECT install, home, key, expires, moved_to, finished_at FROM relinks WHERE code = ?", await sha256(plain)).toArray()[0];
+    return row ? { install: String(row.install), home: String(row.home), key: String(row.key), expires: Number(row.expires), movedTo: (row.moved_to as string | null) ?? null, finished: row.finished_at !== null } : null;
   }
 
   /**
@@ -274,13 +280,22 @@ export class Accounts {
   }
 
   /** Whether an install re-linked to a new token, so it was signed out on purpose. */
-  moved(install: string): boolean {
-    return this.sql.exec("SELECT 1 FROM relinks WHERE install = ? AND moved_to IS NOT NULL", install).toArray().length > 0;
+  movedAt(install: string): number | null {
+    const row = this.sql.exec("SELECT at FROM relinks WHERE install = ? AND moved_to IS NOT NULL", install).toArray()[0];
+    return row ? Number(row.at) : null;
+  }
+
+  pendingRelink(install: string): boolean {
+    return this.sql.exec("SELECT 1 FROM relinks WHERE moved_to = ? AND finished_at IS NULL", install).toArray().length > 0;
+  }
+
+  finishRelink(install: string): boolean {
+    return this.sql.exec("UPDATE relinks SET finished_at = ? WHERE moved_to = ? AND finished_at IS NULL RETURNING install", Date.now(), install).toArray().length > 0;
   }
 
   /** Every completed re-link, newest first, for the dashboard. */
   relinks(): { from: string; to: string; home: string; at: number }[] {
-    return this.sql.exec("SELECT install, moved_to, home, at FROM relinks WHERE moved_to IS NOT NULL ORDER BY at DESC").toArray()
+    return this.sql.exec("SELECT install, moved_to, home, at FROM relinks WHERE finished_at IS NOT NULL ORDER BY at DESC").toArray()
       .map((row) => ({ from: String(row.install), to: String(row.moved_to), home: String(row.home), at: Number(row.at) }));
   }
 

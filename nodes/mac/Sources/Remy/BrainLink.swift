@@ -159,7 +159,10 @@ final class BrainLink {
                 try await receive(on: socket)
             } catch {
                 Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
-                if [401, 403].contains((socket?.response as? HTTPURLResponse)?.statusCode) { onRefused?() }
+                if running, generation == self.generation,
+                   [401, 403].contains((socket?.response as? HTTPURLResponse)?.statusCode) || socket?.closeCode.rawValue == 4401 || socket?.response == nil {
+                    onRefused?()
+                }
             }
             guard generation == self.generation else { return }
             answerRelink(nil)

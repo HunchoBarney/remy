@@ -14,7 +14,7 @@ import { Accounts } from "./accounts.ts";
 import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
-import { admin, type AdminVia, api, type ApiDeps, revokeAll } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, relinkOpen, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -79,6 +79,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   RUN_LIMITS?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
   DEVICE_KEYS?: string;
+  DEVICE_RELINK_UNTIL?: string;
 }
 
 /** Node → brain. */
@@ -351,7 +352,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   home(install: string): string | null {
-    return this.accounts.home(install);
+    return this.accounts.pendingRelink(install) ? null : this.accounts.home(install);
   }
 
   /** A device link code for the signed-in install `by` to show (src/links.ts). */
@@ -418,7 +419,7 @@ export class Directory extends DurableObject<Env> {
    * once DEVICE_KEYS is required or when the install has a key already.
    */
   relinkCode(install: string, key: string) {
-    if (this.env.DEVICE_KEYS === "required") return { error: "closed" };
+    if (!relinkOpen(this.env.DEVICE_RELINK_UNTIL, this.env.DEVICE_KEYS === "required")) return { error: "closed" };
     if (this.devices.key(install) !== null) return { error: "keyed" };
     return this.accounts.relinkCode(install, key);
   }
@@ -508,6 +509,7 @@ export class Directory extends DurableObject<Env> {
       accounts: this.accounts,
       devices: this.devices,
       deviceKeysRequired: this.env.DEVICE_KEYS === "required",
+      deviceRelinkUntil: this.env.DEVICE_RELINK_UNTIL,
       approvals: this.approvals,
       passkeys: this.passkeys,
       inbox: this.inbox,
@@ -1097,8 +1099,9 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "device.relink": {
-        const { node, proven } = attached(ws);
-        const reply = node && proven
+        const { node, proven, registered } = attached(ws);
+        if (!(await this.admitted(ws, true))) break;
+        const reply = node && proven && registered === "mac"
           ? await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).relinkCode(node, proven).catch(() => ({ error: "unavailable" }))
           : { error: "device_proof_required" };
         ws.send(JSON.stringify({ type: "device.relink", ...reply }));

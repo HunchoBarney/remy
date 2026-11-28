@@ -132,7 +132,8 @@ enum Automation {
 /// same code signs in again on a reinstall or another Mac.
 enum Account {
     /// `moved`: this install re-linked to a new token on another device (a copied token raced this Mac's re-link).
-    enum Status { case signedIn, signedOut, moved, unknown }
+    enum Status: Equatable { case signedIn, signedOut, moved(Date?), unknown }
+    enum RelinkResult { case registered, retry, refused }
 
     enum RedeemError: Error {
         case invalid, usedUp, otherAccount, rateLimited, unreachable
@@ -161,7 +162,9 @@ enum Account {
     static func status(token: String? = nil) async -> Status {
         guard let (status, reply) = await call("v1/account", method: "GET", token: token) else { return .unknown }
         if status == 200 { return .signedIn }
-        if status == 410, reply["error"] as? String == "moved" { return .moved }
+        if status == 410, reply["error"] as? String == "moved" {
+            return .moved((reply["at"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
+        }
         return status == 404 && reply["error"] as? String == "no_account" ? .signedOut : .unknown
     }
 
@@ -179,11 +182,12 @@ enum Account {
     }
 
     /// Signs `token`, a re-link's new install token, in with a re-link code and this Mac's device key; whether its key registered.
-    static func relink(_ code: String, token: String) async -> Bool {
+    static func relink(_ code: String, token: String) async -> RelinkResult {
         guard let proof = try? await DeviceKey.redeemHeaders(token: token),
               let body = try? JSONSerialization.data(withJSONObject: ["code": code]),
-              let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: proof, token: token) else { return false }
-        return status == 200 && reply["device_key"] as? String == "registered"
+              let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: proof, token: token) else { return .retry }
+        if status == 200 && reply["device_key"] as? String == "registered" { return .registered }
+        return status >= 500 || status == 429 ? .retry : .refused
     }
 
     private static func check(_ status: Int) throws(RedeemError) {

@@ -187,7 +187,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             guard await Relink.runIfNeeded(code: { [weak self] in await self?.brain.relinkCode() }) else { return }
             brain.stop()
-            brain.start()
+            if !paused { brain.start() }
         }
     }
 
@@ -197,11 +197,20 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func signInAgain() {
         guard !askedToSignIn else { return }
         Task {
+            switch await Relink.recover() {
+            case .adopted:
+                brain.stop()
+                if !paused { brain.start() }
+                return
+            case .retry: return
+            case .none: break
+            }
             let status = await Account.status()
-            if status == .moved, !askedToSignIn {
+            if case .moved(let at) = status, !askedToSignIn {
                 askedToSignIn = true
                 brain.stop()
-                show(.error("Your sign-in moved to another device. Contact the Remy team."))
+                let time = at.map { " at " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+                show(.error("Your sign-in moved to another device\(time). Contact the Remy team."))
                 return
             }
             guard status == .signedOut, !askedToSignIn else { return }
