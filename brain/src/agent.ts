@@ -154,7 +154,8 @@ export class Turn {
     }
     if (result.ok && this.approved && gated(tool, args)) this.approved = undefined;
     if (result.ok && screenWrite(tool, args)) this.unverified = result.effect === "confirmed" ? undefined : { tool, args };
-    else if (result.ok && tool === "get_window_state") this.unverified = undefined;
+    else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
+      || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
     return result;

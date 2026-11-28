@@ -192,3 +192,12 @@ test("a check whose model call fails is spoken as not confirmed, never as the ru
   const { run } = agent(turn, { steps: [["click", BUTTON]], reply: "Done." });
   assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), UNCONFIRMED);
 });
+
+test("reading another window isn't a read-back of the one written, so a done still gets checked", async () => {
+  const { node } = mac();
+  const turn = new Turn(node, ASKED);
+  const { client, bodies } = model({ achieved: true, evidence: "captions off" });
+  const { run } = agent(turn, { steps: [["click", BUTTON], ["get_window_state", { pid: 600, window_id: 9 }]], reply: "Done." });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), "Done.");
+  assert.equal(bodies.length, 1);
+});
