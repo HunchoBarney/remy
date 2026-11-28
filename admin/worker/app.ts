@@ -1,4 +1,4 @@
-import type { AuditOutcome, Plan } from "../shared/types.ts";
+import type { AuditOutcome, DeviceKind, Plan } from "../shared/types.ts";
 import { attention, inboxWithMarks } from "./insights.ts";
 import { bodyHash, passkeyOptions, passkeyVerify, STEP_UP_ACTIONS } from "./passkey.ts";
 import { csrfRefusal, csrfToken, type Identity, SECURITY_HEADERS } from "./security.ts";
@@ -50,8 +50,9 @@ const ids = (input: Record<string, unknown>) => {
 };
 
 const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro", max: "Max" };
+const KIND_NAMES: Record<string, string> = { mac: "Mac", windows: "PC", ios: "iPhone", tv: "TV" };
 
-/** What a Touch ID confirmation approves, in words the owner can check: who, which Mac, how much. */
+/** What a Touch ID confirmation approves, in words the owner can check: who, which device, how much. */
 async function approval(name: string, target: string, input: Record<string, unknown>, source: Source): Promise<string> {
   const [home, short] = target.split("/");
   const who = home === "owner" ? "you" : (await source.people().catch(() => [])).find((person) => person.id === home)?.name ?? "this tester";
@@ -59,9 +60,10 @@ async function approval(name: string, target: string, input: Record<string, unkn
     case "invite.issue": return typeof input.name === "string" && input.name.trim() ? `Issue an invite for ${input.name.trim().slice(0, NAME_CHARS)}` : "Issue an invite";
     case "invite.reissue": return `Make a new code for ${who}`;
     case "account.revoke": return `Revoke ${who} and delete their data`;
-    case "install.revoke": return `Sign out Mac ${short} (${who})`;
+    case "install.revoke": return `Sign out device ${short} (${who})`;
     case "home.allowance": return typeof input.cents === "number" ? `Give ${who} $${(input.cents / 100).toFixed(2)} more today` : `Give ${who} more today`;
     case "account.plan": return `Move ${who} to ${PLAN_NAMES[String(input.plan)] ?? "Beta"}`;
+    case "install.owner": return Object.hasOwn(KIND_NAMES, String(input.kind)) ? `Add ${KIND_NAMES[String(input.kind)]} ${short} to your home` : `Add device ${short} to your home, its kind pinned on first connect`;
     default: return "Add a Mac to your home";
   }
 }
@@ -103,6 +105,19 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
     return { name: "crashes.seen", run: async (input) => { const list = ids(input); await store.mark("seen", list); return { reply: { seen: list.length }, detail: String(list.length) }; } };
   }
   if (path === "/api/owner-code") return { name: "owner.code", target: "owner", run: async () => ({ reply: await source.ownerCode() }) };
+  const bind = /^\/api\/installs\/([0-9a-f]{64})\/owner$/.exec(path);
+  if (bind) {
+    const [, install] = bind;
+    return {
+      name: "install.owner", target: `owner/${install.slice(0, 12)}`,
+      run: async (input) => {
+        const kind = input.kind ?? undefined;
+        if (input.install !== install || (kind !== undefined && !(typeof kind === "string" && Object.hasOwn(KIND_NAMES, kind)))) throw new SourceError(400, "invalid");
+        await source.bindOwner(install, kind as DeviceKind | undefined);
+        return { reply: { bound: true }, detail: String(kind ?? "first_hello") };
+      },
+    };
+  }
   let match = /^\/api\/accounts\/([^/]+)\/(reissue|revoke)$/.exec(path);
   if (match) {
     const [, id, verb] = match;

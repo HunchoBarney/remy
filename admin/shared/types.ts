@@ -42,6 +42,8 @@ export interface Install {
   at: number;
   lastSeen?: number;
   version?: string;
+  /** What it registered as: unset until bind-owner names it or its first hello does. */
+  kind?: DeviceKind;
 }
 
 export interface Person {
@@ -225,3 +227,6 @@ export interface System {
 }
 
 export type Plan = "standard" | "pro" | "max";
+
+/** What a device registers as with the brain (docs/node-protocol.md). */
+export type DeviceKind = "mac" | "windows" | "ios" | "tv";

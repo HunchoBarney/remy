@@ -1,4 +1,4 @@
-import type { Funnel, FailureGroup, Inbox, Invite, Issued, LiveRun, Overview, Person, Plan, RequestDetail, RequestRow, System } from "../shared/types.ts";
+import type { DeviceKind, Funnel, FailureGroup, Inbox, Invite, Issued, LiveRun, Overview, Person, Plan, RequestDetail, RequestRow, System } from "../shared/types.ts";
 
 /** Where the dashboard's data and actions come from: the brain's admin routes, or the preview's fake data. */
 export interface Source {
@@ -13,6 +13,8 @@ export interface Source {
   revoke(account: string): Promise<{ installs: number; failed: number }>;
   /** Signs one install out of a home (the owner's included) and revokes it. */
   revokeInstall(home: string, short: string): Promise<void>;
+  /** Binds an install to the owner's home as `kind`, or as whatever its first hello says. */
+  bindOwner(install: string, kind?: DeviceKind): Promise<void>;
   /** A one-time code that adds a Mac to the owner's home. */
   ownerCode(): Promise<Issued>;
   /** Requests newest first, filtered; at most 200. */
