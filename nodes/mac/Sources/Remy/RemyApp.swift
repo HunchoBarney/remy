@@ -310,16 +310,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// command runs here and nothing is said, since he sees it happen. True
     /// when it worked; nil (not one) or false opens Live on the same breath.
     /// A scroll that keeps going goes to Live, which keeps hearing the room
-    /// for his "stop". Home shows it only once it worked, so a failed one
-    /// appears once, from Live's turn.
+    /// for his "stop". Its id never goes to the brain, so no brain reply
+    /// comes back for it.
     private func runOnMac(id: String, text: String) async -> Bool? {
         guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
         if case .keepScrolling = command { return nil }
         let (result, said) = await runLane(command, id: id, text: text, shown: false)
-        guard result.ok else { return false }
-        home.requested(id: id, text: text)
-        home.replied(id: id, text: said, state: "done")
-        return true
+        home.ranOnMac(id: id, text: text, reply: said, ok: result.ok)
+        return result.ok
     }
 
     /// The one app on this Mac a spoken name means, else nil.
