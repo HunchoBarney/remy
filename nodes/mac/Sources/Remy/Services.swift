@@ -8,11 +8,16 @@ enum Services {
 
     @MainActor private static var registering: Task<String, Error>?
 
+    /// The Keychain account that holds the install token. The real-Mac eval
+    /// (EvalHarness, debug builds only) sets its own, so it runs as a separate
+    /// install with its own home and allowance and never reads this Mac's.
+    nonisolated(unsafe) static var installAccount = "install-token"
+
     /// This Mac's jarvis-keys install token, registered on first use. The brain
     /// link and the voice both ask for it at launch, so they share one
     /// registration; two would leave each with a different install and home.
     @MainActor static func installToken() async throws -> String {
-        if let token = Keychain.read("install-token") { return token }
+        if let token = Keychain.read(installAccount) { return token }
         if let registering { return try await registering.value }
         let task = Task { try await register() }
         registering = task
@@ -22,7 +27,7 @@ enum Services {
 
     private static func register() async throws -> String {
         let token = try await mintToken()
-        Keychain.write("install-token", token)
+        Keychain.write(installAccount, token)
         return token
     }
 
@@ -42,5 +47,5 @@ enum Services {
 
     /// The node token from the pairing before installs had their own homes.
     /// The brain uses it once, to keep this Mac in the home it already had.
-    static var pairedNodeToken: String? { Keychain.read("node-token") }
+    static var pairedNodeToken: String? { installAccount == "install-token" ? Keychain.read("node-token") : nil }
 }

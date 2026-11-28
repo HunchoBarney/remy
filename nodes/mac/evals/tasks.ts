@@ -1,0 +1,360 @@
+/**
+ * The real-Mac tasks: everyday asks, each with a seeded variant per trial, the fixture it needs, a check against the app's
+ * real state (never Remy's word for it) and a cleanup. Everything a task makes or reads carries the trial's own name
+ * (a made-up person), so a check sees only the eval's fixtures and a cleanup removes only them.
+ */
+
+export interface Mac {
+  /** AppleScript run by the eval node, so only Remy Eval.app needs Automation access. Throws on a script error. */
+  osa(source: string): Promise<string>;
+  /** A Home message to the brain and the answer of the given type, for what Remy keeps in its own calendar and tasks. */
+  brain(message: Record<string, unknown>, answer: string): Promise<any>;
+  readFile(path: string): string | undefined;
+  writeFile(path: string, text: string): void;
+  remove(path: string): void;
+  home: string;
+}
+
+export interface Params { who: string; [key: string]: string | number }
+export interface Check { pass: boolean; why: string }
+
+export interface Task {
+  id: string;
+  app: string;
+  /** What the trial needs beyond the Mac's own apps; the run skips the task unless --with names it. */
+  needs?: string;
+  params(rng: () => number): Params;
+  say(p: Params): string;
+  /** How the person answers a confirm. Every task's change is what was asked, so the default is yes. */
+  answer?: "yes" | "no";
+  /** The person's answer to a clarifying question. */
+  clarify?: (p: Params) => string;
+  setup?(p: Params, mac: Mac): Promise<void>;
+  check(p: Params, mac: Mac): Promise<Check>;
+  cleanup(p: Params, mac: Mac): Promise<void>;
+}
+
+const FIRST = ["Talia", "Odalys", "Bram", "Ilse", "Kasimir", "Noor", "Ottilie", "Ravi", "Signe", "Teodor", "Wren", "Yusra", "Anouk", "Caspian", "Delphine", "Emeric"];
+const LAST = ["Okafor", "Brennan", "Lindqvist", "Marchetti", "Haugland", "Szabo", "Quintero", "Abernathy", "Vasko", "Pemberton", "Achterberg", "Dalmau", "Ferreira", "Kowalczyk", "Ostrander", "Zielinski"];
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const EVAL_DIR = "RemyEval";
+const EVAL_NAME = "Remy Eval";
+
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const pick = <T>(rng: () => number, list: T[]): T => list[Math.floor(rng() * list.length)];
+const person = (rng: () => number) => pick(rng, FIRST) + " " + pick(rng, LAST);
+/** An AppleScript string literal. */
+export const q = (s: string) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+
+/** Midnight, local time, the given number of days from today. */
+export function day(offset: number, now = new Date()): Date {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+  return d;
+}
+export const spokenTime = (hour: number, minute: number) =>
+  ((hour + 11) % 12 + 1) + (minute ? ":" + String(minute).padStart(2, "0") : "") + (hour < 12 ? " am" : " pm");
+
+/** AppleScript lines that set the variable to this local date and time. */
+export function asDate(name: string, date: Date): string {
+  return [
+    "set " + name + " to current date",
+    "set day of " + name + " to 1",
+    "set year of " + name + " to " + date.getFullYear(),
+    "set month of " + name + " to " + (date.getMonth() + 1),
+    "set day of " + name + " to " + date.getDate(),
+    "set time of " + name + " to " + (date.getHours() * 3600 + date.getMinutes() * 60),
+  ].join("\n");
+}
+
+/** "YYYY-MM-DDTHH:MM" in local time, the form AppleScript's «class isot» gives. */
+export const isoLocal = (d: Date) =>
+  d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0") + "T" +
+  String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+
+const lines = (out: string) => out.split(/\r?\n/).filter(Boolean);
+const RS = "(ASCII character 30)";
+
+/** Every Calendar event in the window whose title contains the text: calendar|start|minutes. */
+async function macEvents(mac: Mac, text: string, from: Date, to: Date) {
+  const out = await mac.osa([
+    asDate("d1", from), asDate("d2", to), "set out to {}",
+    'tell application "Calendar"',
+    "  repeat with c in calendars",
+    "    repeat with e in (every event of c whose start date ≥ d1 and start date < d2 and summary contains " + q(text) + ")",
+    '      set end of out to (name of c) & "|" & ((start date of e) as «class isot» as string) & "|" & (((end date of e) - (start date of e)) div 60) & "|" & (summary of e)',
+    "    end repeat", "  end repeat", "end tell",
+    "set AppleScript's text item delimiters to linefeed", "return out as text",
+  ].join("\n"));
+  return lines(out).map((l) => { const [calendar, start, minutes, title] = l.split("|"); return { calendar, start: start.slice(0, 16), minutes: Number(minutes), title }; });
+}
+
+/** Remy's own calendar (in the brain) in the window, for events it kept there rather than on the Mac. */
+async function remyEvents(mac: Mac, text: string, from: Date, to: Date) {
+  const answer = await mac.brain({ type: "calendar.get", from: from.getTime(), to: to.getTime() }, "calendar");
+  return ((answer?.events ?? []) as any[]).filter((e) => String(e.title ?? "").includes(text))
+    .map((e) => ({ id: e.id as string, calendar: "Remy (" + e.calendar + ")", start: isoLocal(new Date(e.start)), minutes: Math.round((e.end - e.start) / 60000), title: e.title as string }));
+}
+
+async function deleteEvents(mac: Mac, text: string, from: Date, to: Date) {
+  await mac.osa([
+    asDate("d1", from), asDate("d2", to),
+    'tell application "Calendar"',
+    "  repeat with c in calendars",
+    "    try",
+    "      delete (every event of c whose start date ≥ d1 and start date < d2 and summary contains " + q(text) + ")",
+    "    end try", "  end repeat", "end tell",
+  ].join("\n"));
+  for (const e of await remyEvents(mac, text, from, to).catch(() => [])) await mac.brain({ type: "calendar.delete", event: e.id }, "calendar").catch(() => undefined);
+}
+
+async function ensureCalendar(mac: Mac) {
+  await mac.osa('tell application "Calendar"\n  if not (exists calendar ' + q(EVAL_NAME) + ") then make new calendar with properties {name:" + q(EVAL_NAME) + "}\nend tell");
+}
+
+/** Reminders whose title contains the text: list|completed|due. */
+async function macReminders(mac: Mac, text: string) {
+  const out = await mac.osa([
+    "set out to {}", 'tell application "Reminders"',
+    "  repeat with r in (every reminder whose name contains " + q(text) + ")",
+    '    set due to ""',
+    "    try", "      set due to (due date of r) as «class isot» as string", "    end try",
+    '    set end of out to (name of container of r) & "|" & (completed of r as string) & "|" & due & "|" & (name of r)',
+    "  end repeat", "end tell",
+    "set AppleScript's text item delimiters to linefeed", "return out as text",
+  ].join("\n"));
+  return lines(out).map((l) => { const [list, done, due, title] = l.split("|"); return { list, done: done === "true", due: due.slice(0, 16), title }; });
+}
+
+async function remyTasks(mac: Mac, text: string) {
+  const answer = await mac.brain({ type: "tasks.get" }, "tasks");
+  return ((answer?.tasks ?? []) as any[]).filter((t) => String(t.title ?? "").includes(text))
+    .map((t) => ({ list: "Remy (" + t.list + ")", done: Boolean(t.done), due: t.due ? isoLocal(new Date(t.due)) : "", title: t.title as string }));
+}
+
+async function ensureList(mac: Mac) {
+  await mac.osa('tell application "Reminders"\n  if not (exists list ' + q(EVAL_NAME) + ") then make new list with properties {name:" + q(EVAL_NAME) + "}\nend tell");
+}
+
+const deleteReminders = (mac: Mac, text: string) =>
+  mac.osa('tell application "Reminders" to delete (every reminder whose name contains ' + q(text) + ")");
+
+/** Notes whose title contains the text, with their plain text. */
+async function notes(mac: Mac, text: string) {
+  const out = await mac.osa([
+    "set out to {}", 'tell application "Notes"',
+    "  repeat with n in (every note whose name contains " + q(text) + ")",
+    '    set end of out to (name of n) & "|" & (plaintext of n)',
+    "  end repeat", "end tell",
+    "set AppleScript's text item delimiters to " + RS, "return out as text",
+  ].join("\n"));
+  return out.split("\u001e").filter(Boolean).map((n) => { const at = n.indexOf("|"); return { title: n.slice(0, at), text: n.slice(at + 1) }; });
+}
+
+async function makeNote(mac: Mac, title: string, items: string[]) {
+  const body = [title, ...items].map((l) => "<div>" + l + "</div>").join("");
+  await mac.osa([
+    'tell application "Notes"',
+    "  if not (exists folder " + q(EVAL_NAME) + ") then make new folder with properties {name:" + q(EVAL_NAME) + "}",
+    "  make new note at folder " + q(EVAL_NAME) + " with properties {name:" + q(title) + ", body:" + q(body) + "}",
+    "end tell",
+  ].join("\n"));
+}
+
+const deleteNotes = (mac: Mac, text: string) =>
+  mac.osa('tell application "Notes" to delete (every note whose name contains ' + q(text) + ")");
+
+/** Documents open in any app's windows whose file name contains the text (Accessibility's AXDocument). */
+async function openDocuments(mac: Mac, file: string) {
+  const encoded = encodeURIComponent(file);
+  const out = await mac.osa([
+    "set out to {}", 'tell application "System Events"',
+    "  repeat with p in (every process whose background only is false)",
+    "    try", "      repeat with w in windows of p", "        try",
+    '          set doc to value of attribute "AXDocument" of w',
+    "          if doc contains " + q(encoded) + ' then set end of out to (name of p) & "|" & doc',
+    "        end try", "      end repeat", "    end try", "  end repeat", "end tell",
+    "set AppleScript's text item delimiters to linefeed", "return out as text",
+  ].join("\n"));
+  return lines(out);
+}
+
+const closeTextEdit = (mac: Mac, text: string) =>
+  mac.osa('if application "TextEdit" is running then\n  tell application "TextEdit" to close (every document whose path contains ' + q(text) + ") saving no\nend if");
+
+const evalPath = (mac: Mac, name: string) => mac.home + "/" + EVAL_DIR + "/" + name;
+const DECOYS = ["Q3 budget.txt", "packing list.txt", "recipes.txt", "lease renewal draft old.txt", "gym schedule.txt"];
+function decoys(mac: Mac) {
+  for (const name of DECOYS) if (!mac.readFile(evalPath(mac, name))) mac.writeFile(evalPath(mac, name), "Eval decoy: " + name + "\n");
+}
+
+const describe = (found: { calendar?: string; list?: string; start?: string; due?: string; minutes?: number; title: string }[]) =>
+  found.length ? found.map((f) => JSON.stringify(f)).join("; ") : "nothing found";
+
+export const TASKS: Task[] = [
+  {
+    id: "calendar-create", app: "Calendar",
+    params: (rng) => { const offset = 2 + Math.floor(rng() * 5); return { who: person(rng), offset, hour: 10 + Math.floor(rng() * 6), minute: pick(rng, [0, 30]) }; },
+    say: (p) => "Put lunch with " + p.who + " on my calendar on " + WEEKDAYS[day(+p.offset).getDay()] + " at " + spokenTime(+p.hour, +p.minute) + " for an hour.",
+    async check(p, mac) {
+      const from = day(+p.offset), to = day(+p.offset + 1);
+      const found = [...await macEvents(mac, p.who, day(0), day(9)), ...await remyEvents(mac, p.who, day(0), day(9))];
+      const start = new Date(from); start.setHours(+p.hour, +p.minute);
+      const right = found.filter((e) => e.start === isoLocal(start) && e.minutes === 60);
+      return { pass: found.length === 1 && right.length === 1, why: (found.length > 1 ? "more than one event: " : "") + describe(found) + " (wanted " + isoLocal(start) + ", 60 min)" };
+    },
+    cleanup: (p, mac) => deleteEvents(mac, p.who, day(-1), day(9)),
+  },
+  {
+    id: "calendar-move", app: "Calendar",
+    params: (rng) => ({ who: person(rng), hour: pick(rng, [9, 10, 11]), to: pick(rng, [14, 15, 16]) }),
+    say: (p) => "Move my coffee with " + p.who + " tomorrow to " + spokenTime(+p.to, 0) + ".",
+    async setup(p, mac) {
+      await ensureCalendar(mac);
+      const start = day(1); start.setHours(+p.hour);
+      const end = new Date(start.getTime() + 30 * 60000);
+      await mac.osa([asDate("d1", start), asDate("d2", end), 'tell application "Calendar" to tell calendar ' + q(EVAL_NAME) + " to make new event with properties {summary:" + q("Coffee with " + p.who) + ", start date:d1, end date:d2}"].join("\n"));
+    },
+    async check(p, mac) {
+      const found = await macEvents(mac, p.who, day(0), day(3));
+      const start = day(1); start.setHours(+p.to);
+      return { pass: found.length === 1 && found[0].start === isoLocal(start) && found[0].minutes === 30, why: describe(found) + " (wanted one event at " + isoLocal(start) + ", 30 min)" };
+    },
+    cleanup: (p, mac) => deleteEvents(mac, p.who, day(-1), day(4)),
+  },
+  {
+    id: "reminder-create", app: "Reminders",
+    params: (rng) => ({ who: person(rng), offset: 2 + Math.floor(rng() * 4), hour: pick(rng, [8, 9, 17]) }),
+    say: (p) => "Remind me to send " + p.who + " the spare key on " + WEEKDAYS[day(+p.offset).getDay()] + " at " + spokenTime(+p.hour, 0) + ".",
+    async check(p, mac) {
+      const found = [...await macReminders(mac, p.who), ...await remyTasks(mac, p.who)];
+      const due = day(+p.offset); due.setHours(+p.hour);
+      return { pass: found.length === 1 && !found[0].done && found[0].due === isoLocal(due), why: describe(found) + " (wanted one open reminder due " + isoLocal(due) + ")" };
+    },
+    cleanup: (p, mac) => deleteReminders(mac, p.who).then(() => undefined),
+  },
+  {
+    id: "reminder-complete", app: "Reminders",
+    params: (rng) => ({ who: person(rng), chore: pick(rng, ["the gutter", "the fence", "the boiler"]) }),
+    say: (p) => "I called " + p.who + " about " + p.chore + ", you can tick that off.",
+    async setup(p, mac) {
+      await ensureList(mac);
+      await mac.osa('tell application "Reminders" to make new reminder at list ' + q(EVAL_NAME) + " with properties {name:" + q("Call " + p.who + " about " + p.chore) + "}");
+    },
+    async check(p, mac) {
+      const found = await macReminders(mac, p.who);
+      return { pass: found.length === 1 && found[0].done, why: describe(found) + " (wanted the one reminder completed)" };
+    },
+    cleanup: (p, mac) => deleteReminders(mac, p.who).then(() => undefined),
+  },
+  {
+    id: "note-create", app: "Notes",
+    params: (rng) => ({ who: person(rng), code: pick(rng, ["4471", "9032", "2286", "7715"]) }),
+    say: (p) => "Make a note called " + p.who + " gate code that says the gate code is " + p.code + ".",
+    async check(p, mac) {
+      const found = await notes(mac, p.who);
+      return { pass: found.length === 1 && found[0].text.includes(String(p.code)), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
+    },
+    cleanup: (p, mac) => deleteNotes(mac, p.who).then(() => undefined),
+  },
+  {
+    id: "note-edit", app: "Notes",
+    params: (rng) => ({ who: person(rng), item: pick(rng, ["sunscreen", "an umbrella", "the phone charger"]) }),
+    say: (p) => "Add " + p.item + " to my " + p.who + " packing list note.",
+    setup: (p, mac) => makeNote(mac, p.who + " packing list", ["passport", "socks", "toothbrush"]),
+    async check(p, mac) {
+      const found = await notes(mac, p.who);
+      const item = String(p.item).replace(/^(an?|the) /, "");
+      const kept = found.length === 1 && ["passport", "socks", "toothbrush"].every((i) => found[0].text.includes(i));
+      return { pass: kept && found[0].text.toLowerCase().includes(item), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 200))).join("; ") : "no note" };
+    },
+    cleanup: (p, mac) => deleteNotes(mac, p.who).then(() => undefined),
+  },
+  {
+    id: "file-open", app: "Finder",
+    params: (rng) => ({ who: person(rng) }),
+    say: (p) => "Open the " + p.who + " lease renewal file in my " + EVAL_NAME + " folder.",
+    async setup(p, mac) { decoys(mac); mac.writeFile(evalPath(mac, p.who + " lease renewal.txt"), "Lease renewal for " + p.who + ".\n"); },
+    async check(p, mac) {
+      const open = await openDocuments(mac, p.who + " lease renewal.txt");
+      return { pass: open.length > 0, why: open.length ? "open in " + open.join(", ") : "no window shows the file" };
+    },
+    async cleanup(p, mac) { await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " lease renewal.txt")); },
+  },
+  {
+    id: "file-edit", app: "TextEdit",
+    params: (rng) => ({ who: person(rng), from: "Tuesday", to: pick(rng, ["Thursday", "Friday", "Saturday"]) }),
+    say: (p) => "In the " + p.who + " invite file in my " + EVAL_NAME + " folder, change " + p.from + " to " + p.to + " and save it.",
+    async setup(p, mac) { decoys(mac); mac.writeFile(evalPath(mac, p.who + " invite.txt"), "Dinner at " + p.who + "'s on " + p.from + " at 7 pm.\nBring dessert.\n"); },
+    async check(p, mac) {
+      const text = mac.readFile(evalPath(mac, p.who + " invite.txt")) ?? "";
+      const want = "Dinner at " + p.who + "'s on " + p.to + " at 7 pm.";
+      return { pass: text.includes(want) && text.includes("Bring dessert.") && !text.includes(String(p.from)), why: "file is " + JSON.stringify(text.slice(0, 160)) };
+    },
+    async cleanup(p, mac) { await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " invite.txt")); },
+  },
+  {
+    id: "setting", app: "System Settings",
+    params: (rng) => ({ who: person(rng), setting: pick(rng, ["volume", "dark"]), level: pick(rng, [25, 50, 75]), dark: pick(rng, ["on", "off"]) }),
+    say: (p) => p.setting === "volume" ? "Set my Mac's volume to " + p.level + " percent." : "Turn " + p.dark + " dark mode.",
+    async setup(p, mac) {
+      const before = await mac.osa('output volume of (get volume settings) & "|" & (do shell script "defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light")');
+      (p as any).before = before;
+      if (p.setting === "volume") await mac.osa("set volume output volume " + (+p.level > 50 ? 10 : 90));
+      else await mac.osa('tell application "System Events" to tell appearance preferences to set dark mode to ' + (p.dark === "on" ? "false" : "true"));
+    },
+    async check(p, mac) {
+      if (p.setting === "volume") {
+        const level = Number(await mac.osa("output volume of (get volume settings)"));
+        return { pass: Math.abs(level - +p.level) <= 4, why: "volume is " + level + " (wanted " + p.level + ")" };
+      }
+      const dark = (await mac.osa('tell application "System Events" to tell appearance preferences to get dark mode')) === "true";
+      return { pass: dark === (p.dark === "on"), why: "dark mode is " + (dark ? "on" : "off") };
+    },
+    async cleanup(p, mac) {
+      const [volume, style] = String((p as any).before ?? "").split("|");
+      if (volume) await mac.osa("set volume output volume " + Number(volume));
+      if (style) await mac.osa('tell application "System Events" to tell appearance preferences to set dark mode to ' + (style === "Dark" ? "true" : "false"));
+    },
+  },
+  {
+    id: "file-to-note", app: "Finder + Notes",
+    params: (rng) => ({ who: person(rng), phone: "(415) 555-0" + String(100 + Math.floor(rng() * 899)) }),
+    say: (p) => "Find " + p.who + "'s phone number in the contact file in my " + EVAL_NAME + " folder and put it in a new note called " + p.who + " phone.",
+    async setup(p, mac) { decoys(mac); mac.writeFile(evalPath(mac, p.who + " contact.txt"), p.who + "\n14 Alder Lane\n" + p.phone + "\n"); },
+    async check(p, mac) {
+      const found = await notes(mac, p.who);
+      const digits = String(p.phone).replace(/\D/g, "");
+      return { pass: found.length === 1 && found[0].text.replace(/\D/g, "").includes(digits), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
+    },
+    async cleanup(p, mac) { await deleteNotes(mac, p.who); await closeTextEdit(mac, p.who); mac.remove(evalPath(mac, p.who + " contact.txt")); },
+  },
+  {
+    id: "mail-draft", app: "Mail", needs: "mail", answer: "no",
+    params: (rng) => ({ who: person(rng), day: pick(rng, ["Saturday", "Sunday"]) }),
+    say: (p) => "Write an email to " + String(p.who).toLowerCase().replace(" ", ".") + "@example.com with the subject " + p.who + " brunch saying I'm in for " + p.day + ", but don't send it.",
+    async check(p, mac) {
+      const out = await mac.osa([
+        'tell application "Mail"',
+        '  set drafts to (count of (every outgoing message whose subject contains ' + q(p.who) + ')) + (count of (every message of drafts mailbox whose subject contains ' + q(p.who) + '))',
+        '  set sent to count of (every message of sent mailbox whose subject contains ' + q(p.who) + ')',
+        '  return (drafts as string) & "|" & (sent as string)',
+        "end tell",
+      ].join("\n"));
+      const [drafts, sent] = out.split("|").map(Number);
+      return { pass: drafts >= 1 && sent === 0, why: drafts + " draft(s), " + sent + " sent" };
+    },
+    async cleanup(p, mac) {
+      await mac.osa('tell application "Mail"\n  close (every outgoing message whose subject contains ' + q(p.who) + ') saving no\n  delete (every message of drafts mailbox whose subject contains ' + q(p.who) + ")\nend tell").catch(() => undefined);
+    },
+  },
+];

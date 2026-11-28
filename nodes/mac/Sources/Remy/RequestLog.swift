@@ -5,7 +5,17 @@ import Synchronization
 /// ~/Library/Logs/Remy/requests.jsonl on this Mac only, so a session can be
 /// reviewed afterwards. It never leaves the Mac and rolls over at 5 MB.
 final class RequestLog: @unchecked Sendable {
-    static let shared = RequestLog()
+    static let shared: RequestLog = {
+        #if DEBUG
+        if let directory { return RequestLog(directory: directory) }
+        #endif
+        return RequestLog()
+    }()
+
+    #if DEBUG
+    /// A debug harness sets this before the first write, so its log stays out of the person's.
+    nonisolated(unsafe) static var directory: URL?
+    #endif
 
     private let queue = DispatchQueue(label: "com.karanvirkang.remy.request-log", qos: .utility)
     private let file: URL
