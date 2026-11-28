@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApprovalKeys, approveMessage, actionHash } from "../src/approval-keys.ts";
-import { pays, remoteConfirm, type RemoteStep, remoteYes } from "../src/remote-approval.ts";
+import { cloudLabel, pays, remoteConfirm, type RemoteStep, remoteYes } from "../src/remote-approval.ts";
 import { memorySql } from "./sqlite.ts";
 
 const b64url = (data: ArrayBuffer) => Buffer.from(new Uint8Array(data)).toString("base64url");
@@ -121,4 +121,37 @@ test("a pay-tier step from a requester with no trusted key gets no nonce and nee
   const fields = await remoteConfirm(keys, held);
   assert.equal(fields.approval, undefined);
   assert.equal(await remoteYes(keys, { ...held, ...fields }, "AAAA", true), "approval_key_required");
+});
+
+test("R-1: a store as the target's front app or page host, a store named in the question or args, or a buy word in another language is pay", () => {
+  const press = { tool: "press_key", args: { key: "return" }, prompt: "Press Return?", said: "send" };
+  assert.equal(pays(press), false);
+  for (const where of [{ app: "com.valvesoftware.steam" }, { host: "www.amazon.co.uk" }, { app: "App Store" }, { host: "apps.apple.com" }, { host: "www.etsy.com" }]) assert.equal(pays({ ...press, ...where }), true, JSON.stringify(where));
+  for (const prompt of ["Press Return in the Amazon window?", "Confirm on the Steam window?", "Jetzt kaufen klicken?", "¿Hacer clic en Comprar?", "Cliquer sur Acheter ?", "「購入する」をクリックしますか?", "点击立即购买?", "Нажать «Купить»?"]) assert.equal(pays({ ...press, prompt }), true, prompt);
+  assert.equal(pays({ ...press, args: { text: "ebay" } }), true, "a store named in the args");
+  assert.equal(pays({ ...press, prompt: "Press Return in Terminal?", host: "github.com", app: "Terminal" }), false);
+});
+
+test("R-3: the brain labels its own cloud steps: send, reply, post and invite are send; delete and archive are delete; money and commerce are pay; anything unmapped is pay", () => {
+  for (const tool of ["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "SLACK_POST_MESSAGE", "GOOGLECALENDAR_INVITE_ATTENDEES"]) assert.equal(cloudLabel(tool), "send", tool);
+  for (const tool of ["GMAIL_DELETE_MESSAGE", "GMAIL_ARCHIVE_EMAIL", "NOTION_REMOVE_BLOCK"]) assert.equal(cloudLabel(tool), "delete", tool);
+  for (const tool of ["STRIPE_CREATE_INVOICE", "SHOPIFY_CREATE_ORDER", "UBER_REQUEST_RIDE", "SPOTIFY_UPGRADE_PLAN", "NETFLIX_SUBSCRIBE", "GITHUB_SEND_PAYMENT"]) assert.equal(cloudLabel(tool), "pay", tool);
+  assert.equal(cloudLabel("GOOGLECALENDAR_CREATE_EVENT"), "other");
+  for (const tool of ["GITHUB_MERGE_PULL_REQUEST", "SOMEAPP_DO_THING"]) assert.equal(cloudLabel(tool), "pay", `${tool} is unmapped`);
+  assert.equal(pays({ tool: "GMAIL_SEND_EMAIL", args: { to: "sam@example.com", body: "See you at 6" }, prompt: "Send the email to Sam?", said: cloudLabel("GMAIL_SEND_EMAIL") }), false, "a Gmail send doesn't need Face ID");
+});
+
+test("R-1: a store written in camelCase, text in NFD or full width, and a long run of comma-separated digits", () => {
+  const press = { tool: "press_key", args: { key: "return" }, prompt: "Press Return?", said: "send" };
+  for (const app of ["eBay", "DoorDash", "iTunes", "StubHub", "SeatGeek", "GrubHub"]) assert.equal(pays({ ...press, app }), true, app);
+  for (const prompt of ["Cliquer sur Re\u0301server ?", "\uff22\uff55\uff59 now?", "SATIN AL?"]) assert.equal(pays({ ...press, prompt }), true, prompt);
+  const digits = "1,".repeat(8000);
+  const started = performance.now();
+  assert.equal(pays({ ...press, prompt: digits, args: { text: digits } }), false);
+  assert.ok(performance.now() - started < 100, "linear in the prompt's length");
+});
+
+test("R-3: payroll, sponsorship, pledge, trade, fund, gift card and ad spend tools are pay, and a double underscore keeps the toolkit", () => {
+  for (const tool of ["GUSTO_CREATE_PAYROLL", "GITHUB_CREATE_SPONSORSHIP", "PATREON_CREATE_PLEDGE", "ETRADE_CREATE_TRADE", "WALLET_ADD_FUNDS", "GIFTCARD_SEND_GIFT_CARD", "GOOGLEADS_CREATE_CAMPAIGN", "FACEBOOK_CREATE_AD", "LINKEDIN_UPDATE_BUDGET", "STRIPE__CREATE_PRODUCT"]) assert.equal(cloudLabel(tool), "pay", tool);
+  for (const tool of ["GMAIL_SEND_EMAIL", "GMAIL_ADD_LABEL_TO_EMAIL", "GMAIL_CREATE_EMAIL_DRAFT", "GOOGLECALENDAR_CREATE_EVENT", "NOTION_ADD_PAGE_CONTENT"]) assert.notEqual(cloudLabel(tool), "pay", tool);
 });

@@ -534,13 +534,15 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "POST" && passkey) {
     const [, credential, step] = passkey;
     if (!deps.passkeys?.has(credential)) return error(404, "not_found");
+    if (deps.passkeys.count() <= 1) return error(409, "last_passkey");
     if (step === "challenge") {
       const issued = deps.passkeys.challenge("remove");
       return issued ? json({ ...issued, challenge: await rootChallenge(removeMessage(credential, issued.nonce)) }) : error(429, "rate_limited");
     }
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
-    if (!(await deps.passkeys.remove(credential, body.nonce, body.assertion))) return error(401, "passkey_invalid");
+    const removed = await deps.passkeys.remove(credential, body.nonce, body.assertion);
+    if (removed !== "removed") return removed === "last" ? error(409, "last_passkey") : error(401, "passkey_invalid");
     await notice(deps, "A passkey was removed from your Remy dashboard. If that wasn't you, check your passkeys there.");
     return json({ credential, removed: true });
   }
