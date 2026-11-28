@@ -42,7 +42,7 @@ export interface Ran {
 export const UNCONFIRMED = "I did that, but I couldn't confirm it worked, so please check it.";
 
 /** A reply that owns up to not finishing, or asks something, claims nothing to check. */
-const HEDGED = /\b(couldn'?t|could not|can'?t|cannot|unable|didn'?t|did not|not sure|isn'?t|wasn'?t|failed|no luck|not (yet )?(done|confirmed|working))\b/i;
+const HEDGED = /\b(couldn'?t|could not|can'?t|cannot|unable|(didn'?t|did not|isn'?t|is not|wasn'?t|was not) (work|working|able|find|go through|confirm|confirmed)|not sure|failed|no luck|not (yet )?(done|confirmed|working))\b/i;
 
 export function claimsDone(reply: string): boolean {
   const said = reply.replace(/\u2019/g, "'").trim();

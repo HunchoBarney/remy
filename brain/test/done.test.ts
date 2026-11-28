@@ -211,3 +211,9 @@ test("a write by element_token alone is checked on the window its token was read
   assert.equal(bodies.length, 1);
   assert.deepEqual(calls.at(-1), { tool: "get_window_state", args: { pid: 501, window_id: 77 } });
 });
+
+test("a done that names a state turned off is still a claim, and gets checked", () => {
+  assert.equal(claimsDone("Done, the video isn\u2019t playing anymore."), true);
+  assert.equal(claimsDone("Captions didn't show up again, they're off."), true);
+  for (const hedged of ["That didn't work.", "I wasn't able to find it.", "It isn't working.", "I did not find the button."]) assert.equal(claimsDone(hedged), false, hedged);
+});
