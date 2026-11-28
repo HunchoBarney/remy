@@ -5,7 +5,8 @@ export type RunState = "running" | "waiting" | "done" | "stopped" | "failed"
 export type VoiceState = "standby" | "listening" | "thinking" | "speaking"
 export type Connection = "online" | "connecting" | "offline"
 
-export interface TurnAction { tool?: string; app?: string; summary: string }
+/** device_id: the Device.id of the device that ran it; none when the brain ran it itself. */
+export interface TurnAction { tool?: string; app?: string; summary: string; device_id?: string }
 export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; actions?: TurnAction[] }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
@@ -13,7 +14,19 @@ export interface ConnectedApp { slug: string; name: string; logo?: string; accou
 /** Someone a detail shows: their name, and a photo when the app gives one. */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"
 /** A device in this home. One with no hello yet has no kind and the name "New device". */
-export interface Device { id: string; kind?: DeviceKind; name: string; linked_at?: number; online?: boolean; this?: boolean }
+export interface Device { id: string; kind?: DeviceKind; name: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
+/**
+ * Proposed with JARA-165, not a shipped brain endpoint: what a device is playing and its volume, keyed by Device.id, or "tv" for the paired TV.
+ * can says which controls it has: Fire TV reads and sets a volume level, Roku only steps it and toggles mute. Home shows controls only when the brain advertises device.control.
+ */
+export interface DeviceState {
+  device_id: string
+  playing?: { app: string; title: string; paused?: boolean }
+  volume?: { level?: number; max?: number; muted?: boolean }
+  power?: boolean
+  can?: { playback?: boolean; skip?: boolean; volume?: "level" | "steps"; mute?: "state" | "toggle"; power?: boolean }
+}
+export type DeviceAction = "play" | "pause" | "next" | "previous" | "volume" | "volume_up" | "volume_down" | "mute" | "unmute" | "mute_toggle" | "power"
 export type DeviceLinkError = "rate_limited" | "no_account" | "unavailable"
 
 export interface Person { name: string; handle?: string; email?: string; avatar?: string; you?: boolean }
@@ -30,7 +43,7 @@ export interface Place { city: string; region?: string; country: string; lat: nu
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
-export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[] }
+export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[] }
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
@@ -84,6 +97,7 @@ export type BrainIn =
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
   | { type: "devices"; id?: string; devices: Device[] }
+  | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
   | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[]; failed?: { item: string; error: string }[] }
@@ -126,6 +140,7 @@ export type BrainOut =
   | { type: "devices.list"; id: string }
   | { type: "devices.link"; id: string }
   | { type: "device.remove"; id: string; device: string }
+  | { type: "device.control"; id: string; device_id: string; action: DeviceAction; level?: number }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[] }

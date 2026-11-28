@@ -32,6 +32,8 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.newConfirm()}>Ask for a yes</Button>
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.finishRun()}>Finish task</Button>
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.manyRuns()}>Six at once</Button>
+        <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.togglePC()}>PC on/off</Button>
+        <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.worstDevices()}>Worst-case devices</Button>
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.meetingSoon()}>Meeting soon</Button>
         <Button size="xs" variant="secondary" className="rounded-full" disabled={mode === "empty"} onClick={() => mock.planNotice()}>80% notice</Button>
         <Button size="xs" variant="secondary" className="rounded-full" disabled={mode === "empty"} onClick={() => mock.planUsedUp()}>Plan used up</Button>

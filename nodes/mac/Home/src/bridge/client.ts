@@ -1,6 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -9,6 +9,8 @@ export interface RemyState {
   apps: ConnectedApp[]
   /** This home's devices, pushed whenever one joins or is removed. */
   devices: Device[] | null
+  /** What each device is playing and its volume, by Device.id or "tv". Proposed; only sent with the device.control feature. */
+  deviceStates: Record<string, DeviceState>
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
@@ -55,6 +57,7 @@ const initial: RemyState = {
   loaded: { history: false, memory: false, node: false, apps: false, feed: false, place: false },
   apps: [],
   devices: null,
+  deviceStates: {},
   deviceCode: null,
   feed: [],
   partial: [],
@@ -371,6 +374,8 @@ export class RemyClient {
       case "apps":
         if (message.id) this.pending.delete(message.id)
         return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: true } })
+      case "device.state":
+        return this.set({ deviceStates: { ...s.deviceStates, ...Object.fromEntries(message.states.map((x) => [x.device_id, x])) } })
       case "devices":
         if (message.id) this.pending.delete(message.id)
         return this.set({ devices: list(message.devices, s.devices ?? []) })
