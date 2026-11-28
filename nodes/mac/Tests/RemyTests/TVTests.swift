@@ -407,6 +407,19 @@ struct TVLinkTests {
         #expect(store.string(forKey: "tv.host") == "192.168.1.170")
     }
 
+    @Test func withoutItsBonjourNameASleepingTVIsNeverSwappedForAnotherFireTV() async {
+        let name = suite()
+        let store = defaults(name)
+        store.set("192.168.1.246", forKey: "tv.host")
+        store.set("d8:e7:43:4a:81:31", forKey: "tv.mac")
+        let dialled = OSAllocatedUnfairLock(initialState: [String]())
+        let link = TVLink(defaults: defaults(name), keys: MemoryTVKeys(), dial: { host in dialled.withLock { $0.append(host) }; throw ADBError.unreachable },
+                          discover: { _ in ("192.168.1.154", "amzn.dmgr:OTHER") }, wakeOnLAN: { _, _ in }, macAddress: { _ in nil })
+        await #expect(throws: TVError.off("192.168.1.246")) { _ = try await link.shell("echo") }
+        #expect(dialled.withLock { $0 } == ["192.168.1.246"])
+        #expect(store.string(forKey: "tv.host") == "192.168.1.246")
+    }
+
     @Test func aSavedAddressOffHisNetworkIsNeverDialled() async {
         let name = suite()
         defaults(name).set("8.8.8.8", forKey: "tv.host")
