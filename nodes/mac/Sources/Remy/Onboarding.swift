@@ -165,7 +165,8 @@ enum Account {
 
     static func redeem(_ code: String) async throws(RedeemError) {
         let body = try? JSONSerialization.data(withJSONObject: ["code": code.trimmingCharacters(in: .whitespacesAndNewlines)])
-        guard let (status, _) = await call("v1/account/redeem", method: "POST", body: body) else { throw .unreachable }
+        let proof = (try? await DeviceKey.redeemHeaders()) ?? [:]
+        guard let (status, _) = await call("v1/account/redeem", method: "POST", body: body, headers: proof) else { throw .unreachable }
         switch status {
         case 200..<300: return
         case 400: throw .invalid
@@ -176,11 +177,12 @@ enum Account {
         }
     }
 
-    private static func call(_ path: String, method: String, body: Data? = nil) async -> (Int, String?)? {
+    private static func call(_ path: String, method: String, body: Data? = nil, headers: [String: String] = [:]) async -> (Int, String?)? {
         guard let token = try? await Services.installToken() else { return nil }
         var request = URLRequest(url: Services.brain.appending(path: path), timeoutInterval: 6)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body

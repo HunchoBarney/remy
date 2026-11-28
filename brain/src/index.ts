@@ -87,6 +87,7 @@ type Inbound =
   | { type: "asking"; id: string; prompt?: string }
   | { type: "stop"; run?: string }
   | { type: "push.register"; token?: unknown; env?: unknown }
+  | { type: "device.relink" }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
@@ -133,7 +134,7 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean; registered?: Kind }
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean; proven?: string; registered?: Kind }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -184,6 +185,8 @@ const HANDOFF = /\bagents?\b|\bin the background\b/i;
 const BILLING = "x-remy-billing";
 /** Set by the Worker, never by the node: "1" when the connection proved the install's registered device key. */
 const KEYED = "x-remy-device-keyed";
+/** Set only by the Worker: the device key a connection proved that its install hasn't registered, for a re-link (K-02). */
+const PROVEN = "x-remy-device-proven";
 const HOME = "x-remy-home";
 /** Set only by the Worker: the connection's city-level place, from Cloudflare's IP location. */
 const PLACE = "x-remy-place";
@@ -276,6 +279,8 @@ export default {
     headers.set(HOME, found.home);
     headers.delete(KEYED);
     if (found.keyed) headers.set(KEYED, "1");
+    headers.delete(PROVEN);
+    if (found.proven) headers.set(PROVEN, found.proven);
     headers.delete(PLACE);
     const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
     if (cf?.latitude && cf.longitude) {
@@ -319,6 +324,16 @@ export class Directory extends DurableObject<Env> {
   /** The kind of device an install was registered as (src/accounts.ts), or null when it isn't bound; a hello of that kind keeps its name. */
   kindOf(install: string, said: Kind, name?: string): string | null {
     return this.accounts.kind(install, said, name);
+  }
+
+  /**
+   * A one-time re-link code for a keyless install that's signed in, bound to the key its socket proved (K-02): refused
+   * once DEVICE_KEYS is required or when the install has a key already.
+   */
+  relinkCode(install: string, key: string) {
+    if (this.env.DEVICE_KEYS === "required") return { error: "closed" };
+    if (this.devices.key(install) !== null) return { error: "keyed" };
+    return this.accounts.relinkCode(install, key);
   }
 
   /** Checks an install's device proof (src/device-keys.ts). A connect never registers a key. */
@@ -575,7 +590,7 @@ export class Home extends DurableObject<Env> {
     }
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1" } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1", proven: request.headers.get(PROVEN) ?? undefined } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
@@ -986,6 +1001,14 @@ export class Home extends DurableObject<Env> {
         const { conn, node, registered } = attached(ws);
         const asked = (going: Run) => going.from === conn || (registered === "ios" && node !== undefined && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) going.turn.abort.abort();
+        break;
+      }
+      case "device.relink": {
+        const { node, proven } = attached(ws);
+        const reply = node && proven
+          ? await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).relinkCode(node, proven).catch(() => ({ error: "unavailable" }))
+          : { error: "device_proof_required" };
+        ws.send(JSON.stringify({ type: "device.relink", ...reply }));
         break;
       }
       case "push.register": {

@@ -104,6 +104,8 @@ final class BrainLink {
                 var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 if let node = Services.pairedNodeToken { request.setValue(node, forHTTPHeaderField: "X-Remy-Node") }
+                for (name, value) in (try? await DeviceKey.connectHeaders(token: token)) ?? [:] { request.setValue(value, forHTTPHeaderField: name) }
+                guard generation == self.generation else { return }
                 let socket = URLSession.shared.webSocketTask(with: request)
                 self.socket = socket
                 socket.resume()

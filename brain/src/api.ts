@@ -182,20 +182,22 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const token = bearer(request);
   if (!INSTALL_TOKEN.test(token)) return error(401, "unknown_install");
   const status = await deps.checkInstall(token);
-  if (status === 401 || status === 403) return error(401, "unknown_install");
-  if (status !== 200) return error(503, "unavailable");
   const install = await sha256(token);
+  if (status === 401 || status === 403) return deps.accounts.moved(install) ? error(410, "moved") : error(401, "unknown_install");
+  if (status !== 200) return error(503, "unavailable");
   if ((route === "POST /v1/feedback" || route === "POST /v1/crash-reports") && !deps.accounts.account(install)) return error(403, "no_account");
   switch (route) {
     case "GET /v1/account": {
       const account = deps.accounts.account(install);
-      return account ? json({ account }) : error(404, "no_account");
+      return account ? json({ account, device_key: deps.devices.key(install) ? "registered" : "none" }) : error(404, "no_account");
     }
     case "POST /v1/account/redeem": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
       const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
       if ("refused" in checked) return error(401, checked.refused);
+      const relinking = typeof body.code === "string" ? await deps.accounts.relinking(body.code) : null;
+      if (relinking) return relink(deps, token, install, relinking, checked.unregistered ?? deps.devices.key(install) ?? undefined);
       const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
       const key = checked.unregistered;
       if (key && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
