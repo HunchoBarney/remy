@@ -1,4 +1,4 @@
-import { type Accounts, USES_PER_CODE } from "./accounts.ts";
+import type { Accounts } from "./accounts.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 
@@ -19,6 +19,11 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Signs out a removed account's home and deletes its apps, memory and storage. */
   wipe?(home: string): Promise<void>;
+  /**
+   * Whether the owner may re-issue an account's code (ADMIN_REISSUE = "on"). A reissue hands the account's home to
+   * whoever redeems the new code, so it stays off until admin calls leave the public URL (KAR-269).
+   */
+  reissue?: boolean;
   /**
    * Whether the admin command may put a Mac in the owner's home, by owner code or by hash (ADMIN_OWNER_GRANT = "on").
    * Off by default, so ADMIN_TOKEN alone can't grant the owner's home: turning it on needs the Cloudflare account.
@@ -164,13 +169,26 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && pathname === "/admin/invites") {
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
-    const { name, uses = USES_PER_CODE } = body;
-    if ((name !== undefined && (typeof name !== "string" || name.length > 60)) || !Number.isInteger(uses) || (uses as number) < 1 || (uses as number) > 20) {
+    const { name } = body;
+    if (name !== undefined && (typeof name !== "string" || name.length > 60)) {
       return error(400, "invalid");
     }
-    return json(await deps.accounts.invite({ name: name as string | undefined, uses: uses as number }), 201);
+    return json(await deps.accounts.invite({ name: name as string | undefined }), 201);
   }
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
+  const reissue = /^\/admin\/accounts\/([^/]+)\/code$/.exec(pathname);
+  if (method === "POST" && reissue) {
+    if (!deps.reissue) return error(403, "reissue_off");
+    if (!reissue[1].startsWith("acct_")) return error(404, "not_found");
+    const holders = deps.accounts.installs(reissue[1]).map((row) => row.install);
+    const demoted = await Promise.all(holders.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")));
+    if (demoted.includes(false)) return error(502, "keys_unavailable");
+    const issued = await deps.accounts.reissue(reissue[1]);
+    if (!issued) return error(404, "not_found");
+    for (const install of holders) deps.accounts.unbind(install);
+    if (holders.length) await deps.signOut?.(issued.account.id);
+    return json({ ...issued, signedOut: holders.length }, 201);
+  }
   if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && revoke) {
