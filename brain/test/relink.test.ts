@@ -375,13 +375,14 @@ test("the dashboard re-link feed is private, bounded, and filterable even with m
   const recent = Array.from({ length: 55 }, (_, i) => add(i, home, now - 1000 - i));
   const owner = add(100, OWNER, now - 400);
   add(101, OWNER, now - 31 * 86_400_000);
-  add(102, OWNER, now - 200, null);
+  add(102, OWNER, now - 100, null);
+  const delayed = add(103, OWNER, now - 32 * 86_400_000, now - 200);
 
   const request = (query = "", via: "binding" | "cli" = "binding") =>
     admin(new Request(`https://brain/admin/relinks${query}`, { headers: { authorization: "Bearer cli" } }), deps, via);
-  assert.deepEqual(await (await request()).json(), { relinks: [owner, ...recent.slice(0, 49)] });
+  assert.deepEqual(await (await request()).json(), { relinks: [delayed, owner, ...recent.slice(0, 48)] });
   assert.deepEqual(await (await request(`?home=${home}`)).json(), { relinks: recent.slice(0, 50) });
-  assert.deepEqual(await (await request("?home=owner")).json(), { relinks: [owner] });
+  assert.deepEqual(await (await request("?home=owner")).json(), { relinks: [delayed, owner] });
   assert.deepEqual(await (await request(`?home=acct_${"b".repeat(20)}`)).json(), { relinks: [] });
   assert.equal((await request("?home=bad")).status, 400);
   assert.equal((await request("", "cli")).status, 403);

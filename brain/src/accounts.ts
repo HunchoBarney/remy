@@ -321,7 +321,7 @@ export class Accounts {
 
   /** The newest 50 completed re-links from the last 30 days, optionally scoped to one home. */
   relinks(home?: string, now = Date.now()): { from: string; to: string; home: string; at: number }[] {
-    return this.sql.exec(`SELECT install, moved_to, home, at FROM relinks WHERE finished_at IS NOT NULL AND at >= ?${home ? " AND home = ?" : ""} ORDER BY at DESC, install LIMIT 50`, now - 30 * 24 * HOUR, ...(home ? [home] : [])).toArray()
+    return this.sql.exec(`SELECT install, moved_to, home, at FROM relinks WHERE finished_at >= ?${home ? " AND home = ?" : ""} ORDER BY finished_at DESC, install LIMIT 50`, now - 30 * 24 * HOUR, ...(home ? [home] : [])).toArray()
       .map((row) => ({ from: String(row.install), to: String(row.moved_to), home: String(row.home), at: Number(row.at) }));
   }
 
