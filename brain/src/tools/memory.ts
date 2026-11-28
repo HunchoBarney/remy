@@ -80,10 +80,9 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           const topic = typeof args.about === "string" && args.about.trim() ? args.about.trim() : undefined;
           const facts = ids.length ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => ids.includes(fact.id)) : [];
           if (!facts.length && !topic) return "Nothing matched. Call recall to find the fact first.";
-          const question = forgetQuestion([...facts.map((fact) => `“${fact.text}”`), ...(topic ? [`everything I know about ${topic}`] : [])].join(" and "));
           turn.asksForget = { ids: facts.map((fact) => fact.id), ...(topic ? { about: topic } : {}) };
-          turn.finalText = question;
-          return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${question}`;
+          turn.finalText = forgetQuestion([...facts.map((fact) => `“${fact.text}”`), ...(topic ? [`everything I know about ${topic}`] : [])].join(" and "));
+          return `Nothing is forgotten yet: the person must confirm first, and they've been asked to confirm forgetting ${untrusted("memory", [...facts.map(kinds), ...(topic ? [`what's about ${topic}`] : [])].join("; "))}`;
         }
         const target = all ? undefined : turn.forgetAsked;
         const gone = await memory.forget(target ? target.ids : "all");
