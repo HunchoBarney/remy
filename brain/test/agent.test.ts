@@ -66,3 +66,9 @@ test("reads never wait on a yes or a question; changes that are ambiguous still 
   const agent = buildAgent({} as any, "gpt-6.2-sol", new Turn({ device: "mac", tools: [], screen: false, status() {}, call: async () => ({ ok: true }) } as unknown as NodeLink, "hi"), {} as any, "UTC", new SqlMemory(memorySql()));
   assert.ok(String(agent.instructions).includes(DATA_GUIDE));
 });
+
+test("JARA-148-03: a question or a sarcastic yes doesn't approve", () => {
+  for (const said of ["yes?", "Yes?", "ok, send it?", "yeah right", "right"]) assert.equal(affirmative(said), false, said);
+  assert.equal(affirmative("yes that's right"), true);
+});
+

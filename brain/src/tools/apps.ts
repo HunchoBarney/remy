@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Direct, Turn } from "../agent.ts";
-import { type App, type Apps, asksFirst, ComposioError, longestList, pagingOf, question } from "../apps.ts";
+import { type App, type Apps, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge } from "../apps.ts";
 import { askBulk, type Bulk, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
 import { untrusted } from "../untrusted.ts";
 import type { UndoOffer } from "./inbox.ts";
@@ -152,6 +152,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";
         if (asksFirst(action.tool, action.arguments)) {
+          if (tooLarge(action.arguments)) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";
           turn.consent = question(action, app);
           turn.consentAction = action;
           turn.abort.abort();
@@ -232,6 +233,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     const shared = (args.arguments ?? {}) as Record<string, unknown>;
     const app = await apps.appOf(tool);
     if (!app) return "Bulk takes a tool name from find.";
+    if (tooLarge([shared, ...(Array.isArray(args.groups) ? args.groups.map((group: any) => group?.arguments) : [])])) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";
     if (!asksFirst(tool, shared)) return "That tool only reads. Use scan to read every page.";
     const idArg = String(args.id_arg ?? "").trim();
     if (!idArg) return "Bulk needs id_arg: the tool's argument that takes the id.";

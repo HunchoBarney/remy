@@ -27,7 +27,7 @@ import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
-import { fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 
@@ -878,7 +878,7 @@ export class Home extends DurableObject<Env> {
           console.log(JSON.stringify({ event: "run_undo", app: change.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
           if (!result.ok) {
             failed++;
-            if (!result.unsure || action.tool === REMY_BULK_UNDO) this.undos.keep(change.activity, action);
+            if (builtUndo(action) || (!result.unsure && action.tool !== REMY_BULK_UNDO)) this.undos.keep(change.activity, action);
             continue;
           }
           undone++;
@@ -1044,7 +1044,7 @@ export class Home extends DurableObject<Env> {
   private async undoOffer(home: string | undefined, app?: string): Promise<UndoOffer> {
     const id = this.undos.latest(REMY_BULK_UNDO, app);
     const action = id ? this.undos.peek(id) : undefined;
-    if (!id || !action) return "There's nothing from the last week to undo.";
+    if (!id || !action || !builtUndo(action)) return "There's nothing from the last week to undo.";
     const steps = (Array.isArray(action.arguments.steps) ? action.arguments.steps : []) as { tool?: string; ids?: unknown[] }[];
     const count = new Set(steps.flatMap((step) => (Array.isArray(step.ids) ? step.ids : []).map(String))).size;
     const slug = String(action.arguments.app ?? "");
@@ -1060,7 +1060,7 @@ export class Home extends DurableObject<Env> {
   /** The undo kept for receipt `id`, once he said yes to it; that receipt then shows it was undone. */
   private async undoReceipt(id: string, context: Local): Promise<{ ok: boolean; text: string }> {
     const action = id ? this.undos.take(id) : undefined;
-    if (!action || action.tool !== REMY_BULK_UNDO) return { ok: false, text: "That change can't be undone any more." };
+    if (!action || !builtUndo(action)) return { ok: false, text: "That change can't be undone any more." };
     const result = await settle(this.unbulk(action, context));
     console.log(JSON.stringify({ event: "bulk_undone", app: action.arguments.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
     if (!result.ok) {

@@ -195,7 +195,7 @@ export const object = (properties: Record<string, unknown>, required: string[] =
 
 /** Words a yes may carry besides the yes itself: politeness, and the step it approves ("yes, send it please"). */
 const WITH_YES = new Set(["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do", "it", "that", "them", "all", "one", "please", "thanks",
-  "thank", "you", "remy", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good", "fine", "that's", "right", "now", "away", "and",
+  "thank", "you", "remy", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good", "fine", "that's", "now", "away", "and",
   "for", "send", "delete", "pay", "archive", "add", "move", "post", "close", "merge", "accept", "book"]);
 
 /**
@@ -203,10 +203,11 @@ const WITH_YES = new Set(["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go
  * few words. "ok what's the weather" or "yes play some music" is a new request, not a yes (JARA-139-10).
  */
 export function affirmative(text: string): boolean {
+  if (text.includes("?")) return false;
   const words = ` ${text.toLowerCase().replace(/[^a-z' ]/g, " ").replace(/\s+/g, " ").trim()} `;
   if (/ (no|not|don't|dont|wait|stop|cancel|never|nope) /.test(words)) return false;
   const said = words.trim().split(" ");
-  return said.length <= 6 && said.every((word) => WITH_YES.has(word))
+  return said.length <= 6 && said.every((word, i) => WITH_YES.has(word) || (word === "right" && said[i - 1] === "that's"))
     && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it", "please do", "absolutely", "sounds good"]
       .some((yes) => words.startsWith(` ${yes} `));
 }

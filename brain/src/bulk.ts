@@ -16,6 +16,9 @@ export type { Execute };
 export const REMY_BULK = "REMY_BULK";
 /** The undo the home keeps for it: `{app, noun, receipt, steps}`, each step with its ids resolved. */
 export const REMY_BULK_UNDO = "REMY_BULK_UNDO";
+/** Marks an undo that code built from the change he approved; one kept before code built them may carry the model's steps (JARA-148-02). */
+const UNDO_BUILT = 2;
+export const builtUndo = (action: AppAction) => action.tool === REMY_BULK_UNDO && action.arguments.built === UNDO_BUILT;
 /** A spoken or model-asked undo, put to the person first: `{receipt}`, the receipt whose kept undo his yes runs. */
 export const REMY_UNDO = "REMY_UNDO";
 
@@ -219,7 +222,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
   const restore: AppAction | undefined = bulk.undo?.length && sent.length ? {
     tool: REMY_BULK_UNDO,
     arguments: {
-      app: bulk.app, noun: bulk.noun, receipt,
+      app: bulk.app, noun: bulk.noun, receipt, built: UNDO_BUILT,
       steps: bulk.undo.map((step) => ({ ...step, ids: step.ids ? idsOf(step.ids).filter((id) => sentSet.has(id)) : sent })),
     },
   } : undefined;
@@ -245,6 +248,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
 
 /** Runs a REMY_BULK_UNDO's steps in order; throws at the first failure, and running it again is safe. */
 export async function undoBulk(run: Execute, restore: Record<string, unknown>, options: { progress?: (done: number, of: number) => void } = {}): Promise<{ ok: boolean; text: string }> {
+  if (!builtUndo({ tool: REMY_BULK_UNDO, arguments: restore })) return { ok: false, text: "That change can't be undone any more." };
   const steps = (Array.isArray(restore.steps) ? restore.steps : []) as BulkStep[];
   const of = steps.reduce((sum, step) => sum + idsOf(step.ids).length, 0);
   let offset = 0;

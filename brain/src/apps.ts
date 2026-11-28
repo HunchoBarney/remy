@@ -221,11 +221,22 @@ const PRINCIPAL = /(^|_)(to|cc|bcc|recipients?|emails?|email_address(es)?|attend
 /** A key as words ("extra_recipients", "removeLabelIds" -> "extra recipients", "removeLabelIds"), and as a PRINCIPAL test sees it. */
 const words = (key: string) => key.replaceAll("_", " ");
 const snake = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2");
-/** A value said in full up to `max` characters, and marked when it was cut. */
-const said = (value: unknown, max: number) => {
+/** Keys said in full and never counted, besides PRINCIPAL ones: the labels and access a change sets (JARA-148-01). */
+const IN_FULL = /label|permission|scope|role/i;
+/** A value said in full up to `max` characters, and saying in words how much was left out when it was cut. */
+const said = (value: unknown, max = Infinity) => {
   const text = (typeof value === "string" ? value : JSON.stringify(value) ?? String(value)).replace(/\s+/g, " ");
-  return text.length > max ? `${text.slice(0, max)}…` : text;
+  return text.length > max ? `${text.slice(0, max)}… and ${(text.length - max).toLocaleString("en-US")} more characters I haven't read out` : text;
 };
+/** More nested objects and lists than a question can read out (JARA-148-01): such an action is refused rather than asked about. */
+export function tooLarge(value: unknown, budget = 500): boolean {
+  const stack = [value];
+  for (let seen = 0; stack.length; seen++) {
+    if (seen > budget) return true;
+    for (const inner of Object.values(stack.pop() ?? {})) if (inner && typeof inner === "object") stack.push(inner);
+  }
+  return false;
+}
 
 /**
  * The question Remy asks before running `action` of `app`, built from the action alone. Every argument is in it
@@ -238,20 +249,22 @@ export function question(action: AppAction, app: App): string {
   const entries = Object.entries(action.arguments).filter(([, value]) => value !== undefined && value !== null);
   const principal = ([key]: [string, unknown]) => PRINCIPAL.test(snake(key));
   const nested: string[] = [];
-  const look = (value: unknown, path: string, depth: number) => {
-    if (!value || typeof value !== "object" || depth > 3) return;
+  const full = (key: string) => PRINCIPAL.test(snake(key)) || IN_FULL.test(key);
+  const plain = (value: unknown) => Array.isArray(value) && value.every((item) => item === null || typeof item !== "object");
+  const look = (value: unknown, path: string) => {
+    if (!value || typeof value !== "object") return;
     for (const [key, inner] of Array.isArray(value) ? value.map((item, i) => [String(i), item] as const) : Object.entries(value)) {
-      if (PRINCIPAL.test(snake(key)) && inner !== null && typeof inner !== "object") nested.push(`${path} ${words(key)} ${said(inner, 120)}`);
-      else look(inner, path, depth + 1);
+      if (full(key) && inner !== null && inner !== undefined && (typeof inner !== "object" || plain(inner))) nested.push(`${path} ${words(key)} ${Array.isArray(inner) ? inner.join(",") : said(inner)}`);
+      else look(inner, path);
     }
   };
-  for (const [key, value] of entries) if (value && typeof value === "object" && !principal([key, value])) look(value, words(key), 0);
+  for (const [key, value] of entries) if (value && typeof value === "object" && !principal([key, value])) look(value, words(key));
   const detail = ([key, value]: [string, unknown]) => {
-    if (Array.isArray(value) && value.length > 3 && !principal([key, value]) && value.every((item) => typeof item === "string" || typeof item === "number")) {
+    if (Array.isArray(value) && value.length > 3 && !full(key) && value.every((item) => typeof item === "string" || typeof item === "number")) {
       return `${value.length} ${key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase()}`;
     }
-    if (Array.isArray(value) && value.every((item) => typeof item !== "object")) return `${words(key)} ${said(value.join(","), 160)}`;
-    return `${words(key)} ${said(value, typeof value === "object" ? 160 : 120)}`;
+    if (plain(value)) return `${words(key)} ${full(key) ? (value as unknown[]).join(",") : said((value as unknown[]).join(","), 160)}`;
+    return `${words(key)} ${principal([key, value]) ? said(value) : said(value, typeof value === "object" ? 160 : 120)}`;
   };
   const details = [...entries.filter(principal).map(detail), ...nested, ...entries.filter((entry) => !principal(entry)).map(detail)];
   return `${app.name}: ${what}${details.length ? ` (${details.join("; ")})` : ""}. Should I go ahead?`;

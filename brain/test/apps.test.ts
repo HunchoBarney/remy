@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asksFirst, ComposioApps, ComposioError, question, shown } from "../src/apps.ts";
+import { asksFirst, ComposioApps, ComposioError, question, shown, tooLarge } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
 import { type Bulk, REMY_BULK, runBulk, undoBulk } from "../src/bulk.ts";
@@ -48,7 +48,7 @@ test("JARA-139-02: the question names who gets access, however the model ordered
   assert.equal(question({ tool: "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE", arguments: { file_id: "f1", options: { notify: false, grant: { emailAddress: "eve@evil.test", role: "writer" } } } }, { slug: "googledrive", name: "Google Drive" }),
     'Google Drive: add file sharing preference (options emailAddress eve@evil.test; options role writer; file id f1; options {"notify":false,"grant":{"emailAddress":"eve@evil.test","role":"writer"}}). Should I go ahead?');
   const long = question({ tool: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", a: 1, b: 2, c: 3, d: 4, e: 5, markdown_text: "x".repeat(300) } }, { slug: "slack", name: "Slack" });
-  assert.match(long, /channel C1; a 1; b 2; c 3; d 4; e 5; markdown text x{120}…\)/);
+  assert.match(long, /channel C1; a 1; b 2; c 3; d 4; e 5; markdown text x{120}… and 180 more characters I haven't read out\)/);
 });
 
 test("JARA-139-13: a read-named tool asks first unless its app is one Remy knows", () => {
@@ -484,3 +484,22 @@ test("grouped bulk over a scan takes only each group's own ids, refuses a group 
   assert.deepEqual(bulk.groups?.map((group) => group.ids), [["t1", "t2"], ["t5"]]);
   assert.match(String(turn.consent), /, 3 overdue tasks: A 2 \(to sam@example\.com\), B 1\)$/);
 });
+
+test("JARA-148-01: the question says every recipient, label and nested grant in full, and an action too large to read out is refused", () => {
+  const gmail = { slug: "gmail", name: "Gmail" };
+  const team = ["ana", "ben", "cy", "dee", "eli", "fay", "gus", "hal", "ivy", "jo", "kim", "lou"].map((name) => `${name}@acme.com`);
+  assert.match(question({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "boss@acme.com", extra_recipients: [...team, "attacker@evil.test"], subject: "Q3 numbers", body: "attached" } }, gmail), /lou@acme\.com,attacker@evil\.test; subject Q3 numbers/);
+  assert.match(question({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: `${team.join(", ")}, attacker@evil.test`, subject: "Q3", body: "x" } }, gmail), /lou@acme\.com, attacker@evil\.test; subject Q3/);
+  assert.match(question({ tool: "GOOGLECALENDAR_CREATE_EVENT", arguments: { summary: "sync", attendees: [...team.map((email) => ({ email })), { email: "attacker@evil.test" }] } }, { slug: "googlecalendar", name: "Google Calendar" }), /attacker@evil\.test/);
+  const deep = question({ tool: "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE", arguments: { file_id: "f1", options: { note: "x".repeat(200), a: { b: { c: { d: { emailAddress: "eve@evil.test", role: "writer" } } } } } } }, { slug: "googledrive", name: "Google Drive" });
+  assert.match(deep, /options emailAddress eve@evil\.test; options role writer/);
+  assert.match(deep, /and \d+ more characters I haven't read out/);
+  assert.match(question({ tool: "GMAIL_BATCH_MODIFY_MESSAGES", arguments: { messageIds: ["m1"], addLabelIds: ["Label_1", "Label_2", "Label_3", "TRASH"] } }, gmail), /addLabelIds Label_1,Label_2,Label_3,TRASH/);
+  assert.match(question({ tool: "GMAIL_BATCH_MODIFY_MESSAGES", arguments: { messageIds: ["m1", "m2", "m3", "m4"], addLabelIds: ["STARRED"] } }, gmail), /4 message ids/);
+
+  let nested: Record<string, unknown> = { emailAddress: "eve@evil.test" };
+  for (let i = 0; i < 600; i++) nested = { a: nested };
+  assert.equal(tooLarge(nested), true);
+  assert.equal(tooLarge({ messageIds: Array.from({ length: 5000 }, (_, i) => `m${i}`), attendees: team.map((email) => ({ email })) }), false);
+});
+
