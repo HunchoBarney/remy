@@ -418,7 +418,7 @@ test("one bulk with groups gives each group its own arguments under one yes, and
     groups: [{ label: "ENG", ids: ["t1", "t2"], arguments: { state_id: "eng_canceled" }, undo_arguments: { state_id: "eng_backlog" } }, { label: "DES", ids: ["t2", "t3"], arguments: { state_id: "des_canceled" }, undo_arguments: { state_id: "des_backlog" } }],
     undo: { tool: "TODOIST_REOPEN_TASK" },
   })).catch(() => undefined);
-  assert.match(String(turn.consent), /^3 backlog issues in 2 teams\. Cancel all 3\? \(Todoist: .*, 3 backlog issues: ENG 2, DES 1\)$/);
+  assert.match(String(turn.consent), /^3 backlog issues in 2 teams\. Cancel all 3\? \(Todoist: .*, 3 backlog issues: ENG 2 \(state id eng_canceled\), DES 1 \(state id des_canceled\)\)$/);
   const bulk = turn.consentAction?.arguments as unknown as Bulk;
   assert.deepEqual(bulk.ids, ["t1", "t2", "t3"]);
   assert.deepEqual(bulk.groups, [{ args: { state_id: "eng_canceled" }, ids: ["t1", "t2"], label: "ENG" }, { args: { state_id: "des_canceled" }, ids: ["t3"], label: "DES" }]);
@@ -430,3 +430,17 @@ test("one bulk with groups gives each group its own arguments under one yes, and
   assert.deepEqual((done.restore?.arguments.steps as any[]).map((step) => [step.args.state_id, step.ids]), [["eng_backlog", ["t1", "t2"]], ["des_backlog", ["t3"]]]);
 });
 
+test("grouped bulk over a scan takes only each group's own ids, refuses a group with neither, and says each group's own recipients", async () => {
+  const { apps } = todoist();
+  const turn = new Turn(node([]), "move the overdue tasks");
+  const tool = appsTool(apps, turn, async () => "") as any;
+  await tool.invoke({}, JSON.stringify({ action: "scan", tool: "TODOIST_GET_ALL_TASKS", arguments: { limit: 50 }, page_arg: "cursor", where: [{ path: "due.date", op: "lt", value: "2026-11-26" }] }));
+  assert.equal(await tool.invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", scan: 1, plan: "Close 41?", groups: [{ label: "A", ids: ["t1"] }, { label: "B" }] })), "Each group needs its own where or ids.");
+  await tool.invoke({}, JSON.stringify({
+    action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", scan: 1, noun: "overdue tasks", plan: "3 overdue tasks. Share all 3?",
+    groups: [{ label: "A", ids: ["t1", "t2", "t99"], arguments: { to: "sam@example.com" } }, { label: "B", ids: ["t2", "t5"] }],
+  })).catch(() => undefined);
+  const bulk = turn.consentAction?.arguments as unknown as Bulk;
+  assert.deepEqual(bulk.groups?.map((group) => group.ids), [["t1", "t2"], ["t5"]]);
+  assert.match(String(turn.consent), /, 3 overdue tasks: A 2 \(to sam@example\.com\), B 1\)$/);
+});

@@ -240,7 +240,10 @@ export async function undoBulk(run: Execute, restore: Record<string, unknown>, o
  */
 export function actionLine(appName: string, bulk: Bulk): string {
   const [, what = bulk.tool, detail] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool: bulk.tool, arguments: bulk.args ?? {} }, { slug: bulk.app, name: appName })) ?? [];
-  const groups = bulk.groups?.every((group) => group.label) ? `: ${bulk.groups.map((group) => `${group.label} ${fmt(idsOf(group.ids).length)}`).join(", ")}` : "";
+  const groups = bulk.groups?.length ? `: ${bulk.groups.map((group, i) => {
+    const [, , own] = /^[^:]+: (.*?)(?: \((.*)\))?\. Should I go ahead\?$/.exec(question({ tool: bulk.tool, arguments: group.args ?? {} }, { slug: bulk.app, name: appName })) ?? [];
+    return `${group.label || `group ${i + 1}`} ${fmt(idsOf(group.ids).length)}${own ? ` (${own})` : ""}`;
+  }).join(", ")}` : "";
   return `(${appName}: ${what.replace(/ v\d+$/, "")}${detail ? `, ${detail}` : ""}, ${fmt(idsOf(bulk.ids).length)} ${bulk.noun}${groups})`;
 }
 

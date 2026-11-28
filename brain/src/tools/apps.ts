@@ -239,11 +239,13 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       const found = scans[Number(args.scan) - 1];
       if (found) {
         const field = String(args.id_field ?? found.idField);
-        return found.items.filter((item) => matches(item, conditions)).map((item) => idOf(item, field)).filter((id): id is Id => id !== undefined);
+        const named = grouped && Array.isArray(given) ? new Set(given.map(String)) : undefined;
+        return found.items.filter((item) => matches(item, conditions)).map((item) => idOf(item, field)).filter((id): id is Id => id !== undefined && (!named || named.has(String(id))));
       }
       return (Array.isArray(given) ? given : []).filter((id: unknown): id is Id => (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id)));
     };
     const grouped = Array.isArray(args.groups) && args.groups.length > 0;
+    if (grouped && args.groups.some((group: any) => !Array.isArray(group?.ids) && !Array.isArray(group?.where))) return "Each group needs its own where or ids.";
     const seen = new Set<Id>();
     const parts = (grouped ? args.groups : [{}]).map((group: any) => ({
       args: (group.arguments ?? {}) as Record<string, unknown>,
