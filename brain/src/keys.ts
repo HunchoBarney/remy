@@ -45,6 +45,7 @@ export const keysFetch = (env: KeysEnv) => (request: Request) => (env.KEYS ? env
 export function limitReply(error: unknown): string | undefined {
   switch ((error as { code?: unknown } | null)?.code) {
     case "daily_limit": return "I've reached today's usage limit for this Mac, so I can't do that until it resets.";
+    case "monthly_limit": return "I've reached this month's usage limit for this Mac, so I can't do that until next month.";
     case "service_daily_limit": return "Remy's service has reached its limit for today, so I can't do that right now.";
     case "revoked": return "This Mac's access to Remy has been turned off.";
     case "rate_limited": return "Too many requests at once. Try again in a moment.";
@@ -140,8 +141,21 @@ const refusal = (code: string) => Response.json({ error: { code, message: limitR
 /** Reply items that ask the brain to run another step, one each. */
 const STEPS = new Set(["function_call", "computer_call"]);
 
-/** A request's model calls: how many, their total time, and how many ran on the faster tier. */
-export interface ModelStats { calls: number; ms: number; tiered: number }
+/** One model call's tokens, from the reply's `usage`: cached and cache_write are parts of input. */
+export interface CallTokens { input: number; cached: number; cache_write: number; output: number }
+
+export function callTokens(reply: unknown): CallTokens {
+  const usage = (reply as { usage?: { input_tokens?: unknown; output_tokens?: unknown; input_tokens_details?: { cached_tokens?: unknown; cache_write_tokens?: unknown } } } | null)?.usage;
+  const count = (value: unknown) => (typeof value === "number" && value > 0 ? value : 0);
+  const input = count(usage?.input_tokens);
+  return {
+    input, cached: Math.min(count(usage?.input_tokens_details?.cached_tokens), input),
+    cache_write: Math.min(count(usage?.input_tokens_details?.cache_write_tokens), input), output: count(usage?.output_tokens),
+  };
+}
+
+/** A request's model calls: how many, their total time, how many ran on the faster tier, and each answered call's tokens and time. */
+export interface ModelStats { calls: number; ms: number; tiered: number; usage: (CallTokens & { ms: number; tier?: string })[] }
 
 /**
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
@@ -178,10 +192,12 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         const reply = await send(new Request(input as RequestInfo, { ...init, body }));
         const wait = Number(reply.headers.get("retry-after")) || 2;
         if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
-          if (stats) stats.ms += Date.now() - started;
+          const ms = Date.now() - started;
+          if (stats) stats.ms += ms;
+          const json = reply.ok && (budget || stats) ? (await reply.clone().json().catch(() => null)) as { service_tier?: string; output?: { type?: string }[] } | null : null;
+          if (budget && reply.ok) cost = replyCents(model, json);
+          if (stats && json) stats.usage.push({ ...callTokens(json), ms, ...(json.service_tier && json.service_tier !== "default" ? { tier: json.service_tier } : {}) });
           if (!budget || !reply.ok) return reply;
-          const json = await reply.clone().json().catch(() => null) as { output?: { type?: string }[] } | null;
-          cost = replyCents(model, json);
           const steps = Array.isArray(json?.output) ? json.output.filter((item) => STEPS.has(item?.type ?? "")).length : 0;
           const stopped = budget.step && steps ? await budget.step(steps) : undefined;
           if (!stopped) return reply;

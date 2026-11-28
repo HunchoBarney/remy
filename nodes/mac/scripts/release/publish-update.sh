@@ -1,11 +1,12 @@
 #!/bin/bash
-# Publishes one DMG as a Sparkle update, on the Mac that holds Remy's EdDSA
-# key in its login Keychain (sparkle-keys.sh). Never from CI.
+# Publishes one DMG as a Sparkle update. Never from CI.
 #
-# Only generate_keys, which created the Keychain item and so is on its access
-# list, reads the private key: it exports it to a file in a private temporary
-# folder for sign_update and the folder is deleted on exit, so nothing asks
-# to use the Keychain. r2.sh uploads with the R2 token or wrangler's login.
+# The EdDSA private key comes from the login Keychain through generate_keys
+# (sparkle-keys.sh), exported to a private temporary folder that's deleted on
+# exit; it must match Info.plist's SUPublicEDKey. generate_keys and
+# sign_update are checked against their pinned hashes right before use
+# (fetch-sparkle-tools.sh). r2.sh uploads with the R2 token or the pinned
+# wrangler.
 #
 #   make dmg && make publish-update
 #
@@ -60,7 +61,7 @@ sign_update() { "$root/build/vendor/Sparkle/bin/sign_update" --ed-key-file "$key
 signature="$(sign_update -p "$DMG")"
 
 archive="Remy-$version-$build.dmg"
-if curl -fsSL "$REMY_UPDATES_FEED_URL" -o "$work/live.xml"; then :; else rm -f "$work/live.xml"; fi
+"$here/live-appcast.sh" "$REMY_UPDATES_FEED_URL" "$key" "$work/live.xml"
 python3 -I "$here/appcast.py" add --appcast "$work/live.xml" --out "$work/appcast.xml" \
     --build "$build" --version "$version" --minimum-system "$minimum" \
     --url "$REMY_UPDATES_BASE/$archive" --length "$(stat -f %z "$DMG")" \

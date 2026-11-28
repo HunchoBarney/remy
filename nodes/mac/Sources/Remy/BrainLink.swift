@@ -17,7 +17,8 @@ final class BrainLink {
 
     var onStatus: ((RemyState) -> Void)?
     /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
-    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool) -> Void)?
+    /// `brain`: the reply's model calls, each with its input, cached, cache_write and output tokens and ms.
+    var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [[String: Int]]) -> Void)?
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
@@ -76,7 +77,7 @@ final class BrainLink {
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
         if let lookingAt { message["looking_at"] = lookingAt }
         send(message) { [weak self] in
-            self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false)
+            self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false, [])
         }
     }
 
@@ -204,7 +205,8 @@ final class BrainLink {
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
                                               "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
             finish(id)
-            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false)
+            let brain = (message["model"]?.array ?? []).compactMap { $0.object?.compactMapValues(\.integer) }
+            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
         case "ended":
             guard let id = message["id"]?.string else { return }
             finish(id)
