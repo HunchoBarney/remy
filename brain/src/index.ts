@@ -423,11 +423,11 @@ export class Home extends DurableObject<Env> {
 
   /**
    * The home's allowance for its model calls, kept by the Directory (src/spend.ts). The owner's is never checked, only
-   * counted. A call of `turn` while it isn't an agent run, so the person is waiting on it, runs on a faster tier while
-   * SERVICE_TIER is set: the owner's on SERVICE_TIER, uncapped, and a paid home's from its day's speed allowance. Every
-   * other call runs at Standard.
+   * counted. A call made while `waited` says the person is waiting on its run runs on a faster tier while SERVICE_TIER is
+   * set: the owner's on SERVICE_TIER, uncapped, and a paid home's from its day's speed allowance. Every other call runs
+   * at Standard.
    */
-  private budget(home: string | undefined, turn?: Turn): Budget | undefined {
+  private budget(home: string | undefined, waited?: () => boolean): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
     return {
@@ -437,7 +437,7 @@ export class Home extends DurableObject<Env> {
         if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt, premium));
       },
       tier: async () => {
-        if (!turn || turn.agent || !this.env.SERVICE_TIER) return undefined;
+        if (!waited?.() || !this.env.SERVICE_TIER) return undefined;
         if (home === OWNER) return this.env.SERVICE_TIER;
         return ACCOUNT.test(home) ? directory.speedTier(home) : undefined;
       },
@@ -1628,7 +1628,8 @@ export class Home extends DurableObject<Env> {
       },
     };
     const plan = await this.plan(attachment.home);
-    const client = keysClient(this.env, attachment.install, model, undefined, this.budget(attachment.home, turn));
+    const waited = () => !handoff && [...this.runs.values()].filter((other) => !HANDOFF.test(other.request)).at(-1) === run;
+    const client = keysClient(this.env, attachment.install, model, undefined, this.budget(attachment.home, waited));
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
     const lane = !turn.pending && !handoff && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;

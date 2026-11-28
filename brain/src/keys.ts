@@ -38,9 +38,10 @@ export interface KeysEnv {
   KEYS_TOKEN: string;
   /**
    * The processing tier, such as "ultrafast", for every call the owner is
-   * waiting on in his home (typed or spoken, not an agent run), uncapped.
-   * Paid homes get theirs from their day's speed allowance (src/plans.ts),
-   * only while this is set. Agent runs and other homes stay on Standard.
+   * waiting on in his home (typed or spoken, in the newest run that isn't a
+   * handoff), uncapped. Paid homes get theirs from their day's speed
+   * allowance (src/plans.ts), only while this is set. Handoffs, older runs
+   * and other homes stay on Standard.
    */
   SERVICE_TIER?: string;
 }
