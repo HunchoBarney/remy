@@ -174,6 +174,7 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   const reissue = /^\/admin\/accounts\/([^/]+)\/code$/.exec(pathname);
   if (method === "POST" && reissue) {
     if (!deps.reissue) return error(403, "reissue_off");
+    if (!reissue[1].startsWith("acct_")) return error(404, "not_found");
     const holders = deps.accounts.installs(reissue[1]).map((row) => row.install);
     const demoted = await Promise.all(holders.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")));
     if (demoted.includes(false)) return error(502, "keys_unavailable");

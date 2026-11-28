@@ -233,6 +233,21 @@ test("JARA-147-22: a reissue signs out the Mac holding the account, and stays of
   assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/code`, ADMIN), { status: 403, body: { error: "reissue_off" } });
 });
 
+test("JARA-147-22: a reissue for the owner's home or an install's own home is not found and leaves its Macs' tier and binding alone", async () => {
+  const { deps, call, tier, signedOut } = brain();
+  const owner = await sha256(install(1));
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: (await deps.accounts.ownerCode()).code })).status, 200);
+  const stray = await sha256(install(2));
+  deps.accounts.bind(stray, `install:${stray}`);
+  for (const id of [OWNER, `install:${stray}`]) {
+    assert.deepEqual(await call("POST", `/admin/accounts/${encodeURIComponent(id)}/code`, ADMIN), { status: 404, body: { error: "not_found" } });
+  }
+  assert.deepEqual(await tier(install(1)), { tier: "developer", revoked: false });
+  assert.equal(deps.accounts.home(owner), OWNER);
+  assert.equal(deps.accounts.home(stray), `install:${stray}`);
+  assert.deepEqual(signedOut, []);
+});
+
 test("revoking an account signs out its Macs and turns its code off", async () => {
   const { call, invite, connect, wiped } = brain();
   const { code, account } = await invite();
