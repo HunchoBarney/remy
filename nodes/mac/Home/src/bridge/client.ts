@@ -1,6 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -36,6 +36,10 @@ export interface RemyState {
   settings: Settings | null
   /** The Fire TV setup card: what the latest scan has found, and the latest pairing attempt. */
   tv: { found: Tv[]; scanning: boolean; pairing: { host: string; name?: string; brand?: TvBrand; state: TvPairState; length?: number; message?: string } | null }
+  /** This home's plan this month; null for a beta tester or the owner, who have no plan. */
+  usage: PlanUsage | null
+  /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
+  planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
@@ -74,6 +78,8 @@ const initial: RemyState = {
   tasks: null,
   settings: null,
   tv: { found: [], scanning: false, pairing: null },
+  usage: null,
+  planEvent: null,
   features: [],
   errors: {},
   sent: {},
@@ -229,6 +235,11 @@ export class RemyClient {
     this.tvAsk = undefined
   }
 
+  /** Asks the brain for this month's plan usage, when it says it can answer. */
+  loadUsage() {
+    if (this.state.features.includes("usage.get")) this.send({ type: "usage.get" })
+  }
+
   loadEarlier() {
     if (this.state.loadingHistory || !this.state.moreHistory) return
     this.set({ loadingHistory: true })
@@ -327,6 +338,17 @@ export class RemyClient {
         const was = s.tv.pairing?.host === message.host ? s.tv.pairing : null
         const found = s.tv.found.find((t) => t.host === message.host)
         return this.set({ tv: { ...s.tv, pairing: { host: message.host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
+      }
+      case "usage":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ usage: message.usage ? { ...message.usage, live: message.live ?? message.usage.live } : null })
+      case "usage.notice":
+      case "usage.paused": {
+        if (!message.usage) return
+        const kind = message.type === "usage.paused" ? "paused" : "notice"
+        const repeat = kind === "paused" && s.planEvent?.kind === "paused" && s.planEvent.resets_at === message.resets_at
+        this.set({ usage: { ...message.usage, live: message.live ?? message.usage.live }, planEvent: repeat ? s.planEvent : { kind, resets_at: message.resets_at, at: Date.now() } })
+        return this.loadUsage()
       }
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)

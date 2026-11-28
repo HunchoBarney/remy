@@ -16,6 +16,7 @@ import { AppLogo } from "./app-logo"
 import { DetailCard, Fact, Group } from "./detail-card"
 import { appName, Attendees, Conversation, DraftBox, FileTile, MapTile, RelatedList } from "./evidence"
 import { InlineError } from "./inline-error"
+import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { SourceIcon } from "./source-icon"
 import { TVSetup } from "./tv-setup"
@@ -373,6 +374,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
     const s = suggestions.find((x) => x.id === detail.id)
     return s ? <SuggestionDetail key={s.id} s={s} container={container} open={open} go={go} /> : null
   }
+  if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />
   if (detail.kind === "task") {
     const t = tasks?.tasks.find((x) => x.id === detail.id)
     return t ? <TaskDetail key={t.id} task={t} container={container} open={open} /> : null

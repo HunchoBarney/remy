@@ -21,6 +21,7 @@ import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { consequentialPress, screenWrite, type Write } from "./done.ts";
+import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -54,6 +55,11 @@ export type RunStatus = Status & { id: string; started_at: number; label?: strin
 /** The brain's side of one connected device. */
 export interface NodeLink {
   device: string;
+  /** What the device is (src/devices.ts); a node that didn't say is a Mac. */
+  kind?: Kind;
+  /** The short word for it in steps and notes ("PC"), and the prefix its tools carry while it isn't the requester's device. */
+  label?: string;
+  prefix?: string;
   tools: NodeTool[];
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
@@ -152,6 +158,9 @@ export class Turn {
   /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */
   receipted?: (action: AppAction) => boolean;
 
+  /** The other device he named, whose tools the agent sees with their prefix. */
+  others: NodeLink[] = [];
+
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
 
@@ -165,8 +174,9 @@ export class Turn {
     throw new Error("needs consent");
   }
 
-  async call(tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
+  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
+    if (node !== this.node) return this.callOn(node, tool, args, step);
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
@@ -198,6 +208,29 @@ export class Turn {
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
     this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
     return result;
+  }
+
+  /**
+   * A step on another device in the home. A consequential one is put to the person on this device through `asking`
+   * (docs/node-protocol.md), so no approval, agent or private flag from this run goes with it, and a consent it answers
+   * with, which asks for this run's own yes path, is refused.
+   */
+  private async callOn(node: NodeLink, tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
+    const where = `${step} on the ${node.label ?? node.device}`;
+    if (gated(tool, args)) {
+      this.actions.push(`${where}: refused, it needs a yes there`);
+      return { ok: false, error: `A step on the ${node.label ?? node.device} that needs his yes can't be approved from another device yet, so it didn't go ahead. Tell him to do it on the ${node.label ?? node.device} itself.` };
+    }
+    node.status({ state: "acting", device: node.device, step: where });
+    const started = Date.now();
+    const result = await node.call(tool, Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key))));
+    this.toolMs += Date.now() - started;
+    const answered: NodeResult = result.consent
+      ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
+      : result;
+    const said = answered.ok ? (answered.text ?? "done").slice(0, 160) : `failed (${answered.error})`;
+    this.actions.push(`${where}: ${this.private ? masked(said) : said}`);
+    return answered;
   }
 
   text(result: NodeResult): string {
@@ -243,7 +276,7 @@ export const object = (properties: Record<string, unknown>, required: string[] =
 /** Words a yes may carry besides the yes itself: politeness, and the step it approves ("yes, send it please"). */
 const WITH_YES = new Set(["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do", "it", "that", "them", "all", "one", "please", "thanks",
   "thank", "you", "remy", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good", "fine", "that's", "now", "away", "and",
-  "for", "send", "delete", "pay", "archive", "add", "move", "post", "close", "merge", "accept", "book"]);
+  "for", "send", "delete", "pay", "archive", "add", "move", "post", "close", "merge", "accept", "book", "run", "call", "allow"]);
 
 /**
  * A clear yes with no negation: it opens with a yes and says nothing else but politeness and the step it approves, in a
@@ -255,7 +288,7 @@ export function affirmative(text: string): boolean {
   if (/ (no|not|don't|dont|wait|stop|cancel|never|nope) /.test(words)) return false;
   const said = words.trim().split(" ");
   return said.length <= 6 && said.every((word, i) => WITH_YES.has(word) || (word === "right" && said[i - 1] === "that's"))
-    && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it", "please do", "absolutely", "sounds good"]
+    && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it", "please do", "absolutely", "sounds good", "run it", "call", "allow"]
       .some((yes) => words.startsWith(` ${yes} `));
 }
 
@@ -321,6 +354,16 @@ export const FINAL = { type: "boolean", description: "true when this call is the
 
 /** Runs one direct tool on the node and returns its report; with final: true the report is the answer. */
 export type Direct = (name: string, args: Record<string, unknown>, step: string) => Promise<string>;
+
+const COMPUTER_STEPS: Record<string, string> = {
+  screenshot: "Looking at the screen", click: "Clicking", double_click: "Double-clicking", type: "Typing", keypress: "Pressing keys", scroll: "Scrolling", move: "Moving the pointer", drag: "Dragging",
+};
+
+/** The step a device's own tool shows while it runs. */
+const deviceStep = (name: string, args: Record<string, unknown>) => name === "open_app" && typeof args.name === "string" ? `Opening ${args.name.slice(0, 40)}`
+  : name === "open_url" ? "Opening the page"
+  : name === "computer" ? COMPUTER_STEPS[String((args.action as { type?: unknown } | undefined)?.type)] ?? "Using the screen"
+  : name.replaceAll("_", " ");
 
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
@@ -483,13 +526,27 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       },
     }),
   ];
-  const passthrough = turn.node.tools.filter((t) => CUA_TOOLS.has(t.name)).map((t) => tool({
+  const mac = (turn.node.kind ?? "mac") === "mac";
+  const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
+    name,
+    description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
+    parameters: (node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
+    strict: false,
+    execute: async (args: any) => {
+      const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
+      const said = result.ok ? untrusted(node.device, turn.text(result)) : `Failed: ${untrusted(node.device, result.error ?? "unknown error")}`;
+      return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
+    },
+  });
+  const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
+  const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name)).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
     parameters: t.input_schema as any,
     strict: false,
     execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
-  }));
+  })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
+  const elsewhere = turn.others.flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
 
   return new Agent({
     name: "Remy",
@@ -505,7 +562,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct, turn), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough],
+    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough, ...elsewhere],
   });
 }
 

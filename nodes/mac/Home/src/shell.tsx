@@ -20,6 +20,7 @@ import { Activity } from "@/views/activity"
 import { SettingsView } from "@/views/settings"
 import { FeedbackDialog } from "@/components/feedback"
 import { DetailHost } from "@/components/details"
+import { PlanEvents } from "@/components/plan-sheet"
 import { HomeDither } from "@/components/home-dither"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
@@ -253,6 +254,7 @@ export function Shell({ native }: { native: boolean }) {
         </div>
       </main>
       <DetailHost container={root} go={setView} />
+      <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
       <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Jump to a section or run an action">
