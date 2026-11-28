@@ -4,7 +4,7 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { handle } from "../worker/app.ts";
 import { brainSource } from "../worker/brain.ts";
 import { demoSource } from "../worker/demo.ts";
-import { bodyHash, sha256 } from "../worker/passkey.ts";
+import { bodyHash } from "../worker/passkey.ts";
 import { accessIdentity, csrfToken } from "../worker/security.ts";
 import type { AuditEntry } from "../shared/types.ts";
 import type { Passkey, Pending, Store } from "../worker/store.ts";
@@ -27,7 +27,7 @@ function memoryStore(log: Omit<AuditEntry, "id" | "at">[]) {
     addPasskey: async (passkey) => void keys.push(passkey),
     replacePasskeys: async (passkey) => void keys.splice(0, keys.length, passkey),
     enrollUsed: async (hash) => used.has(hash),
-    useEnroll: async (hash) => void used.add(hash),
+    claimEnroll: async (hash) => !used.has(hash) && !!used.add(hash),
     setCounter: async () => {},
     putChallenge: async (session, pending, expires) => void challenges.set(session, { ...pending, expires }),
     takeChallenge: async (session, now) => {
@@ -223,8 +223,6 @@ test("a passkey registers only with the setup code; after that only an existing 
   }
   const first = (await (await options({ enroll: "setup-code-123" })).json()) as { register: boolean; options: { challenge: string; authenticatorSelection?: { userVerification?: string } } };
   assert.equal(first.register, true);
-  await store.useEnroll(await sha256("setup-code-123"));
-  assert.equal((await options({ enroll: "setup-code-123" })).status, 403, "a setup code registers once, even if the secret is never deleted");
   assert.equal(first.options.authenticatorSelection?.userVerification, "required");
   store.keys.push({ id: "cred1", publicKey: "AA", counter: 0, at: 1 });
   const next = (await (await handle(await post("/api/passkey/options", {}, body({ registered: false })), deps)).json()) as { register: boolean; options: { userVerification?: string; allowCredentials?: { id: string }[] } };
@@ -237,6 +235,50 @@ test("a passkey registers only with the setup code; after that only an existing 
   assert.equal(replay.status, 400, "the challenge was used up by the first answer");
   assert.equal(store.grants.size, 0);
   assert.ok(log.filter((entry) => entry.action === "passkey.verify").every((entry) => entry.outcome !== "ok"));
+});
+
+/** A software authenticator's "none" attestation for `challenge`, as a browser would send it after Touch ID. */
+async function attestation(challenge: string) {
+  const cbor = (value: unknown): number[] => {
+    const head = (major: number, n: number) => n < 24 ? [major << 5 | n] : n < 256 ? [major << 5 | 24, n] : [major << 5 | 25, n >> 8, n & 255];
+    if (typeof value === "number") return value < 0 ? head(1, -1 - value) : head(0, value);
+    if (typeof value === "string") return [...head(3, value.length), ...new TextEncoder().encode(value)];
+    if (value instanceof Uint8Array) return [...head(2, value.length), ...value];
+    const entries = value instanceof Map ? [...value] : Object.entries(value as object);
+    return [...head(5, entries.length), ...entries.flatMap(([key, item]) => [...cbor(key), ...cbor(item)])];
+  };
+  const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]) as CryptoKeyPair;
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey) as ArrayBuffer);
+  const id = crypto.getRandomValues(new Uint8Array(16));
+  const key = cbor(new Map<number, unknown>([[1, 2], [3, -7], [-1, 1], [-2, raw.slice(1, 33)], [-3, raw.slice(33)]]));
+  const rpIdHash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(new URL(ORIGIN).hostname)));
+  const authData = new Uint8Array([...rpIdHash, 0x45, 0, 0, 0, 0, ...new Uint8Array(16), 0, id.length, ...id, ...key]);
+  const clientData = new TextEncoder().encode(JSON.stringify({ type: "webauthn.create", challenge, origin: ORIGIN }));
+  return {
+    id: b64url(id), rawId: b64url(id), type: "public-key", clientExtensionResults: {},
+    response: { clientDataJSON: b64url(clientData), attestationObject: b64url(new Uint8Array(cbor({ fmt: "none", attStmt: {}, authData }))) },
+  };
+}
+
+test("a setup code registers one passkey: once it has, the code and any challenge already handed out for it are refused", async () => {
+  const { deps: plain, store } = setup();
+  const deps = { ...plain, enroll: "setup-code-123" };
+  const as = async (session: string, path: string, body: unknown) =>
+    handle(await post(path, { "x-test-session": session, "x-csrf-token": await csrfToken(SECRET, session) }, JSON.stringify(body)), deps);
+  const begin = async (session: string) => {
+    const reply = await as(session, "/api/passkey/options", { action: "account.revoke", target: "acct_" + "1".repeat(20), enroll: "setup-code-123" });
+    assert.equal(reply.status, 200);
+    return ((await reply.json()) as { options: { challenge: string } }).options.challenge;
+  };
+  const [first, second] = [await begin("s1"), await begin("s2")];
+  assert.equal((await as("s1", "/api/passkey/verify", { response: await attestation(first) })).status, 200);
+  assert.equal(store.keys.length, 1);
+  const registered = store.keys[0].id;
+  assert.equal((await as("s1", "/api/passkey/options", { action: "account.revoke", target: "acct_" + "1".repeat(20), enroll: "setup-code-123" })).status, 403, "a setup code registers once, even if the secret is never deleted");
+  const stale = await as("s2", "/api/passkey/verify", { response: await attestation(second) });
+  assert.equal(stale.status, 403, "a challenge handed out before the code was used can't replace the passkey");
+  assert.deepEqual(store.keys.map((key) => key.id), [registered]);
 });
 
 test("the request detail holds the words only when the tester attached it to feedback", async () => {

@@ -30,7 +30,8 @@ export interface Store {
   replacePasskeys(passkey: Passkey): Promise<void>;
   /** Whether a setup code (its SHA-256) has already registered a passkey; each one works once. */
   enrollUsed(hash: string): Promise<boolean>;
-  useEnroll(hash: string): Promise<void>;
+  /** Marks a setup code used, in one step; false when it already was, so two registrations at once can't both use it. */
+  claimEnroll(hash: string): Promise<boolean>;
   setCounter(id: string, counter: number): Promise<void>;
   /** Replaces the session's pending challenge, which is for one action on one target. */
   putChallenge(session: string, pending: Pending, expires: number): Promise<void>;

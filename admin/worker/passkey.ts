@@ -20,7 +20,7 @@ const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.m
 /** What a Touch ID grant is bound to besides its action and target: the SHA-256 of the action's body. */
 export const bodyHash = (body: unknown) => sha256(canonical(body ?? {}));
 
-export async function sha256(text: string): Promise<string> {
+async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -86,9 +86,8 @@ export async function passkeyVerify(store: Store, request: Request, session: str
       };
       if (demo) await store.addPasskey(passkey);
       else {
-        if (!enroll) throw new SourceError(403, "enroll_required");
+        if (!enroll || !(await store.claimEnroll(await sha256(enroll)))) throw new SourceError(403, "enroll_required");
         await store.replacePasskeys(passkey);
-        await store.useEnroll(await sha256(enroll));
       }
     } else {
       const answer = response as AuthenticationResponseJSON;

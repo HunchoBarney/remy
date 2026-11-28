@@ -50,8 +50,8 @@ export class AdminStore extends DurableObject<Record<string, never>> {
     return this.sql.exec("SELECT 1 FROM enroll_used WHERE hash = ?", hash).toArray().length > 0;
   }
 
-  useEnroll(hash: string): void {
-    this.sql.exec("INSERT OR IGNORE INTO enroll_used (hash, at) VALUES (?, ?)", hash, Date.now());
+  claimEnroll(hash: string): boolean {
+    return this.sql.exec("INSERT INTO enroll_used (hash, at) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING hash", hash, Date.now()).toArray().length > 0;
   }
 
   replacePasskeys(passkey: Passkey): void {

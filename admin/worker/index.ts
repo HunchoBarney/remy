@@ -42,7 +42,7 @@ export default {
         addPasskey: async (passkey) => store.addPasskey(passkey),
         replacePasskeys: async (passkey) => store.replacePasskeys(passkey),
         enrollUsed: async (hash) => store.enrollUsed(hash),
-        useEnroll: async (hash) => store.useEnroll(hash),
+        claimEnroll: async (hash) => store.claimEnroll(hash),
         setCounter: async (id, counter) => store.setCounter(id, counter),
         putChallenge: async (session, pending, expires) => store.putChallenge(session, pending, expires),
         takeChallenge: async (session, now) => store.takeChallenge(session, now),
