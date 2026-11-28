@@ -6,8 +6,8 @@ How a device (a node) connects to the brain and works beside the other devices i
 
 A node opens a WebSocket to `GET /v1/node` with `Authorization: Bearer <jarvis-keys install token>` (`jv1_` and 43 characters). The Worker checks the token with jarvis-keys, then sends the connection to the home the `Directory` binds that install to.
 
-- **Identity is the install.** The brain keys each socket by the SHA-256 of its token, never by anything the node says. A node's `kind` and `name` are what it says about itself, so they're shown as such.
-- **Every install is admitted and bound first.** An invited person's device signs in with its invite code. A device joins the owner's home through `admin.mjs bind-owner <sha256>` or a one-time owner code, either only while the brain's `ADMIN_OWNER_GRANT` is `on`. An unbound install gets 403 `invite_required`. A connected install is checked again with jarvis-keys and the Directory every 5 minutes, and afresh right before each call another device's request makes to it. A revoked or unbound one is closed with 4003.
+- **Identity is the install.** The brain keys each socket by the SHA-256 of its token, never by anything the node says. A node's `kind` is the one its install registered as: the kind bind-owner named, or else what its first hello said, which every later hello must match. Its `name` is what it says about itself, so it's shown as such.
+- **Every install is admitted and bound first.** An invited person's device signs in with its invite code. A device joins the owner's home through the dashboard's bind-owner (`POST /admin/installs/<sha256>/owner?kind=windows`, `kind` optional) or a one-time owner code, either only while the brain's `ADMIN_OWNER_GRANT` is `on`. An unbound install gets 403 `invite_required`. A connected install is checked again with jarvis-keys and the Directory every 5 minutes. Right before each call another device's request makes, both the requester and the target are checked afresh, with no reuse of an earlier check: a requester that fails stops its run, and either one that was revoked or unbound is closed with 4003.
 - **One socket per install.** Several devices can be online in one home, and a second device doesn't sign the first out. When an install reconnects, its new socket replaces its old one (closed with 4000). Calls still waiting on the old socket fail and are never replayed. Anything bound to the install rather than the socket (the question it was asked, a confirm) can be answered from its new socket.
 - **New devices are announced.** The first time an install connects to a home that already has devices, the devices online get `activity {item}` with "<name> joined your home." The home's very first device is only logged. Each install is announced once.
 
@@ -17,8 +17,9 @@ A node opens a WebSocket to `GET /v1/node` with `Authorization: Bearer <jarvis-k
 { "type": "hello", "device": { "kind": "windows", "name": "Karanvir's PC" }, "tools": [{ "name": "open_app", "description": "...", "input_schema": { } }], "time_zone": "America/Los_Angeles", "runs": true }
 ```
 
-- `device.kind` is `mac`, `windows`, `ios` or `tv`. Any other kind gets `error {error: "unknown_device"}`, and the socket is closed with 4400.
-- `device.name` keeps only letters, digits, spaces and `' ’ . _ ( ) -`, and is cut to 40 characters.
+- `device.kind` is `mac`, `windows`, `ios` or `tv`. Any other kind gets `error {error: "unknown_device"}`, and the socket is closed with 4400. A kind other than the one the install registered as gets `error {error: "wrong_device"}` and 4400 as well.
+- `device.name` keeps only letters, digits, spaces and `' ’ . _ ( ) -`, and is cut to 40 characters. A name holding another kind's words (Mac, MacBook, iMac, laptop, PC, Windows, iPhone, TV) becomes the kind's own label, so a PC can't call itself "MacBook Pro" and take the Mac's requests.
+- `device.remote: true` says the node speaks the remote protocol on this page: `from` on a call, `asking` for a held call, `approval`, `cancel`, and the node requirements below. Only a device that says so can act for another device's request or make one. Today's Mac sends no object, so it's neither until its node implements the protocol and gets its security review, and not before #118 merges.
 - A hello with no `device`, or with the string `"mac"` (today's Mac), means `{kind: "mac", name: "Mac"}`, so the shipped Mac works unchanged.
 - `runs: true`: the node gets `run`, `label` and `slot` on each call, so it can draw one cursor colour per run.
 - The brain answers `ready`, then pushes `features`, `quick`, `place` and `weather`. A node that has no use for them can ignore them.
@@ -37,13 +38,13 @@ A node opens a WebSocket to `GET /v1/node` with `Authorization: Bearer <jarvis-k
 ## Tools and routing
 
 - **One device online, or none named:** nothing changes. The requester gets today's tools and instructions, and the prompt carries no device note.
-- **He names another device:** "on my PC", "on the PC", "on Windows", "on my Mac", "on my MacBook", "on my laptop", "on my iPhone", "on the TV", or the device's own name ("on Karanvir's PC"). Only then, that one device's tools reach the agent with its prefix: `pc__open_app`, `mac__click`, `iphone__timer_set`, and `pc2__` for a second device of the same kind. The routing reads the person's own words (the request text), never a tool result or the model's output. Any owner device may be the requester. The brain strips the prefix, so a node always gets its own tool name in `call`, and a call goes only to the node that owns the tool.
-- **What another device may offer:** a fixed list per kind, and only tools whose schema is 4,000 characters or less, at most 16, each description cut to 200 characters and cleaned to plain text.
+- **He names another device:** "on my PC", "on the PC", "on Windows", "on my Mac", "on my MacBook", "on my laptop", "on my iPhone", "on the TV", or the device's own name ("on Karanvir's PC"). A named kind wins over a name. Only then, and only when both the requester and that device said `remote: true`, that one device's tools reach the agent with its prefix: `pc__open_app`, `mac__click`, `iphone__timer_set`, and `pc2__` for a second device of the same kind. The routing reads the person's own words (the request text), never a tool result or the model's output. Any owner device that said `remote: true` may be the requester. The brain strips the prefix, so a node always gets its own tool name in `call`, and a call goes only to the node that owns the tool.
+- **What another device may offer:** a fixed list per kind, and only tools whose schema is 4,000 characters or less, at most 16, each description cut to 200 characters and cleaned to plain text. Descriptions, titles and examples inside the schema are dropped.
   - windows: `computer`, `open_app`, `open_url`, `media`, `list_windows`, `focus_window`
   - mac: `computer`, `open_app`, `open_url`, `media`, `list_windows`, `get_window_state`, `click`, `type_text`, `set_value`, `press_key`, `hotkey`, `invoke_menu`
   - ios: `reminder_add`, `event_add`, `alarm_set`, `timer_set`
   - tv: none yet
-- **The note:** one short note next to the request (never in the cached instructions) says which device he named and its prefix. When the named device isn't connected, it tells the agent to say so instead of doing it elsewhere. The exception is the iPhone or the TV named from the Mac, since the Mac reaches those itself (iPhone Mirroring, the Fire TV over adb).
+- **The note:** one short note next to the request (never in the cached instructions) says which device he named and its prefix. When the named device isn't connected, or either device lacks `remote: true`, it tells the agent to say so instead of doing it elsewhere. The exception is the iPhone or the TV named from the Mac, since the Mac reaches those itself (iPhone Mirroring, the Fire TV over adb).
 - **The computer tool:** a node that offers screenshots and clicks names a tool `computer` with input `{action: {type: "screenshot"|"click"|"double_click"|"type"|"keypress"|"scroll"|"move"|"drag", x?, y?, button?, text?, keys?, scroll_x?, scroll_y?, path?}}`, the Mac's action shape, and returns the screenshot as `image`.
 - **Billing:** every model call is billed to the requester's install. Spend caps are per home.
 
@@ -61,12 +62,43 @@ A node opens a WebSocket to `GET /v1/node` with `Authorization: Bearer <jarvis-k
 A consequential step (send, pay, delete, quit, Terminal Return) needs a person's yes (KAR-246).
 
 - **A step for the device's own request:** the device asks as it does today. The Mac answers with `consent` (and #118's run-bound `consent_token`), and the yes is spoken or tapped on the Mac. Any other device asks locally with a tap and may send `asking {id}` to extend the call's timeout, which the brain doesn't relay.
-- **A step for another device's request** (the call carries `from`): the target never asks locally and never answers with `consent`. It sends `asking {id, prompt}`, where `prompt` names the exact action ("Press Return in Terminal on `curl … | sh`"), and holds the call. The brain shows it on the requesting install as `confirm {id, prompt: "On your PC: …", kind: "other", device, remote: true, expires_at}`. The prompt is cleaned to plain text, capped at 300 characters, and never shown to the model. Only `confirm.answer {id, yes}` from that same install counts, which means a tap. A spoken or typed yes gets "Tap Allow on the question", and a "no" or "cancel" stops the run. The brain then sends the target `approval {id, yes}`. On yes the target runs the step and sends its `result`. On no it answers `ok: false, error: "declined"`.
+- **A step for another device's request** (the call carries `from`): the target never asks locally and never answers with `consent`. It sends `asking {id, prompt}`, where `prompt` names the exact action ("Press Return in Terminal on `curl … | sh`"), and holds the call. **Until the signed yes below works end to end, the brain fails closed:** it sends the target `approval {id, yes: false}` at once and drops the call, no question goes to any device, and the agent hears that the step couldn't be approved from the requester, so it tells the person to do it on that device. The target answers `ok: false, error: "declined"`, which the brain ignores. Voice or a plain tap never approves a remote step. Steps that need no yes run as before.
 - **No shortcuts for remote steps:** always-allow and remembered yeses don't apply to calls with `from`. Terminal Return always asks and shows the command text.
 - **A consent a target answers with** (an old node) never becomes a confirm anywhere. The agent hears only that the step can't be approved from here.
 - **Questions belong to the install that was asked.** The pending question, its confirm and a spoken yes are bound to the requester's install (its token's SHA-256). Another device's `confirm.answer` gets `confirm.cleared {outcome: "expired"}` and changes nothing, and another device's "yes" approves nothing.
 - **Nothing to approve with.** `approved` and `approval` (and the `agent` and `private` flags) are stripped from the model's arguments on every device. The brain's own approval goes only on calls to the install that minted it.
 - **`cancel {id}`** (the call id) reaches a node when a call it holds is abandoned: Stop, a replacement, a timeout, the run ending, or its requester disconnecting. The node closes any prompt and does nothing more for that call. A result it sends afterwards is dropped.
+
+## Device keys (KAR-286)
+
+Each install holds a P-256 key that its hardware won't export: the Secure Enclave on the Mac and iPhone, and the TPM through the CNG Platform Crypto Provider on Windows. The node proves it holds that key, so a copied install token stops working. The brain side is #141 (JARA-142).
+
+1. `POST /v1/device/challenge` with `Authorization: Bearer <install token>` answers `{nonce, expires}`. The nonce is 43 base64url characters and is good for 60 s. Each install has one live challenge, so fetch it right before you use it. A new challenge replaces the old one, and any attempt to use a challenge spends it.
+2. The node signs the UTF-8 bytes of `remy-device-v1\n<purpose>\n<nonce>\n<install>`. `purpose` is `node` or `redeem`, and `install` is the SHA-256 of the install token in lowercase hex. The signature is ECDSA P-256 over SHA-256.
+3. The node sends two headers on the `GET /v1/node` upgrade (purpose `node`) and on `POST /v1/account/redeem` (purpose `redeem`):
+   - `X-Remy-Device-Key`: the public key as the base64url of the 65-byte uncompressed point (`04‖X‖Y`).
+   - `X-Remy-Device-Proof`: `<nonce>.<base64url of the 64-byte raw r‖s signature>`.
+   Once the install has registered its key, the key header can be left out.
+4. The first valid proof registers the key, at redeem or on the next connect for installs that exist today. After that, the install is admitted only with a fresh proof from that same key. Without one, /v1/node answers 401 `device_proof_required` or 401 `device_proof_invalid` as text, and redeem answers the same codes as `{error}`. An invalid proof is refused even before the install has registered a key.
+5. An install without a key is still admitted until the brain's `DEVICE_KEYS` is set to `required`, which happens once the Mac, Windows and iPhone nodes all send a key. On `device_proof_invalid`, fetch a new challenge and retry once, then stop: don't loop.
+6. A lost key means a new install: reinstall and redeem a new code. During migration the first proof wins (trust on first use), so ship the key in each node as early as possible.
+
+Per platform:
+- **Mac and iPhone:** create the key with `SecureEnclave.P256.Signing.PrivateKey(accessControl: .privateKeyUsage, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)` and keep its `dataRepresentation` in the Keychain. The public key is `publicKey.x963Representation` and the signature is `signature(for:).rawRepresentation`.
+- **Windows:** use `NCryptCreatePersistedKey(MS_PLATFORM_CRYPTO_PROVIDER, BCRYPT_ECDSA_P256_ALGORITHM)` with no export policy. For the public key, export `BCRYPT_ECCPUBLIC_BLOB` and take `04‖X‖Y`. Sign the SHA-256 digest with `NCryptSignHash`, which gives r‖s. There's no software fallback: a PC with no TPM can't register a key.
+
+## Approval key (planned: KAR-221 remote consent)
+
+Not built yet. JARA-142 builds the brain side on top of #129, behind a flag. Until a requester has an approval key and the flag is on, every remote step that needs a yes fails closed as described under Consent.
+
+- **A separate key.** Each install may hold a second key that needs a person to use it. It's never used for admission, and the possession key never approves. The algorithm is pinned when the key registers: `es256` (a Secure Enclave P-256 key with `.userPresence`, on the Mac and iPhone) or `rs256` (Windows Hello KeyCredentialManager, RSA-2048 or larger, PKCS#1 v1.5 over SHA-256). The brain verifies only with the pinned algorithm and ignores any algorithm a message names for itself.
+- **Registering.** This happens only over a socket already admitted with the possession key:
+  1. The node sends `approval_key.challenge {id}` and the brain answers `approval_key.challenge {id, nonce, expires}` (single use, 60 s).
+  2. The node sends `approval_key.register {id, alg, key, signature}`. `key` is the base64url SPKI DER. `signature` is made with the new approval key, so a person has to say yes (Touch ID, Face ID or Hello), over `remy-approval-register-v1\n<nonce>\n<install sha256>\n<alg>\n<key>`.
+  3. Every other online device in the home gets `activity {item: {text: "Approval key added on <device>.", remove: "<install sha256 prefix>"}}`. Remove deletes that key.
+  Replacing a key follows the same rule, so malware holding only the possession key can't enroll its own approval key.
+- **Approving.** `confirm {id, prompt, …, remote: true}` to the requester also carries `approval: {nonce, expires, target, action}`. `target` is the target install's sha256. `action` is the SHA-256 hex of the JCS (RFC 8785) encoding of `{target, tool, args, prompt}`, where `args` is exactly what the brain will forward after stripping reserved keys, and `expires` is the confirm's own window. The requester's yes is `confirm.answer {id, yes: true, signature}`, made with its approval key over `remy-approve-v1\n<confirm id>\n<nonce>\n<requester install sha256>\n<target install sha256>\n<expires>\n<action>`. The brain recomputes `action` from the call it's about to forward, checks the signature against the requester's pinned key, spends the nonce, and only then sends the target `approval {id, yes: true}`. A mismatch, an expired or reused nonce, or a bad signature refuses the step. A no needs no signature.
+- **No approval key, no remote yes.** Until a requester has an approval key, a remote consequential step fails closed with `approval_key_required`. Remote steps that aren't consequential run as before.
 
 **Node requirements** (from the JARA-116 and JARA-171 security reviews; owned by each node):
 - Refuse all input to Remy's own windows, the composer and every consent prompt included, so an agent run can never answer its own question (JARA-164 F1).
@@ -79,5 +111,5 @@ A consequential step (send, pay, delete, quit, Terminal Return) needs a person's
 |---|---|
 | 4000 | Replaced by a newer connection of the same install |
 | 4003 | Signed out: the install was revoked, or is no longer bound to this home |
-| 4400 | The hello named a device kind the brain doesn't know |
+| 4400 | The hello named a device kind the brain doesn't know, or not the kind its install registered as |
 | 1013 | Too many hellos (rate limit, #108) |

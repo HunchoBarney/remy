@@ -21,7 +21,7 @@ import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { consequentialPress, screenWrite, type Write } from "./done.ts";
-import { DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
+import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 
 /** Arguments only the brain sets on a node call, never taken from the model, and never sent to a device other than the requester's. */
 const RESERVED = new Set(["approved", "approval", "agent", "private"]);
@@ -510,7 +510,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
     name,
     description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
-    parameters: t.input_schema as any,
+    parameters: (node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
     strict: false,
     execute: async (args: any) => {
       const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);

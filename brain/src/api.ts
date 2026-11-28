@@ -1,4 +1,5 @@
 import type { Accounts } from "./accounts.ts";
+import { KIND } from "./devices.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
@@ -330,7 +331,8 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "POST" && (owned || pathname === "/admin/owner-code") && !deps.ownerGrant) return error(403, "owner_grant_off");
   if (method === "POST" && owned) {
     const install = owned[1];
-    if (!HASH.test(install)) return error(400, "invalid");
+    const kind = new URL(request.url).searchParams.get("kind");
+    if (!HASH.test(install) || (kind !== null && !Object.hasOwn(KIND, kind))) return error(400, "invalid");
     const bound = deps.accounts.home(install);
     if (bound && bound !== OWNER && !bound.startsWith("install:")) return error(409, "already_bound");
     if (deps.admission) {
@@ -351,8 +353,9 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     }
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);
-    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
-    return json({ install, home: OWNER, tier: "developer" });
+    if (kind) deps.accounts.setKind(install, kind);
+    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(kind ? { kind } : {}) }));
+    return json({ install, home: OWNER, tier: "developer", ...(kind ? { kind } : {}) });
   }
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
   if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));

@@ -527,6 +527,19 @@ test("the owner puts a new Mac of his in his home by its install's hash, with no
   assert.equal(deps.accounts.home(await sha256(install(5))), null);
 });
 
+test("bind-owner can register the kind of device an install is; otherwise its first hello's kind is the one every later hello must say", async () => {
+  const { deps, call } = brain();
+  const pc = await sha256(install(1));
+  assert.deepEqual(await call("POST", `/admin/installs/${pc}/owner?kind=toaster`, ADMIN), { status: 400, body: { error: "invalid" } });
+  assert.deepEqual(await call("POST", `/admin/installs/${pc}/owner?kind=windows`, ADMIN), { status: 200, body: { install: pc, home: OWNER, tier: "developer", kind: "windows" } });
+  assert.equal(deps.accounts.kind(pc, "mac"), "windows");
+  const mac = await sha256(install(2));
+  assert.equal((await call("POST", `/admin/installs/${mac}/owner`, ADMIN)).status, 200);
+  assert.equal(deps.accounts.kind(mac, "mac"), "mac");
+  assert.equal(deps.accounts.kind(mac, "windows"), "mac");
+  assert.equal(deps.accounts.kind(await sha256(install(3)), "mac"), null);
+});
+
 test("bind-owner leaves the install where it was when jarvis-keys won't set it to developer", async () => {
   const { deps, call, keys } = brain();
   const anonymous = await sha256(install(1));
