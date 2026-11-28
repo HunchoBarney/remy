@@ -14,7 +14,7 @@ final class Voice {
     /// This long with no word to or from Remy, the session stops hearing the room; the wake word takes over.
     private static let listenFor: TimeInterval = 25
     /// This long after the person last spoke to Remy, the session closes.
-    private static let standbyFor: TimeInterval = 60
+    private static let standbyFor: TimeInterval = 20
     /// Said to someone else in the room: Live closes at once.
     private static let dismissals = ["not talking to you", "wasn't talking to you", "talking to someone else"]
     /// How long a request's transcript may trail its delegation.
@@ -213,7 +213,7 @@ final class Voice {
 
     private func makeSession() -> LiveSession {
         let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
-                                  config: LiveSessionConfig(instructions: Self.instructions, idleTimeoutS: 8))
+                                  config: LiveSessionConfig(instructions: Self.instructions, idleTimeoutS: 5))
         self.session = session
         sessionReady = false
         starting = false

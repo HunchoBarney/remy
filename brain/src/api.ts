@@ -1,5 +1,6 @@
 import type { Accounts } from "./accounts.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
+import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
 import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
 
@@ -18,6 +19,8 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** Puts an account on a paid plan (src/plans.ts), or back on the beta's caps with null; false when there's no such account. */
+  setPlan?(id: string, plan: Plan | null): boolean;
   /** The request log for the dashboard (src/requests.ts): the rollup here, each home's own rows on demand, and spend per day. */
   requests?: {
     stats: RequestStats;
@@ -131,7 +134,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     case "POST /v1/feedback": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
-      const stored = deps.inbox.feedback(install, body);
+      const stored = deps.inbox.feedback(install, body, deps.accounts.home(install));
       return "id" in stored ? json(stored, 201) : error(stored.status, stored.error);
     }
     default: {
@@ -143,10 +146,13 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   }
 }
 
-/** The feedback that attached each request, by request id. */
+/** The feedback that attached each request, by `${home} ${request id}`: a request id only attaches the sender's own request. */
 function attachments(inbox: Inbox): Map<string, { id: string; text: string }> {
   const attached = new Map<string, { id: string; text: string }>();
-  for (const note of inbox.feedbackList(500)) for (const id of note.requests) if (!attached.has(id)) attached.set(id, { id: note.id, text: note.text });
+  for (const note of inbox.feedbackList(500)) {
+    if (!note.home) continue;
+    for (const id of note.requests) if (!attached.has(`${note.home} ${id}`)) attached.set(`${note.home} ${id}`, { id: note.id, text: note.text });
+  }
   return attached;
 }
 
@@ -166,7 +172,7 @@ async function requestRoutes(pathname: string, query: URLSearchParams, limit: nu
     const rows = (await Promise.all(homes.map(async (name) => (await requests.list(name, filter)).map((row) => ({ ...row, home: name })))))
       .flat().sort((a, b) => b.at - a.at).slice(0, limit);
     const attached = attachments(inbox);
-    return json({ requests: rows.map((row) => ({ ...row, attached: attached.has(row.id) })) });
+    return json({ requests: rows.map((row) => ({ ...row, attached: attached.has(`${row.home} ${row.id}`) })) });
   }
   const one = /^\/admin\/requests\/([^/]+)$/.exec(pathname);
   if (one) {
@@ -183,7 +189,7 @@ async function requestRoutes(pathname: string, query: URLSearchParams, limit: nu
     }
     if (!found) return error(404, "not_found");
     const { home, row } = found;
-    const feedback = attachments(inbox).get(id);
+    const feedback = attachments(inbox).get(`${home} ${id}`);
     return json({ ...row, home, attached: !!feedback, ...(feedback ? { feedback } : {}) });
   }
   if (pathname === "/admin/failures") {
@@ -310,7 +316,16 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
       return error(502, "wipe_failed");
     }
     deps.requests?.stats.forget(id);
+    deps.inbox.forget(id);
     return json({ id, revoked: true, installs: installs.length - failed, failed });
+  }
+  const plan = /^\/admin\/accounts\/([^/]+)\/plan$/.exec(pathname);
+  if (method === "POST" && plan && deps.setPlan) {
+    const body = await readJSON(request, JSON_BYTES);
+    if (body instanceof Response) return body;
+    if (body.plan !== null && !isPlan(body.plan)) return error(400, "invalid");
+    if (!deps.setPlan(plan[1], body.plan)) return error(404, "not_found");
+    return json({ id: plan[1], plan: body.plan });
   }
   if (method === "GET" && pathname === "/admin/installs") {
     const home = new URL(request.url).searchParams.get("home") ?? undefined;

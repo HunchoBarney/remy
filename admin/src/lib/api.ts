@@ -87,7 +87,6 @@ const MESSAGES: Record<string, string> = {
   cancelled: "Cancelled",
   passkey: "Touch ID didn't verify",
   enroll_required: "Enter the setup code",
-  reissue_off: "New codes are off until the brain's admin is private",
   owner_grant_off: "Off: turn on ADMIN_OWNER_GRANT with wrangler",
   allowance_max: "That's past today's most",
   audit_unavailable: "Audit log unavailable, nothing was done",

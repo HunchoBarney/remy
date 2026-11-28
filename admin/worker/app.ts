@@ -41,14 +41,14 @@ type Run = (input: Record<string, unknown>) => Promise<{ reply: unknown; target?
 /** A POST route. Those in STEP_UP_ACTIONS change a person, a code or an allowance, so they need a Touch ID grant for that action and target. */
 type Action = { name: string; target?: string; run: Run };
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const PLANS = new Set<unknown>(["standard", "pro", null]);
+const PLANS = new Set<unknown>(["standard", "pro", "max", null]);
 const ids = (input: Record<string, unknown>) => {
   const list = input.ids;
   if (!Array.isArray(list) || list.length > 500 || !list.every((id) => typeof id === "string" && REQUEST_ID.test(id))) throw new SourceError(400, "invalid");
   return list as string[];
 };
 
-const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro" };
+const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro", max: "Max" };
 
 /** What a Touch ID confirmation approves, in words the owner can check: who, which Mac, how much. */
 async function approval(name: string, target: string, input: Record<string, unknown>, source: Source): Promise<string> {
