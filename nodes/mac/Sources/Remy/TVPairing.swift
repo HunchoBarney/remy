@@ -48,11 +48,14 @@ final class TVPairing {
                                 _ code: @escaping @Sendable (_ length: Int) async -> String?) async throws -> Void
     /// Checks a Roku lets Remy control it and remembers it: TVError.rokuLimited while Control by mobile apps is Limited.
     typealias PairRoku = @Sendable (_ tv: TVFound) async throws -> Void
+    /// Whether a Roku answers at an address he typed, so it's set up as a Roku rather than a Fire TV.
+    typealias IsRoku = @Sendable (_ host: String) async -> Bool
 
     @ObservationIgnored private let find: Find
     @ObservationIgnored private let probe: Probe
     @ObservationIgnored private let pair: Pair
     @ObservationIgnored private let pairRoku: PairRoku
+    @ObservationIgnored private let isRoku: IsRoku
     @ObservationIgnored private let every: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var waitingCode: CheckedContinuation<String?, Never>?
@@ -63,8 +66,9 @@ final class TVPairing {
          probe: @escaping Probe = { await TVPairing.adbPort($0) },
          pair: @escaping Pair = { tv, prompted, _ in try await TVLink.shared.pair(tv, promptWait: .seconds(120), prompted: prompted) },
          pairRoku: @escaping PairRoku = { _ = try await Roku.pair($0) },
+         isRoku: @escaping IsRoku = { await Roku.answers($0) },
          every: Duration = .seconds(2)) {
-        (self.find, self.probe, self.pair, self.pairRoku, self.every) = (find, probe, pair, pairRoku, every)
+        (self.find, self.probe, self.pair, self.pairRoku, self.isRoku, self.every) = (find, probe, pair, pairRoku, isRoku, every)
     }
 
     /// Looks for TVs, and pairs with the only one.
@@ -98,7 +102,13 @@ final class TVPairing {
             state = .failed(nil, "That isn't an address on this Wi-Fi.")
             return
         }
-        pick(TVFound(name: host, host: host))
+        stop()
+        let mine = attempt
+        task = Task { [weak self, isRoku] in
+            let roku = await isRoku(host)
+            guard let self, self.attempt == mine, !Task.isCancelled else { return }
+            self.pick(TVFound(name: host, host: host, brand: roku ? .roku : .fireTV))
+        }
     }
 
     /// The code or PIN the TV shows, typed in.

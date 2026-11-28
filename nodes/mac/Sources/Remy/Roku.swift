@@ -196,6 +196,28 @@ enum Roku {
         return name
     }
 
+    /// Whether a Roku answers at `host`, a Limited one included.
+    nonisolated static func answers(_ host: String, link: RokuLink = RokuHTTP()) async -> Bool {
+        do {
+            _ = try await RokuTV(host: host, link: link).device()
+            return true
+        } catch TVError.rokuLimited {
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Whether a TV tool goes to a Roku: setup with an address goes to whatever answers there, every other call to the
+    /// saved TV's kind.
+    nonisolated static func meant(_ tool: String, _ args: [String: JSONValue], settings: TVSettings,
+                                  link: RokuLink = RokuHTTP()) async -> Bool {
+        guard tool == "tv_setup", settings.enabled, let host = args["host"]?.string.flatMap(TV.cleanHost) else {
+            return settings.brand == TVFound.Brand.roku.rawValue
+        }
+        return await answers(host, link: link)
+    }
+
     static func setup(_ args: [String: JSONValue], link: RokuLink, settings: TVSettings, defaults: UserDefaults,
                       confirm: (String) -> NodeResult?) async throws -> NodeResult {
         let said = args["host"]?.string.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }

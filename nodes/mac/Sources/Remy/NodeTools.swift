@@ -179,7 +179,7 @@ final class NodeTools {
             case _ where TV.names.contains(tool):
                 if !TV.reads.contains(tool) { try claimTV() }
                 let settings = TVSettings(.standard)
-                if settings.brand == TVFound.Brand.roku.rawValue { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
+                if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
             case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval)
             default: return .failed("This Mac has no tool called \(tool).")
