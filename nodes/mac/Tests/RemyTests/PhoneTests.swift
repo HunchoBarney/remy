@@ -113,6 +113,12 @@ struct PhoneTests {
         #expect(PhoneSafety.question(action: "submit", label: nil, point: nil, size: FakePhone.size, screen: slack, app: "Slack") != nil)
     }
 
+    @Test func aMessageNamingABankAsksInsteadOfBeingRefused() async {
+        let fake = FakePhone(["chat": .init(lines: ["Sam", "Chase@300,700", "iMessage@200,1180"], returned: "chat")], start: "chat")
+        let driver = PhoneDriver(fake)
+        #expect(await driver.call("phone_type", ["text": "which bank?", "submit": true]).consent == "Press Return to send what's typed on your iPhone?")
+    }
+
     @Test func afterAYesTheSameTextTypedAgainIsTyped() async {
         let fake = FakePhone(["chat": .init(lines: ["# general", "Message #general@250,1180"], returned: "chat")], start: "chat")
         let driver = PhoneDriver(fake)

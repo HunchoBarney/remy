@@ -489,7 +489,8 @@ private struct Step {
         if PhoneScreen.asksForPassword(shot.texts) {
             return .failed("Refused: this iPhone screen asks for a password or PIN, and I never type those. He can type it on the phone.")
         }
-        if submit, let blocked = settings.blockedName(text) { return returnBlocked(blocked) }
+        let launch = submit && (phone.place != nil || !PhoneSafety.composing(shot.texts))
+        if launch, let blocked = settings.blockedName(text) { return returnBlocked(blocked) }
         if !text.isEmpty, let question = PhoneSafety.question(action: "type", label: nil, point: nil, size: shot.size, screen: shot.texts, app: phone.app),
            let stop = confirm(question) { return stop }
         var now = shot
@@ -500,7 +501,7 @@ private struct Step {
             if PhoneSafety.drafting(text, before: shot.texts, after: now.texts, size: now.size) { phone.draft = true }
         }
         if submit {
-            if let blocked = now.texts.lazy.compactMap({ settings.blockedName($0.text) }).first { return returnBlocked(blocked) }
+            if launch, let blocked = now.texts.lazy.compactMap({ settings.blockedName($0.text) }).first { return returnBlocked(blocked) }
             if let question = PhoneSafety.question(action: "submit", label: nil, point: nil, size: now.size, screen: now.texts, app: phone.app, drafted: phone.draft) {
                 if let stop = confirm(question) {
                     if !text.isEmpty { phone.held = text }
