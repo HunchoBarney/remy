@@ -1,5 +1,5 @@
 import type { Accounts } from "./accounts.ts";
-import { bearer, type InstallAdmin, type InstallRef, type InstallTier, INSTALL_TOKEN, sha256, tierFor } from "./homes.ts";
+import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
 
 /** Largest bodies each route reads. */
@@ -87,6 +87,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   if (status === 401 || status === 403) return error(401, "unknown_install");
   if (status !== 200) return error(503, "unavailable");
   const install = await sha256(token);
+  if ((route === "POST /v1/feedback" || route === "POST /v1/crash-reports") && !deps.accounts.account(install)) return error(403, "no_account");
   switch (route) {
     case "GET /v1/account": {
       const account = deps.accounts.account(install);
@@ -197,6 +198,27 @@ async function admin(request: Request, pathname: string, method: string, deps: A
     const home = deps.accounts.unbind(install)!;
     await deps.signOut?.(home);
     return json({ install, home, revoked: true });
+  }
+  const owned = /^\/admin\/installs\/([^/]+)\/owner$/.exec(pathname);
+  if (method === "POST" && owned) {
+    const install = owned[1];
+    if (!HASH.test(install)) return error(400, "invalid");
+    const bound = deps.accounts.home(install);
+    if (bound && bound !== OWNER && !bound.startsWith("install:")) return error(409, "already_bound");
+    if (deps.admission) {
+      let state: InstallState;
+      try {
+        state = await deps.admission.getInstall({ tokenHash: install });
+      } catch {
+        return error(502, "keys_unavailable");
+      }
+      if (!state.ok) return error(404, "unknown_install");
+      if (state.revoked) return error(410, "revoked");
+    }
+    if (!(await setTier(deps.admission, { tokenHash: install }, "developer"))) return error(502, "keys_unavailable");
+    if (bound !== OWNER) deps.accounts.unbind(install);
+    deps.accounts.bind(install, OWNER);
+    return json({ install, home: OWNER, tier: "developer" });
   }
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
   if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));

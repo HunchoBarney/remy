@@ -13,6 +13,7 @@
 //   revoke-install <sha256>    unbind one install, the owner's included, revoke it at jarvis-keys and close its socket;
 //                              a unique prefix of the hash will do
 //   owner-code                 a one-time code (15 minutes) that signs one Mac in to the owner's home
+//   bind-owner <sha256>        put one install (its token's full SHA-256) in the owner's home as a developer, without a code
 //   admit [--dry]              the backfill: give every known install its tier at jarvis-keys and read it back
 //   feedback [--limit N]       the newest feedback
 //   crashes [--limit N]        the newest crash and hang reports
@@ -25,6 +26,9 @@ const has = (name) => {
   if (at !== -1) rest.splice(at, 1);
   return at !== -1;
 };
+// Text from testers never reaches the terminal with its control characters (ESC, OSC and the rest), so it can't
+// rewrite the screen, set the clipboard or plant links.
+const safe = (value) => String(value ?? "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
 const flag = (name) => {
   const at = rest.indexOf(`--${name}`);
   return at === -1 ? undefined : rest.splice(at, 2)[1];
@@ -63,7 +67,7 @@ switch (command) {
   }
   case "accounts":
     for (const row of (await call("GET", "/admin/accounts")).accounts) {
-      console.log([row.id, row.name ?? "-", row.used ? "code used" : "code unused", row.signedIn ? "signed in" : "signed out", row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
+      console.log([row.id, safe(row.name ?? "-"), row.used ? "code used" : "code unused", row.signedIn ? "signed in" : "signed out", row.revoked ? "revoked" : "active", new Date(row.at).toISOString().slice(0, 10)].join("\t"));
     }
     break;
   case "usage": {
@@ -91,6 +95,9 @@ switch (command) {
     console.log(await call("POST", `/admin/installs/${matches[0].install}/revoke`));
     break;
   }
+  case "bind-owner":
+    console.log(await call("POST", `/admin/installs/${encodeURIComponent((rest[0] ?? "").toLowerCase())}/owner`));
+    break;
   case "owner-code": {
     const { code, expires } = await call("POST", "/admin/owner-code");
     console.log(`${code}  (signs one Mac in to the owner's home; good until ${new Date(expires).toISOString()})`);
@@ -109,18 +116,18 @@ switch (command) {
   }
   case "feedback":
     for (const row of (await call("GET", `/admin/feedback?limit=${limit}`)).feedback) {
-      console.log(`${row.day}  ${row.app.version ?? "?"} (${row.app.build ?? "?"})  ${row.os ?? ""}  requests: ${row.requests.join(", ") || "-"}\n  ${row.text.replace(/\n/g, "\n  ")}${row.gaze ? `\n  gaze: ${JSON.stringify(row.gaze)}` : ""}\n`);
+      console.log(`${safe(row.day)}  ${safe(row.app.version ?? "?")} (${safe(row.app.build ?? "?")})  ${safe(row.os)}  requests: ${safe(row.requests.join(", ")) || "-"}\n  ${safe(row.text).replace(/\n/g, "\n  ")}${row.gaze ? `\n  gaze: ${JSON.stringify(row.gaze)}` : ""}\n`);
     }
     break;
   case "crashes":
     for (const row of (await call("GET", `/admin/crashes?limit=${limit}`)).crashes) {
-      console.log([row.id, row.day, `${row.app.version ?? "?"} (${row.app.build ?? "?"})`, row.os ?? "-", row.arch ?? "-", `${Math.round(row.bytes / 1024)} KB`].join("\t"));
+      console.log([row.id, row.day, `${row.app.version ?? "?"} (${row.app.build ?? "?"})`, row.os ?? "-", row.arch ?? "-", `${Math.round(row.bytes / 1024)} KB`].map(safe).join("\t"));
     }
     break;
   case "crash":
     console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
     break;
   default:
-    console.error("Usage: admin.mjs invite [name] | reissue <id> | accounts | usage | revoke <id> | installs [home] | revoke-install <sha256> | owner-code | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
+    console.error("Usage: admin.mjs invite [name] | reissue <id> | accounts | usage | revoke <id> | installs [home] | revoke-install <sha256> | owner-code | bind-owner <sha256> | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
     process.exit(2);
 }

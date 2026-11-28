@@ -4,8 +4,9 @@
 # With an R2 API token in the login Keychain (config.sh), it goes through
 # R2's S3 API with the curl that ships with macOS: a single SigV4-signed PUT
 # takes up to 5 GiB, and the token's key ID and secret reach curl on stdin,
-# never on its command line. Without one it uses wrangler and the Cloudflare
-# login already on this Mac (`wrangler login`), which stops at 300 MiB.
+# never on its command line. Without one it uses the pinned wrangler
+# (wrangler.sh) and the Cloudflare login already on this Mac, which stops at
+# 300 MiB.
 #
 #   scripts/release/r2.sh put build/Remy-0.1.1.dmg Remy-0.1.1-2.dmg application/x-apple-diskimage
 #   scripts/release/r2.sh put appcast.xml appcast.xml application/rss+xml "public, max-age=300"
@@ -16,7 +17,7 @@ source "$(cd "$(dirname "$0")" && pwd)/config.sh"
 key_id="$(security find-generic-password -s "$REMY_R2_KEYCHAIN_SERVICE" 2>/dev/null | sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p' || true)"
 
 if [ -z "$key_id" ]; then
-    wrangler() { npx --yes "wrangler@$WRANGLER_VERSION" "$@"; }
+    wrangler() { "$(dirname "$0")/wrangler.sh" "$@"; }
     case "${1:-}" in
         put)
             FILE="$2" KEY="$3" TYPE="${4:-application/octet-stream}" CACHE="${5:-}"
