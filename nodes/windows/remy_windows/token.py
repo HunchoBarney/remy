@@ -1,7 +1,7 @@
 """This PC's jarvis-keys install token: registered once, the way the Mac does
 (POST /v1/installs on jarvis-keys), and kept only in Windows Credential
 Manager for the signed-in user. The token is never printed or logged;
-"remy-node token-hash" shows its SHA-256, which is what the owner binds."""
+"python -m remy_windows token-hash" shows its SHA-256, which is what the owner binds."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def install_token(store: CredentialStore | None = None, register: bool = True,
     if token and TOKEN_PATTERN.match(token):
         return token
     if not register:
-        raise RegistrationError("This PC has no install token yet. Run: remy-node register")
+        raise RegistrationError("This PC has no install token yet. Run: python -m remy_windows register")
     device = store.read(DEVICE_TARGET)
     if not device or not re.fullmatch(r"[0-9a-f]{32}", device):
         device = secrets.token_hex(16)

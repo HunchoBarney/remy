@@ -1,19 +1,20 @@
 """The Qt side of the node, all on the Qt thread: one click-through agent
-cursor per run, the consent prompt and the tray icon. Calls arrive from the
+cursor per run, the consent prompt, the "working from" badge for a run another
+device asked for, and the tray icon. Calls arrive from the
 asyncio thread as queued signals; nothing here opens a port or a pipe."""
 
 from __future__ import annotations
 
 import ctypes
 import threading
+import time
 from ctypes import wintypes
 from typing import Callable
 
-from PySide6.QtCore import (QEasingCurve, QObject, QPoint, QPointF, QRectF, Qt, QTimer, QVariantAnimation,
+from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation,
                             Signal, Slot)
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QPushButton, QSystemTrayIcon,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from . import cursor as look
 from .surface import Rect, Surface
@@ -144,26 +145,62 @@ def input_is_from_person() -> bool:
     return source.originId in (1, 4)
 
 
-class PromptWindow(QWidget):
-    """The consent question, on this PC only. It takes the person's own click,
-    tap or Y/N key; input the node (or any program) injects is dropped before
-    Qt sees it, and the window is left out of screen captures so the
-    question never reaches the brain in a screenshot."""
+class PersonOnly(QWidget):
+    """A window that only the person's own input reaches: input the node (or any program) injects with
+    SendInput or a posted message is dropped before Qt sees it."""
+
+    def nativeEvent(self, event_type, message):
+        msg = wintypes.MSG.from_address(int(message))
+        if any(low <= msg.message <= high for low, high in _INPUT_MESSAGES) and not input_is_from_person():
+            return True, 0
+        return False, 0
+
+
+class Choice(QLabel):
+    """A button drawn as a label: it exposes no UI Automation Invoke, so no program can press it
+    without real input, and it acts only on a release of a press that started on it."""
+
+    def __init__(self, text: str, name: str, act: Callable[[], None]):
+        super().__init__(text, objectName=name)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._act = act
+        self._pressed = False
+
+    def mousePressEvent(self, event) -> None:
+        self._pressed = event.button() == Qt.MouseButton.LeftButton
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self._act()
+        self._pressed = False
+
+
+class PromptWindow(PersonOnly):
+    """The consent question, on this PC only. It takes the person's own click or tap, or Y/N once they
+    have clicked into it: it never takes focus on its own, so keys meant for another window can't
+    answer it. It ignores everything for ARM_S after it appears, so a click aimed at something that was
+    there a moment ago can't answer it either. It is left out of screen captures so the question never
+    reaches the brain in a screenshot."""
+
+    ARM_S = 0.7
 
     def __init__(self, prompt: str, label: str, slot: int, answer: Callable[[bool], None]):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._answer = answer
         self._answered = False
+        self.shown_at: float | None = None
         color = QColor(*look.slot_color(slot))
         self.setStyleSheet(
             "#card { background: #1c1c1f; border: 2px solid %s; border-radius: 16px; }"
             "QLabel { color: #f2f2f2; }"
-            "QPushButton { font: 600 13pt 'Segoe UI'; padding: 10px 24px; border-radius: 10px; }"
-            "#yes { background: %s; color: %s; border: none; }"
-            "#no { background: #3a3a40; color: #f2f2f2; border: none; }" % (
+            "#yes, #no { font: 600 13pt 'Segoe UI'; padding: 10px 24px; border-radius: 10px; }"
+            "#yes { background: %s; color: %s; }"
+            "#no { background: #3a3a40; color: #f2f2f2; }" % (
                 color.name(), color.name(),
                 "#111" if color.lightnessF() > 0.62 else "white"))
         card = QWidget(self, objectName="card")
@@ -178,31 +215,27 @@ class PromptWindow(QWidget):
         text = QLabel(prompt, wordWrap=True)
         text.setFont(QFont("Segoe UI Semibold", 15))
         text.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-        hint = QLabel("Press Y for yes, N for no.")
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        hint = QLabel("Click Yes or Not now.")
         hint.setFont(QFont("Segoe UI", 9))
         row = QHBoxLayout()
         row.addStretch(1)
-        no = QPushButton("Not now", objectName="no")
-        yes = QPushButton("Yes", objectName="yes")
-        for button in (no, yes):
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setAutoDefault(False)
-            row.addWidget(button)
-        no.clicked.connect(lambda: self.settle(False))
-        yes.clicked.connect(lambda: self.settle(True))
+        self.no = Choice("Not now", "no", lambda: self.settle(False))
+        self.yes = Choice("Yes", "yes", lambda: self.settle(True))
+        row.addWidget(self.no)
+        row.addWidget(self.yes)
         for widget in (header, text, hint):
             layout.addWidget(widget)
         layout.addLayout(row)
         self.setFixedWidth(520)
         self.adjustSize()
 
-    def nativeEvent(self, event_type, message):
-        msg = wintypes.MSG.from_address(int(message))
-        if any(low <= msg.message <= high for low, high in _INPUT_MESSAGES) and not input_is_from_person():
-            return True, 0
-        return False, 0
+    def armed(self) -> bool:
+        return self.shown_at is not None and time.monotonic() - self.shown_at >= self.ARM_S
 
     def keyPressEvent(self, event) -> None:
+        if event.isAutoRepeat() or not self.isActiveWindow():
+            return
         if event.key() == Qt.Key.Key_Y:
             self.settle(True)
         elif event.key() in (Qt.Key.Key_N, Qt.Key.Key_Escape):
@@ -214,12 +247,13 @@ class PromptWindow(QWidget):
         self.show()
         user32.SetWindowDisplayAffinity(int(self.winId()), 0x11)
         self.raise_()
-        self.activateWindow()
+        self.shown_at = time.monotonic()
 
     def settle(self, yes: bool) -> None:
-        if not self._answered:
-            self._answered = True
-            self._answer(yes)
+        if self._answered or not self.armed():
+            return
+        self._answered = True
+        self._answer(yes)
         self.close()
 
     def closeEvent(self, event) -> None:
@@ -227,6 +261,39 @@ class PromptWindow(QWidget):
             self._answered = True
             self._answer(False)
         super().closeEvent(event)
+
+
+class RemoteBadge(PersonOnly):
+    """"Remy is working from <device>" at the top of the screen while a run another device asked for
+    acts on this PC, with a Stop that takes only the person's own click."""
+
+    def __init__(self, device: str, on_stop: Callable[[], None]):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.Tool)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setStyleSheet("#pill { background: #1c1c1f; border: 1px solid #3ccf6e; border-radius: 18px; }"
+                           "QLabel { color: #f2f2f2; font: 600 11pt 'Segoe UI'; }"
+                           "#stop { background: #e85262; color: white; padding: 4px 14px; border-radius: 12px; }")
+        pill = QWidget(self, objectName="pill")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(pill)
+        row = QHBoxLayout(pill)
+        row.setContentsMargins(18, 8, 8, 8)
+        row.setSpacing(14)
+        self.text = QLabel(f"Remy is working from {device}")
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self.text)
+        row.addWidget(Choice("Stop", "stop", on_stop))
+        self.adjustSize()
+
+    def show_top(self) -> None:
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.move(screen.center().x() - self.width() // 2, screen.top() + 12)
+        self.show()
+        self.raise_()
 
 
 STATE_COLORS = {"connected": "#3ccf6e", "connecting": "#9a9aa2", "offline": "#9a9aa2",
@@ -258,11 +325,17 @@ class QtSurface(QObject, Surface):
     _ask = Signal(str, str, str, int, object)
     _close = Signal(str)
     _state = Signal(str, str)
+    _remote = Signal(str, str)
+    _remote_hide = Signal(str)
 
-    def __init__(self, on_stop: Callable[[], None], on_quit: Callable[[], None]):
+    def __init__(self, on_stop: Callable[..., None], on_quit: Callable[[], None]):
+        """on_stop(run=None): stop that run, or every run on this PC."""
         super().__init__()
         self.cursors: dict[str, CursorWindow] = {}
         self.prompts: dict[str, PromptWindow] = {}
+        self.waiting: list[tuple[str, PromptWindow]] = []
+        self.badges: dict[str, RemoteBadge] = {}
+        self._on_stop = on_stop
         self._rects: list[Rect] = []
         self._rects_lock = threading.Lock()
         self._cursor.connect(self._on_cursor)
@@ -271,11 +344,13 @@ class QtSurface(QObject, Surface):
         self._ask.connect(self._on_ask)
         self._close.connect(self._on_close)
         self._state.connect(self._on_state)
+        self._remote.connect(self._on_remote)
+        self._remote_hide.connect(self._on_remote_hide)
         self.tray = QSystemTrayIcon(_tray_icon(STATE_COLORS["connecting"]))
         menu = QMenu()
         self.status_action = QAction(STATE_TEXT["connecting"], menu, enabled=False)
         stop = QAction("Stop Remy on this PC", menu)
-        stop.triggered.connect(on_stop)
+        stop.triggered.connect(lambda: on_stop())
         quit_ = QAction("Quit Remy", menu)
         quit_.triggered.connect(on_quit)
         menu.addAction(self.status_action)
@@ -310,6 +385,12 @@ class QtSurface(QObject, Surface):
     def set_state(self, state, detail=""):
         self._state.emit(state, detail)
 
+    def show_remote(self, run, device):
+        self._remote.emit(run, device)
+
+    def hide_remote(self, run):
+        self._remote_hide.emit(run)
+
     # Qt thread.
     @Slot(str, int, str, float, float, str)
     def _on_cursor(self, run, slot, label, x, y, action):
@@ -334,20 +415,42 @@ class QtSurface(QObject, Surface):
     def _on_ask(self, call_id, prompt, label, slot, answer):
         def settled(yes: bool) -> None:
             self.prompts.pop(call_id, None)
-            self._publish_rects()
+            self._next_prompt()
             answer(yes)
 
-        window = PromptWindow(prompt, label, slot, settled)
-        self.prompts[call_id] = window
-        window.show_centered()
+        self.waiting.append((call_id, PromptWindow(prompt, label, slot, settled)))
+        self._next_prompt()
+
+    def _next_prompt(self) -> None:
+        """One question on screen at a time, each armed afresh, so stacked questions can't be answered
+        by a click meant for the one before."""
+        if not self.prompts and self.waiting:
+            call_id, window = self.waiting.pop(0)
+            self.prompts[call_id] = window
+            window.show_centered()
         self._publish_rects()
 
     @Slot(str)
     def _on_close(self, call_id):
+        for queued in [entry for entry in self.waiting if entry[0] == call_id]:
+            self.waiting.remove(queued)
+            queued[1]._answered = True
+            queued[1].deleteLater()
         if window := self.prompts.pop(call_id, None):
             window._answered = True
             window.close()
-        self._publish_rects()
+        self._next_prompt()
+
+    @Slot(str, str)
+    def _on_remote(self, run, device):
+        if run not in self.badges:
+            badge = self.badges[run] = RemoteBadge(device, lambda: self._on_stop(run))
+            badge.show_top()
+
+    @Slot(str)
+    def _on_remote_hide(self, run):
+        if badge := self.badges.pop(run, None):
+            badge.close()
 
     def _publish_rects(self):
         rects = [(float(w.x()), float(w.y()), float(w.width()), float(w.height())) for w in self.prompts.values()]

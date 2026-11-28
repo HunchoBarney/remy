@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 import os
 from typing import Any
 
 import pytest
 
-from remy_windows.policy import WindowInfo
+from remy_windows.policy import Focus, WindowInfo
 from remy_windows.surface import Surface
 from remy_windows.tools import ToolBox
 
 OWN_PID = 4242
-NOTEPAD = WindowInfo(pid=100, process="Notepad.exe", class_name="Notepad", title="Untitled - Notepad")
+NOTEPAD = WindowInfo(pid=100, process="Notepad.exe", class_name="Notepad", title="Untitled - Notepad", hwnd=1)
+EDITOR = Focus(name="Text editor", control_type="Document", class_name="RichEditD2DPT")
 
 
 class FakeDesktop:
@@ -26,17 +26,23 @@ class FakeDesktop:
         self.at: WindowInfo | None = NOTEPAD
         self.front: WindowInfo | None = NOTEPAD
         self.label = ""
-        self.focused = ("Text editor", False)
+        self.focused: Focus = EDITOR
+        self.line: str | None = None  # what command_line() reads
+        self.dialog = ""
         self.windows: list[tuple[int, WindowInfo]] = [(1, NOTEPAD)]
+        self.shown: list[tuple[int, WindowInfo]] | None = None  # visible_windows(); defaults to windows
+        self.redacted: list = []
+        self.on_type = None
         self.apps = [("Notepad", "notepad-id"), ("Google Chrome", "chrome-id"), ("Uninstall Chrome", "x")]
         self.on_window_at = None
 
     def primary_logical(self):
         return 1920, 1080
 
-    def screenshot_png(self):
+    def screenshot_png(self, redact=()):
         from PIL import Image
 
+        self.redacted = list(redact)
         out = io.BytesIO()
         Image.new("RGB", (1920, 1080), "white").save(out, format="PNG")
         return out.getvalue()
@@ -48,6 +54,21 @@ class FakeDesktop:
 
     def foreground(self):
         return self.front
+
+    def foreground_hwnd(self):
+        return self.front.hwnd if self.front else 0
+
+    def visible_windows(self):
+        return list(self.windows if self.shown is None else self.shown)
+
+    def window_rect(self, hwnd):
+        return (float(hwnd), 0.0, float(hwnd) + 100, 100.0)
+
+    def dialog_text(self, hwnd):
+        return self.dialog
+
+    def command_line(self):
+        return self.line
 
     def element_label_at(self, x, y):
         return self.label
@@ -75,8 +96,15 @@ class FakeDesktop:
     def press(self, keys):
         self.actions.append(("press", tuple(keys)))
 
-    def type_text(self, text):
-        self.actions.append(("type", text))
+    def type_text(self, text, stopped=lambda: False):
+        typed = ""
+        for char in text:
+            if stopped():
+                break
+            typed += char
+            if self.on_type:
+                self.on_type(typed)
+        self.actions.append(("type", typed))
 
     def media(self, key):
         self.actions.append(("media", key))
@@ -100,7 +128,7 @@ class FakeDesktop:
 
     def launch(self, path):
         self.actions.append(("launch", path))
-        self.windows.insert(0, (99, WindowInfo(pid=7, process="notepad.exe", title="Untitled - Notepad")))
+        self.windows.insert(0, (99, WindowInfo(pid=7, process="notepad.exe", title="Untitled - Notepad", hwnd=99)))
 
     def open_url(self, url):
         self.actions.append(("open_url", url))
@@ -117,6 +145,7 @@ class ScriptedSurface(Surface):
         self.hidden: list[str] = []
         self.rects: list = []
         self.states: list[str] = []
+        self.remote: list[tuple] = []
 
     def show_cursor(self, run, slot, label, x, y, action):
         self.cursors.append((run, slot, label, x, y, action))
@@ -137,6 +166,12 @@ class ScriptedSurface(Surface):
 
     def set_state(self, state, detail=""):
         self.states.append(state)
+
+    def show_remote(self, run, device):
+        self.remote.append(("show", run, device))
+
+    def hide_remote(self, run):
+        self.remote.append(("hide", run))
 
 
 async def direct(fn, *args):

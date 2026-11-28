@@ -1,7 +1,17 @@
 """The brain link: one outbound WebSocket to the brain's GET /v1/node, the
-hello, each call run as its own task, asking/cancel for consent, and
-reconnects with backoff. Calls are never replayed, so a dropped socket
-ends every call in flight."""
+hello, each call run as its own task, consent, and reconnects with backoff.
+Calls are never replayed, so a dropped socket ends every call in flight.
+
+Consent has two shapes. A call from this PC's own request asks with the tap
+prompt on this PC and sends `asking {id}` only to extend the call's timeout.
+A call from another device's request (it carries `from`) never asks here: it
+sends `asking {id, prompt}`, the brain asks on the requesting device, and
+only a top-level `approval {id, yes}` for a call held in that question
+answers it. While such a run acts, the PC shows "Remy is working from <from>".
+
+A confirm the brain relays here for a step on another device (`remote: true`)
+is declined at once: approving one from the PC needs Windows Hello (KAR-292),
+and a click or a spoken yes never counts."""
 
 from __future__ import annotations
 
@@ -13,16 +23,17 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import connect as _connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from .surface import Surface
 from .token import USER_AGENT
-from .tools import TOOLS, Call, Result, ToolBox, failed
+from .tools import TOOLS, Call, Result, ToolBox, failed, strip_reserved
 
 log = logging.getLogger("remy.node")
 
 PROMPT_TIMEOUT_S = 290
+REMOTE_IDLE_S = 30  # the "working from" indicator goes once a remote run has had no call for this long
 CLOSE_REPLACED, CLOSE_REVOKED = 4000, 4003
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -39,6 +50,14 @@ def is_loopback(url: str) -> bool:
     return urlsplit(url).hostname in LOOPBACK
 
 
+class connect(_connect):
+    """websockets' connect, following no redirects: on a cross-origin redirect it would send the
+    Authorization header, and with it the install token, to the other origin."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
+
+
 class Node:
     def __init__(self, url: str, token: Callable[[], str], toolbox: ToolBox, surface: Surface,
                  name: str, time_zone: str, ssl_context: Any = None):
@@ -52,6 +71,9 @@ class Node:
         self.ws = None
         self.state = "connecting"
         self.calls: dict[str, tuple[Call, asyncio.Task]] = {}
+        self.approvals: dict[str, asyncio.Future[bool]] = {}
+        self.remote_runs: dict[str, str] = {}
+        self._remote_idle: dict[str, asyncio.TimerHandle] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self._send_lock = asyncio.Lock()
         self._stopping = False
@@ -138,18 +160,35 @@ class Node:
         for call_id in list(self.calls):
             self._cancel(call_id)
         self.surface.hide_all()
+        for run in list(self.remote_runs):
+            self._hide_remote(run)
 
     # ------------------------------------------------------------ messages
 
     def _handle(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
         if kind == "call":
-            call = Call(id=str(message.get("id")), tool=str(message.get("tool")), args=message.get("args") or {},
-                        run=message.get("run"), label=message.get("label"), slot=message.get("slot"))
-            if not isinstance(call.args, dict):
-                call.args = {}
+            args = message.get("args")
+            origin = message.get("from")
+            call = Call(id=str(message.get("id")), tool=str(message.get("tool")),
+                        args=strip_reserved(args) if isinstance(args, dict) else {},
+                        run=message.get("run"), label=message.get("label"), slot=message.get("slot"),
+                        origin=origin.strip()[:30] or "other device" if isinstance(origin, str) else None)
+            if call.origin:
+                if idle := self._remote_idle.pop(call.run_key, None):
+                    idle.cancel()
+                if call.run_key not in self.remote_runs:
+                    self.remote_runs[call.run_key] = call.origin
+                    self.surface.show_remote(call.run_key, call.origin)
             task = asyncio.create_task(self._run_call(call))
             self.calls[call.id] = (call, task)
+        elif kind == "approval":
+            waiting = self.approvals.get(str(message.get("id")))
+            if waiting is not None and not waiting.done():
+                waiting.set_result(message.get("yes") is True)
+        elif kind == "confirm" and message.get("remote") is True:
+            asyncio.create_task(self._send({"type": "confirm.answer", "id": message.get("id"), "yes": False}))
+            log.info("declined a relayed confirm: the PC can't approve another device's step yet")
         elif kind == "cancel":
             self._cancel(str(message.get("id")))
         elif kind == "ended":
@@ -158,42 +197,71 @@ class Node:
 
     def _cancel(self, call_id: str) -> None:
         entry = self.calls.pop(call_id, None)
-        self.surface.close_prompt(call_id)
         if entry:
             log.info("call %s cancelled", entry[0].tool)
+            entry[0].stopped = True
             entry[1].cancel()
+        self.surface.close_prompt(call_id)
 
     def _end_run(self, run: str) -> None:
         for call_id, (call, _) in list(self.calls.items()):
             if call.run == run:
                 self._cancel(call_id)
         self.surface.hide_cursor(run)
+        self._hide_remote(run)
+
+    def _hide_remote(self, run: str) -> None:
+        if idle := self._remote_idle.pop(run, None):
+            idle.cancel()
+        if self.remote_runs.pop(run, None) is not None:
+            self.surface.hide_remote(run)
+
+    def _settled(self, call: Call) -> None:
+        """A remote run's call is done: its indicator stays while the run keeps calling."""
+        run = call.run_key
+        if call.origin and run in self.remote_runs and not any(c.run_key == run for c, _ in self.calls.values()):
+            if idle := self._remote_idle.pop(run, None):
+                idle.cancel()
+            self._remote_idle[run] = asyncio.get_running_loop().call_later(REMOTE_IDLE_S, self._hide_remote, run)
 
     async def _run_call(self, call: Call) -> None:
         started = time.monotonic()
         try:
-            result = await self.toolbox.run(call, lambda prompt: self._ask(call, prompt))
+            result = await self.toolbox.run(call, lambda question: self._ask(call, question))
         except asyncio.CancelledError:
+            self._settled(call)
             return
         except Exception as error:
             log.exception("call %s failed", call.tool)
             result = failed(f"The PC couldn't do that: {type(error).__name__}.")
         if self.calls.pop(call.id, None) is None:
+            self._settled(call)
             return
+        self._settled(call)
         outcome = "ok" if result.ok else ("declined" if result.error == "declined" else "refused/failed")
         log.info("call %s %s in %d ms", call.tool, outcome, (time.monotonic() - started) * 1000)
         await self._send(result.message(call.id))
 
-    async def _ask(self, call: Call, prompt: str) -> bool:
+    async def _ask(self, call: Call, question: str) -> bool:
         loop = asyncio.get_running_loop()
         answered: asyncio.Future[bool] = loop.create_future()
+        if call.origin:
+            self.approvals[call.id] = answered
+            await self._send({"type": "asking", "id": call.id, "prompt": question})
+            log.info("call %s asking the requesting device", call.tool)
+            try:
+                return await asyncio.wait_for(answered, PROMPT_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                return False
+            finally:
+                self.approvals.pop(call.id, None)
 
         def answer(yes: bool) -> None:
             loop.call_soon_threadsafe(lambda: answered.done() or answered.set_result(yes))
 
-        await self._send({"type": "asking", "id": call.id, "prompt": prompt})
+        await self._send({"type": "asking", "id": call.id})
         log.info("call %s asking", call.tool)
-        self.surface.ask(call.id, prompt, call.label or "Remy", call.slot or 0, answer)
+        self.surface.ask(call.id, question, call.label or "Remy", call.slot or 0, answer)
         try:
             return await asyncio.wait_for(answered, PROMPT_TIMEOUT_S)
         except asyncio.TimeoutError:
@@ -217,6 +285,8 @@ class Node:
                 if run is None or call.run == run:
                     self._cancel(call_id)
             self.surface.hide_all() if run is None else self.surface.hide_cursor(run)
+            for remote in [r for r in self.remote_runs if run is None or r == run]:
+                self._hide_remote(remote)
             log.info("stop sent")
 
         self.loop.call_soon_threadsafe(stop)

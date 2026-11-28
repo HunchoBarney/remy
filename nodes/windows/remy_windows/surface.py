@@ -33,3 +33,9 @@ class Surface:
 
     def set_state(self, state: str, detail: str = "") -> None:
         pass
+
+    def show_remote(self, run: str, device: str) -> None:
+        """Show "Remy is working from <device>" while that run, asked for on another device, acts here."""
+
+    def hide_remote(self, run: str) -> None:
+        pass

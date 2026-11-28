@@ -14,7 +14,7 @@ import os
 import time
 from ctypes import wintypes
 
-from .policy import WindowInfo
+from .policy import Focus, WindowInfo
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -51,6 +51,11 @@ dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c
 OWN_PID = os.getpid()
 
 
+def is_elevated() -> bool:
+    """True when this process runs as administrator (elevated), which Remy refuses to do."""
+    return bool(ctypes.WinDLL("shell32").IsUserAnAdmin())
+
+
 def make_dpi_aware() -> None:
     """Per-monitor v2, so Win32 reports physical pixels. Qt asks for the same."""
     if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
@@ -83,17 +88,20 @@ def to_physical(x: float, y: float) -> tuple[int, int]:
     return (min(max(round(x * scale), 0), width - 1), min(max(round(y * scale), 0), height - 1))
 
 
-def screenshot_png() -> bytes:
-    """The primary display at its logical resolution, as PNG. Layered windows
-    (Remy's cursor overlay) aren't captured, and the consent prompt excludes
-    itself from capture, so the brain never sees either."""
-    from PIL import ImageGrab
+def screenshot_png(redact: list[tuple[float, float, float, float]] = ()) -> bytes:
+    """The primary display at its logical resolution, as PNG, with each redact rect (logical
+    left, top, right, bottom) blacked out. Layered windows (Remy's cursor overlay) aren't
+    captured, and the consent prompt excludes itself from capture, so the brain never sees either."""
+    from PIL import ImageDraw, ImageGrab
 
     width, height = primary_physical()
     image = ImageGrab.grab(bbox=(0, 0, width, height), all_screens=False)
     logical = primary_logical()
     if image.size != logical:
         image = image.resize(logical)
+    draw = ImageDraw.Draw(image)
+    for left, top, right, bottom in redact:
+        draw.rectangle((left, top, right, bottom), fill="black")
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
@@ -138,7 +146,35 @@ def window_info(hwnd: int | None) -> WindowInfo | None:
     if not hwnd:
         return None
     pid = _pid(hwnd)
-    return WindowInfo(pid=pid, process=process_name(pid), class_name=_class(hwnd), title=_text(hwnd))
+    class_name = _class(hwnd)
+    return WindowInfo(pid=pid, process=process_name(pid), class_name=class_name, title=_text(hwnd), hwnd=int(hwnd),
+                      password_field=class_name == "#32770" and _has_password_field(hwnd))
+
+
+def _has_password_field(hwnd: int) -> bool:
+    from pywinauto.uia_element_info import UIAElementInfo
+
+    try:
+        for element in UIAElementInfo(hwnd).descendants(control_type="Edit")[:20]:
+            if element.element.CurrentIsPassword:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+
+
+def window_rect(hwnd: int) -> tuple[float, float, float, float]:
+    rect = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    scale = primary_scale()
+    return rect.left / scale, rect.top / scale, rect.right / scale, rect.bottom / scale
+
+
+def foreground_hwnd() -> int:
+    return int(user32.GetForegroundWindow() or 0)
 
 
 def root_window_at(x: float, y: float) -> int | None:
@@ -161,18 +197,29 @@ def _cloaked(hwnd: int) -> bool:
     return value.value != 0
 
 
-def top_windows() -> list[tuple[int, WindowInfo]]:
-    """Visible app windows, front to back, other than Remy's own."""
+def _enum_visible(app_windows_only: bool) -> list[int]:
     found: list[int] = []
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def collect(hwnd, _):
-        if (user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4) and not _cloaked(hwnd)
-                and not user32.GetWindowLongW(hwnd, -20) & 0x80 and user32.GetWindowTextLengthW(hwnd) > 0):
+        if user32.IsWindowVisible(hwnd) and not _cloaked(hwnd) and (not app_windows_only or (
+                not user32.GetWindow(hwnd, 4) and not user32.GetWindowLongW(hwnd, -20) & 0x80
+                and user32.GetWindowTextLengthW(hwnd) > 0)):
             found.append(hwnd)
         return True
 
     user32.EnumWindows(callback(collect), 0)
+    return found
+
+
+def visible_windows() -> list[tuple[int, WindowInfo]]:
+    """Every visible top-level window, popups and tool windows included, for screenshot redaction."""
+    return [(hwnd, info) for hwnd in _enum_visible(False) if (info := window_info(hwnd))]
+
+
+def top_windows() -> list[tuple[int, WindowInfo]]:
+    """Visible app windows, front to back, other than Remy's own."""
+    found = _enum_visible(True)
     windows = []
     for hwnd in found:
         info = window_info(hwnd)
@@ -225,19 +272,63 @@ def element_label_at(x: float, y: float) -> str:
         return ""
 
 
-def focused_element() -> tuple[str, bool]:
-    """The focused control's name and whether it's a password box."""
+def focused_element() -> Focus:
+    """The focused control: its name, type, class, automation id, whether it's a password box, and
+    its value when it's an edit box (for the browser's address bar)."""
     from pywinauto.uia_defines import IUIA
     from pywinauto.uia_element_info import UIAElementInfo
 
     try:
         raw = IUIA().get_focused_element()
         if raw is None:
-            return "", False
+            return Focus()
         element = UIAElementInfo(raw)
-        return (element.name or "").strip(), bool(raw.CurrentIsPassword)
+        secure = bool(raw.CurrentIsPassword)
+        value = None
+        if element.control_type == "Edit" and not secure:
+            try:
+                from pywinauto.uia_defines import get_elem_interface
+
+                value = str(get_elem_interface(raw, "Value").CurrentValue)
+            except Exception:
+                value = None
+        return Focus(name=(element.name or "").strip(), control_type=element.control_type or "",
+                     class_name=element.class_name or "", automation_id=element.automation_id or "",
+                     secure=secure, value=value)
     except Exception:
-        return "", False
+        return Focus()
+
+
+def command_line() -> str | None:
+    """The last line of text in the focused control (a console, a terminal or an IDE's terminal),
+    which is where Enter runs: read through UI Automation's Text pattern, or the Value pattern for an
+    edit box. None when it can't be read."""
+    from pywinauto.uia_defines import IUIA, get_elem_interface
+
+    try:
+        raw = IUIA().get_focused_element()
+        if raw is None or raw.CurrentIsPassword:
+            return None
+        try:
+            text = str(get_elem_interface(raw, "Text").DocumentRange.GetText(-1))
+        except Exception:
+            text = str(get_elem_interface(raw, "Value").CurrentValue)
+    except Exception:
+        return None
+    lines = [line.rstrip() for line in text[-20000:].replace("\r", "\n").split("\n") if line.strip()]
+    return lines[-1][-1000:] if lines else ""
+
+
+def dialog_text(hwnd: int) -> str:
+    """A window's title and the static text in it: what a Yes or OK there agrees to."""
+    from pywinauto.uia_element_info import UIAElementInfo
+
+    try:
+        root = UIAElementInfo(hwnd)
+        texts = [root.name or ""] + [t.name or "" for t in root.descendants(control_type="Text")[:40]]
+        return " ".join(t for t in texts if t)[:2000]
+    except Exception:
+        return ""
 
 
 # ---------------------------------------------------------------- input
@@ -368,9 +459,12 @@ def press(keys: list[str]) -> None:
         time.sleep(KEY_GAP_S)
 
 
-def type_text(text: str) -> None:
-    """Each character as Unicode input, so any keyboard layout types it as written."""
+def type_text(text: str, stopped=lambda: False) -> None:
+    """Each character as Unicode input, so any keyboard layout types it as written. Stops between
+    characters as soon as stopped() is true (a Stop from any device)."""
     for char in text.replace("\r\n", "\n"):
+        if stopped():
+            return
         if char in "\n\t":
             vk = VK["enter" if char == "\n" else "tab"]
             _send(_key(vk, False), _key(vk, True))

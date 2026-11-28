@@ -2,7 +2,7 @@
 auth by install token (403 invite_required when unknown), hello, ready and
 the pushes to ignore, call/result, asking, cancel, ended, close 4000 when the
 same install reconnects and 4003 on revoke. Tests drive it directly; the
-demo (remy-node fake-demo) runs a short, harmless scripted session.
+demo (python -m remy_windows fake-demo) runs a short, harmless scripted session.
 
 It listens on 127.0.0.1 only and exists for development and tests: the node
 itself never listens on anything."""
@@ -143,16 +143,18 @@ class FakeBrain:
         return next(iter(self.sockets.values()), None)
 
     async def wait_connected(self, connects: int = 1, timeout: float = 10) -> None:
-        await self.until(lambda: self.connects >= connects and self.ws is not None, timeout)
+        """Until that many connections have said hello (recorded before ready is sent) and one is open."""
+        await self.until(lambda: len(self.hellos) >= connects and self.ws is not None, timeout)
 
     async def send(self, message: dict[str, Any]) -> None:
         await self.ws.send(json.dumps(message))
 
     async def call(self, tool: str, args: dict[str, Any] | None = None, run: str | None = None,
-                   label: str | None = None, slot: int | None = None) -> str:
+                   label: str | None = None, slot: int | None = None, origin: str | None = None) -> str:
+        """origin is the call's `from`: the device whose request this is."""
         call_id = f"c{next(self._ids)}"
         message: dict[str, Any] = {"type": "call", "id": call_id, "tool": tool, "args": args or {}}
-        for key, value in (("run", run), ("label", label), ("slot", slot)):
+        for key, value in (("run", run), ("label", label), ("slot", slot), ("from", origin)):
             if value is not None:
                 message[key] = value
         await self.send(message)
@@ -215,7 +217,7 @@ async def run_demo(brain: FakeBrain, wait_for_answer: bool = False) -> list[str]
     outcome("move", await brain.run_call("computer", {"action": {"type": "move", "x": cx + 120, "y": cy + 40}}, **note))
     ask = await brain.call("computer", {"action": {"type": "keypress", "keys": ["ctrl", "enter"]}}, **note)
     question = await brain.asking(ask)
-    out.append(f"asking: {question['prompt']}")
+    out.append(f"asking: {question}")
     if wait_for_answer:
         outcome("ctrl+enter after the question", await brain.result(ask, timeout=300))
     else:

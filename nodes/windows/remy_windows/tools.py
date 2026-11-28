@@ -1,11 +1,19 @@
 """The six tools this node offers the brain, and how each call runs.
 
-Every input action passes, in order: the guarded-window check (Remy's own
-consent prompt, UAC, SmartScreen, credential dialogs, password managers),
-then the policy (never list, consequential press, typed payloads, terminal
-Enter), then the person's yes on this PC when the policy asks. The
-guarded-window check runs again on the desktop thread right before the
-input is sent, so a prompt that opened in between still can't be clicked.
+Every input action passes, in order: the guarded-window check (any of Remy's
+own windows, UAC, SmartScreen, credential dialogs, assistive input, password
+managers), then the policy (never list, consequential press, typed payloads,
+Enter where it runs something, paste, URLs), then the person's yes on this PC
+when the policy asks. The last desktop job, right before the input is sent,
+holds the step while any question is open, runs the guards again, and checks
+the target is still the one decided on (the window, and the control under the
+point or in focus), so a yes only ever presses what it was asked about.
+
+The reserved keys (approved, approval, agent, private) are stripped from a
+call's arguments at every depth before anything reads them, and no other
+undefined argument is read: nothing in a call can carry a yes. A call from
+another device's request (it carries `from`) asks through the brain, on the
+device that asked, and the node waits for the brain's `approval`.
 """
 
 from __future__ import annotations
@@ -18,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from . import policy
-from .policy import Allow, Ask, Deny
+from .policy import Ask, Deny
 from .surface import Surface
 
 COMPUTER_ACTIONS = ["screenshot", "click", "double_click", "type", "keypress", "scroll", "move", "drag", "wait"]
@@ -84,6 +92,8 @@ class Call:
     run: str | None = None
     label: str | None = None
     slot: int | None = None
+    origin: str | None = None  # the call's "from": the device whose request this is; None for this PC's own
+    stopped: bool = False  # set by a Stop, cancel or ended: input still queued for it is never sent
 
     @property
     def run_key(self) -> str:
@@ -110,6 +120,21 @@ def failed(error: str) -> Result:
 
 
 DECLINED = Result(ok=False, error="declined")
+RESERVED_ARGS = {"approved", "approval", "agent", "private"}
+
+
+def strip_reserved(value: Any) -> Any:
+    """The call's arguments without the reserved keys, at every nesting level."""
+    if isinstance(value, dict):
+        return {k: strip_reserved(v) for k, v in value.items() if not (isinstance(k, str) and k.lower() in RESERVED_ARGS)}
+    if isinstance(value, list):
+        return [strip_reserved(v) for v in value]
+    return value
+
+
+HELD = "Remy is waiting for your answer to a question on this PC, so it held this step. Try again after it's answered."
+CHANGED = "The screen changed before Remy acted, so it didn't. Take a new screenshot."
+STOPPED = "Stopped."
 Asker = Callable[[str], Awaitable[bool]]
 
 
@@ -140,6 +165,7 @@ class ToolBox:
         self.own_pid = own_pid if own_pid is not None else desktop.OWN_PID
         self.on_desktop = run_on or DesktopThread()
         self._apps: tuple[float, list[tuple[str, str]]] | None = None
+        self._asking = 0
 
     async def run(self, call: Call, ask: Asker) -> Result:
         handler = {
@@ -147,15 +173,27 @@ class ToolBox:
             "list_windows": self.list_windows, "focus_window": self.focus_window,
         }.get(call.tool)
         if handler is None:
-            return failed(f"This PC has no tool named {call.tool}.")
+            return failed(f"This PC has no tool named {call.tool[:40]}.")
+
+        async def counted(question: str) -> bool:
+            self._asking += 1
+            try:
+                return await ask(question)
+            finally:
+                self._asking -= 1
+
         try:
-            return await handler(call, ask)
+            return await handler(call, counted)
         except Refused as refusal:
             return failed(str(refusal))
 
     # ------------------------------------------------------------ guards
 
-    def _point_guard(self, x: float, y: float) -> None:
+    def _held(self) -> None:
+        if self._asking or self.surface.prompt_rects():
+            raise Refused(HELD)
+
+    def _point_guard(self, x: float, y: float) -> policy.WindowInfo | None:
         """Mouse input at (x, y): never on Remy's own windows or a guarded one."""
         window = self.desktop.window_at(x, y)
         for left, top, width, height in self.surface.prompt_rects():
@@ -163,27 +201,76 @@ class ToolBox:
                 raise Refused("Refused: that's Remy's own question. Only you can answer it.")
         if reason := policy.guarded_reason(window, self.own_pid):
             raise Refused(reason)
+        return window
 
-    def _focus_guard(self) -> None:
+    def _focus_guard(self) -> policy.WindowInfo | None:
         """Keys go to the foreground window: never Remy's own or a guarded one."""
-        if reason := policy.guarded_reason(self.desktop.foreground(), self.own_pid):
+        window = self.desktop.foreground()
+        if reason := policy.guarded_reason(window, self.own_pid):
             raise Refused(reason)
+        return window
 
-    def _guarded(self, points: list[tuple[float, float]], keys: bool, act: Callable[[], None]) -> Callable[[], None]:
+    def _context(self, window: policy.WindowInfo | None, label: str) -> str:
+        if window is None or policy.normalize(label) not in policy.GENERIC_CONFIRM:
+            return ""
+        return self.desktop.dialog_text(window.hwnd)
+
+    def _mouse_target(self, x: float, y: float, read_label: bool) -> tuple[policy.WindowInfo | None, str, str]:
+        self._held()
+        window = self._point_guard(x, y)
+        if not read_label:
+            return window, "", ""
+        label = self.desktop.element_label_at(x, y)
+        return window, label, self._context(window, label)
+
+    def _key_target(self) -> tuple[policy.WindowInfo | None, policy.Focus, str, str | None]:
+        """The foreground window, its focused control, a generic button's dialog text, and the
+        command line where Enter runs something (None when it can't be read)."""
+        self._held()
+        window = self._focus_guard()
+        focus = self.desktop.focused_element()
+        context = self._context(window, focus.name) if focus.control_type in policy.PRESSABLE else ""
+        line = self.desktop.command_line() if policy.runs_commands(window, focus) else None
+        return window, focus, context, line
+
+    def _final(self, call: Call, act: Callable[[], None], points: list[tuple[float, float]] = (),
+               window: policy.WindowInfo | None = None, label: str | None = None,
+               focus: policy.Focus | None = None, refocus: bool = False,
+               line: str | None = None) -> Callable[[], None]:
+        """The input job: dropped once the call is stopped, held while a question is open, guarded
+        again, and only on the same target (window, control, and the command line a yes named)."""
         def run() -> None:
+            if call.stopped:
+                raise Refused(STOPPED)
+            self._held()
             for x, y in points:
                 self._point_guard(x, y)
-            if keys:
+            expected = window.hwnd if window else 0
+            if points:
+                now = self.desktop.window_at(*points[0])
+                if (now.hwnd if now else 0) != expected:
+                    raise Refused(CHANGED)
+                if label is not None and self.desktop.element_label_at(*points[0]) != label:
+                    raise Refused(CHANGED)
+            if focus is not None:
+                if self.desktop.foreground_hwnd() != expected and not (
+                        refocus and expected and self.desktop.focus(expected)):
+                    raise Refused(CHANGED)
                 self._focus_guard()
+                if self.desktop.focused_element().signature != focus.signature:
+                    raise Refused(CHANGED)
+                if line is not None and self.desktop.command_line() != line:
+                    raise Refused(CHANGED)
             act()
         return run
 
-    async def _decide(self, decision: policy.Decision, ask: Asker) -> Result | None:
+    async def _decide(self, decision: policy.Decision, ask: Asker) -> tuple[Result | None, bool]:
+        """(a result that ends the call, whether the person was asked)."""
         if isinstance(decision, Deny):
-            return failed(decision.reason)
-        if isinstance(decision, Ask) and not await ask(decision.question):
-            return DECLINED
-        return None
+            return failed(decision.reason), False
+        if isinstance(decision, Ask):
+            return (None if await ask(decision.question) else DECLINED), True
+        return None, False
 
     def _point(self, action: dict[str, Any], key_x: str = "x", key_y: str = "y") -> tuple[float, float]:
         try:
@@ -198,6 +285,13 @@ class ToolBox:
     def _cursor(self, call: Call, x: float, y: float, action: str) -> None:
         self.surface.show_cursor(call.run_key, call.slot or 0, call.label or "Remy", x, y, action)
 
+    def _screenshot(self) -> bytes:
+        """Guarded windows (password managers, credential prompts) are blacked out."""
+        d = self.desktop
+        redact = [d.window_rect(hwnd) for hwnd, info in d.visible_windows()
+                  if info.pid != self.own_pid and policy.guarded_reason(info, self.own_pid)]
+        return d.screenshot_png(redact)
+
     # ------------------------------------------------------------ computer
 
     async def computer(self, call: Call, ask: Asker) -> Result:
@@ -207,79 +301,86 @@ class ToolBox:
         kind = action.get("type")
         d = self.desktop
         if kind == "screenshot":
-            png = await self.on_desktop(d.screenshot_png)
+            png = await self.on_desktop(self._screenshot)
             return Result(ok=True, image=base64.b64encode(png).decode("ascii"))
         if kind == "wait":
             await asyncio.sleep(1)
             return Result(ok=True, text="Waited a second.")
         if kind in ("click", "double_click", "move", "scroll"):
             x, y = self._point(action)
-            await self.on_desktop(self._point_guard, x, y)
-            if kind in ("click", "double_click"):
-                label = await self.on_desktop(d.element_label_at, x, y)
-                if stop := await self._decide(policy.press_decision(label), ask):
+            presses = kind in ("click", "double_click")
+            window, label, context = await self.on_desktop(self._mouse_target, x, y, presses)
+            if presses:
+                stop, _ = await self._decide(policy.press_decision(label, context), ask)
+                if stop:
                     return stop
             self._cursor(call, x, y, kind)
             await asyncio.sleep(self.GLIDE_S)
+            check = {"points": [(x, y)], "window": window, "label": label if presses else None}
             if kind == "move":
-                await self.on_desktop(self._guarded([(x, y)], False, lambda: d.move(x, y)))
+                await self.on_desktop(self._final(call, lambda: d.move(x, y), **check))
                 return Result(ok=True, text=f"Moved to ({x:.0f}, {y:.0f}).")
             if kind == "scroll":
                 dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
-                await self.on_desktop(self._guarded([(x, y)], False, lambda: d.scroll(x, y, dx, dy)))
+                await self.on_desktop(self._final(call, lambda: d.scroll(x, y, dx, dy), **check))
                 return Result(ok=True, text=f"Scrolled at ({x:.0f}, {y:.0f}).")
             button = action.get("button") if action.get("button") in ("left", "right", "middle") else "left"
             count = 2 if kind == "double_click" else 1
-            await self.on_desktop(self._guarded([(x, y)], False, lambda: d.click(x, y, button, count)))
+            await self.on_desktop(self._final(call, lambda: d.click(x, y, button, count), **check))
             return Result(ok=True, text=f"{'Double-clicked' if count == 2 else 'Clicked'} at ({x:.0f}, {y:.0f}).")
         if kind == "drag":
-            raw = action.get("path") or []
             points = []
-            for point in raw:
+            for point in action.get("path") or []:
                 if isinstance(point, dict):
                     points.append(self._point(point))
                 elif isinstance(point, (list, tuple)) and len(point) == 2:
                     points.append(self._point({"x": point[0], "y": point[1]}))
             if len(points) < 2:
                 return failed("A drag needs at least two points.")
-            for x, y in (points[0], points[-1]):
-                await self.on_desktop(self._point_guard, x, y)
-            label = await self.on_desktop(d.element_label_at, *points[0])
-            if stop := await self._decide(policy.press_decision(label), ask):
+            await self.on_desktop(self._point_guard, *points[-1])
+            window, label, context = await self.on_desktop(self._mouse_target, *points[0], True)
+            stop, _ = await self._decide(policy.press_decision(label, context), ask)
+            if stop:
                 return stop
             self._cursor(call, *points[0], "move")
             await asyncio.sleep(self.GLIDE_S)
             self._cursor(call, *points[-1], "drag")
-            await self.on_desktop(self._guarded([points[0], points[-1]], False, lambda: d.drag(points)))
+            await self.on_desktop(self._final(call, lambda: d.drag(points), points=[points[0], points[-1]], window=window,
+                                              label=label))
             return Result(ok=True, text="Dragged.")
         if kind in ("type", "keypress"):
-            await self.on_desktop(self._focus_guard)
-            window = await self.on_desktop(d.foreground)
-            label, secure = await self.on_desktop(d.focused_element)
             if kind == "type":
                 text = action.get("text")
                 if not isinstance(text, str) or not text:
                     return failed("type needs text.")
-                if stop := await self._decide(policy.type_decision(text, label, secure, window), ask):
-                    return stop
-                await self.on_desktop(self._guarded([], True, lambda: d.type_text(text)))
-                return Result(ok=True, text=f"Typed {len(text)} characters.")
-            keys = action.get("keys")
-            if isinstance(keys, str):
-                keys = keys.replace("+", " ").split()
-            if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
-                return failed("keypress needs keys, like [\"ctrl\", \"l\"].")
-            names = [policy.key_name(k) for k in keys]
-            try:
-                for name in names:
-                    d.vk_for(name)
-            except ValueError as error:
-                return failed(str(error))
-            if stop := await self._decide(policy.keypress_decision(names, label, window), ask):
+            else:
+                keys = action.get("keys")
+                if isinstance(keys, str):
+                    keys = keys.replace("+", " ").split()
+                if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
+                    return failed("keypress needs keys, like [\"ctrl\", \"l\"].")
+                names = [policy.key_name(k) for k in keys]
+                try:
+                    for name in names:
+                        d.vk_for(name)
+                except ValueError as error:
+                    return failed(str(error))
+            window, focus, context, line = await self.on_desktop(self._key_target)
+            decision = (policy.type_decision(text, focus, window, line) if kind == "type"
+                        else policy.keypress_decision(names, focus, window, context, policy.command_text(line)))
+            if isinstance(decision, Ask) and decision.runs and call.origin and line is None:
+                return failed(f"Remy can't read the command line in this window, so it won't press Enter there "
+                              f"for your {call.origin[:30]}. Do this step on the PC yourself.")
+            stop, asked = await self._decide(decision, ask)
+            if stop:
                 return stop
-            await self.on_desktop(self._guarded([], True, lambda: d.press(names)))
+            act = (lambda: d.type_text(text, lambda: call.stopped)) if kind == "type" else (lambda: d.press(names))
+            await self.on_desktop(self._final(call, act, window=window, focus=focus, refocus=asked,
+                                              line=line if asked else None))
+            if kind == "type":
+                return Result(ok=True, text=f"Typed {len(text)} characters.")
             return Result(ok=True, text=f"Pressed {'+'.join(names)}.")
-        return failed(f"Unknown computer action {kind!r}.")
+        return failed(f"Unknown computer action {str(kind)[:30]!r}.")
 
     # ------------------------------------------------------------ apps, links, media, windows
 
@@ -319,11 +420,15 @@ class ToolBox:
             return failed(reason)
         found = self.match_app(name, await self._start_apps())
         if found is None:
-            return failed(f"No app named {name} is in this PC's Start menu.")
+            return failed(f"No app named {name[:40]} is in this PC's Start menu.")
         app_name, path = found
+        stop, _ = await self._decide(policy.app_decision(app_name, path), ask)
+        if stop:
+            return stop
         d = self.desktop
+        await self.on_desktop(self._held)
         before = {hwnd for hwnd, _ in await self.on_desktop(d.top_windows)}
-        await self.on_desktop(d.launch, path)
+        await self.on_desktop(self._final(call, lambda: d.launch(path)))
         words = [w for w in policy.normalize(app_name).split() if len(w) > 2]
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -341,16 +446,17 @@ class ToolBox:
         url = call.args.get("url")
         if not isinstance(url, str) or not url.strip():
             return failed("open_url needs a url.")
-        if stop := await self._decide(policy.url_decision(url), ask):
+        stop, _ = await self._decide(policy.url_decision(url), ask)
+        if stop:
             return stop
-        await self.on_desktop(self.desktop.open_url, url.strip())
+        await self.on_desktop(self._final(call, lambda: self.desktop.open_url(url.strip())))
         return Result(ok=True, text="Opened the page in the default browser.")
 
     async def media(self, call: Call, ask: Asker) -> Result:
         key = call.args.get("key")
         if key not in ("play_pause", "next", "previous", "volume_up", "volume_down", "mute"):
             return failed("media key must be play_pause, next, previous, volume_up, volume_down or mute.")
-        await self.on_desktop(self.desktop.media, key)
+        await self.on_desktop(self._final(call, lambda: self.desktop.media(key)))
         return Result(ok=True, text=f"Pressed {key}.")
 
     async def list_windows(self, call: Call, ask: Asker) -> Result:
@@ -377,6 +483,8 @@ class ToolBox:
         hwnd, info = target
         if reason := policy.guarded_reason(info, self.own_pid):
             return failed(reason)
-        if not await self.on_desktop(self.desktop.focus, hwnd):
+        focused = []
+        await self.on_desktop(self._final(call, lambda: focused.append(self.desktop.focus(hwnd))))
+        if not focused[0]:
             return failed("Windows didn't let that window come to the front.")
         return Result(ok=True, text=f"Focused {info.title or info.process}.")

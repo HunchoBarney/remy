@@ -1,9 +1,9 @@
-"""remy-node: run Remy's Windows node on this PC.
+"""python -m remy_windows: run Remy's Windows node on this PC.
 
-  remy-node run --brain wss://<brain>/v1/node   connect to a brain (registers this PC's token on first run)
-  remy-node fake-demo [--wait-for-answer]       a scripted session against the local fake brain
-  remy-node register                            register this PC's install token if it has none
-  remy-node token-hash                          print the token's SHA-256 (never the token)
+  run --brain wss://<brain>/v1/node   connect to a brain (registers this PC's token on first run)
+  fake-demo [--wait-for-answer]       a scripted session against the local fake brain
+  register                            register this PC's install token if it has none
+  token-hash                          print the token's SHA-256 (never the token)
 """
 
 from __future__ import annotations
@@ -44,6 +44,10 @@ def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = Fa
     from .tools import ToolBox
     from .ui import QtSurface
 
+    if desktop.is_elevated():
+        print("Remy won't run as administrator. Start it normally, without \"Run as administrator\".",
+              file=sys.stderr)
+        return 1
     if not _single_instance():
         print("Remy is already running on this PC (see the tray).", file=sys.stderr)
         return 1
@@ -65,7 +69,7 @@ def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = Fa
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     holder: dict[str, Node] = {}
-    surface = QtSurface(on_stop=lambda: holder["node"].stop_runs(), on_quit=app.quit)
+    surface = QtSurface(on_stop=lambda run=None: holder["node"].stop_runs(run), on_quit=app.quit)
     node = holder["node"] = Node(url, get_token, ToolBox(surface), surface, name, _time_zone(),
                                  ssl_context=None if is_loopback(url) else token.tls_context())
 
@@ -92,7 +96,7 @@ def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = Fa
 def main(argv: list[str] | None = None) -> int:
     from . import logs, token
 
-    parser = argparse.ArgumentParser(prog="remy-node", description="Remy's Windows node.")
+    parser = argparse.ArgumentParser(prog="python -m remy_windows", description="Remy's Windows node.")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="connect to a brain")
     run.add_argument("--brain", required=True, help="the brain's node endpoint, wss://<host>/v1/node")

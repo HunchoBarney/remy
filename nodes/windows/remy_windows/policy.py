@@ -30,6 +30,7 @@ class Deny:
 @dataclass(frozen=True)
 class Ask:
     question: str
+    runs: bool = False  # Enter where it runs a command: a remote yes needs the command text in the question
 
 
 Decision = Allow | Deny | Ask
@@ -137,12 +138,12 @@ _DENIED_HEADS = {
     "icacls", "wmic", "taskkill", "iex", "invoke-expression", "remove-item", "stop-computer",
     "restart-computer", "format-volume", "clear-disk", "remove-partition", "invoke-webrequest", "iwr",
     "invoke-restmethod", "irm", "start-process", "set-executionpolicy", "certutil", "bitsadmin", "mshta",
-    "rundll32", "regsvr32", "cscript", "wscript", "printenv", "crontab",
+    "rundll32", "regsvr32", "cscript", "wscript", "printenv", "crontab", "cmd", "powershell", "pwsh",
 }
 # Everyday words that are commands only where a command runs: "format the
 # letter" in a document is prose, "format c:" in a terminal is not.
 _TERMINAL_HEADS = {"shutdown", "reboot", "halt", "poweroff", "format", "del", "erase", "rd", "rmdir", "ri",
-                   "reg", "sc", "net", "netsh", "curl", "wget", "node", "env", "powershell", "pwsh", "cmd"}
+                   "reg", "sc", "net", "netsh", "curl", "wget", "node", "env", "start", "explorer"}
 
 
 def denied_in_typed_payload(text: str, terminal: bool = False) -> str | None:
@@ -169,24 +170,7 @@ def denied_in_typed_payload(text: str, terminal: bool = False) -> str | None:
     return None
 
 
-# ---- windows the agent never acts on ----
-
-GUARDED_PROCESSES = {
-    "consent.exe": "a Windows administrator (UAC) prompt",
-    "credentialuibroker.exe": "a Windows credential prompt",
-    "smartscreen.exe": "a SmartScreen warning",
-    "lockapp.exe": "the lock screen",
-    "logonui.exe": "the sign-in screen",
-    "1password.exe": "a password manager", "bitwarden.exe": "a password manager",
-    "keepass.exe": "a password manager", "keepassxc.exe": "a password manager",
-    "lastpass.exe": "a password manager", "dashlane.exe": "a password manager",
-    "keeper.exe": "a password manager", "keeperpasswordmanager.exe": "a password manager",
-    "roboform.exe": "a password manager", "enpass.exe": "a password manager",
-    "nordpass.exe": "a password manager", "proton pass.exe": "a password manager",
-}
-GUARDED_CLASSES = {"credential dialog xaml host": "a Windows credential prompt"}
-GUARDED_TITLES = ["windows security", "user account control"]
-
+# ---- what an action lands on ----
 
 @dataclass(frozen=True)
 class WindowInfo:
@@ -196,34 +180,143 @@ class WindowInfo:
     process: str  # executable name, e.g. "notepad.exe"
     class_name: str = ""
     title: str = ""
+    hwnd: int = 0
+    password_field: bool = False  # a #32770 dialog with a password box: a legacy credential prompt
+
+
+@dataclass(frozen=True)
+class Focus:
+    """The focused control, from UI Automation. Its text is screen data, never the person's words."""
+
+    name: str = ""
+    control_type: str = ""
+    class_name: str = ""
+    automation_id: str = ""
+    secure: bool = False
+    value: str | None = None
+
+    @property
+    def signature(self) -> tuple[str, str, str, str]:
+        return self.name, self.control_type, self.class_name, self.automation_id
+
+
+NO_FOCUS = Focus()
+
+# ---- windows the agent never acts on ----
+
+GUARDED_PROCESSES = {
+    "consent.exe": "a Windows administrator (UAC) prompt",
+    "credentialuibroker.exe": "a Windows credential prompt",
+    "smartscreen.exe": "a SmartScreen warning",
+    "lockapp.exe": "the lock screen",
+    "logonui.exe": "the sign-in screen",
+    "osk.exe": "the On-Screen Keyboard", "tabtip.exe": "the touch keyboard",
+    "textinputhost.exe": "the touch keyboard or clipboard history", "voiceaccess.exe": "Voice Access",
+    "narrator.exe": "Narrator", "speechruntime.exe": "speech recognition", "sapisvr.exe": "speech recognition",
+    "1password.exe": "a password manager", "bitwarden.exe": "a password manager",
+    "keepass.exe": "a password manager", "keepassxc.exe": "a password manager",
+    "lastpass.exe": "a password manager", "dashlane.exe": "a password manager",
+    "keeper.exe": "a password manager", "keeperpasswordmanager.exe": "a password manager",
+    "roboform.exe": "a password manager", "enpass.exe": "a password manager",
+    "nordpass.exe": "a password manager", "proton pass.exe": "a password manager",
+}
+GUARDED_CLASSES = {"credential dialog xaml host": "a Windows credential prompt"}
+GUARDED_TITLES = ["windows security", "user account control"]
+BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe",
+            "chromium.exe", "librewolf.exe", "waterfox.exe"}
+PASSWORD_MANAGER_WORDS = ["1password", "bitwarden", "lastpass", "dashlane", "keeper", "nordpass", "proton pass",
+                          "roboform", "enpass", "password manager", "passwords"]
 
 
 def guarded_reason(window: WindowInfo | None, own_pid: int) -> str | None:
+    """Why no input may land in this window: any of Remy's own windows (matched by process, so the
+    consent prompt, the sign-in window, the tray menu and any overlay alike), Windows' security and
+    assistive-input surfaces, and password managers."""
     if window is None:
         return None
     if window.pid == own_pid:
         return "Refused: that's Remy's own window. Only you can answer Remy's questions."
     process = window.process.lower()
+    title = window.title.lower()
     what = GUARDED_PROCESSES.get(process) or GUARDED_CLASSES.get(window.class_name.lower())
-    if what is None and any(t in window.title.lower() for t in GUARDED_TITLES):
+    if what is None and any(t in title for t in GUARDED_TITLES):
         what = "a Windows security prompt"
+    if what is None and window.class_name == "#32770" and window.password_field:
+        what = "a credential prompt"
+    if what is None and process in BROWSERS and any(word in title for word in PASSWORD_MANAGER_WORDS):
+        what = "a password manager"
     return f"Refused: Remy never acts on {what}. Please handle it yourself." if what else None
 
 
-TERMINAL_PROCESSES = {"powershell.exe", "pwsh.exe", "cmd.exe", "windowsterminal.exe", "wt.exe", "conhost.exe",
-                      "openconsole.exe", "wsl.exe", "bash.exe", "mintty.exe", "alacritty.exe", "wezterm-gui.exe"}
+ASSISTIVE_APPS = ["on screen keyboard", "touch keyboard", "voice access", "narrator", "speech recognition",
+                  "osk exe", "voiceaccess", "tabtip"]
 
 
-def runs_commands(window: WindowInfo | None) -> bool:
-    """A terminal, or the Run dialog: Enter there runs a command."""
+def app_decision(app_name: str, app_path: str) -> Decision:
+    """open_app, judged on the app the Start menu actually matched."""
+    if reason := never_reason(app_name, app_path):
+        return Deny(reason)
+    words = " " + normalize(f"{app_name} {app_path}") + " "
+    if any(f" {normalize(a)} " in words or normalize(a) in words.replace(" ", "") for a in ASSISTIVE_APPS):
+        return Deny(f"Refused: Remy doesn't open {app_name}. It can type and click for you, so it never "
+                    "starts Windows' own input tools.")
+    return ALLOW
+
+
+# ---- where Enter runs something ----
+
+CONSOLE_CLASSES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "PuTTY",
+                   "VirtualConsoleClass", "KiTTY"}
+TERMINAL_PROCESSES = {
+    "powershell.exe", "pwsh.exe", "cmd.exe", "windowsterminal.exe", "wt.exe", "conhost.exe", "openconsole.exe",
+    "wsl.exe", "wslhost.exe", "bash.exe", "sh.exe", "git-bash.exe", "mintty.exe", "alacritty.exe", "wezterm-gui.exe",
+    "putty.exe", "kitty.exe", "conemu.exe", "conemu64.exe", "cmder.exe", "tabby.exe", "hyper.exe", "warp.exe",
+    "python.exe", "pythonw.exe", "py.exe", "node.exe", "ruby.exe", "irb.exe", "ubuntu.exe", "debian.exe",
+}
+SCRIPT_HOSTS = {
+    "powershell_ise.exe", "code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe", "devenv.exe",
+    "idea64.exe", "pycharm64.exe", "webstorm64.exe", "rider64.exe", "clion64.exe", "goland64.exe",
+    "phpstorm64.exe", "rubymine64.exe", "datagrip64.exe", "studio64.exe", "notepad++.exe", "sublime_text.exe",
+    "zed.exe", "fleet.exe",
+}
+LAUNCHERS = {"explorer.exe", "searchhost.exe", "searchapp.exe", "searchui.exe", "startmenuexperiencehost.exe",
+             "shellexperiencehost.exe", "powertoys.powerlauncher.exe", "flow.launcher.exe", "wox.exe",
+             "keypirinha.exe", "listary.exe", "everything.exe"}
+
+
+def runs_commands(window: WindowInfo | None, focus: Focus = NO_FOCUS) -> bool:
+    """Enter here can run a command or start a program: consoles, terminals, IDEs and script hosts,
+    REPLs, every Explorer window (the Run box in any language, the address bar, the desktop), Start
+    search and launchers, and any focused control that names itself a terminal."""
+    if window is not None:
+        process = window.process.lower()
+        if (window.class_name in CONSOLE_CLASSES or process in TERMINAL_PROCESSES or process in SCRIPT_HOSTS
+                or process in LAUNCHERS):
+            return True
+    marks = normalize(f"{focus.name} {focus.class_name} {focus.automation_id}")
+    return any(word in f" {marks} " for word in (" terminal ", " console ", " xterm ", " shell ", " repl "))
+
+
+def _app_name(window: WindowInfo | None) -> str:
     if window is None:
+        return "this app"
+    names = {"windowsterminal.exe": "Windows Terminal", "powershell.exe": "PowerShell", "pwsh.exe": "PowerShell",
+             "cmd.exe": "Command Prompt", "explorer.exe": "Windows (File Explorer, the Run box or the desktop)",
+             "searchhost.exe": "Start search", "powershell_ise.exe": "PowerShell ISE", "code.exe": "VS Code"}
+    return names.get(window.process.lower(), window.process.removesuffix(".exe") or "this app")
+
+
+def is_address_bar(window: WindowInfo | None, focus: Focus) -> bool:
+    if window is None or window.process.lower() not in BROWSERS:
         return False
-    if window.process.lower() in TERMINAL_PROCESSES:
-        return True
-    return window.process.lower() == "explorer.exe" and window.class_name == "#32770" and window.title == "Run"
+    return (focus.class_name == "OmniboxViewViews" or focus.automation_id in ("urlbar-input", "addressEditBox")
+            or "address" in focus.name.lower())
 
 
-TERMINAL_QUESTION = "Pressing Enter runs a command in {app}. Do you want Remy to run it?"
+def looks_like_url(text: str) -> bool:
+    text = text.strip()
+    return bool(text) and not any(c.isspace() for c in text) and any(c in text for c in ".:/\\@")
+
 
 # ---- keys ----
 
@@ -231,9 +324,33 @@ KEY_ALIASES = {
     "return": "enter", "esc": "escape", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
     "arrowright": "right", "control": "ctrl", "option": "alt", "opt": "alt", "cmd": "win", "command": "win",
     "meta": "win", "super": "win", "windows": "win", "pgup": "pageup", "pgdn": "pagedown", "del": "delete",
-    "ins": "insert", "spacebar": "space", "kp_enter": "enter",
+    "ins": "insert", "spacebar": "space", "kp_enter": "enter", "lwin": "win", "rwin": "win",
+    "lctrl": "ctrl", "rctrl": "ctrl", "lshift": "shift", "rshift": "shift", "lalt": "alt", "ralt": "alt",
 }
 MODIFIERS = {"ctrl", "shift", "alt", "win"}
+PRESSABLE = {"Button", "Hyperlink", "MenuItem", "SplitButton", "ListItem", "TabItem", "CheckBox", "RadioButton"}
+GENERIC_CONFIRM = {"yes", "ok", "okay", "continue", "confirm", "proceed", "accept", "i agree", "agree", "done",
+                   "next", "apply", "save", "replace", "yes to all", "allow", "retry", "finish"}
+PASTE_QUESTION = "Pasting shares what's on your clipboard, and Remy may read it from the screen. Paste it?"
+TERMINAL_QUESTION = "This runs a command or starts a program in {app}. Do you want Remy to do it?"
+_PROMPT_PREFIX = re.compile(r"^(PS [^>\n]{0,200}> ?|[A-Za-z]:\\[^>\n]{0,200}> ?|>>> |\.\.\. |In \[\d+\]: |[^\s$#>]{0,80}[$#] )")
+
+
+def command_text(line: str | None) -> str | None:
+    """The command on a terminal's input line, without its shell prompt (PS C:\\>, C:\\>, $, >>>)."""
+    if not line:
+        return None
+    text = _PROMPT_PREFIX.sub("", line.strip(), count=1).strip()
+    return text or None
+
+
+def run_question(window: WindowInfo | None, command: str | None) -> str:
+    if not command:
+        return TERMINAL_QUESTION.format(app=_app_name(window))
+    shown = " ".join(command.replace("\r", "").replace("\n", " \u21b5 ").split())
+    if len(shown) > 200:
+        shown = shown[:199] + "\u2026"
+    return f"Press Enter in {_app_name(window)} to run \u201c{shown}\u201d?"
 
 
 def key_name(key: str) -> str:
@@ -241,57 +358,118 @@ def key_name(key: str) -> str:
     return KEY_ALIASES.get(k, k)
 
 
-def keypress_decision(keys: list[str], focused_label: str, window: WindowInfo | None) -> Decision:
+def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, context: str = "",
+                      command: str | None = None) -> Decision:
+    """context: the text of the dialog the focused control sits in, for generic buttons (Yes, OK).
+    command: what's on a terminal's input line, when it could be read."""
     names = [key_name(k) for k in keys]
-    if "enter" not in names:
+    mods = {n for n in names if n in MODIFIERS}
+    plain = [n for n in names if n not in MODIFIERS]
+    enter_like = "enter" in plain or ("ctrl" in mods and any(k in ("m", "j") for k in plain))
+    if ("ctrl" in mods and "v" in plain) or ("shift" in mods and "insert" in plain) or ("win" in mods and "v" in plain):
+        return Ask(PASTE_QUESTION)
+    if "shift" in mods and "delete" in plain:
+        return Ask(question("delete", "Shift+Delete") + " Shift+Delete skips the Recycle Bin.")
+    if "alt" in mods and "s" in plain:
+        return Ask(question("send", "Alt+S"))
+    if (enter_like or any(k in ("f5", "f8") for k in plain)) and runs_commands(window, focus):
+        if command and (hit := denied_in_typed_payload(command, terminal=True)):
+            return Deny(f"Refused: the command line runs {hit}. Shell-shaped input is yours to run, not Remy's.")
+        return Ask(run_question(window, command), runs=True)
+    if "ctrl" in mods and "enter" in plain:
+        return Ask(question("send", "Ctrl+Enter"))
+    if enter_like and is_address_bar(window, focus):
+        if focus.value is None:
+            return Ask("Open what's typed in the browser's address bar?")
+        if looks_like_url(focus.value):
+            return address_decision(focus.value)
         return ALLOW
-    modifiers = set(names) - {"enter"}
-    if runs_commands(window) and not modifiers:
-        return Ask(TERMINAL_QUESTION.format(app=_app_name(window)))
-    if "ctrl" in modifiers or (not modifiers and is_compose_field(focused_label)):
-        target = "Ctrl+Enter" if "ctrl" in modifiers else "Enter"
-        return Ask(question("send", target))
+    if (enter_like or plain == ["space"]) and focus.control_type in PRESSABLE:
+        return press_decision(focus.name, context)
+    if enter_like and is_compose_field(focus.name):
+        return Ask(question("send", "Enter"))
     return ALLOW
 
 
-def _app_name(window: WindowInfo | None) -> str:
-    if window is None:
-        return "this app"
-    return {"windowsterminal.exe": "Windows Terminal", "powershell.exe": "PowerShell", "pwsh.exe": "PowerShell",
-            "cmd.exe": "Command Prompt", "explorer.exe": "the Run box"}.get(window.process.lower(), window.process)
-
-
-def press_decision(label: str) -> Decision:
+def press_decision(label: str, context: str = "") -> Decision:
+    """A press on a control called label. For a generic button (Yes, OK, Continue) the dialog's own
+    text (context) says what it does."""
     if reason := never_reason(label):
         return Deny(reason)
     kind = consequence_of(label)
-    return Ask(question(kind, label)) if kind else ALLOW
+    if kind:
+        return Ask(question(kind, label))
+    if normalize(label) in GENERIC_CONFIRM and context:
+        if reason := never_reason(context):
+            return Deny(reason)
+        if kind := consequence_of(context):
+            return Ask(question(kind, label))
+    return ALLOW
 
 
-def type_decision(text: str, focused_label: str, secure: bool, window: WindowInfo | None) -> Decision:
-    if secure:
+def type_decision(text: str, focus: Focus, window: WindowInfo | None, line: str | None = None) -> Decision:
+    """line: what's already on a terminal's input line, so the check covers the whole command."""
+    if focus.secure:
         return Deny("Refused: Remy never types passwords. Type it yourself.")
-    if hit := denied_in_typed_payload(text, terminal=runs_commands(window)):
+    terminal = runs_commands(window, focus)
+    if hit := denied_in_typed_payload(text, terminal=terminal):
         return Deny(f"Refused: the text runs {hit}. Shell-shaped input is yours to type, not Remy's.")
+    if reason := never_reason(text):
+        return Deny(reason)
+    if is_address_bar(window, focus) and looks_like_url(text):
+        decision = address_decision(text)
+        if not isinstance(decision, Allow):
+            return decision
     if "\n" in text or "\r" in text:
-        return keypress_decision(["enter"], focused_label, window)
+        command = ((command_text(line) or "") + " " + text).strip() if terminal else None
+        return keypress_decision(["enter"], focus, window, command=command)
     return ALLOW
 
 
 # ---- URLs ----
 
-URL_ALLOWLIST = ("google.com", "youtube.com", "youtu.be")
+_ALLOWED_PATHS = {
+    "google.com": re.compile(r"/?|/search"),
+    "www.google.com": re.compile(r"/?|/search"),
+    "youtube.com": re.compile(r"/?|/results|/watch|/shorts/[A-Za-z0-9_-]{1,32}"),
+    "www.youtube.com": re.compile(r"/?|/results|/watch|/shorts/[A-Za-z0-9_-]{1,32}"),
+    "m.youtube.com": re.compile(r"/?|/results|/watch|/shorts/[A-Za-z0-9_-]{1,32}"),
+    "youtu.be": re.compile(r"/[A-Za-z0-9_-]{6,32}"),
+}
+
+
+def display_host(host: str) -> str:
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host.encode("ascii", "backslashreplace").decode("ascii")
+
+
+def address_decision(text: str) -> Decision:
+    """What's in a browser's address bar, which shows links without their https://."""
+    text = text.strip()
+    return url_decision(text if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)", text) else "https://" + text)
 
 
 def url_decision(url: str) -> Decision:
-    parts = urlsplit(url.strip())
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+    """Exact hosts and paths open without a question: Google search and YouTube. Anything else asks,
+    naming the host in punycode; a link written to hide where it goes refuses."""
+    raw = url.strip()
+    if "\\" in raw or "@" in raw or any(ord(c) < 0x21 or ord(c) == 0x7F for c in raw):
+        return Deny("Refused: that link is written in a way that can hide where it really goes.")
+    try:
+        parts = urlsplit(raw)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return Deny("Refused: that isn't a link Remy can read.")
+    if parts.scheme.lower() not in ("http", "https") or not host:
         return Deny("Refused: Remy opens only http and https links.")
-    if reason := never_reason(url):
+    if reason := never_reason(raw):
         return Deny(reason)
-    if hit := denied_in_typed_payload(url):
+    if hit := denied_in_typed_payload(raw):
         return Deny(f"Refused: that link carries {hit}.")
-    host = parts.hostname.lower().rstrip(".")
-    if any(host == h or host.endswith("." + h) for h in URL_ALLOWLIST):
+    host = host.lower().rstrip(".")
+    allowed = _ALLOWED_PATHS.get(host)
+    if allowed is not None and port is None and allowed.fullmatch(parts.path):
         return ALLOW
-    return Ask(f"Open {host} in your browser?")
+    return Ask(f"Open {display_host(host)} in your browser?")

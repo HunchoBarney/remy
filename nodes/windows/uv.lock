@@ -174,7 +174,7 @@ wheels = [
 [[package]]
 name = "remy-windows"
 version = "0.1.0"
-source = { editable = "." }
+source = { virtual = "." }
 dependencies = [
     { name = "pillow" },
     { name = "pyside6-essentials" },

@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { throw "Install uv first: winget install astral-sh.uv" }
 uv sync --locked --no-dev
-if ($FakeDemo) { uv run --locked --no-dev remy-node fake-demo; exit $LASTEXITCODE }
+if ($FakeDemo) { uv run --locked --no-dev python -m remy_windows fake-demo; exit $LASTEXITCODE }
 if (-not $Brain) { throw "Pass -Brain wss://<brain host>/v1/node." }
-uv run --locked --no-dev remy-node run --brain $Brain --name $Name
+uv run --locked --no-dev python -m remy_windows run --brain $Brain --name $Name
 exit $LASTEXITCODE
