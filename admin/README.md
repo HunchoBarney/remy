@@ -18,12 +18,12 @@ The owner's dashboard. It shows analytics, people and their Macs, invites, the f
 ## Real deploy (after the owner's OK and the security review)
 
 1. In Zero Trust, go to Access → Applications and add a self-hosted application for the Worker's hostname, with an Allow policy for the owner's email and a Require rule of Login Methods = Google. Make Google the application's only identity provider, turn on instant auth, and set the session duration to 1 hour or less. Copy its audience (AUD) tag and the team domain.
-2. `wrangler secret put ADMIN_TOKEN`: the brain's admin token, piped from the Keychain (`security find-generic-password -s remy-admin-token -w`). Never paste it.
+2. The brain must be deployed with its `BrainAdmin` entrypoint first (KAR-269). The binding in `wrangler.jsonc` is the dashboard's only way to `/admin`, so there's no admin token.
 3. `openssl rand -base64 32 | wrangler secret put CSRF_SECRET`
 4. Add a custom domain for the Worker (a `routes` entry with `custom_domain: true`, set at deploy). `workers_dev` is off, so there is no workers.dev URL. Every reply carries HSTS; also turn on HSTS for the zone.
 5. Set `OWNER_EMAIL`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` (as vars at deploy, or as secrets), then run `npm run deploy`.
-6. `openssl rand -base64 24 | tee /dev/stderr | wrangler secret put PASSKEY_ENROLL`, then open the dashboard straight away and set up Touch ID on the first change, entering that setup code when asked. Check that the Audit tab shows exactly one Touch ID registration, then `wrangler secret delete PASSKEY_ENROLL`.
-7. Lost the passkey? Put a new `PASSKEY_ENROLL`, choose "Lost your passkey? Use a setup code" on the Touch ID card (it replaces the old passkey), and delete the secret again.
+6. `CODE=$(openssl rand -hex 12); echo "$CODE" | wrangler secret put PASSKEY_ENROLL; echo "$CODE"; unset CODE`, then open the dashboard straight away and set up Touch ID on the first change, entering that setup code when asked. A code registers once; after that it's refused. Check that the Audit tab shows exactly one Touch ID registration, run `wrangler secret delete PASSKEY_ENROLL`, and clear the terminal (⌘K).
+7. Lost the passkey? Put a new `PASSKEY_ENROLL` the same way, choose "Lost your passkey? Use a setup code" on the Touch ID card (it replaces the old passkey), and delete the secret again.
 
 ## Checks
 
