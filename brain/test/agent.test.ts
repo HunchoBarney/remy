@@ -32,6 +32,11 @@ test("a no is never read as a yes", () => {
   assert.equal(affirmative("yes"), true);
 });
 
+test("JARA-139-10: only a short yes approves; a yes that goes on to ask for something else is a new request", () => {
+  for (const said of ["ok what's the weather", "sure, but who is it going to?", "yes play some music", "yeah and also text mom", "okay so what's next on my calendar today"]) assert.equal(affirmative(said), false, said);
+  for (const said of ["yes", "yes please", "go ahead", "Yes, send it.", "yeah go ahead and send it", "ok do it", "sure thanks", "yep delete it", "absolutely"]) assert.equal(affirmative(said), true, said);
+});
+
 test("Mission Control opens and closes through the node's own tool, never a key to an app", async () => {
   const calls: [string, Record<string, unknown>][] = [];
   const node = { device: "mac", tools: [], screen: false, status() {}, async call(tool: string, args: Record<string, unknown>) { calls.push([tool, args]); return { ok: true, text: "done" }; } } as unknown as NodeLink;
@@ -44,7 +49,7 @@ test("Mission Control opens and closes through the node's own tool, never a key 
 });
 
 test("the agent is told to act where he is, use an app's own keys and say only what it checked", () => {
-  const text = instructions(new Date(0), "UTC", true);
+  const text = instructions(true);
   assert.match(text, /never guess a URL/);
   assert.match(text, /c captions on or off/);
   assert.match(text, /Verify before you say done/);
@@ -52,7 +57,7 @@ test("the agent is told to act where he is, use an app's own keys and say only w
 });
 
 test("reads never wait on a yes or a question; changes that are ambiguous still ask once", () => {
-  assert.match(instructions(new Date(0), "UTC", true), /a read never waits on a question/);
+  assert.match(instructions(true), /a read never waits on a question/);
   assert.match(DATA_GUIDE, /Reading needs no yes/);
   assert.match(DATA_GUIDE, /not Gmail's Spam folder/);
   assert.match(DATA_GUIDE, /say exactly what you covered/);
@@ -61,3 +66,9 @@ test("reads never wait on a yes or a question; changes that are ambiguous still 
   const agent = buildAgent({} as any, "gpt-6.2-sol", new Turn({ device: "mac", tools: [], screen: false, status() {}, call: async () => ({ ok: true }) } as unknown as NodeLink, "hi"), {} as any, "UTC", new SqlMemory(memorySql()));
   assert.ok(String(agent.instructions).includes(DATA_GUIDE));
 });
+
+test("JARA-148-03: a question or a sarcastic yes doesn't approve", () => {
+  for (const said of ["yes?", "Yes?", "ok, send it?", "yeah right", "right"]) assert.equal(affirmative(said), false, said);
+  assert.equal(affirmative("yes that's right"), true);
+});
+
