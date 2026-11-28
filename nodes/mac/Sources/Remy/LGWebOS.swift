@@ -164,6 +164,9 @@ enum LGWebOS {
             guard !names.isEmpty, names.count <= 20 / times, args["long"]?.bool != true else {
                 return .failed("Send up to 20 short LG remote presses at once.")
             }
+            if names.contains("play_pause") {
+                return .failed("LG webOS doesn’t have a play/pause toggle. Use Play or Pause.")
+            }
             if names.count == 1, times == 1, ["play", "pause", "stop", "rewind", "fast_forward"].contains(names[0]) {
                 let action = names[0] == "fast_forward" ? "fastForward" : names[0]
                 try active()
@@ -235,7 +238,7 @@ enum LGWebOS {
     private static let keys = [
         "home": "HOME", "back": "BACK", "up": "UP", "down": "DOWN", "left": "LEFT", "right": "RIGHT",
         "select": "ENTER", "ok": "ENTER", "enter": "ENTER", "center": "ENTER", "menu": "MENU",
-        "volume_up": "VOLUMEUP", "volume_down": "VOLUMEDOWN", "mute": "MUTE", "play_pause": "PLAYPAUSE",
+        "volume_up": "VOLUMEUP", "volume_down": "VOLUMEDOWN", "mute": "MUTE",
     ]
 
     private static let appNames: [String: Set<String>] = [

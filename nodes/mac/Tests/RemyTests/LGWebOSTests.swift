@@ -129,4 +129,19 @@ struct LGWebOSTests {
         #expect(LGWebOS.pointerResource("ws://\(host):3000/resources/example", host: host) == nil)
         #expect(LGWebOS.pointerResource("wss://192.168.1.64:3001/resources/example", host: host) == nil)
     }
+
+    @Test func playbackUsesExplicitPlayAndPauseInsteadOfAnUnsupportedToggle() async throws {
+        let link = FakeLG([
+            #"{"id":"remy_1","type":"response","payload":{"returnValue":true}}"#,
+            #"{"id":"remy_2","type":"response","payload":{"returnValue":true}}"#,
+        ])
+        var session = LGWebOSProtocol(link: link)
+        for key in ["play_pause", "play", "pause"] {
+            let result = try await LGWebOS.command("tv_key", ["key": .string(key)], tv: &session,
+                                                  active: {}, confirm: { _, _ in nil },
+                                                  pointer: { _, _ in Issue.record("Playback went to the pointer") })
+            #expect(result.ok == (key != "play_pause"))
+        }
+        #expect(await link.sent.compactMap { $0["uri"]?.string } == ["ssap://media.controls/play", "ssap://media.controls/pause"])
+    }
 }
