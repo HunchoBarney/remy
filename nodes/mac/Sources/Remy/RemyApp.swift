@@ -130,7 +130,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task {
                 guard await self.tvPairing.handle(type, message) else { return }
                 self.home.settingsChanged()
-                if type == "tv.settings" {
+                if type == "tv.settings", !self.paused {
                     self.brain.stop()
                     self.brain.start()
                 }
