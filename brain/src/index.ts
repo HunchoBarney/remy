@@ -15,7 +15,7 @@ import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
-import { caps, type Refusal as SpendRefusal, Spend } from "./spend.ts";
+import { caps, type CallRefusal, INGEST_CENTS_PER_CHAR, type Refusal as SpendRefusal, type Service, Spend } from "./spend.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
@@ -160,6 +160,17 @@ const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
 /** The routes the Directory answers over HTTP (src/api.ts). */
+/** How many paid-service calls a home takes from the Directory at once; any it hasn't used by midnight UTC are lost. */
+const CALL_BLOCK = 10;
+/** What the window and the agent hear when a home's paid-service calls for the day are used up. */
+const CALLS_REFUSED = {
+  home: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC.",
+  service: "Remy's daily limit for the beta has been reached. It resets at midnight UTC.",
+};
+/** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
+const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
+/** What a node hears when it sends faster than RATES. */
+const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(admin\/|v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
 /** How often a connected install is checked with jarvis-keys again, so a revocation there closes its socket. */
 const RECHECK_MS = 5 * 60 * 1000;
@@ -216,14 +227,19 @@ export class Directory extends DurableObject<Env> {
     return this.accounts.home(install);
   }
 
-  /** Whether a home may make another model call today; the refusal when it may not. */
-  spendCheck(home: string): SpendRefusal | undefined {
-    return this.spend.check(home, caps(this.env));
+  /** Whether a home may make another model call today, holding `hold` cents of its day when it may; the refusal when it may not. */
+  spendCheck(home: string, hold = 0): SpendRefusal | undefined {
+    return this.spend.check(home, caps(this.env), hold);
   }
 
-  /** Adds what one model call cost to a home's day. */
-  spendCharge(home: string, cents: number): void {
-    this.spend.charge(home, cents);
+  /** Adds what one model call cost to a home's day, and gives back the `hold` its check took at `heldAt`. */
+  spendCharge(home: string, cents: number, hold = 0, heldAt = Date.now()): void {
+    this.spend.settle(home, cents, hold, heldAt);
+  }
+
+  /** Takes up to `count` of a home's calls to a paid service for today (src/spend.ts). */
+  callsTake(home: string, service: Service, count: number): { granted: number; refused?: CallRefusal } {
+    return this.spend.take(home, service, count, caps(this.env));
   }
 
   /** Sign-in, feedback and crash reports from Macs, and the owner's admin command (src/api.ts). */
@@ -288,12 +304,16 @@ export class Home extends DurableObject<Env> {
   private deletions = 0;
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scan: Scan };
+  /** The paid-service calls this home holds from the Directory for today (`metered`). */
+  private allowances = new Map<Service, { day: string; left: number }>();
+  /** The Directory take in flight for each service, which calls that find the allowance empty wait on together. */
+  private refills = new Map<Service, Promise<CallRefusal | undefined>>();
 
   /** The home's memory: Supermemory over the SQLite facts when there's a key, the facts alone otherwise. */
   private memoryFor(home: string | undefined): Memory {
     if (!this.env.SUPERMEMORY_API_KEY || !home) return this.facts;
     if (this.memory?.home !== home) {
-      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)) };
+      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work), this.metered("supermemory", home)) };
     }
     return this.memory.store;
   }
@@ -316,9 +336,11 @@ export class Home extends DurableObject<Env> {
     return forecast;
   }
 
-  /** The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window. */
-
-  private async apps(home: string | undefined): Promise<ComposioApps | undefined> {
+  /**
+   * The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window.
+   * Its calls are metered unless `metered` is false, which only a disconnect uses, so a capped home can still revoke an app.
+   */
+  private async apps(home: string | undefined, metered = true): Promise<ComposioApps | undefined> {
     if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
     let key = await this.ctx.storage.get<string>("appsKey");
     if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
@@ -326,7 +348,7 @@ export class Home extends DurableObject<Env> {
     return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
-    }, undefined, callback);
+    }, metered ? this.metered("composio", home) : undefined, callback);
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -370,9 +392,66 @@ export class Home extends DurableObject<Env> {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
     return {
-      check: async () => (home === OWNER ? undefined : (await directory.spendCheck(home)) as SpendRefusal | undefined),
-      charge: (cents) => this.ctx.waitUntil(directory.spendCharge(home, cents)),
+      check: async (hold) => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
+      charge: (cents, hold, checkedAt) => {
+        const held = home === OWNER ? 0 : hold;
+        if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt));
+      },
     };
+  }
+
+  /**
+   * `fetch` for one of the home's paid services, which takes one of its metered calls first (src/spend.ts) and
+   * refuses once the home's or the beta's day is used up. Calls are taken from the Directory CALL_BLOCK at a time.
+   * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
+   */
+  private metered(service: Service, home: string): typeof fetch {
+    return async (input, init) => {
+      if (init?.method === "DELETE") return fetch(input, init);
+      for (;;) {
+        const day = new Date().toISOString().slice(0, 10);
+        const held = this.allowances.get(service);
+        if (held?.day === day && held.left > 0) {
+          held.left--;
+          const body = init?.body;
+          if (service === "supermemory" && init?.method === "POST" && typeof body === "string" && String(input).endsWith("/document")) {
+            this.ctx.waitUntil(this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).spendCharge(home, body.length * INGEST_CENTS_PER_CHAR));
+          }
+          return fetch(input, init);
+        }
+        let refill = this.refills.get(service);
+        if (!refill) {
+          const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+          refill = directory.callsTake(home, service, CALL_BLOCK).then(({ granted, refused }) => {
+            this.allowances.set(service, { day, left: granted });
+            return refused as CallRefusal | undefined;
+          }).finally(() => this.refills.delete(service));
+          this.refills.set(service, refill);
+        }
+        const refused = await refill;
+        if (refused && !this.allowances.get(service)?.left) {
+          console.error(JSON.stringify({ event: "calls_refused", service, reason: refused }));
+          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : CALLS_REFUSED.home);
+        }
+      }
+    };
+  }
+
+  /**
+   * Whether one more message of `kind` fits the home's rate (RATES); a bucket refills at its rate. The buckets live in
+   * storage, so a hibernated Home doesn't wake with them full.
+   */
+  private async allow(kind: keyof typeof RATES): Promise<boolean> {
+    const now = Date.now();
+    const { burst, perMinute } = RATES[kind];
+    const buckets = (await this.ctx.storage.get<Partial<Record<keyof typeof RATES, { tokens: number; at: number }>>>("rateBuckets")) ?? {};
+    const bucket = buckets[kind] ?? { tokens: burst, at: now };
+    bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 60_000) * perMinute);
+    bucket.at = now;
+    const allowed = bucket.tokens >= 1;
+    if (allowed) bucket.tokens--;
+    await this.ctx.storage.put("rateBuckets", { ...buckets, [kind]: bucket });
+    return allowed;
   }
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
@@ -388,7 +467,7 @@ export class Home extends DurableObject<Env> {
   async wipe(home: string): Promise<void> {
     await this.signOut();
     for (const run of this.runs.values()) run.turn.abort.abort();
-    await (await this.apps(home))?.disconnectAll();
+    await (await this.apps(home, false))?.disconnectAll();
     this.memory = undefined;
     while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
     if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
@@ -496,6 +575,10 @@ export class Home extends DurableObject<Env> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     if (message.type !== "result" && message.type !== "stop" && !(await this.admitted(ws))) return;
+    if ((message.type === "hello" || message.type === "place.mac") && !(await this.allow("window"))) {
+      if (message.type === "hello") ws.close(1013, "too many requests");
+      return;
+    }
     switch (message.type) {
       case "hello":
         await this.ctx.storage.put(NODE_TOOLS, message.tools ?? []);
@@ -539,6 +622,10 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "request": {
+        if (!(await this.allow("request"))) {
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [] }));
+          break;
+        }
         const answering = !this.pending;
         this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via, message.looking_at).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
@@ -586,6 +673,10 @@ export class Home extends DurableObject<Env> {
       case "suggestion.act":
       case "suggestion.feedback":
       case "suggestions.settings":
+        if (!(await this.allow("window"))) {
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
+          break;
+        }
         this.ctx.waitUntil(this.window(ws, message).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
           console.error(JSON.stringify({ event: "window_failed", type: message.type, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error", ...(typeof status === "number" ? { status } : {}) }));
@@ -637,7 +728,7 @@ export class Home extends DurableObject<Env> {
           : { type: "apps.connect", id: message.id, url: connection.url });
       }
       case "apps.disconnect": {
-        const apps = await this.apps(home);
+        const apps = await this.apps(home, false);
         if (apps) await apps.disconnect(String(message.slug ?? ""));
         this.feed.invalidate(String(message.slug ?? ""));
         this.calendar.invalidate(String(message.slug ?? ""));
