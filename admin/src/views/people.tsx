@@ -215,7 +215,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
             </div>
             <div className="mt-2 flex w-fit rounded-full bg-sunk p-0.5" role="radiogroup" aria-label="Device kind">
               {KINDS.map(([value, label]) => (
-                <button key={label} type="button" role="radio" aria-checked={kind === value} onClick={() => setKind(value)}
+                <button key={label} type="button" role="radio" aria-checked={kind === value} disabled={busy} onClick={() => setKind(value)}
                   className={clsx("h-7 rounded-full px-3 text-[12px] font-medium transition-colors duration-150", kind === value ? "bg-raised text-fg shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-line" : "text-muted hover:text-fg")}>
                   {label}
                 </button>
