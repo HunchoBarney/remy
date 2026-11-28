@@ -213,18 +213,23 @@ test("D-1 root for the owner's home: an owner code leaves the key pending until 
     const der = new Uint8Array([0x30, 4 + r.length + s.length, 0x02, r.length, ...r, 0x02, s.length, ...s]);
     return { credential, authenticator_data: b64url(data), client_data_json: b64url(client), signature: b64url(der) };
   };
-  const trust = async (opts?: Parameters<typeof assert_>[1], keySha = macKey.keySha) => {
+  const trust = async (opts?: Parameters<typeof assert_>[1], keySha = macKey.keySha, pending = macKey.keySha) => {
     const issued = (await dashboard(`/admin/approval-keys/${me}/challenge`)).body!;
-    assert.equal(issued.challenge, await rootChallenge(rootMessage(me, macKey.keySha, issued.nonce)));
+    assert.equal(issued.challenge, await rootChallenge(rootMessage(me, pending, issued.nonce)));
     return dashboard(`/admin/approval-keys/${me}/trust`, { key_sha256: keySha, nonce: issued.nonce, ...(await assert_(issued.challenge, opts)) });
   };
   assert.equal((await trust({ flags: 0x01 })).status, 401, "user presence without verification");
   assert.equal((await trust({ from: "https://evil.test" })).status, 401, "another origin");
-  assert.equal((await trust({ bump: false })).status, 401, "a counter that didn't move");
   assert.equal((await trust(undefined, "f".repeat(64))).status, 409, "another key's fingerprint");
   assert.equal((await dashboard(`/admin/approval-keys/${me}/challenge`, undefined, "cli")).status, 403, "admin.mjs can't");
   assert.deepEqual((await trust()).body, { install: me, fingerprint: fingerprint(macKey.keySha), trusted: true });
   assert.equal(deps.approvals.trusted(me, OWNER)?.by, "owner_passkey");
+  const newer = await approvalKey();
+  const nonce = deps.approvals.nonce(me, "register")!.nonce;
+  deps.approvals.spend(me, "register", nonce);
+  await deps.approvals.hold(me, OWNER, nonce, { alg: "es256", key: newer.key, signature: await newer.sign(registerMessage(nonce, me, "es256", newer.key)) }, null);
+  assert.equal((await trust({ bump: false }, newer.keySha, newer.keySha)).status, 401, "a counter that didn't move");
+  assert.equal((await trust(undefined, newer.keySha, newer.keySha)).status, 200, "the owner can replace or recover a key in his home");
 
   const off = brain({ ownerGrant: false });
   assert.equal((await off.dashboard(`/admin/approval-keys/${me}/challenge`)).status, 403, "only while ADMIN_OWNER_GRANT is on");

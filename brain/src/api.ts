@@ -427,7 +427,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (!deps.approvals.spend(install, "root", body.nonce)) return error(401, "nonce_invalid");
     if (body.key_sha256 !== pending.keySha) return error(409, "key_changed");
     const challenge = await rootChallenge(rootMessage(install, pending.keySha, body.nonce as string));
-    if (!deps.passkeys || !(await deps.passkeys.verify(body, challenge))) return error(401, "passkey_invalid");
+    if (!deps.passkeys || !(await deps.passkeys.verify({ credential: body.credential, authenticator_data: body.authenticator_data, client_data_json: body.client_data_json, signature: body.signature }, challenge))) return error(401, "passkey_invalid");
     if (!deps.approvals.trust(install, pending.keySha, "owner_passkey")) return error(404, "no_pending_key");
     return json({ install, fingerprint: fingerprint(pending.keySha), trusted: true });
   }

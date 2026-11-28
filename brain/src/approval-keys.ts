@@ -69,7 +69,7 @@ async function publicKey(alg: ApprovalAlg, key: string): Promise<CryptoKey | nul
     const imported = alg === "es256"
       ? await crypto.subtle.importKey("spki", der, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"])
       : await crypto.subtle.importKey("spki", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, true, ["verify"]);
-    if (alg === "rs256" && (imported.algorithm as RsaHashedKeyAlgorithm).modulusLength < RSA_BITS) return null;
+    if (alg === "rs256" && ((imported.algorithm as { modulusLength?: number }).modulusLength ?? 0) < RSA_BITS) return null;
     return imported;
   } catch {
     return null;
@@ -109,7 +109,7 @@ export type TrustedKey = PendingKey & { by: string };
 async function sameAsDeviceKey(alg: ApprovalAlg, key: string, deviceKey: string | null): Promise<boolean> {
   if (!deviceKey || alg !== "es256") return false;
   const imported = await publicKey(alg, key);
-  return imported !== null && b64url(new Uint8Array(await crypto.subtle.exportKey("raw", imported))) === deviceKey;
+  return imported !== null && b64url(new Uint8Array(await crypto.subtle.exportKey("raw", imported) as ArrayBuffer)) === deviceKey;
 }
 
 export class ApprovalKeys {
