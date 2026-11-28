@@ -129,11 +129,14 @@ async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<
     }
     if (await revokeAll(deps.admission, [code.install])) return error(503, "unavailable");
     if (deps.accounts.home(install) !== code.home) return error(410, "used_up");
-    if (!(await setTier(deps.admission, { tokenHash: install }, grantFor(deps, code.home)))) return error(503, "unavailable");
+    const grant = grantFor(deps, code.home);
+    if (!(await setTier(deps.admission, { tokenHash: install }, grant))) return error(503, "unavailable");
     if (deps.accounts.home(install) !== code.home) {
       await revokeAll(deps.admission, [install]);
       return error(410, "used_up");
     }
+    const current = grantFor(deps, code.home);
+    if (current.plan !== grant.plan || current.trialEndsAt !== grant.trialEndsAt) return error(503, "unavailable");
     if (deps.accounts.finishRelink(install)) await notice(deps, code.home, `This Mac secured its sign-in. Install ${install.slice(0, 12)}.`);
   }
   return json({ account: deps.accounts.account(install), device_key: "registered", relinked: true });
@@ -417,7 +420,9 @@ async function admit(deps: ApiDeps, dry: boolean) {
   if (!admission) return { error: "no_keys_admin" };
   type Want = Omit<Grant, "tier"> & { tier: InstallTier | "revoked" };
   const wanted = new Map<string, Want>();
-  for (const row of deps.accounts.installs()) wanted.set(row.install, grantFor(deps, row.home));
+  for (const row of deps.accounts.installs()) {
+    if (!deps.accounts.pendingRelink(row.install)) wanted.set(row.install, grantFor(deps, row.home));
+  }
   for (const account of deps.accounts.list()) {
     for (const install of deps.accounts.strays(account.id)) wanted.set(install, { tier: account.revoked ? "revoked" : "none", plan: null });
   }
@@ -525,7 +530,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (body.plan !== null && !isPlan(body.plan)) return error(400, "invalid");
     const id = plan[1];
     if (!deps.setPlan(id, body.plan)) return error(404, "not_found");
-    const installs = deps.accounts.installs(id).map((row) => row.install);
+    const installs = deps.accounts.installs(id).map((row) => row.install).filter((install) => !deps.accounts.pendingRelink(install));
     const trialEndsAt = body.plan ? deps.trialEndsOf?.(id) ?? null : null;
     const set = await Promise.all(installs.map((tokenHash) => setTier(deps.admission, { tokenHash }, { tier: "member", plan: body.plan as Plan | null, trialEndsAt, account: id })));
     const failed = set.filter((ok) => !ok).length;
@@ -683,6 +688,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
       if (!state.ok) return error(404, "unknown_install");
       if (state.revoked) return error(410, "revoked");
     }
+    if (deps.accounts.pendingRelink(install)) return error(409, "relink_pending");
     if (!(await setTier(deps.admission, { tokenHash: install }, { tier: "developer" }))) return error(502, "keys_unavailable");
     const current = deps.accounts.home(install);
     const repinned = kind ? deps.accounts.pinned(install) : null;

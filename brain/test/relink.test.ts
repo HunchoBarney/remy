@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts, RELINK_MS } from "../src/accounts.ts";
-import { api, type ApiDeps, relinkOpen } from "../src/api.ts";
+import { admin, api, type ApiDeps, relinkOpen } from "../src/api.ts";
 import { ApprovalKeys } from "../src/approval-keys.ts";
 import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/device-keys.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
 import { OwnerPasskeys } from "../src/passkeys.ts";
+import type { Plan } from "../src/plans.ts";
 import { memorySql } from "./sqlite.ts";
 
 const b64url = (data: ArrayBuffer | Uint8Array) => Buffer.from(data instanceof Uint8Array ? data : new Uint8Array(data)).toString("base64url");
@@ -33,9 +34,9 @@ function brain() {
       revoked.add(tokenHash);
       return { ok: true };
     },
-    setTier: async (ref: string | { tokenHash: string }, tier: string) => {
+    setTier: async (ref: string | { tokenHash: string }, tier: string, plan?: Plan) => {
       const tokenHash = typeof ref === "string" ? await sha256(ref) : ref.tokenHash;
-      calls.push(`tier ${tokenHash.slice(0, 6)} ${tier}`);
+      calls.push(`tier ${tokenHash.slice(0, 6)} ${tier}${plan ? " " + plan : ""}`);
       return { ok: true };
     },
   };
@@ -204,4 +205,36 @@ test("a re-link needs revocation and socket closure support, and can retry a fai
   deps.reverify = reverify;
   assert.equal((await redeem(token(2), issued.code, mac)).status, 200);
   assert.equal(notices.length, 1);
+});
+
+test("admin plan changes and admission backfill cannot grant a pending replacement token", async () => {
+  const { deps, redeem, calls, age, allowRevoke } = brain();
+  const sam = await deps.accounts.invite({});
+  assert.equal((await redeem(token(1), sam.code)).status, 200);
+  const old = await sha256(token(1));
+  const fresh = await sha256(token(2));
+  age(old);
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(old, mac.header);
+  assert.ok("code" in issued);
+  allowRevoke(false);
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 503);
+
+  let currentPlan: Plan | null = null;
+  deps.setPlan = (_id, plan) => { currentPlan = plan; return true; };
+  deps.planOf = () => currentPlan;
+  const post = (path: string, body?: unknown) => admin(new Request(`https://brain${path}`, {
+    method: "POST",
+    ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+  }), deps, "binding");
+  calls.length = 0;
+  const plan = await post(`/admin/accounts/${sam.account.id}/plan`, { plan: "pro" });
+  assert.equal(plan.status, 200);
+  assert.equal((await plan.json() as { installs: number }).installs, 0);
+  assert.equal((await post("/admin/admit")).status, 200);
+  assert.equal(calls.some((call) => call.startsWith(`tier ${fresh.slice(0, 6)} `)), false);
+
+  allowRevoke(true);
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 200);
+  assert.ok(calls.includes(`tier ${fresh.slice(0, 6)} member pro`));
 });
