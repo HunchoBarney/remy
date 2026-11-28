@@ -11,6 +11,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
 
     static func main() {
+        #if DEBUG
+        if Services.isEvalBundle || CommandLine.arguments.contains("--eval") { EvalHarness.run(CommandLine.arguments) }
+        #endif
         if CommandLine.arguments.contains("--remove-remy") { Uninstaller.runFromCommandLine() }
         if CommandLine.arguments.contains("--release-check") { ReleaseCheck.run() }
         if CommandLine.arguments.contains("--screen-recording-granted") { exit(CGPreflightScreenCaptureAccess() ? 0 : 1) }
