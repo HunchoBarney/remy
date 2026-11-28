@@ -72,9 +72,11 @@ function Download() {
           </span>
         </div>
         <p className="mt-4 text-sm text-fg-muted">
-          Windows needs an invite too, the same as the Mac. Until the installer
-          is signed, Windows may show &ldquo;Windows protected your PC&rdquo;:
-          choose More info, then Run anyway.
+          The Windows beta is for invited testers only, with the same invite as
+          the Mac. It isn&rsquo;t signed yet, so Windows shows &ldquo;Windows
+          protected your PC&rdquo;: choose More info, then Run anyway. If you
+          see any other warning, or the SHA-256 doesn&rsquo;t match the one we
+          sent you, stop and don&rsquo;t run it.
         </p>
       </header>
 

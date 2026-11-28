@@ -36,10 +36,10 @@ export const siteConfig = {
     url: "https://updates.heyremy.net/Remy.dmg",
     ready: false,
   },
-  /** The Windows beta installer (REMA-1), from the same bucket as the DMG.
-   * Set `url` to the path JARA-102 confirms and `ready` once it serves. */
+  /** The Windows beta installer (REMA-1, path confirmed by JARA-102), from
+   * the same bucket as the DMG. Set `ready` once it serves a real build. */
   windowsDownload: {
-    url: "",
+    url: "https://updates.heyremy.net/RemySetup.exe",
     ready: false,
   },
   nav: [
