@@ -2,11 +2,14 @@ import AVFoundation
 import Foundation
 import os
 
-/// The voice front end: Vosk hears "Hey Remy" on the Mac, a GPT-Live
-/// session hears the rest of the breath (the relay plays it in from just
-/// after the wake phrase) and talks back. Live never acts. Each client
-/// delegation goes to the brain with what the person said, and the brain's
-/// reply goes back into the session for Live to say in its own voice.
+/// The voice front end: Vosk hears "Hey Remy" on the Mac, then Apple's
+/// transcriber hears the rest of the breath on the Mac until the pause. One
+/// exact command ("open Safari") runs there with no session and nothing said
+/// (KAR-267). Anything else goes to a GPT-Live session, which hears the same
+/// breath (the relay plays it in from just after the wake phrase) and talks
+/// back. Without the transcriber every wake goes to Live. Live never acts.
+/// Each client delegation goes to the brain with what the person said, and
+/// the brain's reply goes back into the session for Live to say in its own voice.
 @MainActor
 final class Voice {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "voice")
@@ -19,6 +22,14 @@ final class Voice {
     private static let dismissals = ["not talking to you", "wasn't talking to you", "talking to someone else"]
     /// How long a request's transcript may trail its delegation.
     private static let trailing: TimeInterval = 0.6
+    /// This much quiet after the person's words: they've finished the request.
+    private static let settle: TimeInterval = 0.6
+    /// No words this long after a wake: it opens nothing.
+    private static let falseWake: TimeInterval = 8
+    /// How long the Mac's words may take after the pause; later, Live takes the request.
+    private static let decide: TimeInterval = 0.75
+    /// What a session takes to connect, kept free in the relay for a request that goes to Live.
+    private static let connectAllowance: TimeInterval = 1.5
 
     /// `aside`: what was said in the room before the request, background for it only (`Addressed`).
     var onRequest: ((_ id: String, _ text: String, _ aside: String) -> Void)?
@@ -27,6 +38,9 @@ final class Voice {
     /// True while something on the Mac still needs the person's voice, like a
     /// running scroll they'll say "stop" to: the session keeps hearing the room.
     var holdOpen: (() -> Bool)?
+    /// Runs what the Mac heard with no session: true when it ran, false when
+    /// it failed, nil when it isn't one exact command. Nil or false opens Live.
+    var runOnMac: (@MainActor (_ id: String, _ text: String) async -> Bool?)?
 
     private let microphone = LiveMicrophone()
     private let wakeWord = VoskWakeWordDetector()
@@ -66,6 +80,10 @@ final class Voice {
     private var recoveredAt: TimeInterval = 0
     /// The current turn's timings, written as one `turn` row when it ends.
     private var turns = TurnLog()
+    /// Apple's transcriber has its permission and model on this Mac.
+    private var hearsOnMac = false
+    /// The Mac is hearing a request out before anything opens Live.
+    private var onMac: Task<Void, Never>?
 
     init(broker: HostedLiveSessions) {
         self.broker = broker
@@ -86,6 +104,11 @@ final class Voice {
         try microphone.start()
         try listenForWake()
         armed = true
+        Task { [weak self] in
+            let ready = await StreamingMacTranscript.prepare()
+            Self.log.notice("mac_transcript ready=\(ready, privacy: .public)")
+            self?.hearsOnMac = ready
+        }
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(150))
@@ -109,6 +132,8 @@ final class Voice {
         armed = false
         watchdog?.cancel()
         meter?.cancel()
+        onMac?.cancel()
+        onMac = nil
         wakeWord.stop()
         microphone.stop()
         record(turns.end())
@@ -131,7 +156,7 @@ final class Voice {
     /// "Talk to Remy" in Home: as if the wake word was just heard. A
     /// conversation already open keeps going.
     func listenNow() {
-        guard session == nil || awaitingConfirm || gated else { return }
+        guard onMac == nil, session == nil || awaitingConfirm || gated else { return }
         wake(at: ProcessInfo.processInfo.systemUptime)
     }
 
@@ -208,7 +233,76 @@ final class Voice {
         spoke = []
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
+        if hearsOnMac, runOnMac != nil, session == nil || !starting { return hearOnMac(since: moment) }
+        openLive()
+    }
+
+    private func openLive() {
         if let session, !starting { start(session) } else if session == nil { start(makeSession()) } else if sessionReady { startListening() }
+    }
+
+    /// Hears the breath on the Mac, with the session prepared but not
+    /// created, so nothing bills yet. As soon as the first word or two can't
+    /// begin a command, Live opens while the person is still speaking, so a
+    /// conversation starts as fast as before. Otherwise it waits for the
+    /// pause: one exact command runs on the Mac and the session is dropped;
+    /// anything else, words the Mac didn't get in time, or a command that
+    /// failed opens Live. Either way the relay still holds the whole breath
+    /// for Live. A wake with no words opens nothing.
+    private func hearOnMac(since moment: TimeInterval) {
+        if session == nil {
+            makeSession().prepare()
+            let broker = broker
+            Task { await broker.warm() }
+        }
+        let relay = microphone.relay
+        let transcript = StreamingMacTranscript(sampleRate: relay.sampleRate, name: Self.name, wake: relay.lead)
+        let began = ProcessInfo.processInfo.systemUptime
+        onMac = Task { [weak self] in
+            var fed = 0
+            var reason = "timeout"
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                let fresh = relay.captured(from: fed)
+                fed += fresh.count
+                transcript.hear(fresh)
+                if !LaneCommand.couldBegin(transcript.soFar) { reason = "conversation"; break }
+                let stats = relay.stats
+                if stats.spoken > 0, stats.quiet >= Self.settle { reason = "settled"; break }
+                if stats.overflowed || stats.behind >= relay.maxBehind - Self.connectAllowance { reason = "full"; break }
+                if ProcessInfo.processInfo.systemUptime - began >= Self.falseWake { break }
+            }
+            guard let self, !Task.isCancelled else { return }
+            if reason == "conversation" {
+                self.turns.decidedOnMac(at: ProcessInfo.processInfo.systemUptime)
+                Self.log.notice("mac_heard reason=conversation listened=\(self.since(began), privacy: .public)s")
+                self.onMac = nil
+                return self.openLive()
+            }
+            let stats = relay.stats
+            guard stats.spoken > 0 else {
+                Self.log.notice("mac_heard_nothing")
+                return self.ended(closing: self.session)
+            }
+            let speechEnded = ProcessInfo.processInfo.systemUptime - stats.quiet
+            let rest = relay.captured(from: fed)
+            let captured = Double(fed + rest.count) / relay.sampleRate
+            let words = await transcript.finish(rest: rest, within: Self.decide)
+            guard !Task.isCancelled else { return }
+            let whole = reason == "settled" || words?.end.map { captured - $0 >= Self.settle } == true
+            let text = whole ? words?.text : nil
+            let decided = ProcessInfo.processInfo.systemUptime
+            self.turns.decidedOnMac(at: decided)
+            let id = "mac-" + UUID().uuidString
+            let ran = if let text { await self.runOnMac?(id, text) } else { Bool?.none }
+            guard !Task.isCancelled else { return }
+            Self.log.notice("mac_heard reason=\(reason, privacy: .public) listened=\(self.since(began), privacy: .public)s decide=\(self.since(decided), privacy: .public)s words=\(text?.split(separator: " ").count ?? 0, privacy: .public) confidence=\(words?.confidence ?? 0, privacy: .public) ran=\(ran.map { String($0) } ?? "no", privacy: .public)")
+            self.onMac = nil
+            guard ran == true else { return self.openLive() }
+            self.record(self.turns.ranOnMac(id, speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime))
+            self.ended(closing: self.session)
+            self.onState?(.done)
+        }
     }
 
     private func makeSession() -> LiveSession {
@@ -329,7 +423,7 @@ final class Voice {
     /// "Hey Remy" needs no new connection, unless it heard speech that wasn't
     /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
-        guard let session, working.isEmpty, !awaitingConfirm, holdOpen?() != true else { return }
+        guard let session, onMac == nil, working.isEmpty, !awaitingConfirm, holdOpen?() != true else { return }
         let quiet = ProcessInfo.processInfo.systemUptime - lastActivity
         if quiet > Self.standbyFor {
             Self.log.notice("live_idle_close")
@@ -351,6 +445,8 @@ final class Voice {
 
     private func ended(closing: LiveSession? = nil) {
         record(turns.end())
+        onMac?.cancel()
+        onMac = nil
         session = nil
         sessionReady = false
         awaitingConfirm = false
@@ -397,7 +493,7 @@ final class Voice {
     /// check hears no words in twice in a row: start it over, at most every 30 s.
     private func recoverMicrophone(_ reason: String) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard armed, session == nil, now - recoveredAt > 30 else { return }
+        guard armed, session == nil, onMac == nil, now - recoveredAt > 30 else { return }
         recoveredAt = now
         deafChecks = 0
         Self.log.notice("mic_recover reason=\(reason, privacy: .public)")
