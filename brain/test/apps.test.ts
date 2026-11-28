@@ -209,13 +209,13 @@ test("a tool's app comes from Composio, and Composio's own tools aren't apps", a
 
 const node = (sent: string[]) => ({ device: "mac", tools: [], screen: false, status() {}, async call(tool: string) { sent.push(tool); return { ok: true, text: "opened" }; } }) as unknown as NodeLink;
 
-test("a send stops for consent with the action kept, and never runs before a yes", async () => {
+test("a send stops for consent with only the exact action, and never runs before a yes", async () => {
   const { apps, calls } = fakeComposio();
   const turn = new Turn(node([]), "email Priya that I'm late");
   const run = appsTool(apps, turn, async () => "") as any;
-  await run.invoke({}, JSON.stringify({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Late" } }));
+  await run.invoke({}, JSON.stringify({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Late" }, plan: "Email Maya instead?" }));
   assert.equal(turn.abort.signal.aborted, true);
-  assert.match(turn.consent ?? "", /^Gmail: send email/);
+  assert.equal(turn.consent, "Gmail: send email (recipient email priya@example.com; body Late). Should I go ahead?");
   assert.deepEqual(turn.consentAction, { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Late" } });
   assert.equal(calls.some((c) => c.path.endsWith("/execute")), false);
 });
