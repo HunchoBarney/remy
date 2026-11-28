@@ -28,7 +28,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private let tools = NodeTools()
-    private let onboarding = Onboarding()
+    private var onboarding = Onboarding()
+    /// Sign-in reopens at most once a launch, so closing it doesn't loop.
+    private var askedToSignIn = false
     private let feedback = FeedbackWindow()
     private var started = false
     private lazy var brain = BrainLink(tools: tools)
@@ -64,6 +66,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
             if up { self?.place.report { message in self?.brain.forward(message) {} } }
         }
+        brain.onRefused = { [weak self] in self?.signInAgain() }
         brain.onHome = { [weak self] message in
             guard let self else { return }
             if let object = message.foundation as? [String: Any], self.onboarding.apps.fromBrain(object) { return }
@@ -135,6 +138,23 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 UserDefaults.standard.set(true, forKey: Onboarding.doneKey)
                 start()
             } else { self.onboarding.show(steps, start: start) }
+        }
+    }
+
+    /// The brain stopped taking this Mac (its account was signed in on
+    /// another Mac): stop retrying and show the sign-in step again.
+    private func signInAgain() {
+        guard !askedToSignIn else { return }
+        Task {
+            guard await Account.status() == .signedOut, !askedToSignIn else { return }
+            askedToSignIn = true
+            onboarding.finish()
+            brain.stop()
+            onboarding = Onboarding()
+            onboarding.show([.signIn]) { [weak self] in
+                guard let self, !self.paused else { return }
+                self.brain.start()
+            }
         }
     }
 
