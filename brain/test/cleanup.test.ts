@@ -8,7 +8,7 @@ import { archive, cleanupPlan, isPerson, REMY_UNSUBSCRIBE, runUnsubscribe, scanI
 import { inboxTool } from "../src/tools/inbox.ts";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
