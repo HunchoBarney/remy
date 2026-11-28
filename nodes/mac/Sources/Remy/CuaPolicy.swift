@@ -166,10 +166,11 @@ enum CuaPolicy {
     }
 
     /// What a drag does by where it lands, so it's judged as a press of its drop target (JARA-174 gap 5): onto a Trash or
-    /// bin it deletes, onto a Send, Pay or Delete it presses that, and onto an upload, attach or compose area it sends.
+    /// bin (or Recently Deleted, Deleted Items) it deletes, onto a Send, Pay or Delete it presses that, and onto an upload,
+    /// attach or compose area it sends.
     static func dropConsequence(_ target: String) -> Consequence? {
         let words = " " + normalize(target.lowercased()) + " "
-        if words.contains(" trash ") || words.contains(" bin ") { return .delete }
+        if [" trash ", " bin ", " deleted "].contains(where: { words.contains($0) }) { return .delete }
         if let consequence = Consequence.of(control: target) { return consequence }
         let areas = ["upload", "attach", "drop file", "drop here", "drop a ", "drop your", "drag and drop", "drag file"]
         if areas.contains(where: { words.contains(" \($0)") }) || (composeWords + ["compose"]).contains(where: { words.contains(" \($0) ") }) { return .send }

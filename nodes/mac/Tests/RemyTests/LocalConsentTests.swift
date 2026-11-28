@@ -294,6 +294,8 @@ final class LocalConsentTests: XCTestCase {
         let drop = { (target: String?) in CuaPolicy.consequentialPress(tool: "drag", args: [:], elementText: target)?.consequence }
         XCTAssertEqual(drop("Trash"), .delete)
         XCTAssertEqual(drop("Recycle Bin"), .delete)
+        XCTAssertEqual(drop("Recently Deleted"), .delete)
+        XCTAssertEqual(drop("Deleted Items"), .delete)
         XCTAssertEqual(drop("Drop files here to upload"), .send)
         XCTAssertEqual(drop("Attach files"), .send)
         XCTAssertEqual(drop("Message"), .send)
