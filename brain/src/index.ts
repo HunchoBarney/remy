@@ -2821,11 +2821,10 @@ export class Home extends DurableObject<Env> {
       && attachment.remote === true && Boolean(source.node && attachment.node && source.home === attachment.home);
     const ask = (tool: string, args: Record<string, unknown>) => new Promise<NodeResult>((resolve) => {
       if (requester && (!source.home || source.home !== attachment.home)) return resolve({ ok: false, error: "remote step was not approved" });
-      if (requester && gated(tool, args)) {
-        if (!remote()) return resolve({ ok: false, error: "remote step was not approved" });
-        if (this.env.APPROVAL_KEYS !== "on" && pays({ tool, args, prompt: "", said: "other" }, true)) {
-          return resolve({ ok: false, error: "approval_key_required" });
-        }
+      const gatedRemote = requester && gated(tool, args);
+      if (requester && (source.remote !== true || gatedRemote) && !remote()) return resolve({ ok: false, error: "remote step was not approved" });
+      if (gatedRemote && this.env.APPROVAL_KEYS !== "on" && pays({ tool, args, prompt: "", said: "other" }, true)) {
+        return resolve({ ok: false, error: "approval_key_required" });
       }
       const call = crypto.randomUUID();
       const going = this.runs.get(id);
@@ -2998,10 +2997,11 @@ export class Home extends DurableObject<Env> {
    * hello. Another device is admitted afresh right before each call a request makes to it.
    */
   private devices(): Device[] {
-    const online: { conn: string; kind: Kind; name: string; at: number; remote: boolean }[] = [];
+    const online: (Omit<Device, "prefix" | "label"> & { at: number })[] = [];
     for (const ws of this.ctx.getWebSockets()) {
-      const { conn, kind, name, at, remote } = attached(ws);
-      if (conn && kind) online.push({ conn, kind, name: name ?? KIND[kind].label, at: at ?? 0, remote: remote === true });
+      const { conn, kind, name, at, remote, remoteRequester, keyed, home } = attached(ws);
+      if (conn && kind) online.push({ conn, kind, name: name ?? KIND[kind].label, at: at ?? 0, remote: remote === true, keyed,
+        remoteRequester: remoteRequester === true && keyed === true && remoteYesHome(this.env.REMOTE_YES_HOMES, home) });
     }
     return prefixed(online.sort((a, b) => a.at - b.at));
   }

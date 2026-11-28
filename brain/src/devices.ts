@@ -48,6 +48,8 @@ export interface Device {
   label: string;
   /** Its hello said it speaks the remote protocol (docs/node-protocol.md), so it may act for another device's request and make one. */
   remote: boolean;
+  remoteRequester?: boolean;
+  keyed?: boolean;
 }
 
 /**
@@ -89,7 +91,7 @@ export function bare(schema: unknown): unknown {
 }
 
 /** The devices online in the order they connected, each with its prefix: mac, pc, tv, and mac2 or pc2 for a second of a kind. */
-export function prefixed(online: { conn: string; kind: Kind; name: string; remote?: boolean }[]): Device[] {
+export function prefixed(online: (Pick<Device, "conn" | "kind" | "name" | "remoteRequester" | "keyed"> & { remote?: boolean })[]): Device[] {
   const seen: Partial<Record<Kind, number>> = {};
   return online.map((device) => {
     const n = (seen[device.kind] = (seen[device.kind] ?? 0) + 1);
@@ -125,10 +127,13 @@ export function named(text: string, devices: Device[]): Device | undefined {
   return ofKind.find(byName) ?? ofKind[0];
 }
 
-/** The other device this request acts on: one his own words name, never one the model picks, when both speak the remote protocol. */
+const canRoute = (requester: Device, target: Device) => target.remote
+  && (requester.remote || (requester.remoteRequester === true && target.keyed === true));
+
+/** The other device this request acts on: one his own words name, never one the model picks, when both support their roles. */
 export function target(text: string, requester: Device, others: Device[]): Device | undefined {
   const picked = named(text, [requester, ...others]);
-  return picked && picked !== requester && picked.remote && requester.remote ? picked : undefined;
+  return picked && picked !== requester && canRoute(requester, picked) ? picked : undefined;
 }
 
 /**
@@ -145,7 +150,7 @@ export function deviceNote(text: string, requester: Device, others: Device[], re
       ? "He named his " + KIND[kind].label + ", but it isn't connected to Remy right now: say so, and don't do it on another device." : "");
   }
   if (picked === requester) return here;
-  if (!picked.remote || !requester.remote) {
+  if (!canRoute(requester, picked)) {
     if (requester.kind === "mac" && MAC_REACHES.has(picked.kind)) return here;
     return here + "He named his " + picked.label + ", but Remy can't act on the " + picked.label + " from the " + requester.label + " yet: say so, and don't do it on the " + requester.label + ".";
   }

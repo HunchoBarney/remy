@@ -437,6 +437,48 @@ test("a device whose hello doesn't speak the remote protocol is never a target o
   assert.match(JSON.stringify(bodies), /can't act on the Mac from the PC yet/);
 });
 
+test("a requester-only keyed Mac can approve a named PC call, but is not a remote target", async () => {
+  const { tell, settled, connect, bodies, directory } = home((body) => {
+    if (outputs(body).has("pc-click")) return [say("Done.")];
+    return body.tools.some((tool: { name: string }) => tool.name === "pc__computer")
+      ? [call("pc-click", "pc__computer", { action: { type: "click", x: 1, y: 2 } })] : [say("Not from here.")];
+  }, { REMOTE_YES_HOMES: "owner" });
+  const approvalKeys = new ApprovalKeys(memorySql());
+  directory.prepareRemote = (step: RemoteStep) => remoteConfirm(approvalKeys, step);
+  directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(approvalKeys, step, signature, false);
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true, tools: [{ name: "type_text", description: "Type", input_schema: { type: "object" } }] }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "Demo PC", remote: true }, tools: PC_TOOLS }, 2);
+  for (const ws of [mac, pc]) ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
+  pc.send = (raw) => {
+    const message = JSON.parse(raw);
+    pc.sent.push(message);
+    if (message.type === "call") queueMicrotask(() => tell(pc, { type: "asking", id: message.id, prompt: "Send the message?", kind: "send", app: "mail.exe" }));
+    if (message.type === "approval") queueMicrotask(() => tell(pc, { type: "result", id: message.id, ok: message.yes === true }));
+  };
+  mac.send = (raw) => {
+    const message = JSON.parse(raw);
+    mac.sent.push(message);
+    if (message.type === "confirm") {
+      queueMicrotask(() => tell(mac, { type: "confirm.answer", id: message.id, yes: true, source: "tap", action: message.action }));
+    }
+  };
+  await tell(mac, { type: "request", id: "to-pc", text: "on my PC send the message" });
+  await settled();
+  const [sent] = calls(pc);
+  assert.ok(sent);
+  assert.equal(sent.from, "Mac");
+  assert.match(JSON.stringify(bodies[0].input), /with its pc__ tools only/);
+  assert.ok(mac.sent.some((message) => message.type === "confirm" && message.prompt === "Demo PC: Send the message?"));
+  assert.deepEqual(pc.sent.filter((message) => message.type === "approval"), [{ type: "approval", id: sent.id, yes: true }]);
+  assert.equal(replies(mac).at(-1).text, "Done.");
+
+  await tell(pc, { type: "request", id: "to-mac", text: "on my Mac type the message" });
+  await settled();
+  assert.ok(!bodies.at(-1).tools.some((tool: { name?: string }) => tool.name?.startsWith("mac__")));
+  assert.match(JSON.stringify(bodies.at(-1).input), /can't act on the Mac from the PC yet/);
+  assert.deepEqual(calls(mac), []);
+});
+
 test("a requester jarvis-keys refuses can't drive another device: it's checked fresh before each call there, and signed out", async () => {
   const { tell, settled, connect, keys } = home((body) => (outputs(body).has("c1") ? [say("Done.")] : [call("c1", "pc__open_app", { name: "Chrome" })]));
   const mac = await connect("mac-1", { device: MAC, runs: true }, 1);
