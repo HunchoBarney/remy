@@ -106,8 +106,8 @@ export class TurnLog {
       .toArray().map((row) => ({ ...summary(row), steps: (JSON.parse(row.steps as string) as Step[]).length }));
   }
 
-  get(id: string): TurnRow | null {
-    const row = this.sql.exec("SELECT id, at, app, outcome, reason, ms, cents, steps FROM turns WHERE id = ?", id).toArray()[0];
+  get(id: string, now = Date.now()): TurnRow | null {
+    const row = this.sql.exec("SELECT id, at, app, outcome, reason, ms, cents, steps FROM turns WHERE id = ? AND at >= ?", id, now - KEEP_DAYS * DAY).toArray()[0];
     return row ? { ...summary(row), steps: JSON.parse(row.steps as string) as Step[] } : null;
   }
 }

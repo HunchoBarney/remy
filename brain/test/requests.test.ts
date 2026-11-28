@@ -54,6 +54,9 @@ test("a home keeps its rows 30 days, newest first, filtered, with the steps only
   assert.equal(log.list({ limit: 10, app: "Remy" }, NOW)[0].id, "r2");
   assert.deepEqual(log.get("r1")?.steps, steps);
   assert.equal(log.get("old"), null);
+  log.add(turnRow("stale", NOW - 31 * DAY, [], "ok", undefined, 0, NOW - 31 * DAY), NOW - 31 * DAY);
+  assert.equal(log.get("stale", NOW - 31 * DAY)?.id, "stale");
+  assert.equal(log.get("stale", NOW), null);
 });
 
 test("the Directory counts failures by app and reason with last week's total, and the funnel's milestones", () => {
