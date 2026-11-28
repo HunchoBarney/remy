@@ -57,6 +57,7 @@ function composio(data: Record<string, unknown>, connected: string[]) {
 }
 
 function home(env: Record<string, unknown> = {}, sql = memorySql()) {
+  env = { DIRECTORY: { idFromName: (name: string) => name, get: () => ({ callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) }) }, ...env };
   const stored = new Map<string, unknown>();
   const work: Promise<unknown>[] = [];
   const sockets: unknown[] = [];

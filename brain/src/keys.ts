@@ -80,7 +80,10 @@ export function replyCents(model: string, reply: unknown, now = Date.now()): num
   return multiplier * ((input - cached) * price.input + cached * price.cachedInput + count(usage?.output_tokens) * price.output) / 1e6 + searches * WEB_SEARCH_CENTS;
 }
 
-/** A home's daily allowance: asked before each model call (a refusal code when it's used up) and charged with what the call cost. */
+/**
+ * A home's daily allowance: asked before each model call (a refusal code when it's used up, otherwise a hold is taken)
+ * and charged, once per call that was let through, with what it cost: 0 when it failed.
+ */
 export interface Budget {
   check(): Promise<string | undefined>;
   charge(cents: number): void;
@@ -120,15 +123,20 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     }
     const started = Date.now();
     if (stats) stats.calls++;
-    for (let attempt = 0; ; attempt++) {
-      const reply = await send(new Request(input as RequestInfo, { ...init, body }));
-      const wait = Number(reply.headers.get("retry-after")) || 2;
-      if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
-        if (stats) stats.ms += Date.now() - started;
-        if (budget && reply.ok) budget.charge(replyCents(model, await reply.clone().json().catch(() => null)));
-        return reply;
+    let cost = 0;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const reply = await send(new Request(input as RequestInfo, { ...init, body }));
+        const wait = Number(reply.headers.get("retry-after")) || 2;
+        if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
+          if (stats) stats.ms += Date.now() - started;
+          if (budget && reply.ok) cost = replyCents(model, await reply.clone().json().catch(() => null));
+          return reply;
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       }
-      await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+    } finally {
+      budget?.charge(cost);
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });

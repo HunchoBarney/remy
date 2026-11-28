@@ -15,7 +15,7 @@ import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
-import { caps, type Refusal as SpendRefusal, Spend } from "./spend.ts";
+import { caps, type CallRefusal, HOLD_CENTS, type Refusal as SpendRefusal, type Service, Spend } from "./spend.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
@@ -152,6 +152,17 @@ const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
 /** The routes the Directory answers over HTTP (src/api.ts). */
+/** How many paid-service calls a home takes from the Directory at once; any it hasn't used by midnight UTC are lost. */
+const CALL_BLOCK = 10;
+/** What the window and the agent hear when a home's paid-service calls for the day are used up. */
+const CALLS_REFUSED = {
+  home: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC.",
+  service: "Remy's daily limit for the beta has been reached. It resets at midnight UTC.",
+};
+/** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
+const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
+/** What a node hears when it sends faster than RATES. */
+const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(admin\/|v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
 
 /** jarvis-keys' answer for an install token: 200, or the status it refused it with. */
@@ -215,14 +226,19 @@ export class Directory extends DurableObject<Env> {
     return this.accounts.bind(install, home);
   }
 
-  /** Whether a home may make another model call today; the refusal when it may not. */
-  spendCheck(home: string): SpendRefusal | undefined {
-    return this.spend.check(home, caps(this.env));
+  /** Whether a home may make another model call today, holding `hold` cents of its day when it may; the refusal when it may not. */
+  spendCheck(home: string, hold = 0): SpendRefusal | undefined {
+    return this.spend.check(home, caps(this.env), hold);
   }
 
-  /** Adds what one model call cost to a home's day. */
+  /** Adds what one model call cost to a home's day, less what its check held. */
   spendCharge(home: string, cents: number): void {
     this.spend.charge(home, cents);
+  }
+
+  /** Takes up to `count` of a home's calls to a paid service for today (src/spend.ts). */
+  callsTake(home: string, service: Service, count: number): { granted: number; refused?: CallRefusal } {
+    return this.spend.take(home, service, count, caps(this.env));
   }
 
   /** Sign-in, feedback and crash reports from Macs, and the owner's admin command (src/api.ts). */
@@ -281,12 +297,16 @@ export class Home extends DurableObject<Env> {
   private deletions = 0;
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scan: Scan };
+  /** The paid-service calls this home holds from the Directory for today (`metered`). */
+  private allowances = new Map<Service, { day: string; left: number }>();
+  /** The rate buckets for window messages and requests (`allow`). */
+  private buckets = new Map<keyof typeof RATES, { tokens: number; at: number }>();
 
   /** The home's memory: Supermemory over the SQLite facts when there's a key, the facts alone otherwise. */
   private memoryFor(home: string | undefined): Memory {
     if (!this.env.SUPERMEMORY_API_KEY || !home) return this.facts;
     if (this.memory?.home !== home) {
-      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.ctx.waitUntil(work)) };
+      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.ctx.waitUntil(work), this.metered("supermemory", home)) };
     }
     return this.memory.store;
   }
@@ -312,7 +332,7 @@ export class Home extends DurableObject<Env> {
     return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
-    }, undefined, callback);
+    }, this.metered("composio", home), callback);
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -354,10 +374,49 @@ export class Home extends DurableObject<Env> {
   private budget(home: string | undefined): Budget | undefined {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+    const hold = home === OWNER ? 0 : HOLD_CENTS;
     return {
-      check: async () => (home === OWNER ? undefined : (await directory.spendCheck(home)) as SpendRefusal | undefined),
-      charge: (cents) => this.ctx.waitUntil(directory.spendCharge(home, cents)),
+      check: async () => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
+      charge: (cents) => {
+        if (cents !== hold) this.ctx.waitUntil(directory.spendCharge(home, cents - hold));
+      },
     };
+  }
+
+  /**
+   * `fetch` for one of the home's paid services, which takes one of its metered calls first (src/spend.ts) and
+   * refuses once the home's or the beta's day is used up. Calls are taken from the Directory CALL_BLOCK at a time.
+   */
+  private metered(service: Service, home: string): typeof fetch {
+    return async (input, init) => {
+      const day = new Date().toISOString().slice(0, 10);
+      let held = this.allowances.get(service);
+      if (!held || held.day !== day || held.left <= 0) {
+        const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+        const { granted, refused } = await directory.callsTake(home, service, CALL_BLOCK);
+        held = { day, left: granted };
+        this.allowances.set(service, held);
+        if (!granted) {
+          console.error(JSON.stringify({ event: "calls_refused", service, reason: refused }));
+          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : CALLS_REFUSED.home);
+        }
+      }
+      held.left--;
+      return fetch(input, init);
+    };
+  }
+
+  /** Whether one more message of `kind` fits the home's rate (RATES); a full bucket is refilled at its rate. */
+  private allow(kind: keyof typeof RATES): boolean {
+    const now = Date.now();
+    const { burst, perMinute } = RATES[kind];
+    const bucket = this.buckets.get(kind) ?? { tokens: burst, at: now };
+    bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 60_000) * perMinute);
+    bucket.at = now;
+    this.buckets.set(kind, bucket);
+    if (bucket.tokens < 1) return false;
+    bucket.tokens--;
+    return true;
   }
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
@@ -482,6 +541,10 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "request": {
+        if (!this.allow("request")) {
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [] }));
+          break;
+        }
         const answering = !this.pending;
         this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via, message.looking_at).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
@@ -529,6 +592,10 @@ export class Home extends DurableObject<Env> {
       case "suggestion.act":
       case "suggestion.feedback":
       case "suggestions.settings":
+        if (!this.allow("window")) {
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
+          break;
+        }
         this.ctx.waitUntil(this.window(ws, message).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
           console.error(JSON.stringify({ event: "window_failed", type: message.type, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error", ...(typeof status === "number" ? { status } : {}) }));

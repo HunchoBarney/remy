@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { keysClient, replyCents } from "../src/keys.ts";
-import { type Caps, DEFAULT_CAPS, Spend } from "../src/spend.ts";
+import { type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { arrange, endOfDay, Feed, person, same, type FeedItem } from "../src/feed.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import type { SqlMemory } from "../src/memory.ts";
@@ -250,8 +250,9 @@ function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
     spend,
     idFromName: (name: string) => name,
     get: () => ({
-      spendCheck: async (home: string) => spend.check(home, caps),
+      spendCheck: async (home: string, hold?: number) => spend.check(home, caps, hold),
       spendCharge: async (home: string, cents: number) => spend.charge(home, cents),
+      callsTake: async (home: string, service: Service, count: number) => spend.take(home, service, count, caps),
     }),
   };
 }
@@ -904,7 +905,10 @@ test("a client keeps a requested service_tier only when it is the client's own t
 
 test("the window's app browser asks the shared catalog for a page, with the home's account states", async () => {
   const asked: unknown[] = [];
-  const DIRECTORY = { idFromName: () => "directory", get: () => ({ catalog: async (request: unknown, statuses: unknown) => { asked.push([request, statuses]); return { apps: [{ slug: "gmail" }], total: 1 }; } }) };
+  const DIRECTORY = { idFromName: () => "directory", get: () => ({
+    catalog: async (request: unknown, statuses: unknown) => { asked.push([request, statuses]); return { apps: [{ slug: "gmail" }], total: 1 }; },
+    callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }),
+  }) };
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
@@ -1780,7 +1784,7 @@ test("a promise he made in sent mail shows in Needs you on its day with a drafte
     const reads = asked.length;
     await capped.say({ type: "feed.get", id: "f3" });
     assert.equal(asked.length, reads);
-    assert.equal(capped.sent.filter((message) => message.type === "feed").at(-1).items.some((item: any) => item.kind === "promised"), false);
+    assert.deepEqual(capped.sent.filter((message) => message.id === "f3"), [{ type: "error", id: "f3", error: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC." }]);
   } finally {
     globalThis.fetch = original;
   }
@@ -1816,4 +1820,62 @@ test("red team: Reply on a feed email hands Remy the message's ids, not the send
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("JARA-139-07: a window that floods a tester's home with fresh reads is held to its rate, so 1,000 calendar reads make a bounded number of Composio calls", async () => {
+  const original = globalThis.fetch;
+  let executed = 0;
+  globalThis.fetch = (async (url: string) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      executed++;
+      return Response.json({ result_type: "completed", data: { data: { items: [] }, successful: true } });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const shared = directory();
+    const tester = "acct_" + "5".repeat(20);
+    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", DIRECTORY: shared });
+    ws.serializeAttachment({ home: tester });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const day = 24 * HOUR;
+    const start = Date.UTC(2027, 0, 1);
+    for (let n = 0; n < 1000; n++) await say({ type: "calendar.get", id: `c${n}`, from: start + n * day, to: start + (n + 1) * day });
+    const read = sent.filter((message) => message.type === "calendar").length;
+    const refused = sent.filter((message) => message.type === "error" && message.error === "Too many requests at once. Try again in a moment.").length;
+    assert.ok(read <= 61, `${read} reads answered`);
+    assert.equal(read + refused, 1000);
+    assert.ok(executed <= 3 * read, `${executed} Composio calls`);
+    const calls = shared.spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls?.composio ?? 0;
+    assert.ok(calls >= executed, "every Composio call was taken from the home's day first");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("JARA-139-07: a home's Composio and Supermemory calls are charged to its day, stop at its daily count, and stop with the beta's cents", () => {
+  const spend = new Spend(memorySql());
+  const tester = "acct_" + "6".repeat(20);
+  assert.deepEqual(spend.take(tester, "composio", 10, DEFAULT_CAPS), { granted: 10 });
+  assert.equal(spend.usage(DEFAULT_CAPS).homes[0].cents, 0.3);
+  assert.deepEqual(spend.take(tester, "composio", 5000, DEFAULT_CAPS), { granted: 2990 });
+  assert.deepEqual(spend.take(tester, "composio", 1, DEFAULT_CAPS), { granted: 0, refused: "calls_daily_limit" });
+  assert.deepEqual(spend.take(tester, "supermemory", 1, DEFAULT_CAPS), { granted: 1 });
+  assert.deepEqual(spend.take("owner", "composio", 5000, DEFAULT_CAPS), { granted: 5000 });
+  spend.charge(tester, DEFAULT_CAPS.home);
+  assert.deepEqual(spend.take(tester, "supermemory", 1, DEFAULT_CAPS), { granted: 0, refused: "beta_daily_limit" });
+  assert.deepEqual(spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls, { composio: 3000, supermemory: 1 });
+});
+
+test("JARA-139-12: model calls checked at once can't all pass under the cap: each holds 5 cents until its reply settles it", async () => {
+  const shared = directory();
+  const tester = "acct_" + "9".repeat(20);
+  shared.spend.charge(tester, 199);
+  const checks = await Promise.all([1, 2, 3, 4].map(() => shared.get().spendCheck(tester, 5)));
+  assert.deepEqual(checks.filter((refused) => refused === undefined).length, 1);
+  await shared.get().spendCharge(tester, 2 - 5);
+  assert.equal(shared.spend.usage(DEFAULT_CAPS).homes[0].cents, 201);
 });
