@@ -23,6 +23,7 @@ test("a hello bigger than a WebSocket attachment keeps its tools and readies the
       put: async (key: string, value: unknown) => { stored.set(key, structuredClone(value)); },
     },
     getWebSockets: () => [],
+    waitUntil: () => {},
   };
   let attachment: unknown = { home: "owner" };
   const sent: string[] = [];
@@ -164,6 +165,20 @@ test("a wipe waits for the Supermemory writes still running before it erases the
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("a request still ending after its home's wipe can't write its row back", async () => {
+  const { turnRow } = await import("../src/requests.ts");
+  const sql = memorySql();
+  const ctx = {
+    storage: { sql, get: async () => undefined, put: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => {} },
+    getWebSockets: () => [], waitUntil: () => {},
+  };
+  const name = `acct_${"2".repeat(20)}`;
+  const home = new Home(ctx as never, {} as never);
+  await home.wipe(name);
+  (home as any).recordTurn(name, turnRow("late", Date.now() - 100, [], "ok", undefined, 0));
+  assert.equal(Number(sql.exec("SELECT COUNT(*) AS n FROM turns").toArray()[0].n), 0);
 });
 
 test("a revoke whose Composio account outlives its delete answers 502 wipe_failed through a real Home.wipe, with the home's storage kept", async () => {

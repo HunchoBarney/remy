@@ -1,8 +1,25 @@
-import type { Attention, Inbox } from "../shared/types.ts";
+import type { Attention, Funnel, Inbox } from "../shared/types.ts";
 import type { Source } from "./source.ts";
 import type { Store } from "./store.ts";
 
 const DAY_MS = 86_400_000;
+
+/** The funnel's stages over each person's journey; day 2 and day 7 count only people whose window has passed. */
+export function funnelOf(people: Funnel["people"]): Funnel {
+  const count = (key: keyof Funnel["people"][number]) => people.filter((row) => row[key] !== undefined && row[key] !== false).length;
+  const of = people.length;
+  return {
+    stages: [
+      { key: "invited", label: "Invited", count: of, of },
+      { key: "installed", label: "Installed", count: count("installed"), of },
+      { key: "onboarded", label: "Set up", count: count("onboarded"), of },
+      { key: "firstRequest", label: "First request", count: count("firstRequest"), of },
+      { key: "day2", label: "Back day 2", count: count("day2"), of: people.filter((row) => row.day2 !== undefined).length },
+      { key: "day7", label: "Back day 7", count: count("day7"), of: people.filter((row) => row.day7 !== undefined).length },
+    ],
+    people,
+  };
+}
 
 /** What needs the owner today: failures since yesterday (UTC) by app and reason, testers at their cap, unseen crashes, unread feedback. */
 export async function attention(source: Source, store: Store, now = Date.now()): Promise<Attention> {

@@ -11,7 +11,7 @@ import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { admin, type AdminVia, api } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
@@ -25,6 +25,7 @@ import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
+import { errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
@@ -66,7 +67,7 @@ interface Env extends KeysEnv, BrainEnv {
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
+  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; onboarded?: boolean }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; looking_at?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -119,7 +120,7 @@ interface Attachment { device: string; timeZone: string; screen: boolean; home?:
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
-interface Local { home?: string; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
+interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -250,6 +251,7 @@ export class Directory extends DurableObject<Env> {
   private readonly accounts = new Accounts(this.sql);
   private readonly inbox = new Inbox(this.sql);
   private readonly spend = new Spend(this.sql);
+  private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
 
   home(install: string): string | null {
     return this.accounts.home(install);
@@ -270,6 +272,23 @@ export class Directory extends DurableObject<Env> {
     return this.spend.take(home, service, count, caps(this.env));
   }
 
+  /** A home's request started, worked in an app, ended, or reached a funnel milestone (src/requests.ts). */
+  runStarted(home: string, request: string): void {
+    this.requests.started(home, request);
+  }
+
+  runWorking(home: string, request: string, app: string): void {
+    this.requests.working(home, request, app);
+  }
+
+  requestRecorded(home: string, row: TurnSummary): void {
+    this.requests.recorded(home, row);
+  }
+
+  milestone(home: string, kind: Milestone): void {
+    this.requests.milestone(home, kind);
+  }
+
   /** Sign-in, feedback and crash reports from Macs (src/api.ts). */
   async fetch(request: Request): Promise<Response> {
     return (await api(request, this.deps())) ?? new Response("Not found\n", { status: 404 });
@@ -280,7 +299,7 @@ export class Directory extends DurableObject<Env> {
     return admin(request, this.deps(), via);
   }
 
-  private deps() {
+  private deps(): ApiDeps {
     return {
       checkInstall: installStatus(this.env),
       accounts: this.accounts,
@@ -289,8 +308,14 @@ export class Directory extends DurableObject<Env> {
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
-      signOut: (home: string) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
-      wipe: (home: string) => this.env.HOME.get(this.env.HOME.idFromName(home)).wipe(home),
+      signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
+      requests: {
+        stats: this.requests,
+        list: (home, filter) => this.env.HOME.get(this.env.HOME.idFromName(home)).turnList(filter) as Promise<TurnSummary[]>,
+        get: (home, id) => this.env.HOME.get(this.env.HOME.idFromName(home)).turn(id) as Promise<TurnRow | null>,
+        spend: (since) => this.spend.history(since),
+      },
+      wipe: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).wipe(home),
     };
   }
 
@@ -333,6 +358,9 @@ export class Home extends DurableObject<Env> {
   private readonly weather = new Weather(this.ctx.storage);
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
+  private readonly turns = new TurnLog(this.ctx.storage.sql);
+  /** Set once its storage is being deleted, so a request still ending can't write a row back. */
+  private wiped = false;
   private memory?: { home: string; store: Memory };
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
@@ -436,6 +464,27 @@ export class Home extends DurableObject<Env> {
     };
   }
 
+  /** The owner's dashboard reads this home's requests through the Directory's admin routes. */
+  turnList(filter: TurnFilter): TurnSummary[] {
+    return this.wiped ? [] : this.turns.list(filter);
+  }
+
+  turn(id: string): TurnRow | null {
+    return this.wiped ? null : this.turns.get(id);
+  }
+
+  /** Tells the Directory about a request in the background; nothing it throws, even before its promise, can fail the request. */
+  private tell(call: (directory: ReturnType<Env["DIRECTORY"]["get"]>) => Promise<unknown>): void {
+    this.ctx.waitUntil(Promise.resolve().then(() => call(this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")))).catch(() => {}));
+  }
+
+  /** Keeps one request's row here and counts it in the Directory. */
+  private recordTurn(home: string | undefined, row: TurnRow): void {
+    if (this.wiped || !isRequestId(row.id)) return;
+    this.turns.add(row);
+    if (home) this.tell((directory) => directory.requestRecorded(home, { ...row, steps: row.steps.length }));
+  }
+
   /**
    * `fetch` for one of the home's paid services, which takes one of its metered calls first (src/spend.ts) and
    * refuses once the home's or the beta's day is used up. Calls are taken from the Directory CALL_BLOCK at a time.
@@ -501,6 +550,7 @@ export class Home extends DurableObject<Env> {
    * storage kept, when Composio or Supermemory refuses, so the admin's revoke can be run again.
    */
   async wipe(home: string): Promise<void> {
+    this.wiped = true;
     await this.signOut();
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll();
@@ -625,6 +675,13 @@ export class Home extends DurableObject<Env> {
         } satisfies Attachment);
         await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
         await this.schedule();
+        {
+          const home = (ws.deserializeAttachment() as Attachment).home;
+          if (home) {
+            this.tell((directory) => directory.milestone(home, "installed"));
+            if (message.onboarded === true) this.tell((directory) => directory.milestone(home, "onboarded"));
+          }
+        }
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...gazeFeatures(owner, this.env.GAZE)] }));
@@ -1168,9 +1225,9 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The Gmail inbox, read whole unless a read from the last few minutes still stands; undefined when Gmail isn't connected. */
-  private async readInbox(home: string | undefined, progress: (step: string) => void, signal: AbortSignal): Promise<Scan | undefined> {
+  private async readInbox(home: string | undefined, progress: (step: string) => void, signal: AbortSignal, recorded?: ComposioApps): Promise<Scan | undefined> {
     if (this.inboxScan && Date.now() - this.inboxScan.at < SCAN_FRESH_MS) return this.inboxScan.scan;
-    const apps = await this.apps(home);
+    const apps = recorded ?? await this.apps(home);
     if (!apps || !(await apps.connected()).some((app) => app.slug === "gmail")) return undefined;
     const scan = await scanInbox((tool, args) => apps.execute(tool, args), { signal, progress });
     console.log(JSON.stringify({
@@ -1183,7 +1240,7 @@ export class Home extends DurableObject<Env> {
 
   /** One yes to a bulk change (src/bulk.ts): it runs in batches, the home keeps its undo, and its receipt goes to the run, whose Undo takes it back. */
   private async bulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
-    const apps = await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const bulk = action.arguments as unknown as Parameters<typeof runBulk>[1];
     this.inboxScan = undefined;
@@ -1199,7 +1256,7 @@ export class Home extends DurableObject<Env> {
 
   /** One yes to an unsubscribe: a one-click POST or an email to each sender's list address, with one receipt. */
   private async unsubscribe(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
-    const apps = await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     const post = async (url: string) => {
       const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", redirect: "manual", signal: AbortSignal.timeout(15_000) });
@@ -1213,7 +1270,7 @@ export class Home extends DurableObject<Env> {
 
   /** A bulk change taken back. */
   private async unbulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string }> {
-    const apps = await this.apps(context.home);
+    const apps = context.apps ?? await this.apps(context.home);
     if (!apps) return { ok: false, text: "Cloud apps aren't available." };
     this.inboxScan = undefined;
     return undoBulk((tool, args) => apps.execute(tool, args), action.arguments, {
@@ -1543,6 +1600,7 @@ export class Home extends DurableObject<Env> {
       pushed?.(item);
     };
     const turn = new Turn(link, text);
+    turn.openApps = apps;
     const handoff = HANDOFF.test(text);
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;
@@ -1561,22 +1619,29 @@ export class Home extends DurableObject<Env> {
     };
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    if (attachment.home && isRequestId(id)) this.tell((directory) => directory.runStarted(attachment.home!, id));
+    let workingIn: string | undefined;
+    turn.working = (app) => {
+      if (app === workingIn || !attachment.home) return;
+      workingIn = app;
+      this.tell((directory) => directory.runWorking(attachment.home!, id, app));
+    };
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
     const memory = this.memoryFor(attachment.home);
-    const cloud = await this.apps(attachment.home);
+    const connected = await this.apps(attachment.home);
+    const cloud = connected && recording(connected, (step) => {
+      turn.steps.push(step);
+      if (step.app) turn.working?.(step.app);
+    });
     const here: Local = {
-      home: attachment.home, signal: turn.abort.signal, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
+      home: attachment.home, apps: cloud, signal: turn.abort.signal, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
     };
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
-      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
-        targets: async (scan) => {
-          const apps = await this.apps(attachment.home);
-          if (!apps) throw new Error("Cloud apps aren't available.");
-          return unsubscribeTargets((tool, args) => apps.execute(tool, args), scan);
-        } } : undefined;
+      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal, cloud), undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
+        targets: (scan) => unsubscribeTargets((tool, args) => cloud.execute(tool, args), scan) } : undefined;
     const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
@@ -1586,7 +1651,15 @@ export class Home extends DurableObject<Env> {
       },
     };
     const tier = attachment.home === OWNER ? this.env.SERVICE_TIER : undefined;
-    const client = keysClient(this.env, attachment.install, model, tier, this.budget(attachment.home));
+    let cents = 0;
+    const budget = this.budget(attachment.home);
+    const client = keysClient(this.env, attachment.install, model, tier, budget && {
+      check: (hold) => budget.check(hold),
+      charge: (spent, hold, checkedAt) => {
+        cents += spent;
+        budget.charge(spent, hold, checkedAt);
+      },
+    });
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
     const lane = !turn.pending && !handoff && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
@@ -1614,6 +1687,8 @@ export class Home extends DurableObject<Env> {
     link.status({ state: "thinking" });
     let reply: string;
     let state: "done" | "confirm" | "error" = "done";
+    let failure: string | undefined;
+    let stopped = false;
     try {
       const notes = [
         facts ? untrusted("memory", facts) : "", weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt),
@@ -1632,7 +1707,11 @@ export class Home extends DurableObject<Env> {
         reply = turn.consent;
         state = "confirm";
       } else if (turn.abort.signal.aborted) {
-        if (run.replaced) return;
+        if (run.replaced) {
+          this.recordTurn(attachment.home, turnRow(id, started, turn.steps, "stopped", "replaced", cents));
+          return;
+        }
+        stopped = true;
         reply = "Okay, I stopped.";
       } else {
         const status = (error as { status?: unknown } | null | undefined)?.status;
@@ -1642,6 +1721,8 @@ export class Home extends DurableObject<Env> {
           error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error",
           ...(typeof status === "number" ? { status } : {}),
         }));
+        const code = (error as { code?: unknown } | null | undefined)?.code;
+        failure = typeof code === "string" && limitReply(error) ? code : error instanceof ComposioError ? "app_error" : errorClass(error, "run_failed");
         reply = limitReply(error) ?? "Sorry, that didn't work.";
         state = "error";
       }
@@ -1693,6 +1774,8 @@ export class Home extends DurableObject<Env> {
       event: "answered", request: id, ms, state, steps: turn.actions.length, agent: turn.agent, running: others.length, ...(lane ? { lane, handed_off: !simple } : {}),
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs, model_usage: model.usage,
     }));
+    this.recordTurn(attachment.home, state === "error" ? turnRow(id, started, turn.steps, "failed", failure, cents)
+      : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
     if (changes.length) link.finish(changes);
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);

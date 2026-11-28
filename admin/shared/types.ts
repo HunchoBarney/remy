@@ -209,9 +209,7 @@ export interface LiveRun {
   person: string;
   home: string;
   app: string;
-  label: string;
   startedAt: number;
-  step?: string;
 }
 
 export interface System {

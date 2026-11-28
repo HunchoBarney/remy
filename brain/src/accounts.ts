@@ -174,6 +174,11 @@ export class Accounts {
     return row ? { id: row.id as string, ...(row.name ? { name: row.name as string } : {}) } : null;
   }
 
+  /** Whether `id` is an account that was revoked. */
+  revoked(id: string): boolean {
+    return this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND revoked_at IS NOT NULL", id).toArray().length > 0;
+  }
+
   /** Turns an account's code off and signs out every Mac on it. False when there's no such account. */
   revoke(id: string, now = Date.now()): boolean {
     if (!this.sql.exec("SELECT id FROM accounts WHERE id = ?", id).toArray().length) return false;

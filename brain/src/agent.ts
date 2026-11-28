@@ -18,6 +18,7 @@ import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
+import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { consequentialPress, screenWrite, type Write } from "./done.ts";
 
@@ -126,6 +127,12 @@ export class Turn {
   private read?: { pid?: unknown; window_id?: unknown };
   /** Time spent waiting on the Mac's tools this turn. */
   toolMs = 0;
+  /** Each tool call this turn, for the request log: tool, app, time and error class, never arguments or words. */
+  steps: Step[] = [];
+  /** The apps the Mac reported open for this request, the only free-form app names a step may be stored with. */
+  openApps: string[] = [];
+  /** Told the app of each step that names one, for the dashboard's runs going now. */
+  working?: (app: string) => void;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
   learning = true;
   /** Runs an approved action the home does itself, such as deleting one of Remy's own events; undefined for an app's own action. */
@@ -155,6 +162,9 @@ export class Turn {
       ...args, ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
     });
     this.toolMs += Date.now() - started;
+    const app = appOf(tool, args, this.openApps);
+    this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
+    if (app) this.working?.(app);
     if (result.consent) {
       this.consent = result.consent;
       this.abort.abort();
