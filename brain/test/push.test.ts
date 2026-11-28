@@ -469,6 +469,60 @@ test("a confirm from a run that read his iPhone is pushed without its prompt, wh
   assert.ok((instance as any).pending.includes("Sam"), "the app still gets the prompt once it's open");
 });
 
+test("an iPhone revoked from its newer socket stops the run its earlier socket asked for, and a no from that socket cancels its held step", async () => {
+  {
+    let phone: Socket;
+    let again: Socket | undefined;
+    let aborted: boolean | undefined;
+    const setup = await home(async () => {
+      if (aborted === undefined) {
+        const run = [...(setup.instance as any).runs.values()][0];
+        await setup.close(phone);
+        again = await setup.connect("phone-2", IOS, "phone-1".padEnd(64, "0"));
+        setup.keys.status = 401;
+        await setup.tell(again, { type: "confirm.answer", id: "c1", yes: true });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.deepEqual(again.closed, [4003]);
+        aborted = run.turn.abort.signal.aborted;
+      }
+      return [say("Done.")];
+    });
+    phone = await setup.connect("phone-1", IOS);
+    await setup.tell(phone, { type: "push.register", token: TOKEN, env: "sandbox" });
+    await setup.tell(phone, { type: "request", id: "r1", text: "turn on dark mode" });
+    await setup.settled();
+    assert.equal(aborted, true, "the revoke reaches the run though another socket asked for it");
+    assert.equal(setup.stored.has("push:" + "phone-1".padEnd(64, "0")), false);
+    assert.equal(setup.pushes.length, 0);
+  }
+  {
+    const TOOLS = [{ name: "timer_set", description: "Set a timer.", input_schema: { type: "object", properties: {} } }];
+    let phone: Socket;
+    let again: Socket | undefined;
+    const { tell, connect, close, settled } = await home(async () => {
+      if (again) return [say("Okay.")];
+      await close(phone);
+      again = await connect("phone-2", { ...IOS, tools: TOOLS }, "phone-1".padEnd(64, "0"));
+      again.send = (message: string) => {
+        const parsed = JSON.parse(message);
+        again!.sent.push(parsed);
+        if (parsed.type === "call") queueMicrotask(async () => {
+          await tell(again!, { type: "asking", id: parsed.id, prompt: "Set it?" });
+          await tell(again!, { type: "request", id: "r2", text: "no" });
+          await tell(again!, { type: "stop", run: "r1" });
+        });
+      };
+      return [call("c1", "timer_set", { minutes: 10 })];
+    });
+    phone = await connect("phone-1", { ...IOS, tools: TOOLS });
+    await tell(phone, { type: "request", id: "r1", text: "set a timer for 10 minutes" });
+    await settled();
+    const r2 = again!.sent.filter((message) => message.type === "reply" && message.id === "r2").map((message) => message.text);
+    assert.equal(r2.length, 1);
+    assert.match(r2[0], /cancelled it on the/, "the no answers the held step, not a new request");
+  }
+});
+
 test("a signed-out iPhone's run stops, and its token goes with it", async () => {
   let phone: Socket;
   let aborted: boolean | undefined;
