@@ -86,6 +86,24 @@ struct PhoneSettings {
         if let app = (blocked + Self.moneyApps).first(where: { PhoneScreen.plain($0) == name }) { return app }
         return name.contains(Self.moneyWords) ? name : nil
     }
+
+    /// The blocked app a short line of screen text names, the way an app's
+    /// name shows in Spotlight, the App Switcher or its own title.
+    func blockedName(_ line: String) -> String? {
+        PhoneScreen.plain(line).split(separator: " ").count <= 4 ? blockedApp(line) : nil
+    }
+
+    /// The blocked app a screen seems to belong to, however it was opened:
+    /// a title just below the status bar that is a blocked app's name or
+    /// starts with one ("Venmo", "Chase Checking ...1234").
+    func blockedScreen(_ texts: [PhoneText], size: CGSize) -> String? {
+        for line in texts where line.box.minY > size.height * 0.05 && line.box.minY < size.height * 0.2 {
+            if let app = blockedName(line.text) { return app }
+            let plain = PhoneScreen.plain(line.text)
+            if let app = (blocked + Self.moneyApps).first(where: { plain.hasPrefix(PhoneScreen.plain($0) + " ") }), let named = blockedApp(app) { return named }
+        }
+        return nil
+    }
 }
 
 /// Reading the phone's screen from its text alone: what state Mirroring is
@@ -128,11 +146,11 @@ enum PhoneScreen {
         return []
     }
 
-    /// The label at a point: the line under it, else the nearest within 60 px.
+    /// The label at a point: the line whose own box it's in, give or take
+    /// 8 px. Nearby text never stands in for an icon, because consent is
+    /// judged from this label.
     static func label(at point: CGPoint, in texts: [PhoneText]) -> String? {
-        if let hit = texts.first(where: { $0.box.insetBy(dx: -8, dy: -8).contains(point) }) { return hit.text }
-        let near = texts.map { ($0, hypot($0.center.x - point.x, $0.center.y - point.y)) }.filter { $0.1 <= 60 }.min { $0.1 < $1.1 }
-        return near?.0.text
+        texts.first { $0.box.insetBy(dx: -8, dy: -8).contains(point) }?.text
     }
 
     /// The lines that answer a query: each line containing one of its words,
@@ -178,8 +196,31 @@ enum PhoneSafety {
         (#/(?i)\b(?:delete|erase|are you sure)\b/#, "a delete"),
         (#/(?i)\b(?:new post|share to|caption|publish)\b/#, "a post"),
     ]
-    /// A compose box, where an unlabeled button near the bottom right is Send.
-    static let compose = #/(?i)^(imessage|text message|message|type a message|message\.\.\.|add a comment|write a (message|reply|comment)|send a message)$/#
+    /// A compose box's placeholder ("iMessage", Slack's "Message #general",
+    /// "Signal message"), where an unlabeled button near the bottom right is Send.
+    static let compose = #/(?i)^(imessage|text message|rcs message|signal message|message|message( .+|…|\.\.\.)|type a message|(add a comment|write a (message|reply|comment)|send a message|reply)( .+|…|\.\.\.)?)$/#
+    /// A mail compose screen, whose Send arrow sits at the top right.
+    static let composeScreen = #/(?i)^(cc\/bcc(, from)?:?|subject:.*)$/#
+
+    static func composing(_ texts: [PhoneText]) -> Bool {
+        texts.contains { $0.text.contains(compose) || $0.text.contains(composeScreen) }
+    }
+
+    /// Whether text just typed is a message being written, which Return or a
+    /// tap in the Send corner would send: a compose box showed before it was
+    /// typed, or it landed in the bottom 40% of the screen, where chat apps
+    /// keep theirs, or it can't be seen at all.
+    static func drafting(_ text: String, before: [PhoneText], after: [PhoneText], size: CGSize) -> Bool {
+        if composing(before) { return true }
+        let tail = PhoneScreen.plain(String(text.suffix(24)))
+        let lines = after.filter { PhoneScreen.plain($0.text).contains(tail) }
+        return lines.isEmpty || lines.contains { $0.box.maxY > size.height * 0.6 }
+    }
+
+    /// Where Send sits once something is typed: the bottom right (chats) or the top right (mail).
+    static func sendCorner(_ point: CGPoint, size: CGSize) -> Bool {
+        point.x > size.width * 0.6 && (point.y > size.height * 0.75 || point.y < size.height * 0.16)
+    }
 
     /// What the person must do on the phone itself, when a step needs Face ID, the camera or the microphone.
     static func handoff(_ label: String?) -> String? {
@@ -207,21 +248,23 @@ enum PhoneSafety {
     /// The question to ask before a step, or nil when it just runs. "tap",
     /// "long_press" and "drag" carry the target's text in label (nil for an
     /// unlabeled spot) at point in a capture of size; "type" and "submit"
-    /// are typing and pressing Return. The status bar (the top 7%) never
-    /// counts, so the question stays the same from one look to the next.
-    static func question(action: String, label: String?, point: CGPoint?, size: CGSize, screen: [PhoneText], app: String?) -> String? {
+    /// are typing and pressing Return. drafted means text was typed into a
+    /// message and not sent yet, so Return or a tap in the Send corner asks
+    /// whatever the screen shows. The status bar (the top 7%) never counts,
+    /// so the question stays the same from one look to the next.
+    static func question(action: String, label: String?, point: CGPoint?, size: CGSize, screen: [PhoneText], app: String?, drafted: Bool = false) -> String? {
         let place = app.map { " in \($0)" } ?? ""
         let body = screen.filter { $0.box.minY > size.height * 0.07 }
         let context = contexts.first { context in body.contains { $0.text.contains(context.pattern) } }?.about
         let approval = context == "a sign-in approval"
         let target = label.map { "“" + $0 + "”" } ?? "the unlabeled button"
-        let composing = body.contains { $0.text.contains(compose) }
+        let composing = composing(body)
         switch action {
         case "type":
             return approval ? "Type that on your iPhone\(place), on a sign-in approval?" : nil
         case "submit":
             if let context { return "Press Return on your iPhone\(place), on a screen showing \(context)?" }
-            return composing ? "Press Return to send what's typed on your iPhone\(place)?" : nil
+            return composing || drafted ? "Press Return to send what's typed on your iPhone\(place)?" : nil
         default:
             if let label, label.contains(consequential) {
                 return "Tap \(target) on your iPhone\(place)" + (context.map { ", on a screen showing \($0)" } ?? "") + "?"
@@ -230,7 +273,7 @@ enum PhoneSafety {
             if let context, label.map({ $0.contains(proceed) }) ?? true {
                 return "Tap \(target) on your iPhone\(place), on a screen showing \(context)?"
             }
-            if label == nil, composing, let point, point.y > size.height * 0.75, point.x > size.width * 0.6 {
+            if let point, drafted ? sendCorner(point, size: size) : label == nil && composing && point.y > size.height * 0.75 && point.x > size.width * 0.6 {
                 return "Tap what looks like Send on your iPhone\(place)?"
             }
             return nil
@@ -244,8 +287,9 @@ enum PhoneSafety {
 /// cua-driver drives Mac apps. One phone, so one step at a time, whoever asks.
 ///
 /// Safety runs here whatever the brain asks: money apps stay blocked until
-/// he allows them one by one; a tap whose label or screen sends, pays, buys,
-/// deletes, approves or posts asks him first; nothing is typed on a
+/// he allows them one by one, however the phone gets to them; a tap whose
+/// label or screen sends, pays, buys, deletes, approves or posts asks him
+/// first, and so does Return or Send after typing a message; nothing is typed on a
 /// password or passcode screen; Face ID, camera and microphone steps go back
 /// to him; a permission prompt on the phone is his to answer; typed text
 /// never stays on the clipboard. Screenshots are deleted as soon as they're
@@ -260,8 +304,17 @@ final class Phone {
     /// How long he must have been away before Remy takes the screen.
     static let idleNeeded = 120.0
 
-    /// The app Remy last opened on the phone.
-    private(set) var app: String?
+    /// The app Remy last opened on the phone, until it goes elsewhere.
+    fileprivate(set) var app: String?
+    /// Where phone_go last put the phone, until a step may have left it.
+    enum Place { case home, switcher, spotlight }
+    fileprivate(set) var place: Place?
+    /// Text was typed into a message and hasn't been sent. Leaving the app
+    /// keeps the draft on the phone, so this holds until Return or Send runs.
+    fileprivate var draft = false
+    /// What a typing step typed before asking to press Return. The yes
+    /// repeats that step, which must not type it twice.
+    fileprivate var held: String?
     private var queue: Task<Void, Never>?
 
     typealias Confirm = (String) -> NodeResult?
@@ -281,6 +334,8 @@ final class Phone {
 
     private func perform(_ tool: String, _ args: [String: JSONValue], hands: PhoneHands, settings: PhoneSettings,
                          confirm: @escaping Confirm, claim: (Int32) throws -> Void) async -> NodeResult {
+        let held = self.held
+        self.held = nil
         guard settings.enabled else { return .failed("iPhone control is off on this Mac.") }
         guard Self.names.contains(tool) else { return .failed("This Mac has no phone tool called \(tool).") }
         let pid: Int32, window: Int
@@ -298,7 +353,8 @@ final class Phone {
                 return .failed("On this macOS, acting on the iPhone takes over the Mac's screen, so I only do it while he's away from the Mac. Tell him, and try again once he's been away a couple of minutes.")
             }
             let shot = try await look(pid, window, hands, input: input)
-            let step = Step(phone: self, hands: hands, settings: settings, confirm: confirm, pid: pid, window: window, shot: shot)
+            let step = Step(phone: self, hands: hands, settings: settings, confirm: confirm, pid: pid, window: window, shot: shot, held: held)
+            if ["phone_tap", "phone_type", "phone_swipe", "phone_scroll", "phone_drag"].contains(tool), let stop = step.onBlockedApp(shot) { return stop }
             switch tool {
             case "phone_read": return try await step.read(app: args["app"]?.string, query: args["query"]?.string, look: args["look"]?.bool ?? false)
             case "phone_open": return try await step.open(args["app"]?.string ?? "")
@@ -332,7 +388,7 @@ final class Phone {
         }
     }
 
-    fileprivate func opened(_ name: String?) { app = name }
+    fileprivate func opened(_ name: String?, at place: Place? = nil) { (app, self.place) = (name, place) }
 }
 
 /// One phone step, on one fresh look at the screen.
@@ -345,6 +401,7 @@ private struct Step {
     let pid: Int32
     let window: Int
     let shot: PhoneShot
+    let held: String?
 
     func read(app: String?, query: String?, look: Bool) async throws -> NodeResult {
         var shot = self.shot
@@ -355,6 +412,7 @@ private struct Step {
             shot = try await phone.look(pid, window, hands, input: false)
             opened = "\(phone.app ?? app) is open. "
         }
+        if let stop = onBlockedApp(shot) { return stop }
         let lines = PhoneScreen.lines(shot.texts, query: query)
         let source = phone.app.map { " (last opened app: \($0))" } ?? ""
         var text = opened + "iPhone screen\(source), \(Int(shot.size.width))×\(Int(shot.size.height)) px. "
@@ -416,6 +474,8 @@ private struct Step {
             return .failed("Tap needs the text to tap, or x and y from the last read.")
         }
         if let stop = guarded(action: long ? "long_press" : "tap", label: label, point: point) { return stop }
+        if phone.draft, PhoneSafety.sendCorner(point, size: shot.size) { phone.draft = false }
+        phone.place = nil
         let name = label.map { "“" + $0 + "”" } ?? "(\(Int(point.x)), \(Int(point.y)))"
         if long { return try await gesture(done: "Long-pressed \(name)", doing: "Long-pressing \(name)", from: point, to: point, ms: 900) }
         try await hands.tap(pid: pid, window: window, at: point)
@@ -428,14 +488,27 @@ private struct Step {
         if PhoneScreen.asksForPassword(shot.texts) {
             return .failed("Refused: this iPhone screen asks for a password or PIN, and I never type those. He can type it on the phone.")
         }
-        for (action, needed) in [("type", !text.isEmpty), ("submit", submit)] where needed {
-            if let question = PhoneSafety.question(action: action, label: nil, point: nil, size: shot.size, screen: shot.texts, app: phone.app),
-               let stop = confirm(question) { return stop }
+        if submit, let blocked = settings.blockedName(text) { return returnBlocked(blocked) }
+        if !text.isEmpty, let question = PhoneSafety.question(action: "type", label: nil, point: nil, size: shot.size, screen: shot.texts, app: phone.app),
+           let stop = confirm(question) { return stop }
+        var now = shot
+        if !text.isEmpty, held != text {
+            try await typeKeys(text)
+            await hands.pause(ms: 700)
+            now = try await phone.look(pid, window, hands, input: false)
+            if PhoneSafety.drafting(text, before: shot.texts, after: now.texts, size: now.size) { phone.draft = true }
         }
-        if !text.isEmpty { try await typeKeys(text) }
-        if submit { try await hands.press(pid: pid, window: window, keys: ["return"]) }
-        await hands.pause(ms: 700)
-        let now = try await phone.look(pid, window, hands, input: false)
+        if submit {
+            if let blocked = now.texts.lazy.compactMap({ settings.blockedName($0.text) }).first { return returnBlocked(blocked) }
+            if let question = PhoneSafety.question(action: "submit", label: nil, point: nil, size: now.size, screen: now.texts, app: phone.app, drafted: phone.draft) {
+                if !text.isEmpty { phone.held = text }
+                if let stop = confirm(question) { return stop }
+            }
+            try await hands.press(pid: pid, window: window, keys: ["return"])
+            (phone.draft, phone.place) = (false, nil)
+            await hands.pause(ms: 700)
+            now = try await phone.look(pid, window, hands, input: false)
+        }
         let tail = PhoneScreen.plain(String(text.suffix(24)))
         let seen = submit || now.texts.contains { PhoneScreen.plain($0.text).contains(tail) }
         let did = [text.isEmpty ? nil : "Typed \(text.count) characters", submit ? "pressed Return" : nil].compactMap { $0 }.joined(separator: " and ")
@@ -472,6 +545,7 @@ private struct Step {
         let label = PhoneScreen.label(at: from, in: shot.texts)
         if let stop = guarded(action: "drag", label: label, point: from) { return stop }
         if let question = PhoneSafety.sideways(from: from, to: to, size: shot.size, app: phone.app), let stop = confirm(question) { return stop }
+        phone.place = nil
         let name = label.map { "“" + $0 + "”" } ?? "from (\(Int(from.x)), \(Int(from.y)))"
         return try await gesture(done: "Dragged \(name)", doing: "Dragging \(name)", from: from, to: to, ms: 600)
     }
@@ -480,15 +554,18 @@ private struct Step {
         switch to {
         case "home":
             try await hands.press(pid: pid, window: window, keys: ["cmd", "1"])
-            phone.opened(nil)
+            phone.opened(nil, at: .home)
             return try await settled("Went to the Home Screen")
         case "app_switcher":
             try await hands.press(pid: pid, window: window, keys: ["cmd", "2"])
+            phone.opened(nil, at: .switcher)
             return try await settled("Opened the App Switcher")
         case "spotlight":
             try await hands.press(pid: pid, window: window, keys: ["cmd", "3"])
+            phone.opened(nil, at: .spotlight)
             return try await settled("Opened Spotlight")
         case "back":
+            phone.place = nil
             let (w, h) = (shot.size.width, shot.size.height)
             let back = shot.texts.first { line in
                 line.box.minY > h * 0.04 && line.box.maxY < h * 0.16 && line.box.minX < w * 0.4
@@ -507,14 +584,29 @@ private struct Step {
 
     // MARK: helpers
 
+    /// Refused while the screen seems to belong to a blocked app, however it
+    /// was opened. Not on the Home Screen, in Spotlight or in the App
+    /// Switcher, where app names are only labels.
+    func onBlockedApp(_ shot: PhoneShot) -> NodeResult? {
+        guard phone.place == nil, let app = settings.blockedScreen(shot.texts, size: shot.size) else { return nil }
+        return .failed("Refused: his iPhone looks like it's showing \(app), which is blocked (money apps are, until he allows one in Remy's settings, phone.allowedApps). Go home before anything else.")
+    }
+
     /// The checks every tap and drag passes: blocked apps, Face ID, camera
     /// and microphone handoffs, and his yes for a consequential step.
     private func guarded(action: String, label: String?, point: CGPoint) -> NodeResult? {
         if let app = phone.app, let blocked = settings.blockedApp(app) { return blockedResult(blocked) }
         if let label, let blocked = settings.blockedApp(label) { return blockedResult(blocked) }
-        if let icon = PhoneScreen.iconLabel(below: point, in: shot.texts, size: shot.size), let blocked = settings.blockedApp(icon) { return blockedResult(blocked) }
+        let icon = PhoneScreen.iconLabel(below: point, in: shot.texts, size: shot.size)
+        if let icon, let blocked = settings.blockedApp(icon) { return blockedResult(blocked) }
+        if phone.place == .switcher, let blocked = shot.texts.lazy.compactMap({ settings.blockedName($0.text) }).first {
+            return .failed("Refused: \(blocked) is in the App Switcher, and it's blocked on his iPhone, so I don't pick cards there. Open apps with phone_open instead.")
+        }
+        if phone.place == .home, label == nil, icon == nil {
+            return .failed("Refused: that spot on the Home Screen has no app name under it (the Dock or a widget), so I can't tell it isn't a blocked app. Open apps with phone_open instead.")
+        }
         if let handoff = PhoneSafety.handoff(label) { return .failed(handoff) }
-        guard let question = PhoneSafety.question(action: action, label: label, point: point, size: shot.size, screen: shot.texts, app: phone.app) else { return nil }
+        guard let question = PhoneSafety.question(action: action, label: label, point: point, size: shot.size, screen: shot.texts, app: phone.app, drafted: phone.draft) else { return nil }
         return confirm(question)
     }
 
@@ -555,6 +647,10 @@ private struct Step {
         guard let width = args["width"]?.double, width > 0, width != shot.size.width else { return point }
         let scale = shot.size.width / width
         return CGPoint(x: point.x * scale, y: point.y * scale)
+    }
+
+    private func returnBlocked(_ app: String) -> NodeResult {
+        .failed("Refused: Return here could open \(app), which is blocked on his iPhone (money apps are, until he allows one in Remy's settings, phone.allowedApps).")
     }
 
     private func blockedResult(_ app: String) -> NodeResult {
