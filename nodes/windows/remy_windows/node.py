@@ -331,6 +331,8 @@ class Node:
                 waiting.set_result(message.get("yes") is True)
         elif kind == "confirm" and message.get("remote") is True:
             self._confirm(message)
+        elif kind == "confirm.cleared" and isinstance(message.get("id"), str):
+            self._close_confirm(message["id"])
         elif kind == "cancel":
             self._cancel(str(message.get("id")))
         elif kind == "ended":

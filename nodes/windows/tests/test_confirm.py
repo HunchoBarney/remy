@@ -95,6 +95,23 @@ def test_an_unknown_or_repeated_id_is_ignored():
     run(body())
 
 
+def test_the_brain_clearing_a_confirm_closes_it_without_an_answer():
+    async def body():
+        async with session("hold") as (brain, node, surface, _):
+            taps = []
+            surface.ask = lambda call_id, prompt, label, slot, answer: taps.append(answer)
+            await brain.send(confirm())
+            await brain.until(lambda: taps)
+            await brain.send({"type": "confirm.cleared", "id": "another-confirm"})
+            await brain.send({"type": "confirm.cleared", "id": "k1"})
+            await brain.until(lambda: surface.closed)
+            taps[0](True)
+            await asyncio.sleep(0)
+            await brain.run_call("list_windows")
+            assert surface.closed == ["confirm:k1"] and node.confirms == {} and answers(brain) == []
+    run(body())
+
+
 def test_a_dropped_connection_closes_an_open_confirm():
     async def body():
         async with session("hold") as (brain, node, surface, _):

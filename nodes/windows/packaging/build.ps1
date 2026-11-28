@@ -94,7 +94,7 @@ Set-Content -LiteralPath (Join-Path $App "remy_windows\build_info.py") -Encoding
 $Python = Join-Path $App "python.exe"
 Step "Wake-word model (pinned zip and files)"
 $env:REMY_VOSK_MODEL = Join-Path $Cache $ModelName
-Run $Python @("-I", "-m", "remy_windows", "voice-fetch")
+Run $Python @("-I", "-B", "-m", "remy_windows", "voice-fetch")
 Remove-Item Env:REMY_VOSK_MODEL
 Copy-Item -Recurse (Join-Path $Cache $ModelName) $Model
 
