@@ -9,7 +9,8 @@ protocol TVShell: AnyObject, Sendable {
     /// The screen as a PNG.
     func screencap() async throws -> Data
     /// Connects to \`host\` (or the saved or discovered TV when nil) and remembers it; returns what the TV calls itself.
-    func setup(host: String?, promptWait: Duration) async throws -> String
+    /// \`replacing\` takes the Fire TV at the saved address even when it isn't the one pinned there, once he said yes.
+    func setup(host: String?, promptWait: Duration, replacing: Bool) async throws -> String
     /// Sends Wake-on-LAN to a TV that doesn't answer and waits for it to come back.
     func wake() async throws
 }
@@ -157,8 +158,14 @@ enum TV {
                 let host = said.flatMap(cleanHost)
                 if said != nil, host == nil { return .failed("The TV has to be on this Wi-Fi: give its address, like 192.168.1.20.") }
                 if let host, let saved = settings.host, host != saved, let ask = confirm("Switch the TV from \(saved) to \(host)?") { return ask }
-                let wait = Double(args["wait"]?.integer ?? 20)
-                let name = try await tv.setup(host: host, promptWait: .seconds(min(max(wait, 5), 120)))
+                let wait = Duration.seconds(min(max(Double(args["wait"]?.integer ?? 20), 5), 120))
+                let name: String
+                do {
+                    name = try await tv.setup(host: host, promptWait: wait, replacing: false)
+                } catch TVError.notTheTV(let at) where host != nil && host == settings.host && at == host {
+                    if let ask = confirm("What answers at \(at) isn't the Fire TV Remy was set up with. Set it up as your TV now?") { return ask }
+                    name = try await tv.setup(host: host, promptWait: wait, replacing: true)
+                }
                 return NodeResult(text: "Connected to \(name). Remy will find it again from now on.")
             default: return .failed("This Mac has no tool called \(tool).")
             }
@@ -382,8 +389,9 @@ enum TV {
 
     static let money = #/(?i)\b(buy|rent|rental|purchase|subscribe|subscription|free trial|start (your )?(free )?trial|sign up|upgrade|pay|checkout|check out|place (your )?order|add to cart|join prime|1-click)\b|[$€£]\s?\d/#
     static let danger = #/(?i)\b(install|uninstall|factory|reset|erase|clear data|clear storage|delete|remove|sign out|log out|deregister)\b/#
-    /// A button whose whole label gets, downloads, confirms or orders, as on Appstore and checkout screens.
-    static let button = #/(?i)\s*(get|get it|get app|download|download app|confirm|confirm purchase|order|order now|continue to checkout)\s*/#
+    /// A button whose whole label gets, downloads, confirms or orders, as on Appstore and checkout screens, also when its
+    /// text and description both say it ("Get Get").
+    static let button = #/(?i)\s*(?:(?:get(?: it| app)?|download(?: app)?|confirm(?: purchase)?|order(?: now)?|continue to checkout)\s*)+/#
 
     /// A screen label as Remy quotes it in a question: one line, at most 40 characters.
     static func shown(_ label: String) -> String {

@@ -52,10 +52,10 @@ actor TVLink: TVShell {
 
     /// Connects to the TV at `host` (or the saved one) and remembers it. A new address is saved, with the MAC it's
     /// pinned to, only once a Fire TV there has checked Remy's key, so a wrong or failed address changes nothing.
-    func setup(host: String?, promptWait: Duration) async throws -> String {
+    func setup(host: String?, promptWait: Duration, replacing: Bool = false) async throws -> String {
         await drop()
         let session: ADBSession
-        if let host, host != defaults.string(forKey: "tv.host") {
+        if let host, replacing || host != defaults.string(forKey: "tv.host") {
             guard TV.cleanHost(host) == host else { throw TVError.notTheTV(host) }
             let transport: ADBTransport
             do { transport = try await dial(host) } catch { throw TVError(error, host: host) }
@@ -146,9 +146,9 @@ actor TVLink: TVShell {
         return made
     }
 
-    /// The TV at its saved address. When nothing answers there and its Bonjour name is known, the TV found by that name,
-    /// but only if its MAC is the one pinned at setup; the new address is saved once that TV has checked Remy's key.
-    /// With no address saved yet, the only Fire TV on the network.
+    /// The TV at its saved address. When nothing answers there and its Bonjour name and MAC are known, the TV found by
+    /// that name, but only if its MAC is the one pinned at setup; the new address is saved once that TV has checked Remy's key and
+    /// reported a Fire TV model. With no address saved yet, the only Fire TV on the network, saved the same way.
     private func connect(promptWait: Duration) async throws -> ADBSession {
         let settings = TVSettings(defaults)
         var host: String
@@ -163,7 +163,7 @@ actor TVLink: TVShell {
         let transport: ADBTransport
         do {
             transport = try await dial(host)
-        } catch let error as ADBError where settings.service != nil && (error == .unreachable || error == .refused) {
+        } catch let error as ADBError where settings.service != nil && settings.mac != nil && (error == .unreachable || error == .refused) {
             guard let moved = await discover(settings.service), let clean = TV.cleanHost(moved.host), clean != host else { throw TVError(error, host: host) }
             Self.log.notice("tv_moved")
             (host, found) = (clean, moved)
@@ -173,6 +173,10 @@ actor TVLink: TVShell {
         }
         let (session, mac) = try await handshake(transport, host: host, pinned: settings.mac, promptWait: promptWait)
         if let found {
+            guard Self.model(await session.banner)?.hasPrefix("AFT") == true else {
+                await session.close()
+                throw TVError.notTheTV(host)
+            }
             defaults.set(found.host, forKey: "tv.host")
             defaults.set(found.service, forKey: "tv.service")
         }

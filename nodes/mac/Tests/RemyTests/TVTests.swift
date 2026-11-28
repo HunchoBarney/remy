@@ -72,7 +72,13 @@ final class FakeTV: TVShell {
 
     func screencap() async throws -> Data { FakeTV.png(white: true) }
 
-    func setup(host: String?, promptWait: Duration) async throws -> String {
+    /// The TV at the saved address isn't the one pinned there until a setup replaces it.
+    var pinnedElsewhere = false
+    private(set) var replaced = false
+
+    func setup(host: String?, promptWait: Duration, replacing: Bool) async throws -> String {
+        if pinnedElsewhere, !replacing { throw TVError.notTheTV(host ?? "192.168.1.154") }
+        replaced = replacing
         setupHost = host
         return "the Fire TV at \(host ?? "?") (AFTEU014)"
     }
@@ -324,6 +330,7 @@ struct TVLinkTests {
         let store = defaults(name)
         store.set("192.168.1.154", forKey: "tv.host")
         store.set("amzn.dmgr:AD5C", forKey: "tv.service")
+        store.set("1c:93:c4:8c:0a:c9", forKey: "tv.mac")
         let keys = MemoryTVKeys()
         _ = keys.save(testKey)
         let link = TVLink(defaults: defaults(name), keys: keys, dial: { host in
@@ -346,6 +353,23 @@ struct TVLinkTests {
     @Test func withNoAddressAndNoTVOnTheNetworkItAsksForTheAddress() async {
         let link = TVLink(defaults: defaults(suite()), keys: MemoryTVKeys(), dial: { _ in throw ADBError.unreachable }, discover: { _ in nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in nil })
         await #expect(throws: TVError.notFound) { _ = try await link.shell("echo") }
+    }
+
+    @Test func aFireTVFoundByBonjourIsSavedOnlyIfItReportsAFireTVModel() async throws {
+        let keys = MemoryTVKeys()
+        _ = keys.save(testKey)
+        for (model, saved) in [("Pixel 9", false), ("AFTDCT31", true)] {
+            let name = suite()
+            let store = defaults(name)
+            let link = TVLink(defaults: defaults(name), keys: keys, dial: { _ in FakeADBDevice(trusting: [SecKeyCopyPublicKey(testKey.privateKey)!], model: model) { _ in "ok" } },
+                              discover: { _ in ("192.168.1.170", "amzn.dmgr:AD5C") }, wakeOnLAN: { _, _ in }, macAddress: { _ in "02:00:00:00:00:01" })
+            if saved {
+                #expect(try await link.shell("echo") == "ok")
+            } else {
+                await #expect(throws: TVError.notTheTV("192.168.1.170")) { _ = try await link.shell("echo") }
+            }
+            #expect(store.string(forKey: "tv.host") == (saved ? "192.168.1.170" : nil))
+        }
     }
 
     @Test func aPromptLeftUnansweredSaysToAllowIt() async {
@@ -420,6 +444,34 @@ struct TVLinkTests {
         #expect(store.string(forKey: "tv.host") == "192.168.1.246")
     }
 
+    @Test func withNoPinnedMACASleepingTVIsNeverSwappedForWhatAdvertisesItsName() async {
+        let name = suite()
+        let store = defaults(name)
+        store.set("192.168.1.246", forKey: "tv.host")
+        store.set("amzn.dmgr:AD5C", forKey: "tv.service")
+        let dialled = OSAllocatedUnfairLock(initialState: [String]())
+        let link = TVLink(defaults: defaults(name), keys: MemoryTVKeys(), dial: { host in dialled.withLock { $0.append(host) }; throw ADBError.unreachable },
+                          discover: { _ in ("192.168.1.170", "amzn.dmgr:AD5C") }, wakeOnLAN: { _, _ in }, macAddress: { _ in "02:00:00:00:00:01" })
+        await #expect(throws: TVError.off("192.168.1.246")) { _ = try await link.shell("echo") }
+        #expect(dialled.withLock { $0 } == ["192.168.1.246"])
+        #expect(store.string(forKey: "tv.host") == "192.168.1.246")
+    }
+
+    @Test func onlyAReplacingSetupRepinsTheTVAtTheSavedAddress() async throws {
+        let name = suite()
+        let store = defaults(name)
+        store.set("192.168.1.246", forKey: "tv.host")
+        store.set("d8:e7:43:4a:81:31", forKey: "tv.mac")
+        let keys = MemoryTVKeys()
+        _ = keys.save(testKey)
+        let link = TVLink(defaults: defaults(name), keys: keys, dial: { _ in FakeADBDevice(trusting: [SecKeyCopyPublicKey(testKey.privateKey)!]) { _ in "ok" } },
+                          discover: { _ in nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in "02:00:00:00:00:01" })
+        await #expect(throws: TVError.notTheTV("192.168.1.246")) { _ = try await link.setup(host: "192.168.1.246", promptWait: .seconds(1)) }
+        #expect(store.string(forKey: "tv.mac") == "d8:e7:43:4a:81:31")
+        #expect(try await link.setup(host: "192.168.1.246", promptWait: .seconds(1), replacing: true) == "the Fire TV at 192.168.1.246 (AFTEU014)")
+        #expect(store.string(forKey: "tv.mac") == "02:00:00:00:00:01")
+    }
+
     @Test func aSavedAddressOffHisNetworkIsNeverDialled() async {
         let name = suite()
         defaults(name).set("8.8.8.8", forKey: "tv.host")
@@ -488,12 +540,13 @@ struct TVLinkTests {
         let store = defaults(name)
         store.set("192.168.1.154", forKey: "tv.host")
         store.set("amzn.dmgr:AD5C", forKey: "tv.service")
+        store.set("1c:93:c4:8c:0a:c9", forKey: "tv.mac")
         let keys = MemoryTVKeys()
         _ = keys.save(testKey)
         let link = TVLink(defaults: defaults(name), keys: keys, dial: { host in
             guard host == "192.168.1.170" else { throw ADBError.refused }
             return FakeADBDevice(trusting: [SecKeyCopyPublicKey(testKey.privateKey)!]) { _ in "ok" }
-        }, discover: { service in service == "amzn.dmgr:AD5C" ? ("192.168.1.170", "amzn.dmgr:AD5C") : nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in nil })
+        }, discover: { service in service == "amzn.dmgr:AD5C" ? ("192.168.1.170", "amzn.dmgr:AD5C") : nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in "1c:93:c4:8c:0a:c9" })
         #expect(try await link.shell("echo") == "ok")
         #expect(store.string(forKey: "tv.host") == "192.168.1.170")
     }
@@ -731,6 +784,8 @@ struct TVToolTests {
             tv.ui = #"<hierarchy><node text="\#(label)" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
             #expect(await call(tv, "tv_key", ["keys": ["select"]]).consent != nil)
         }
+        tv.ui = #"<hierarchy><node text="Get" content-desc="Get" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
+        #expect(await call(tv, "tv_key", ["keys": ["select"]]).consent != nil)
         tv.ui = #"<hierarchy><node text="Get Out (2017)" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
         #expect(await call(tv, "tv_key", ["keys": ["select"]]).ok)
         #expect(tv.keyevents == ["input keyevent 23"])
@@ -789,6 +844,18 @@ struct TVToolTests {
         #expect(tv.setupHost == nil)
         #expect(await call(tv, "tv_setup", ["host": "192.168.1.170", "approved": .string(asked.consent!)], tools: tools).ok)
         #expect(tv.setupHost == "192.168.1.170")
+    }
+
+    @Test func aReplacedTVAtTheSameAddressIsSetUpOnlyAfterHisYes() async {
+        let tv = FakeTV()
+        tv.pinnedElsewhere = true
+        let tools = NodeTools()
+        let asked = await call(tv, "tv_setup", ["host": "192.168.1.154"], tools: tools)
+        #expect(asked.consent == "What answers at 192.168.1.154 isn't the Fire TV Remy was set up with. Set it up as your TV now?")
+        #expect(tv.setupHost == nil)
+        #expect(await call(tv, "tv_setup", [:]).error?.hasPrefix("What answers at 192.168.1.154") == true)
+        #expect(await call(tv, "tv_setup", ["host": "192.168.1.154", "approved": .string(asked.consent!)], tools: tools).ok)
+        #expect(tv.setupHost == "192.168.1.154" && tv.replaced)
     }
 
     @Test func setupTakesTheAddressHeSaid() async {
