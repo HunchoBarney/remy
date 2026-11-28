@@ -86,7 +86,7 @@ async function sealed(alert: Notification["alert"], key: string, node: string): 
   return { v: 1, iv: base64url(iv), data: base64url(new Uint8Array(data)) };
 }
 
-/** Sends notifications to APNs with an ES256 provider token made from the Worker's secrets. */
+/** Sends notifications to APNs with an ES256 provider token made from the Worker's secrets. Only APNS_TOPIC picks the topic, and only the registration's checked env picks the host. */
 export class Push {
   constructor(private readonly env: PushEnv, private readonly transport: Transport = fetchTransport) {}
 
@@ -95,6 +95,10 @@ export class Push {
     if (!this.env.APNS_KEY || !this.env.APNS_KEY_ID || !this.env.APNS_TEAM_ID) {
       console.log(JSON.stringify({ event: "push_skipped", reason: "unconfigured", kind: note.kind }));
       return "skipped";
+    }
+    if (!registration(to)) {
+      console.error(JSON.stringify({ event: "push_failed", kind: note.kind, status: 0, reason: "registration" }));
+      return "failed";
     }
     let jwt: string;
     let remy: Awaited<ReturnType<typeof sealed>>;

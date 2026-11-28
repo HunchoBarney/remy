@@ -329,6 +329,25 @@ test("an iPhone's run with no socket of its install open for the cap is stopped;
   }
 });
 
+test("the topic is APNS_TOPIC's and the host is the registration's env; nothing else picks either", async () => {
+  const key = await apnsKey();
+  const urls: string[] = [];
+  const topics: string[] = [];
+  const transport: Transport = async (request) => {
+    urls.push(request.url);
+    topics.push(request.headers["apns-topic"]);
+    return { status: 200 };
+  };
+  const push = new Push({ APNS_KEY: key.pem, APNS_KEY_ID: "TOPIC00001", APNS_TEAM_ID: "TEAM123456", APNS_TOPIC: "com.example.remy" }, transport);
+  const sealedTo = (env: string, token = TOKEN) => ({ token, env, key: Buffer.alloc(32).toString("base64url") }) as any;
+  assert.equal(await push.send(sealedTo("production"), "n", replyPush("r1", "Done.")), "sent");
+  assert.equal(await push.send(sealedTo("sandbox"), "n", replyPush("r2", "Done.")), "sent");
+  assert.equal(await push.send(sealedTo("evil.example.com"), "n", replyPush("r3", "Done.")), "failed");
+  assert.equal(await push.send(sealedTo("sandbox", TOKEN + "/../../x"), "n", replyPush("r4", "Done.")), "failed");
+  assert.deepEqual(urls, ["https://api.push.apple.com/3/device/" + TOKEN, "https://api.sandbox.push.apple.com/3/device/" + TOKEN]);
+  assert.deepEqual(topics, ["com.example.remy", "com.example.remy"]);
+});
+
 test("with any APNs secret missing nothing is sent and push_skipped is logged", async () => {
   const logged: string[] = [];
   const log = console.log;
