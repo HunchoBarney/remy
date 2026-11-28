@@ -314,8 +314,8 @@ export class Directory extends DurableObject<Env> {
  * new request stops the run in progress.
  */
 export class Home extends DurableObject<Env> {
-  /** The calls waiting on a node, each with the connection it went to, which alone may answer it. */
-  private calls = new Map<string, { conn?: string; resolve: (result: NodeResult) => void; asking: (prompt?: string) => void }>();
+  /** The calls waiting on a node, each with the connection and install it went to: only that install may answer it, from the newer connection an iPhone's call was sent on after it reconnected. */
+  private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; asking: (prompt?: string) => void }>();
   /** Questions another device put to the requester for a step it holds (`asking`), by confirm id: the held call, the install asked, and the device holding it. */
   private remote = new Map<string, { call: string; node?: string; target?: string }>();
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
@@ -712,7 +712,7 @@ export class Home extends DurableObject<Env> {
       case "asking": {
         const call = this.calls.get(message.id);
         if (!call) break;
-        if (call.conn !== attached(ws).conn) {
+        if (call.conn !== attached(ws).conn && (call.node === undefined || call.node !== attached(ws).node)) {
           console.warn(JSON.stringify({ event: "result_refused", type: message.type }));
           break;
         }
@@ -1559,6 +1559,7 @@ export class Home extends DurableObject<Env> {
       abort?.addEventListener("abort", stopped, { once: true });
       this.calls.set(call, {
         conn: attachment.conn,
+        node: attachment.node,
         resolve: (result) => { finished = Date.now(); settle(result); },
         asking: (prompt) => {
           if (going?.asking) return;

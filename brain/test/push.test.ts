@@ -337,6 +337,35 @@ test("a phone that reconnects mid-run gets the reply on its new socket, and noth
   assert.equal(pushes.length, 0);
 });
 
+test("a phone that reconnects mid-run answers the run's next call to it from its new socket", async () => {
+  const TOOLS = [{ name: "timer_set", description: "Set a timer.", input_schema: { type: "object", properties: {} } }];
+  let again: Awaited<ReturnType<typeof connect>> | undefined;
+  let phone: Awaited<ReturnType<typeof connect>>;
+  const outputs: string[] = [];
+  const { tell, connect, close, settled } = await home(async (body) => {
+    const output = (body.input as any[]).find((item) => item.type === "function_call_output" && item.call_id === "c1");
+    if (output) {
+      outputs.push(JSON.stringify(output.output));
+      return [say("Your timer is set.")];
+    }
+    await close(phone);
+    again = await connect("phone-2", { ...IOS, tools: TOOLS }, "phone-1".padEnd(64, "0"));
+    again.send = (message: string) => {
+      const parsed = JSON.parse(message);
+      again!.sent.push(parsed);
+      if (parsed.type === "call") queueMicrotask(() => tell(again!, { type: "result", id: parsed.id, ok: true, text: "Timer set for 10 minutes" }));
+    };
+    return [call("c1", "timer_set", { minutes: 10 })];
+  });
+  phone = await connect("phone-1", { ...IOS, tools: TOOLS });
+  await tell(phone, { type: "request", id: "r1", text: "set a timer for 10 minutes" });
+  await settled();
+  assert.equal(again!.sent.filter((message) => message.type === "call").length, 1, "the call went to the new socket");
+  assert.equal(outputs.length, 1);
+  assert.match(outputs[0], /Timer set for 10 minutes/, "its result counts, so the step isn't retried");
+  assert.deepEqual(again!.sent.filter((message) => message.type === "reply").map((message) => message.text), ["Your timer is set."]);
+});
+
 test("APNs' 410 or BadDeviceToken drops the stored token, and so does an install no longer bound to the home", async () => {
   for (const answer of [{ status: 410, reason: "Unregistered" }, { status: 400, reason: "BadDeviceToken" }, { status: 500, reason: "InternalServerError" }]) {
     const { tell, connect, close, settled, stored, pushes } = await home(() => [say("Done.")], () => answer);
