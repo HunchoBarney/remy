@@ -351,6 +351,7 @@ export class Directory extends DurableObject<Env> {
         this.spend.setPlan(id, plan);
         return true;
       },
+      planOf: (id) => this.spend.plan(id),
       requests: {
         stats: this.requests,
         list: (home, filter) => this.env.HOME.get(this.env.HOME.idFromName(home)).turnList(filter) as Promise<TurnSummary[]>,
