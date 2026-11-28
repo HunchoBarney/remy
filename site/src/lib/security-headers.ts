@@ -7,7 +7,7 @@ export const securityHeaders = {
 
 const turnstile = "https://challenges.cloudflare.com";
 
-export async function contentSecurityPolicy(html: string) {
+export async function inlineScriptHashes(html: string) {
   const inline = html.matchAll(
     /<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g,
   );
@@ -22,9 +22,13 @@ export async function contentSecurityPolicy(html: string) {
       return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`;
     }),
   );
+  return [...new Set(hashes)].join(" ");
+}
+
+export function contentSecurityPolicy(scripts: string) {
   return [
     "default-src 'self'",
-    `script-src 'self' ${[...new Set(hashes)].join(" ")} ${turnstile}`,
+    `script-src 'self' ${scripts} ${turnstile}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "media-src 'self'",

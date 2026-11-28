@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import {
   contentSecurityPolicy,
+  inlineScriptHashes,
   securityHeaders,
 } from "../src/lib/security-headers.ts";
 
@@ -10,12 +11,17 @@ for (const [name, value] of Object.entries(securityHeaders)) {
 }
 const pages = readdirSync("dist/client", { recursive: true })
   .filter((file) => file.endsWith(".html"))
+  .map((file) => file.replaceAll("\\", "/"))
   .sort();
 for (const file of pages) {
-  const html = readFileSync(`dist/client/${file}`, "utf8");
+  const html = readFileSync(`dist/client/${file}`, "utf8").replaceAll(
+    / nonce="[^"]*"/g,
+    "",
+  );
+  writeFileSync(`dist/client/${file}`, html);
   lines.push(
     `/${file.replace(/(^|\/)index\.html$/, "").replace(/\.html$/, "")}`,
-    `  Content-Security-Policy: ${await contentSecurityPolicy(html)}`,
+    `  Content-Security-Policy: ${contentSecurityPolicy(await inlineScriptHashes(html))}`,
   );
 }
 writeFileSync("dist/client/_headers", `${lines.join("\n")}\n`);

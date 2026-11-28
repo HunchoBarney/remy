@@ -1,24 +1,36 @@
 import handler, { createServerEntry } from "@tanstack/react-start/server-entry";
 import { contentSecurityPolicy, securityHeaders } from "@/lib/security-headers";
 
+declare module "@tanstack/react-start" {
+  interface Register {
+    server: { requestContext: { nonce: string } };
+  }
+}
+
 export default createServerEntry({
   async fetch(request, opts) {
-    const response = await handler.fetch(request, opts);
+    const nonce = btoa(
+      String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))),
+    );
+    const response = await handler.fetch(request, {
+      ...opts,
+      context: { ...opts?.context, nonce },
+    });
     if (import.meta.env.DEV) return response;
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(securityHeaders)) {
       headers.set(name, value);
     }
-    const init = {
+    if (headers.get("content-type")?.startsWith("text/html")) {
+      headers.set(
+        "Content-Security-Policy",
+        contentSecurityPolicy(`'nonce-${nonce}'`),
+      );
+    }
+    return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
       headers,
-    };
-    if (!headers.get("content-type")?.startsWith("text/html")) {
-      return new Response(response.body, init);
-    }
-    const html = await response.text();
-    headers.set("Content-Security-Policy", await contentSecurityPolicy(html));
-    return new Response(html, init);
+    });
   },
 });
