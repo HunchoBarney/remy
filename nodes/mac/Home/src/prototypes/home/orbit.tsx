@@ -127,8 +127,8 @@ function Lines({ geo, nodes, ghosts }: { geo: ReturnType<typeof useGeometry>["ge
 }
 
 export function NeedsPill({ go }: { go: (view: View) => void }) {
-  const { feed, confirms, apps, loaded } = useRemyState()
-  if (!loaded.feed) return <Skeleton className="h-8 w-28 rounded-full" />
+  const { feed, confirms, apps, loaded, connection } = useRemyState()
+  if (!loaded.feed) return connection === "offline" ? null : <Skeleton className="h-8 w-28 rounded-full" />
   const items = feed.filter((f) => f.kind !== "due" && f.kind !== "invite" && !f.sent_at)
   const n = items.length + confirms.length
   if (!n) return null
