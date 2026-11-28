@@ -217,7 +217,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
   const ids = idsOf(bulk.ids);
   const parts = bulk.groups?.length ? bulk.groups.map((group) => ({ args: { ...bulk.args, ...group.args }, ids: idsOf(group.ids) })) : [{ args: bulk.args, ids }];
   const sent: Id[] = [];
-  let [done, refused, unsure, offset] = [0, 0, 0, 0];
+  let [done, refused, unsure, offset, stopped] = [0, 0, 0, 0, false];
   let failure: unknown;
   for (const part of parts) {
     const result = await batches(run, { ...bulk, args: part.args }, part.ids, { ...options, offset, of: ids.length, retry429: Boolean(bulk.gmailCleanup) });
@@ -227,7 +227,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
     unsure += result.unsure;
     offset += part.ids.length;
     if (result.failure !== undefined) failure = result.failure;
-    if (result.stopped) break;
+    if (result.stopped) { stopped = true; break; }
   }
   const receipt = `${capital(bulk.verb)} ${fmt(done)} ${bulk.noun}${unsure ? ` (${fmt(unsure)} more unconfirmed)` : ""}`;
   const sentSet = new Set(sent);
@@ -247,7 +247,7 @@ export async function runBulk(run: Execute, bulk: Bulk, options: { signal?: Abor
     const missed = [
       refused ? `the app refused ${fmt(refused)}` : "",
       unsure ? `${fmt(unsure)} didn't confirm, so ${unsure === 1 ? "it" : "they"} may have gone through` : "",
-      untried ? `${fmt(untried)} weren't tried` : "",
+      untried ? `${stopped && bulk.batch === 1 ? `I stopped after ${STREAK} failures in a row, so ` : ""}${fmt(untried)} weren't tried` : "",
     ].filter(Boolean);
     return { ok: done > 0, ...flag, done, text: `I ${bulk.verb} ${fmt(done)} of ${fmt(ids.length)} ${bulk.noun}: ${missed.join("; ")}.${back}`, receipt, restore };
   }
