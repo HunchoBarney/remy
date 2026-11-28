@@ -1,0 +1,308 @@
+import { useEffect, useState, type CSSProperties } from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
+import { Slider } from "radix-ui"
+import { QRCodeSVG } from "qrcode.react"
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import { AppLogo } from "@/components/app-logo"
+import { CuaCursor } from "@/components/cua-cursor"
+import { InlineError } from "@/components/inline-error"
+import { DeviceShape } from "@/components/device-shape"
+import { ShimmerText } from "@/vendor/boardui/agent-log"
+import type { DeviceAction, DeviceLinkError, DeviceState, Run } from "@/bridge/types"
+import { acts, kindOf, useDevices, type DeviceKind, type Seen } from "@/lib/devices"
+import { morphId, openDetail } from "@/lib/detail"
+import { ago, clock as timeOf } from "@/lib/format"
+import { clock } from "@/lib/clock"
+import { cn } from "@/lib/utils"
+import { agentColors, useClient, useRemyState } from "@/state"
+import { Group, Row } from "@/views/settings"
+
+const tvSetup = { kind: "tv", id: "setup" } as const
+const swap = { initial: { opacity: 0, scale: 0.6, filter: "blur(2px)" }, animate: { opacity: 1, scale: 1, filter: "blur(0px)" }, exit: { opacity: 0, scale: 0.6, filter: "blur(2px)" }, transition: { duration: 0.16, ease: [0.23, 1, 0.32, 1] } } as const
+const logos: Record<string, string> = { YouTube: "youtube", Spotify: "spotify", Netflix: "netflix", "Prime Video": "amazon_prime_video" }
+const logo = (app: string) => (logos[app] ? "https://logos.composio.dev/api/" + logos[app] : undefined)
+const linkErrors: Record<DeviceLinkError, string> = {
+  rate_limited: "Too many codes for now. Try again in a few minutes.",
+  no_account: "Sign in first, then add your devices.",
+  unavailable: "Codes aren't available right now. Try again later.",
+}
+
+/** One entry in the list: the TV is the Mac's paired TV from settings, the rest are installs. */
+type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen }
+
+function useControl(id: string) {
+  const client = useClient()
+  return (action: DeviceAction, level?: number) => client.send({ type: "device.control", device_id: id, action, ...(level !== undefined ? { level } : {}) }, "device-" + id)
+}
+
+/** What's on the screen: the agent's frame, the app that's playing, or dark glass. */
+function Screen({ e, state, big }: { e: Entry; state?: DeviceState; big?: boolean }) {
+  const frame = e.runs.find((r) => r.frame)?.frame
+  const app = e.runs[0]?.app ?? (state?.power !== false ? state?.playing?.app : undefined)
+  if (e.dim) return null
+  if (frame) return <img src={frame} alt="" draggable={false} className="size-full object-cover object-top" />
+  if (!app) return null
+  return <div className="grid size-full place-items-center"><AppLogo src={logo(app)} name={app} className={cn("bg-white/10 text-white/80", big ? "size-8 rounded-[8px]" : "size-3.5 rounded-[3px]")} /></div>
+}
+
+function Cursors({ runs }: { runs: Run[] }) {
+  const all = useRemyState().runs
+  if (!runs.length) return null
+  return <span className="flex shrink-0 -space-x-1" aria-label={runs.length + " working"}>{runs.slice(0, 3).map((r) => <CuaCursor key={r.id} color={agentColors[(r.slot ?? all.indexOf(r)) % agentColors.length]} size={13} />)}</span>
+}
+
+function Item({ e, active, onSelect }: { e: Entry; active: boolean; onSelect: () => void }) {
+  const { deviceStates } = useRemyState()
+  return (
+    <button onClick={onSelect} aria-current={active ? "true" : undefined} className={cn("flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2 text-left outline-none transition-[background-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring/50", active ? "bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--border)]" : "hover:bg-card/60")}>
+      <span className="grid w-11 shrink-0 place-items-center"><DeviceShape kind={e.kind} width={e.kind === "ios" ? 16 : e.kind === "tv" ? 42 : 36} dim={e.dim}><Screen e={e} state={deviceStates[e.id]} /></DeviceShape></span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13.5px] font-medium">{e.name}</span>
+        <span className={cn("block truncate text-small", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.status}</span>
+      </span>
+      <Cursors runs={e.runs} />
+    </button>
+  )
+}
+
+function PlayPause({ id, paused, title }: { id: string; paused: boolean; title: string }) {
+  const send = useControl(id)
+  return (
+    <Button size="icon-sm" variant="ghost" aria-label={(paused ? "Play " : "Pause ") + title} onClick={() => send(paused ? "play" : "pause")} className="relative rounded-full active:scale-[0.92]">
+      <AnimatePresence initial={false} mode="popLayout">
+        <motion.span key={paused ? "play" : "pause"} {...swap} className="grid place-items-center">{paused ? <Play className="fill-current" /> : <Pause className="fill-current" />}</motion.span>
+      </AnimatePresence>
+    </Button>
+  )
+}
+
+/** Volume the way the device allows it: a slider for a level it reports, steps for one it only nudges. The slider follows the pointer and sends once on release. */
+function Volume({ id, state, name }: { id: string; state: DeviceState; name: string }) {
+  const send = useControl(id)
+  const v = state.volume ?? {}
+  const max = v.max ?? 100
+  const [level, setLevel] = useState(v.level ?? 0)
+  useEffect(() => { if (v.level !== undefined) setLevel(v.level) }, [v.level])
+  const muted = state.can?.mute === "state" && Boolean(v.muted)
+  const Icon = muted || (state.can?.volume === "level" && level === 0) ? VolumeX : state.can?.volume === "level" && level < max * 0.4 ? Volume1 : Volume2
+  const mute = state.can?.mute === "state" ? (muted ? "unmute" : "mute") : state.can?.mute === "toggle" ? "mute_toggle" : null
+  return (
+    <div className="flex items-center gap-3 px-3.5 py-2.5">
+      {mute ? <Button size="icon-xs" variant="ghost" aria-label={muted ? "Unmute " + name : "Mute " + name} aria-pressed={state.can?.mute === "state" ? muted : undefined} onClick={() => send(mute)} className="rounded-full text-muted-foreground active:scale-[0.92]"><Icon /></Button> : <Icon className="size-3.5 text-muted-foreground" aria-hidden />}
+      {state.can?.volume === "level" ? (
+        <>
+          <Slider.Root value={[muted ? 0 : level]} max={max} step={1} onValueChange={([x]) => setLevel(x)} onValueCommit={([x]) => send("volume", x)} aria-label={name + " volume"} className="relative flex h-5 flex-1 touch-none items-center select-none">
+            <Slider.Track className="relative h-[5px] grow overflow-hidden rounded-full bg-foreground/10"><Slider.Range className="absolute h-full rounded-full bg-foreground/70" /></Slider.Track>
+            <Slider.Thumb className="block size-4 rounded-full bg-white shadow-[0_0_0_0.5px_rgb(0_0_0/0.12),0_1px_3px_rgb(0_0_0/0.2)] outline-none transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-110" />
+          </Slider.Root>
+          <span className="w-8 text-right text-meta text-muted-foreground tabular">{muted ? "Muted" : level}</span>
+        </>
+      ) : (
+        <div className="flex flex-1 items-center gap-1.5">
+          <span className="flex-1 text-small text-muted-foreground">Volume</span>
+          <Button size="icon-xs" variant="outline" aria-label={name + " volume down"} onClick={() => send("volume_down")} className="rounded-full active:scale-[0.92]"><Minus /></Button>
+          <Button size="icon-xs" variant="outline" aria-label={name + " volume up"} onClick={() => send("volume_up")} className="rounded-full active:scale-[0.92]"><Plus /></Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** What the device is playing and the controls it has. Controls show only once the brain advertises device.control. */
+function Playing({ e }: { e: Entry }) {
+  const { deviceStates, features, errors } = useRemyState()
+  const client = useClient()
+  const state = deviceStates[e.id]
+  const send = useControl(e.id)
+  if (!state || e.dim || state.power === false) return null
+  const on = features.includes("device.control")
+  const p = state.playing
+  if (!p && !(on && state.can?.volume)) return null
+  return (
+    <Group title="Playing">
+      {p && (
+        <div className="flex items-center gap-3 px-3.5 py-3">
+          <AppLogo src={logo(p.app)} name={p.app} className="size-9 rounded-[9px]" />
+          <div className="min-w-0 flex-1">
+            <p className="line-clamp-2 text-[13.5px] font-medium">{p.title}</p>
+            <p className="text-small text-muted-foreground">{p.app}{p.paused ? " · Paused" : ""}</p>
+          </div>
+          {on && state.can?.skip && <Button size="icon-sm" variant="ghost" aria-label="Previous" onClick={() => send("previous")} className="rounded-full active:scale-[0.92]"><SkipBack className="fill-current" /></Button>}
+          {on && state.can?.playback && <PlayPause id={e.id} paused={Boolean(p.paused)} title={p.title} />}
+          {on && state.can?.skip && <Button size="icon-sm" variant="ghost" aria-label="Next" onClick={() => send("next")} className="rounded-full active:scale-[0.92]"><SkipForward className="fill-current" /></Button>}
+        </div>
+      )}
+      {on && state.can?.volume && <Volume id={e.id} state={state} name={e.name} />}
+      {errors["device-" + e.id] && <div className="px-3.5 pb-2.5"><InlineError message={errors["device-" + e.id]} onDismiss={() => client.clearError("device-" + e.id)} /></div>}
+    </Group>
+  )
+}
+
+function RunLine({ run }: { run: Run }) {
+  const client = useClient()
+  const { runs, errors } = useRemyState()
+  const color = agentColors[(run.slot ?? runs.indexOf(run)) % agentColors.length]
+  const target = "run-" + run.id
+  return (
+    <div className="px-3.5 py-2.5">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <CuaCursor color={color} size={14} className="-mt-1 shrink-0" />
+        <span className="min-w-0 shrink truncate text-[13px] font-medium">{run.title}</span>
+        <span className={cn("min-w-0 flex-1 truncate text-small", run.stuck ? "text-coral" : "text-muted-foreground")}>{run.stuck ? run.stuck : run.step ? <ShimmerText>{run.step}</ShimmerText> : null}</span>
+        {!run.stuck && <Button size="xs" variant="ghost" onClick={() => client.send({ type: "stop", run: run.id }, target)} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
+      </div>
+      {run.stuck && (
+        <div className="mt-2 ml-6 flex flex-wrap gap-1.5">
+          <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
+          <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.ask("Try another way: " + run.title)}>Try another way</Button>
+          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" onClick={() => client.send({ type: "stop", run: run.id }, target)}>Stop</Button>
+        </div>
+      )}
+      <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
+    </div>
+  )
+}
+
+function Recent({ e }: { e: Entry }) {
+  const { turns } = useRemyState()
+  const list = turns.flatMap((t) => (t.actions ?? []).map((a, i) => ({ ...a, at: t.at, key: t.id + ":" + i }))).filter((a) => (e.s ? acts(a, e.s.d) : a.tool?.startsWith("tv"))).reverse().slice(0, 6)
+  if (!list.length) return null
+  return (
+    <Group title="Recently">
+      {list.map((a) => (
+        <div key={a.key} className="flex items-center gap-3 px-3.5 py-2.5">
+          <AppLogo src={a.app ? logo(a.app) : undefined} name={a.app ?? "Remy"} className="size-5 rounded-[5px]" />
+          <span className="min-w-0 flex-1 truncate text-[13px]">{a.summary}</span>
+          <span className="shrink-0 text-meta text-muted-foreground tabular">{ago(a.at)}</span>
+        </div>
+      ))}
+    </Group>
+  )
+}
+
+/** Removing asks once, in place. */
+function Remove({ s }: { s: Seen }) {
+  const client = useClient()
+  const [ask, setAsk] = useState(false)
+  return (
+    <Group title="This home">
+      <Row label={ask ? "Remove " + s.d.name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"}>
+        {ask ? (
+          <div className="flex gap-1.5">
+            <Button size="xs" variant="ghost" className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
+            <Button size="xs" variant="destructive" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "device.remove", device: s.d.id }, "devices")}>Remove</Button>
+          </div>
+        ) : <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAsk(true)}>Remove…</Button>}
+      </Row>
+    </Group>
+  )
+}
+
+function Detail({ e }: { e: Entry }) {
+  const { deviceStates, settings, errors } = useRemyState()
+  const client = useClient()
+  const state = deviceStates[e.id]
+  const tv = e.kind === "tv" && !e.s ? settings?.tv : undefined
+  const unset = Boolean(tv && !tv.tv)
+  const width = e.kind === "ios" ? 78 : e.kind === "tv" ? 236 : 208
+  return (
+    <div className="space-y-0">
+      <header className="mb-6 flex items-end gap-6 pt-3">
+        <DeviceShape kind={e.kind} width={width} dim={e.dim || unset}><Screen e={e} state={state} big /></DeviceShape>
+        <div className="min-w-0 flex-1 pb-1">
+          <h2 className="line-clamp-2 text-[22px] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words">{e.name}</h2>
+          <p className={cn("mt-1 line-clamp-2 text-[13.5px]", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.kind === "tv" && state?.playing ? (state.playing.paused ? "Paused" : "Playing") : e.status}</p>
+          {tv && <Button data-morph={morphId(tvSetup)} size="sm" variant={unset ? "default" : "outline"} className="mt-3 rounded-full px-3.5 active:scale-[0.97]" onClick={() => openDetail(tvSetup)}>{unset ? "Set up…" : "Change…"}</Button>}
+        </div>
+      </header>
+      <InlineError message={errors.devices} onDismiss={() => client.clearError("devices")} />
+      <Playing e={e} />
+      {e.runs.length > 0 && <Group title="Working on">{e.runs.map((r) => <RunLine key={r.id} run={r} />)}</Group>}
+      <Recent e={e} />
+      {e.s && !e.s.d.this && e.s.known && <Remove s={e.s} />}
+    </div>
+  )
+}
+
+/** A code to add a device: the iPhone scans it, a PC or another Mac types it. It renews itself before it runs out. */
+function AddPanel({ onDone }: { onDone: () => void }) {
+  const client = useClient()
+  const { deviceCode, errors } = useRemyState()
+  useEffect(() => { client.linkDevice() }, [client])
+  useEffect(() => {
+    if (!deviceCode || !("code" in deviceCode)) return
+    const renew = setTimeout(() => client.linkDevice(), Math.max(deviceCode.expires_at - clock() - 15_000, 5_000))
+    return () => clearTimeout(renew)
+  }, [deviceCode, client])
+  return (
+    <div className="pt-3">
+      <h2 className="mb-5 text-[22px] font-semibold tracking-[-0.015em]">Add a device</h2>
+      <Group title="Code">
+        <div className="flex items-start gap-4 px-3.5 py-3">
+          {deviceCode && "code" in deviceCode ? (
+            <>
+              <div className="shrink-0 rounded-lg bg-white p-1.5"><QRCodeSVG value={deviceCode.url} size={112} level="M" aria-label="Code for your iPhone" /></div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[12.5px] leading-[17px] text-muted-foreground">On an iPhone, point the camera at the code. On a PC or another Mac, open Remy and type this where it asks for a code.</p>
+                <p className="mt-2 font-mono text-[20px] font-semibold tracking-[0.12em] select-all">{deviceCode.code.slice(0, 3)}-{deviceCode.code.slice(3)}</p>
+                <p className="text-[11px] text-muted-foreground">Good for 10 minutes.</p>
+              </div>
+            </>
+          ) : <div className="flex-1 py-1 text-[12.5px] text-muted-foreground">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : errors.devices ?? <Skeleton className="h-4 w-40" />}</div>}
+          <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={onDone}>Done</Button>
+        </div>
+      </Group>
+    </div>
+  )
+}
+
+function tvEntry(tv: NonNullable<NonNullable<ReturnType<typeof useRemyState>["settings"]>["tv"]>, state: DeviceState | undefined, offline: boolean): Entry {
+  const status = offline ? "Can't check" : !tv.tv ? "Not set up" : state?.power === false ? "Off" : state?.playing ? (state.playing.paused ? "Paused · " : "") + state.playing.title : tv.on ? "On" : "Control off"
+  return { id: "tv", kind: "tv", name: tv.tv?.name ?? "TV", status, dim: offline || !tv.tv || state?.power === false, stuck: false, runs: [] }
+}
+
+/** Devices: every device in the home on the left, with what it's doing; the chosen one on the right with its controls, its agents and what Remy did there. */
+export function DevicesView() {
+  const seen = useDevices()
+  const { settings, deviceStates, features, connection } = useRemyState()
+  const [chosen, setChosen] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+  const offline = connection === "offline"
+  const entries: Entry[] = [
+    ...(seen ?? []).map((s) => ({ id: s.d.id, kind: kindOf(s.d), name: s.d.this ? "This Mac" : s.d.name, status: s.status, dim: !s.online, stuck: s.stuck, runs: s.runs, s })),
+    ...(seen && settings?.tv ? [tvEntry(settings.tv, deviceStates.tv, offline)] : []),
+  ]
+  const current = entries.find((e) => e.id === chosen) ?? entries[0]
+  const online = (seen ?? []).filter((s) => s.online).length
+  const canAdd = features.includes("devices.link") && !offline
+  return (
+    <div className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">
+      <aside className="flex min-h-0 flex-col border-r px-3 pt-1 pb-4">
+        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{!seen || offline ? "" : online + " of " + seen.length + " online"}</p>
+        <nav aria-label="Your devices" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+          {!seen ? [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />) : entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => { setAdding(false); setChosen(e.id) }} />)}
+        </nav>
+        {canAdd && (
+          <button onClick={() => setAdding(true)} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors duration-150 hover:bg-card/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
+            <Plus className="size-4" /> Add a device
+          </button>
+        )}
+      </aside>
+      <div className="min-h-0 overflow-y-auto px-8 pt-1 pb-12">
+        <div className="mx-auto max-w-[620px]">
+          {!seen ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.div key={adding ? "add" : current?.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} style={{ willChange: "transform" } as CSSProperties}>
+                {adding ? <AddPanel onDone={() => setAdding(false)} /> : current && <Detail e={current} />}
+              </motion.div>
+            </AnimatePresence>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export { timeOf }

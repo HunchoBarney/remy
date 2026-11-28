@@ -17,3 +17,10 @@ Rules the owner set. Each one quotes him. Read this before you change any visibl
 
 - **Show the evidence, not an explanation of it.** A detail shows the quoted message with its sender and time, the file with its preview, the draft, the related threads, the attendees and the conflicts. It never shows a sentence about why Remy thinks something matters. A row or card carries at most one short piece of evidence (`FeedItem.chip`: "no reply 3 d", "$3,150 · due Mon"), never a reason.
 - Why (owner, 2026-11-25, on rev 5's "why am I suggesting this"): "the why am i suggesting this is bad also does not give enough information … information given but not bullshit information". He confirmed rev 6 and rev 7 built this way ("ok its good now", 2026-11-25).
+
+## Layout
+
+- **Home keeps the OG layout and its dither.** New surfaces never restyle, declutter or reorder Home on the owner's behalf. No "one item at a time", no "1 of N".
+- **Devices get their own tab.** The sidebar's Devices tab, after Chat, lists the Mac, PC, iPhone and TV, each drawn as its own device shape, with a status line and a detail beside it (Playing, Working on, Recently, then Remove…). Settings links there and keeps no device list of its own. Whatever the detail opens, such as TV setup, still opens as the centred card.
+- **Home is never a generic dashboard.** No card grids, no tiles of stats and no per-device widgets on Home. Device state lives in the Devices tab.
+- Why (owner, 2026-11-27, after rejecting six redesigns of Home across three rounds): "Nah let's just keep the old ui the one I sent from before, and add like a devices tab or something".
