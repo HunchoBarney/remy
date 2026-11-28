@@ -79,6 +79,16 @@ const CHECK = "You check whether a task on a Mac is finished. achieved is true o
 /** The cheap check: a fresh read of the window the write went to (its outline, or a screenshot for the computer tool), and one low-effort call. */
 export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: string, tier?: string): Check {
   return async (write) => {
+    try {
+      return await look(write);
+    } catch (error) {
+      if (turn.abort.signal.aborted) throw error;
+      console.error(JSON.stringify({ event: "check_failed", error: error instanceof Error ? error.name : "error" }));
+      return undefined;
+    }
+  };
+
+  async function look(write: Write): Promise<Verdict | undefined> {
     const { pid, window_id } = write.args;
     const looked = write.tool !== "computer" && pid !== undefined && window_id !== undefined
       ? await turn.call("get_window_state", { pid, window_id }, "Checking it worked")
@@ -101,5 +111,5 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
     } catch {
       return undefined;
     }
-  };
+  }
 }

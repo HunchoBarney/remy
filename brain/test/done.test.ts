@@ -184,3 +184,11 @@ test("a long window outline is cut inside its untrusted wrapper, so the wrapper 
   await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED));
   assert.match(bodies[0].input[0].content[0].text, /<\/untrusted_data>$/);
 });
+
+test("a check whose model call fails is spoken as not confirmed, never as the run failing after the action happened", async () => {
+  const { node } = mac();
+  const turn = new Turn(node, ASKED);
+  const client = { responses: { create: async () => { throw Object.assign(new Error("rate limited"), { status: 429 }); } } } as any;
+  const { run } = agent(turn, { steps: [["click", BUTTON]], reply: "Done." });
+  assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), UNCONFIRMED);
+});
