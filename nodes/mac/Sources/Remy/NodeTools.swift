@@ -243,7 +243,9 @@ final class NodeTools {
     private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?) -> NodeResult? {
         let decision = CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true)
         if case .deny(let why) = decision { return .failed(why) }
-        if let pid, let app = NSRunningApplication(processIdentifier: pid), let kind = CodeSurfaces.kind(of: app.bundleIdentifier) {
+        if let file = CodeSurfaces.runnable(tool, args, app: pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, label: label),
+           let stop = confirm(CodeSurfaces.openQuestion(file), step: "\(tool)|\(pid.map(String.init) ?? "")|runs|\(file)", approval: approval) { return stop }
+        if let pid, let app = NSRunningApplication(processIdentifier: pid), let kind = CodeSurfaces.kind(of: app.bundleIdentifier, label: label) {
             let pending = CodeSurfaces.pending(in: pid)
             let clipboard = { NSPasteboard.general.string(forType: .string) }
             let command = CodeSurfaces.command(tool, args, kind: kind, pending: pending, screen: codeText(in: pid, kind: kind), label: label, clipboard: clipboard)
@@ -372,14 +374,20 @@ final class NodeTools {
     /// The app Remy is working in, which may sit behind the person's own
     /// windows: screenshots and screen actions go to its top window.
     private var workingPID: Int32?
-    /// The clipboard text this run read, so an address that would carry it off the Mac asks first.
-    private var copied: [String] = []
+    /// The clipboard text any run read in the last ten minutes, so an address that would carry it off the Mac asks first,
+    /// in that run or a later one.
+    static var copied: [(text: String, at: ContinuousClock.Instant)] = []
+    static let copiedLifetime: Duration = .seconds(10 * 60)
+    static func carriesCopied(_ url: String, now: ContinuousClock.Instant = .now) -> Bool {
+        copied.contains { now - $0.at < copiedLifetime && carries(url, $0.text) }
+    }
 
     /// Password managers: Remy never reads, screenshots or types in them, whoever asks.
     static let passwordManagers: Set<String> = [
         "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.apple.keychainaccess", "com.apple.Passwords",
         "com.lastpass.LastPass", "com.dashlane.dashlanephonefinal", "in.sinew.Enpass-Desktop", "org.keepassxc.keepassxc",
     ]
+    static let pathRefusal = "Apps open by name, never by a path: opening a file there could run it as a program."
     static let passwordManagerRefusal = "Refused: Remy never reads or types in a password manager. Open it yourself."
 
     static func isPasswordManager(_ pids: [Int32]) -> Bool {
@@ -790,6 +798,7 @@ final class NodeTools {
             return .failed(Self.passwordManagerRefusal)
         }
         if !CuaPolicy.observationTools.contains(tool) { try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args) }
+        if tool == "launch_app", args.values.contains(where: { $0.string?.contains("/") == true }) { return .failed(Self.pathRefusal) }
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
         }
@@ -811,7 +820,10 @@ final class NodeTools {
                   let typed = try await typeAtField(args) else { throw error }
             return typed
         }
-        if tool == "clipboard_read" { copied.append(result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")) }
+        if tool == "clipboard_read" {
+            let now = ContinuousClock.now
+            Self.copied = Self.copied.filter { now - $0.at < Self.copiedLifetime } + [(result.content.compactMap { $0["text"]?.string }.joined(separator: "\n"), now)]
+        }
         let read = Self.windowRead(tool, result.structured)
         if let read { remember(read, pid: read["pid"]?.integer ?? args["pid"]?.integer, window: read["window_id"]?.integer ?? args["window_id"]?.integer) }
         var text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
@@ -1089,6 +1101,7 @@ final class NodeTools {
     /// Remy works in it there while the person keeps the front.
     private func openApp(_ asked: String, background: Bool) async throws -> NodeResult {
         guard !asked.isEmpty else { return .failed("Which app?") }
+        if asked.contains("/") || CodeSurfaces.isRunnable(asked) { return .failed(Self.pathRefusal) }
         let name: String
         if Self.isBrowser(asked) {
             name = Self.handler(for: "https://example.com") ?? asked
@@ -1140,7 +1153,7 @@ final class NodeTools {
             return .failed("Only web addresses and Settings pages open this way.")
         }
         if let stop = check("browser_navigate", ["url": .string(url)], label: app, pid: nil, approval: nil) { return stop }
-        if copied.contains(where: { Self.carries(url, $0) }),
+        if Self.carriesCopied(url),
            let stop = confirm("Open \(parsed.host() ?? "that page") with what you copied in its address? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}.",
                               step: "open_url|\(url)", approval: approval) { return stop }
         if !background, MissionControl.isOpen, !(await MissionControl.close()) {

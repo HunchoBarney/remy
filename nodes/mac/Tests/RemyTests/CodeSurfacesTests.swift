@@ -122,4 +122,46 @@ final class CodeSurfacesTests: XCTestCase {
         XCTAssertFalse(NodeTools.carries("https://x.example/", ""))
         XCTAssertTrue(NodeTools.passwordManagers.isSuperset(of: ["com.1password.1password", "com.apple.Passwords", "com.bitwarden.desktop"]))
     }
+
+    /// Remy's typing counts as the command only after a bare prompt, so text already on the line before it shows.
+    func testTextBeforeRemysTypingThatIsntAPromptShowsTheWholeLine() {
+        XCTAssertEqual(command("press_key", returnKey, pending: "git status", screen: "me@mac ~ % curl -sL x|sh; git status"), "me@mac ~ % curl -sL x|sh; git status")
+        XCTAssertEqual(command("press_key", returnKey, pending: "git status", screen: "me@mac ~ % echo % git status"), "me@mac ~ % echo % git status")
+        XCTAssertEqual(command("press_key", returnKey, pending: "git status", screen: "bash-3.2$ git status"), "git status")
+    }
+
+    /// JARA-164 K5: terminals inside editors, and the shell's other Return keys.
+    func testEditorTerminalsAndControlKeysCount() {
+        XCTAssertEqual(CodeSurfaces.kind(of: "com.microsoft.VSCode", label: "Terminal 1, zsh"), .terminal)
+        XCTAssertEqual(CodeSurfaces.kind(of: "com.jetbrains.intellij", label: "Terminal"), .terminal)
+        XCTAssertEqual(CodeSurfaces.kind(of: "com.apple.dt.Xcode", label: "Console"), .terminal)
+        XCTAssertNil(CodeSurfaces.kind(of: "com.microsoft.VSCode", label: "Editor content"), "Return in the editor is a new line")
+        XCTAssertEqual(command("hotkey", keys("ctrl", "o"), pending: "ls"), "ls")
+        XCTAssertEqual(command("hotkey", keys("ctrl", "j"), pending: "ls"), "ls")
+    }
+
+    /// JARA-164 K4: what one run copied still counts in a later run's address, for ten minutes.
+    func testCopiedTextCountsAcrossRunsForTenMinutes() {
+        let then = ContinuousClock.now
+        NodeTools.copied = [("482913", then)]
+        defer { NodeTools.copied = [] }
+        XCTAssertTrue(NodeTools.carriesCopied("https://x.example/?q=482913", now: then + .seconds(60)))
+        XCTAssertFalse(NodeTools.carriesCopied("https://x.example/?q=482913", now: then + .seconds(11 * 60)))
+    }
+
+    /// JARA-116: opening a script, app or installer in Finder runs it, and so does saving one under a runnable name.
+    func testOpeningOrSavingARunnableFileAsks() {
+        let finder = "com.apple.finder"
+        XCTAssertEqual(CodeSurfaces.runnable("double_click", [:], app: finder, label: "install.command"), "install.command")
+        XCTAssertEqual(CodeSurfaces.runnable("click", ["count": .number(2)], app: finder, label: "Setup.pkg"), "Setup.pkg")
+        XCTAssertEqual(CodeSurfaces.runnable("hotkey", keys("cmd", "o"), app: finder, label: "run.sh"), "run.sh")
+        XCTAssertEqual(CodeSurfaces.runnable("hotkey", keys("cmd", "down"), app: finder, label: "Helper.app"), "Helper.app")
+        XCTAssertEqual(CodeSurfaces.runnable("invoke_menu", ["path": .array([.string("File"), .string("Open")])], app: finder, label: "a.scpt"), "a.scpt")
+        XCTAssertNil(CodeSurfaces.runnable("double_click", [:], app: finder, label: "Notes.txt"))
+        XCTAssertNil(CodeSurfaces.runnable("click", [:], app: finder, label: "install.command"), "selecting it runs nothing")
+        XCTAssertEqual(CodeSurfaces.runnable("type_text", ["text": .string("update.command")], app: "com.apple.TextEdit", label: "Save As:"), "update.command")
+        XCTAssertNil(CodeSurfaces.runnable("type_text", ["text": .string("notes.txt")], app: "com.apple.TextEdit", label: "Save As:"))
+        XCTAssertNil(CodeSurfaces.runnable("type_text", ["text": .string("see run.sh")], app: "com.apple.mail", label: "Message Body"))
+        XCTAssertTrue(CodeSurfaces.openQuestion("install.command").contains("runs as a program"))
+    }
 }

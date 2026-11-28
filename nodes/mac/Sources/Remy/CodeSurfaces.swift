@@ -14,6 +14,11 @@ enum CodeSurfaces {
         "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby",
     ]
     static let scriptEditors: Set<String> = ["com.apple.ScriptEditor2", "com.apple.Automator"]
+    /// Editors with a terminal or console inside: a code surface only where the element is that terminal.
+    static let editors: Set<String> = [
+        "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "dev.zed.Zed",
+        "com.apple.dt.Xcode", "com.panic.Nova",
+    ]
 
     /// What Remy typed into each app since its last run key, by pid, so the question can show the command.
     static var typed: [Int32: String] = [:]
@@ -23,11 +28,14 @@ enum CodeSurfaces {
 
     enum Kind: Equatable { case terminal, scriptEditor }
 
-    static func kind(of app: String?) -> Kind? {
+    /// The code surface an app is, for a step on the element with that label: an editor counts only in its terminal or console.
+    static func kind(of app: String?, label: String? = nil) -> Kind? {
         guard let app else { return nil }
         if terminals.contains(app) { return .terminal }
         if scriptEditors.contains(app) { return .scriptEditor }
-        return nil
+        let ide = editors.contains(app) || app.hasPrefix("com.jetbrains.") || app.hasPrefix("com.google.android.studio")
+        let console = label.map { $0.lowercased() }.map { $0.contains("terminal") || $0.contains("console") } ?? false
+        return ide && console ? .terminal : nil
     }
 
     /// What Remy has typed on the line, nil when a step may have put other text there.
@@ -55,7 +63,7 @@ enum CodeSurfaces {
                 return line(pending: pending + runs, screen: screen.map { $0 + runs })
             }
             let returns: Set<String> = ["return", "enter", "kp_enter"]
-            let control = keys.contains("ctrl") && !keys.isDisjoint(with: ["m", "j"])
+            let control = keys.contains("ctrl") && !keys.isDisjoint(with: ["m", "j", "o"])
             guard (["press_key", "hotkey"].contains(tool) && !keys.isDisjoint(with: returns)) || control else { return nil }
             guard let pending else { return screen?.trimmingCharacters(in: .whitespaces) ?? "" }
             return line(pending: pending, screen: screen)
@@ -94,7 +102,41 @@ enum CodeSurfaces {
     private static func line(pending: String, screen: String?) -> String {
         let mine = pending.trimmingCharacters(in: .whitespaces)
         guard let screen = screen?.trimmingCharacters(in: .whitespaces), !screen.isEmpty else { return mine }
-        return !mine.isEmpty && screen.hasSuffix(mine) ? mine : screen
+        guard !mine.isEmpty, screen.hasSuffix(mine) else { return screen }
+        let before = screen.dropLast(mine.count)
+        guard let mark = before.firstIndex(where: { "%$#>\u{276F}".contains($0) }),
+              before[before.index(after: mark)...].allSatisfy(\.isWhitespace) else { return screen }
+        return mine
+    }
+
+    /// Files that run as a program when opened: scripts, apps, installers and workflows.
+    static let runnableExtensions: Set<String> = [
+        "command", "sh", "zsh", "bash", "tool", "terminal", "app", "pkg", "mpkg", "workflow", "scpt", "scptd", "applescript",
+    ]
+
+    static func isRunnable(_ name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !name.contains("\n"), let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+        return runnableExtensions.contains(String(name[name.index(after: dot)...]))
+    }
+
+    /// The file a step would run by opening it in Finder (a double-click, Command-O, Command-Down, File > Open), or save
+    /// under a runnable name in a save panel's name field: opening one runs it just like Return in a terminal.
+    static func runnable(_ tool: String, _ args: [String: JSONValue], app: String?, label: String?) -> String? {
+        guard let label else { return nil }
+        let keys = CuaPolicy.keyNames(args)
+        let opens = tool == "double_click" || (tool == "click" && (args["count"]?.integer ?? 1) >= 2)
+            || (["press_key", "hotkey"].contains(tool) && keys.contains("cmd") && !keys.isDisjoint(with: ["o", "down", "arrowdown", "down_arrow"]))
+            || (tool == "invoke_menu" && args["path"]?.array?.last?.string?.lowercased().hasPrefix("open") == true)
+        if app == "com.apple.finder", opens, isRunnable(label) { return label.trimmingCharacters(in: .whitespaces) }
+        let field = label.lowercased()
+        guard CuaPolicy.typingTools.contains(tool), ["save as", "export as", "name"].contains(where: field.contains),
+              let typed = (args["text"] ?? args["value"])?.string, isRunnable(typed) else { return nil }
+        return typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func openQuestion(_ file: String) -> String {
+        "\u{201C}\(file)\u{201D} runs as a program on this Mac. Go ahead? Say \u{201C}yes, run it\u{201D}, or \u{201C}not yet\u{201D}."
     }
 
     /// Whether the person's own words named `command`: its words exactly and
