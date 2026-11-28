@@ -357,6 +357,22 @@ test("V-04: once DEVICE_KEYS asks for it, a yes on an action the brain runs itse
   }
 });
 
+test("V-04: a typed or spoken yes from an unkeyed socket approves nothing and says it was refused", async () => {
+  for (const [keys, keyed, outcome, said] of [
+    ["approvals", false, "refused", /Nothing is waiting for approval/], ["approvals", true, "yes", /Cloud apps aren't available/], [undefined, false, "yes", /Cloud apps aren't available/],
+  ] as const) {
+    const { instance, tell, settled, connect, bodies } = home((body) => (outputs(body).has("y1") ? [say("ok")] : [call("y1", "confirm_pending", {})]), keys ? { DEVICE_KEYS: keys } : {});
+    const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, runs: true }, 1);
+    pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed });
+    Object.assign(instance as any, { pending: "Send the email to Sam?", pendingNode: pc.deserializeAttachment().node, pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } }, pendingConfirm: { id: "q1", at: Date.now() } });
+    await tell(pc, { type: "request", id: "r1", text: "yes" });
+    await settled();
+    assert.deepEqual(pc.sent.filter((message) => message.type === "confirm.cleared").map((message) => message.outcome), [outcome], `DEVICE_KEYS=${keys}, keyed=${keyed}`);
+    assert.match(outputs(bodies.at(-1)).get("y1")!, said);
+    assert.equal((instance as any).pendingAction, undefined, "the question is gone either way");
+  }
+});
+
 test("bind-owner's notice: the devices online hear a device was added, and its first hello isn't announced again", async () => {
   const { instance, connect, stored } = home(() => []);
   const mac = await connect("mac-1", { device: MAC }, 1);

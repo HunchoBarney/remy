@@ -1910,9 +1910,10 @@ export class Home extends DurableObject<Env> {
     }
     const taken = others.map((run) => run.slot);
     tag.slot = carried && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;
+    const unkeyed = mine && this.pendingAction !== undefined && this.pendingAction.tool !== REMY_MAC && !this.mayApprove(ws);
     if (mine && this.pendingConfirm) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
-      ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm.id, outcome: expired ? "expired" : affirmative(text) ? "yes" : "no" }));
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm.id, outcome: expired ? "expired" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes" }));
       if (expired) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
     }
@@ -1934,8 +1935,7 @@ export class Home extends DurableObject<Env> {
     const handoff = HANDOFF.test(text);
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;
-    const unkeyed = mine && this.pendingAction !== undefined && this.pendingAction.tool !== REMY_MAC && !this.mayApprove(ws);
-    if (unkeyed) console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
+    if (unkeyed && affirmative(text)) console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
     turn.pending = mine && !unkeyed ? this.pending : undefined;
     turn.pendingToken = mine && !unkeyed ? this.pendingToken : undefined;
     turn.pendingAction = mine && !unkeyed ? this.pendingAction : undefined;
