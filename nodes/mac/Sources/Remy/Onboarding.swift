@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import AVFoundation
 import CoreGraphics
+import PermissionFlow
 import RemyBuddy
 import SwiftUI
 
@@ -75,8 +76,8 @@ enum Permission: CaseIterable, Identifiable {
     }
 
     /// The system's own prompt when it still has one, else the Settings pane.
-    /// Accessibility and Screen Recording are registered first, so Remy is
-    /// already in the pane's list.
+    /// Accessibility and Screen Recording open their pane with PermissionFlow's
+    /// guide docked beside System Settings: Remy's icon to drag into the list.
     @MainActor
     func ask() async {
         switch self {
@@ -84,15 +85,52 @@ enum Permission: CaseIterable, Identifiable {
             _ = await AVCaptureDevice.requestAccess(for: .audio)
             return
         case .accessibility:
-            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            PermissionGuide.show(.accessibility)
+            return
         case .screenRecording:
-            CGRequestScreenCaptureAccess()
+            PermissionGuide.show(.screenRecording)
+            return
         case .automation:
             guard await Automation.ask() == .denied else { return }
         default:
             break
         }
         NSWorkspace.shared.open(settingsURL)
+    }
+}
+
+/// PermissionFlow's floating guide (MIT, github.com/jaywcjlove/PermissionFlow):
+/// it opens the pane and docks a card with Remy's icon beside System Settings,
+/// which the person drags into the list. First run closes it once the grant lands.
+@MainActor
+enum PermissionGuide {
+    private static let flow = PermissionFlowController(configuration: .init(requiredAppURLs: [Bundle.main.bundleURL], promptForAccessibilityTrust: false))
+
+    static func show(_ pane: PermissionFlowPane) {
+        let from = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : NSApp.keyWindow?.frame
+        flow.authorize(pane: pane, suggestedAppURLs: [Bundle.main.bundleURL], sourceFrameInScreen: from)
+    }
+
+    static func close() {
+        flow.closePanel()
+    }
+}
+
+/// Whether Screen Recording is on now. macOS answers a process from its first
+/// check onwards, so after the person turns it on Remy asks a fresh copy of
+/// itself (--screen-recording-granted), which needs no restart.
+enum ScreenRecordingGrant {
+    static func fresh() async -> Bool {
+        guard let executable = Bundle.main.executableURL else { return false }
+        return await withCheckedContinuation { done in
+            let check = Process()
+            check.executableURL = executable
+            check.arguments = ["--screen-recording-granted"]
+            check.standardOutput = FileHandle.nullDevice
+            check.standardError = FileHandle.nullDevice
+            check.terminationHandler = { done.resume(returning: $0.terminationStatus == 0) }
+            do { try check.run() } catch { done.resume(returning: false) }
+        }
     }
 }
 
@@ -282,7 +320,8 @@ final class Onboarding {
     var code = ""
     var redeeming = false
     var codeError: String?
-    var askedScreen = false
+    /// Permissions first run sent to System Settings this run.
+    var asked: Set<Permission> = []
     var heard = false
     /// Remy's voice state while the window shows, for the mark.
     var voice: RemyState = .idle
@@ -298,6 +337,9 @@ final class Onboarding {
     var devicesEnabled = false
 
     @ObservationIgnored private let check: (Permission) -> Bool
+    /// A check that sees a grant this process can't yet, for Screen Recording; nil in tests.
+    @ObservationIgnored private let fresh: ((Permission) async -> Bool)?
+    @ObservationIgnored private var asking = false
     @ObservationIgnored let prompts: (Permission) -> Bool
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var window: NSWindow?
@@ -311,8 +353,9 @@ final class Onboarding {
     @ObservationIgnored private var quitting = false
 
     init(check: @escaping (Permission) -> Bool = { $0.granted }, prompts: @escaping (Permission) -> Bool = { $0.prompts },
-         defaults: UserDefaults = .standard, tv: TVPairing? = nil) {
+         defaults: UserDefaults = .standard, tv: TVPairing? = nil, fresh: ((Permission) async -> Bool)? = nil) {
         self.check = check
+        self.fresh = fresh
         self.tv = tv ?? TVPairing()
         self.prompts = prompts
         self.defaults = defaults
@@ -407,7 +450,7 @@ final class Onboarding {
     }
 
     func allow(_ permission: Permission) async {
-        if permission == .screenRecording { askedScreen = true }
+        asked.insert(permission)
         await permission.ask()
         refresh()
     }
@@ -459,11 +502,31 @@ final class Onboarding {
     }
 
     /// Ticks off what's allowed, and moves on a beat after the current step's permission is.
+    /// Screen Recording, once asked for, is also checked in a fresh process, since this one can't see the grant.
     private func refresh() {
         guard case .permission(let current) = step else { return }
-        let now = check(current)
-        if now { granted.insert(current) } else { granted.remove(current) }
-        guard now, advancing == nil else { return }
+        if current == .screenRecording, asked.contains(current), !check(current), let fresh, !asking {
+            asking = true
+            Task { [weak self] in
+                let on = await fresh(current)
+                guard let self else { return }
+                self.asking = false
+                if on, self.step == .permission(current) { self.allowed(current) }
+            }
+        }
+        if check(current) { allowed(current) } else if !asking { granted.remove(current) }
+    }
+
+    /// The first tick for a guided permission closes the guide and brings first run back in front.
+    private func allowed(_ current: Permission) {
+        let first = !granted.contains(current)
+        granted.insert(current)
+        if first, let window, current == .accessibility || current == .screenRecording {
+            PermissionGuide.close()
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+        }
+        guard advancing == nil else { return }
         let at = index
         advancing = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(700))
@@ -472,29 +535,16 @@ final class Onboarding {
         }
     }
 
-    /// Back from System Settings after asking for Screen Recording: relaunch so it applies.
+    /// Back from System Settings: the apps step re-reads its connections, a permission step checks again.
     private func cameBack() {
         if step == .apps { apps.cameBack() }
-        guard askedScreen, step == .permission(.screenRecording), !check(.screenRecording) else { return }
-        relaunch()
-    }
-
-    /// Opens Remy again once this process has gone, then quits. A second
-    /// copy launched while this one still runs is merged into it by macOS,
-    /// which left Remy closed instead of restarted.
-    func relaunch() {
-        quitting = true
-        let waiter = Process()
-        waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
-        waiter.arguments = ["-c", "while /bin/kill -0 \"$0\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$1\"",
-                            String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath]
-        guard (try? waiter.run()) != nil else { quitting = false; return }
-        NSApp.terminate(nil)
+        refresh()
     }
 
     private func closed() {
         poll?.cancel()
         advancing?.cancel()
+        if window != nil { PermissionGuide.close() }
         left()
         for observer in [activeObserver, closeObserver, terminateObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
         activeObserver = nil
@@ -628,7 +678,7 @@ struct OnboardingView: View {
     }
 
     private func waiting(_ permission: Permission) -> String {
-        permission == .screenRecording && model.askedScreen ? "Remy restarts when you come back" : "Not allowed"
+        model.asked.contains(permission) ? "Waiting for System Settings" : "Not allowed"
     }
 
     private func status(_ text: String, done: Bool) -> some View {
@@ -636,6 +686,7 @@ struct OnboardingView: View {
             Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
                 .foregroundStyle(done ? Color.green : Color.secondary)
                 .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, options: .nonRepeating, isActive: done && !reduceMotion)
             Text(text).contentTransition(.opacity)
         }
         .font(.callout)

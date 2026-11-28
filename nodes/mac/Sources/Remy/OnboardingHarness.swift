@@ -129,7 +129,7 @@ enum OnboardingHarness {
             ("04-microphone-allowed", first(onboarding(1, granted: [.microphone])), true),
             ("05-accessibility", first(onboarding(2)), true),
             ("06-screen-recording", first(onboarding(3)), true),
-            ("07-screen-recording-asked", first(onboarding(3) { $0.askedScreen = true }), true),
+            ("07-screen-recording-asked", first(onboarding(3) { $0.asked = [.screenRecording] }), true),
             ("08-automation", first(onboarding(4)), true),
             ("09-automation-denied", first(onboarding(4, prompts: [])), true),
             ("10-apps", first(onboarding(5) { apps($0) }), true),
