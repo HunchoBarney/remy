@@ -10,6 +10,13 @@ const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
 /** The person asked Remy to keep something, which still saves while learning is off. */
 const ASKED = /\b(remember|memori[sz]e|don['’]?t forget|do not forget|make a note|note (?:that|this|it|down)|keep (?:(?:that|this|it) )?in mind|save (?:that|this|it))\b/i;
 
+/** The person's own words ask to forget something. */
+const FORGET = /\b(?<!(?:n['’]?t|\bnot|\bnever)\s+)(?:forget|unlearn)\b|\b(?:erase|wipe|delete|remove|clear|drop)\b(?:\s+\S+){0,4}?\s+(?:memor(?:y|ies)|facts?|(?:what|everything|all) you (?:know|remember|learned))\b/i;
+/** The person's own words confirm forgetting everything, as the question asked them to. */
+const FORGET_ALL_YES = /^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|confirm(?:ed)?)\b[\s,.!-]*(?:please\s+)?(?:forget|erase|wipe|delete)\s+(?:it\s+all|everything|all\s+of\s+it)(?:\s+(?:now|please))?[\s.!]*$/i;
+/** What Remy asks before forgetting everything. */
+export const FORGET_ALL_QUESTION = "That erases everything I remember about you and our conversation, for good. Say \"yes, forget everything\" to go ahead.";
+
 /** remember, forget and recall over the home's memory. */
 export function memoryTools(memory: Memory, turn: Turn): Tool[] {
   return [
@@ -42,7 +49,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
     }),
     tool({
       name: "forget",
-      description: "Forget facts by id, what you know about a topic, or everything (every fact and the conversation so far) when the person asks to forget everything.",
+      description: "Forget facts by id, what you know about a topic, or everything (every fact and the conversation so far) when the person asks to forget everything. Everything is forgotten only after the person confirms with \"yes, forget everything\"; the first call asks them.",
       parameters: {
         type: "object",
         properties: {
@@ -56,6 +63,13 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       strict: false,
       execute: async (args: any) => {
         const all = args.all === true;
+        const confirmed = all && turn.forgetAllAsked && FORGET_ALL_YES.test(turn.request ?? "");
+        if (!confirmed && !FORGET.test(turn.request ?? "")) return "Not forgotten: the person didn't ask you to forget anything. Forget only when their own words ask you to.";
+        if (all && !confirmed) {
+          turn.asksForgetAll = true;
+          turn.finalText = FORGET_ALL_QUESTION;
+          return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${FORGET_ALL_QUESTION}`;
+        }
         const gone = await memory.forget(all ? "all" : (Array.isArray(args.ids) ? args.ids.map(Number) : []));
         if (all) turn.forgotAll = true;
         if (all && !gone.length) {

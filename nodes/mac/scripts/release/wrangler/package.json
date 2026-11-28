@@ -1,0 +1,12 @@
+{
+  "name": "remy-release-wrangler",
+  "private": true,
+  "description": "Pins wrangler and its whole dependency tree for r2.sh and deploy-site.sh. Install scripts stay off.",
+  "packageManager": "pnpm@10.33.0",
+  "dependencies": {
+    "wrangler": "4.165.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": []
+  }
+}

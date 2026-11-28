@@ -71,9 +71,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.home.replaced(id: id)
         }
         brain.onFrame = { [weak self] png, run in self?.home.frame(png, run: run) }
-        brain.onReply = { [weak self] id, text, state, _, quiet in
+        brain.onReply = { [weak self] id, text, state, _, quiet, brain in
             guard let self, !self.local.contains(id) else { return }
-            if !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet) }
+            if !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
             self.home.replied(id: id, text: text, state: state)
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }

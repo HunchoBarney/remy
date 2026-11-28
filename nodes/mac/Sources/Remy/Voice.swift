@@ -62,6 +62,8 @@ final class Voice {
     /// Wake checks in a row that heard no words at all.
     private var deafChecks = 0
     private var recoveredAt: TimeInterval = 0
+    /// The current turn's timings, written as one `turn` row when it ends.
+    private var turns = TurnLog()
 
     init(broker: HostedLiveSessions) {
         self.broker = broker
@@ -107,6 +109,7 @@ final class Voice {
         meter?.cancel()
         wakeWord.stop()
         microphone.stop()
+        record(turns.end())
         let closing = session
         session = nil
         Task { _ = await closing?.close() }
@@ -114,7 +117,9 @@ final class Voice {
 
     /// Puts the brain's answer to one delegation into the conversation for
     /// Live to say. A quiet answer (a scroll that worked) is context only.
-    func reply(to id: String, text: String, quiet: Bool = false) {
+    /// `brain`: the brain's model calls for it, kept in the turn's row.
+    func reply(to id: String, text: String, quiet: Bool = false, brain: [[String: Int]] = []) {
+        turns.replied(id, brain: brain, at: ProcessInfo.processInfo.systemUptime)
         let delegated = working.remove(id) != nil
         if inFlight?.id == id { inFlight = nil }
         lastActivity = ProcessInfo.processInfo.systemUptime
@@ -195,6 +200,7 @@ final class Voice {
         awaitingConfirm = false
         gated = false
         microphone.relay.capture(since: moment)
+        record(turns.woke(phraseEnded: moment, at: ProcessInfo.processInfo.systemUptime, warm: session != nil))
         wokeAt = moment
         heard = ""
         lastActivity = ProcessInfo.processInfo.systemUptime
@@ -210,7 +216,10 @@ final class Voice {
         starting = false
         lastActivity = ProcessInfo.processInfo.systemUptime
         session.onEvent = { [weak self, weak session] event in
-            guard let self, let session, self.session === session else { return }
+            guard let self, let session else { return }
+            // A session that's closing is no longer current, but its final usage still counts.
+            if case .closed(let reason, let usage) = event { self.logClosed(reason, usage) }
+            guard self.session === session else { return }
             self.receive(event)
         }
         return session
@@ -238,6 +247,7 @@ final class Voice {
     /// Plays the capture since the wake phrase into the session.
     private func startListening() {
         microphone.relay.startSending()
+        turns.listening(at: ProcessInfo.processInfo.systemUptime)
         if let wokeAt { Self.log.notice("live_started after=\(self.since(wokeAt), privacy: .public)s") }
     }
 
@@ -245,6 +255,7 @@ final class Voice {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
+            record(turns.heard(delta))
             if var flight = inFlight, now - flight.at < Self.trailing {
                 flight.text += delta.text
                 inFlight = flight
@@ -252,6 +263,7 @@ final class Voice {
                 resend = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(150))
                     guard !Task.isCancelled, let self, let flight = self.inFlight else { return }
+                    self.turns.requested(flight.id, at: ProcessInfo.processInfo.systemUptime)
                     self.onRequest?(flight.id, flight.text.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
             } else {
@@ -264,7 +276,8 @@ final class Voice {
                 }
             }
             onState?(.listening)
-        case .outputTranscript:
+        case .outputTranscript(let delta):
+            turns.spoke(delta, at: now)
             lastActivity = now
             if let wokeAt {
                 Self.log.notice("live_first_word after=\(self.since(wokeAt), privacy: .public)s")
@@ -273,12 +286,14 @@ final class Voice {
         case .delegation(let delegation):
             lastActivity = now
             working.insert(delegation.id)
+            record(turns.delegated(delegation.id, at: now))
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             let text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
             heard = ""
             if !text.isEmpty {
                 inFlight = (delegation.id, text, now)
+                turns.requested(delegation.id, at: now)
                 onRequest?(delegation.id, text)
                 return
             }
@@ -293,16 +308,9 @@ final class Voice {
             onState?(.listening)
         case .error(let error):
             Self.log.error("live_error \(error.type, privacy: .public) \(error.message, privacy: .public)")
-        case .usage(let usage), .closed(_, let usage?):
-            if case .closed(let reason, _) = event {
-                Self.log.notice("live_closed \(String(describing: reason), privacy: .public)")
-            }
-            Self.log.notice("live_usage seconds=\(usage.seconds, privacy: .public) active=\(usage.activeSeconds ?? -1, privacy: .public) paused=\(usage.pausedSeconds ?? -1, privacy: .public)")
-            RequestLog.shared.write("live_usage", ["seconds": usage.seconds, "active": usage.activeSeconds ?? -1, "paused": usage.pausedSeconds ?? -1,
-                                                   "closed": { if case .closed = event { true } else { false } }()])
-            if case .closed = event { ended() }
-        case .closed(let reason, nil):
-            Self.log.notice("live_closed \(String(describing: reason), privacy: .public)")
+        case .usage(let usage):
+            logUsage(usage, closed: nil)
+        case .closed:
             ended()
         case .started, .paused:
             break
@@ -336,6 +344,7 @@ final class Voice {
     }
 
     private func ended(closing: LiveSession? = nil) {
+        record(turns.end())
         session = nil
         sessionReady = false
         awaitingConfirm = false
@@ -356,6 +365,24 @@ final class Voice {
                 self.onState?(.error("The microphone stopped."))
             }
         }
+    }
+
+    private func logClosed(_ reason: LiveCloseReason, _ usage: LiveUsage?) {
+        Self.log.notice("live_closed \(String(describing: reason), privacy: .public) confirmed=\(usage != nil, privacy: .public)")
+        if let usage { logUsage(usage, closed: reason) }
+    }
+
+    /// `closed`: the reason, on session.closed's final usage; nil on an interim update.
+    private func logUsage(_ usage: LiveUsage, closed: LiveCloseReason?) {
+        Self.log.notice("live_usage seconds=\(usage.seconds, privacy: .public) active=\(usage.activeSeconds ?? -1, privacy: .public) paused=\(usage.pausedSeconds ?? -1, privacy: .public)")
+        var fields: [String: Any] = ["seconds": usage.seconds, "active": usage.activeSeconds ?? -1, "paused": usage.pausedSeconds ?? -1, "closed": closed != nil]
+        if let closed { fields["reason"] = String(describing: closed) }
+        RequestLog.shared.write("live_usage", fields)
+    }
+
+    private func record(_ turn: [String: Any]?) {
+        guard let turn else { return }
+        RequestLog.shared.write("turn", turn)
     }
 
     /// The microphone stopped delivering audio, or delivers audio the wake

@@ -1,0 +1,252 @@
+import type { AuditOutcome, Plan } from "../shared/types.ts";
+import { attention, inboxWithMarks } from "./insights.ts";
+import { bodyHash, passkeyOptions, passkeyVerify, STEP_UP_ACTIONS } from "./passkey.ts";
+import { csrfRefusal, csrfToken, type Identity, SECURITY_HEADERS } from "./security.ts";
+import { ACCOUNT_ID, MAX_EXTRA_CENTS, NAME_CHARS, SHORT_INSTALL, type Source, SourceError } from "./source.ts";
+import type { Store } from "./store.ts";
+
+export interface Deps {
+  identify(request: Request): Promise<Identity | null>;
+  csrfSecret: string;
+  source: Source;
+  store: Store;
+  assets(request: Request): Promise<Response>;
+  demo: boolean;
+  /** PASSKEY_ENROLL: the one-time secret a passkey registration needs; none means no passkey can be registered. */
+  enroll?: string;
+}
+
+const withHeaders = (response: Response) => {
+  const reply = new Response(response.body, response);
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) reply.headers.set(name, value);
+  return reply;
+};
+const json = (body: unknown, status = 200) => withHeaders(Response.json(body, { status }));
+const refuse = (status: number, error: string) => json({ error }, status);
+
+/** The body of a POST, at most 16 KB of JSON object (a passkey answer is the largest); null when it isn't one. */
+async function body(request: Request): Promise<Record<string, unknown> | null> {
+  const text = await request.text();
+  if (text.length > 16_384) return null;
+  if (!text) return {};
+  try {
+    const value = JSON.parse(text) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+type Run = (input: Record<string, unknown>) => Promise<{ reply: unknown; target?: string; detail?: string }>;
+/** A POST route. Those in STEP_UP_ACTIONS change a person, a code or an allowance, so they need a Touch ID grant for that action and target. */
+type Action = { name: string; target?: string; run: Run };
+const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const PLANS = new Set<unknown>(["standard", "pro", null]);
+const ids = (input: Record<string, unknown>) => {
+  const list = input.ids;
+  if (!Array.isArray(list) || list.length > 500 || !list.every((id) => typeof id === "string" && REQUEST_ID.test(id))) throw new SourceError(400, "invalid");
+  return list as string[];
+};
+
+const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro" };
+
+/** What a Touch ID confirmation approves, in words the owner can check: who, which Mac, how much. */
+async function approval(name: string, target: string, input: Record<string, unknown>, source: Source): Promise<string> {
+  const [home, short] = target.split("/");
+  const who = home === "owner" ? "you" : (await source.people().catch(() => [])).find((person) => person.id === home)?.name ?? "this tester";
+  switch (name) {
+    case "invite.issue": return typeof input.name === "string" && input.name.trim() ? `Issue an invite for ${input.name.trim().slice(0, NAME_CHARS)}` : "Issue an invite";
+    case "invite.reissue": return `Make a new code for ${who}`;
+    case "account.revoke": return `Revoke ${who} and delete their data`;
+    case "install.revoke": return `Sign out Mac ${short} (${who})`;
+    case "home.allowance": return typeof input.cents === "number" ? `Give ${who} $${(input.cents / 100).toFixed(2)} more today` : `Give ${who} more today`;
+    case "account.plan": return `Move ${who} to ${PLAN_NAMES[String(input.plan)] ?? "Beta"}`;
+    default: return "Add a Mac to your home";
+  }
+}
+
+function action(path: string, request: Request, who: Identity, deps: Deps): Action | null {
+  const { source, store, demo } = deps;
+  if (path === "/api/passkey/options") {
+    return {
+      name: "passkey.options",
+      run: async (input) => {
+        const made = await passkeyOptions(store, request, who.session, demo, input, deps.enroll);
+        const body = (input.body ?? {}) as Record<string, unknown>;
+        return { reply: { ...made, label: await approval(String(input.action), String(input.target ?? ""), body, source) } };
+      },
+    };
+  }
+  if (path === "/api/passkey/verify") {
+    return {
+      name: "passkey.verify",       run: async (input) => {
+        const done = await passkeyVerify(store, request, who.session, demo, input.response);
+        return { reply: { until: done.until }, detail: done.kind };
+      },
+    };
+  }
+  if (path === "/api/invites") {
+    return {
+      name: "invite.issue",       run: async (input) => {
+        const name = input.name === undefined || input.name === "" ? undefined : input.name;
+        if (name !== undefined && (typeof name !== "string" || name.trim().length > NAME_CHARS)) throw new SourceError(400, "invalid");
+        const issued = await source.invite((name as string | undefined)?.trim() || undefined);
+        return { reply: issued, target: issued.account.id };
+      },
+    };
+  }
+  if (path === "/api/feedback/read") {
+    return { name: "feedback.read", run: async (input) => { const list = ids(input); await store.mark("read", list); return { reply: { read: list.length }, detail: String(list.length) }; } };
+  }
+  if (path === "/api/crashes/seen") {
+    return { name: "crashes.seen", run: async (input) => { const list = ids(input); await store.mark("seen", list); return { reply: { seen: list.length }, detail: String(list.length) }; } };
+  }
+  if (path === "/api/owner-code") return { name: "owner.code", target: "owner", run: async () => ({ reply: await source.ownerCode() }) };
+  let match = /^\/api\/accounts\/([^/]+)\/(reissue|revoke)$/.exec(path);
+  if (match) {
+    const [, id, verb] = match;
+    if (!ACCOUNT_ID.test(id)) return null;
+    if (verb === "reissue") return { name: "invite.reissue", target: id, run: async () => ({ reply: await source.reissue(id) }) };
+    return {
+      name: "account.revoke", target: id,       run: async () => {
+        const done = await source.revoke(id);
+        return { reply: done, detail: `installs ${done.installs}, failed ${done.failed}` };
+      },
+    };
+  }
+  match = /^\/api\/accounts\/([^/]+)\/plan$/.exec(path);
+  if (match) {
+    const [, id] = match;
+    if (!ACCOUNT_ID.test(id)) return null;
+    return {
+      name: "account.plan", target: id,
+      run: async (input) => {
+        const plan = input.plan ?? null;
+        if (!PLANS.has(plan)) throw new SourceError(400, "invalid");
+        await source.setPlan(id, plan as Plan | null);
+        return { reply: { plan }, detail: String(plan ?? "beta") };
+      },
+    };
+  }
+  match = /^\/api\/homes\/([^/]+)\/allowance$/.exec(path);
+  if (match) {
+    const [, home] = match;
+    if (!ACCOUNT_ID.test(home)) return null;
+    return {
+      name: "home.allowance", target: home,
+      run: async (input) => {
+        const { cents } = input;
+        if (typeof cents !== "number" || !Number.isInteger(cents) || cents < 1 || cents > MAX_EXTRA_CENTS) throw new SourceError(400, "invalid");
+        const done = await source.allowance(home, cents);
+        return { reply: done, detail: `+${cents}¢, ${done.extraToday}¢ today` };
+      },
+    };
+  }
+  match = /^\/api\/homes\/([^/]+)\/installs\/([^/]+)\/revoke$/.exec(path);
+  if (match) {
+    const [, home, short] = match;
+    if ((home !== "owner" && !ACCOUNT_ID.test(home)) || !SHORT_INSTALL.test(short)) return null;
+    return { name: "install.revoke", target: `${home}/${short}`, run: async () => (await source.revokeInstall(home, short), { reply: { revoked: true } }) };
+  }
+  return null;
+}
+
+/**
+ * The dashboard: the owner's page and its API. Every request must come from the owner through Cloudflare
+ * Access. Every POST must also pass the CSRF check, every change needs a Touch ID grant for exactly that
+ * action, target and body (a browser Remy drives can't make one), and every POST, done or refused, goes in the audit log.
+ */
+export async function handle(request: Request, deps: Deps): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  const api = pathname.startsWith("/api/");
+  const who = await deps.identify(request);
+  if (!who) return api ? refuse(403, "forbidden") : withHeaders(new Response("Forbidden\n", { status: 403 }));
+  if (!api) return request.method === "GET" || request.method === "HEAD" ? withHeaders(await deps.assets(request)) : refuse(405, "method_not_allowed");
+
+  if (request.method === "POST") {
+    const found = action(pathname, request, who, deps);
+    if (!found) return refuse(404, "not_found");
+    const log = (outcome: AuditOutcome, detail?: string, target = found.target) =>
+      deps.store.record({ actor: who.email, action: found.name, ...(target ? { target } : {}), outcome, ...(detail ? { detail } : {}) });
+    /** An outcome the audit log couldn't take after the action ran: one line in Workers Logs, never a code or token, and false. */
+    const outcome = (result: AuditOutcome, detail?: string, target = found.target) => log(result, detail, target).then(() => true, () => {
+      console.error(JSON.stringify({ audit: "outcome_lost", action: found.name, ...(target ? { target } : {}), outcome: result }));
+      return false;
+    });
+    const refused = await csrfRefusal(request, deps.csrfSecret, who.session);
+    if (refused) {
+      await log("refused", refused);
+      return refuse(403, refused);
+    }
+    const input = await body(request);
+    if (!input) {
+      await log("refused", "invalid");
+      return refuse(400, "invalid");
+    }
+    if (STEP_UP_ACTIONS.has(found.name) && !(await deps.store.consumeGrant(who.session, found.name, found.target ?? "", await bodyHash(input), Date.now()))) {
+      await log("refused", "step_up");
+      return json({ error: "step_up", action: found.name, target: found.target ?? "", label: await approval(found.name, found.target ?? "", input, deps.source) }, 403);
+    }
+    if (found.name !== "passkey.options") {
+      try {
+        await log("started");
+      } catch {
+        return refuse(503, "audit_unavailable");
+      }
+    }
+    let done: Awaited<ReturnType<Run>>;
+    try {
+      done = await found.run(input);
+    } catch (error) {
+      const known = error instanceof SourceError;
+      await outcome(known && error.status < 500 ? "refused" : "failed", known ? error.code : "error");
+      return known ? refuse(error.status, error.code) : refuse(502, "unavailable");
+    }
+    const reply = json(done.reply, 200);
+    if (found.name !== "passkey.options" && !(await outcome("ok", done.detail, done.target ?? found.target))) reply.headers.set("x-audit", "incomplete");
+    return reply;
+  }
+
+  if (request.method !== "GET") return refuse(405, "method_not_allowed");
+  try {
+    switch (pathname) {
+      case "/api/session":
+        return json({ email: who.email, csrf: await csrfToken(deps.csrfSecret, who.session), demo: deps.demo });
+      case "/api/overview":
+        return json(await deps.source.overview());
+      case "/api/people":
+        return json({ people: await deps.source.people() });
+      case "/api/invites":
+        return json({ invites: await deps.source.invites() });
+      case "/api/inbox":
+        return json(await inboxWithMarks(deps.source, deps.store));
+      case "/api/attention":
+        return json(await attention(deps.source, deps.store));
+      case "/api/requests": {
+        const query = new URL(request.url).searchParams;
+        const pick = (name: string) => query.get(name)?.slice(0, 64) || undefined;
+        return json({ requests: await deps.source.requests({ outcome: pick("outcome"), app: pick("app"), reason: pick("reason"), home: pick("home"), since: Number(query.get("since")) || undefined }) });
+      }
+      case "/api/failures":
+        return json({ groups: await deps.source.failures() });
+      case "/api/funnel":
+        return json({ funnel: await deps.source.funnel() });
+      case "/api/live":
+        return json({ runs: await deps.source.live() });
+      case "/api/system":
+        return json(await deps.source.system());
+      case "/api/audit":
+        return json({ entries: await deps.store.list(200) });
+      default: {
+        const one = /^\/api\/requests\/([^/]+)$/.exec(pathname);
+        if (one && REQUEST_ID.test(one[1])) {
+          const { text, ...detail } = await deps.source.request(one[1]);
+          return json(detail.attached && text ? { ...detail, text } : detail);
+        }
+        return refuse(404, "not_found");
+      }
+    }
+  } catch (error) {
+    return error instanceof SourceError ? refuse(error.status, error.code) : refuse(502, "unavailable");
+  }
+}

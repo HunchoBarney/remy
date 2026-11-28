@@ -29,4 +29,3 @@ REMY_R2_KEYCHAIN_SERVICE="${REMY_R2_KEYCHAIN_SERVICE:-remy-r2-upload}"
 REMY_UPDATES_KEEP="${REMY_UPDATES_KEEP:-5}"
 # The Keychain account generate_keys and sign_update use for Remy's EdDSA key.
 REMY_SPARKLE_ACCOUNT="${REMY_SPARKLE_ACCOUNT:-remy}"
-WRANGLER_VERSION="4.165.0"

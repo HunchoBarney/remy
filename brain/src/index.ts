@@ -1,13 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type OpenAI from "openai";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, trimScreenshots, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, cacheable, clock, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type AppAction, asksFirst, ComposioApps, ComposioError, receipt, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, localDay, nextDay, Refusal, REMY_DELETE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, type Kept, type Proof, replyRequest, rsvpRequest, SOURCES } from "./feed.ts";
 import { Quick } from "./quick.ts";
-import { ACCOUNT, OWNER, route, sha256 } from "./homes.ts";
+import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
@@ -15,7 +15,7 @@ import { api } from "./api.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats } from "./keys.ts";
-import { caps, type Refusal as SpendRefusal, Spend } from "./spend.ts";
+import { caps, type CallRefusal, INGEST_CENTS_PER_CHAR, type Refusal as SpendRefusal, type Service, Spend } from "./spend.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
@@ -26,11 +26,12 @@ import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
+import { checkedRun, goal, windowCheck } from "./done.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
-import { isBulk, REMY_BULK, REMY_BULK_UNDO, runBulk, undoBulk } from "./bulk.ts";
+import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
 import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
-import type { Cleanup } from "./tools/inbox.ts";
+import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
 
 setTracingDisabled(true);
 
@@ -38,6 +39,8 @@ interface Env extends KeysEnv, BrainEnv {
   HOME: DurableObjectNamespace<Home>;
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
+  /** jarvis-keys' InstallAdmin entrypoint (service binding): admits installs on sign-in and revokes them on removal. */
+  KEYS_ADMIN?: InstallAdmin;
   /** Composio's project key; without it there are no cloud apps. */
   COMPOSIO_API_KEY?: string;
   /** Supermemory's key; without it memory is the home's SQLite facts alone. */
@@ -49,6 +52,10 @@ interface Env extends KeysEnv, BrainEnv {
   SIMPLE_EFFORT?: string;
   /** The owner's admin command's bearer token (scripts/admin.mjs); without it there are no admin routes. */
   ADMIN_TOKEN?: string;
+  /** "on" lets the admin command re-issue an account's code; off until admin calls leave the public URL (KAR-269). */
+  ADMIN_REISSUE?: string;
+  /** "on" lets the admin command put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
+  ADMIN_OWNER_GRANT?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
   GAZE?: string;
   /** TV control for testers: unset (owner only) or "testers". */
@@ -108,13 +115,14 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** The connection's device, from its hello, its home's name, and the install token its model calls bill to (none: the brain's own). Its tool list is too big for an attachment, so it lives in storage. */
 /** `suggestions`: the window asked for this suggestion shape (`suggestions.get {shape: 2}`), so it gets `suggestion` pushes. */
 /** `runs`: the node runs several agent runs at once, each with its own cursor; without it a new request stops the one in progress. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
+/** `checked`: when jarvis-keys last admitted its install. */
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 interface Run { id: string; request: string; label: string; slot: number; started: number; turn: Turn; status: Status; replaced?: boolean; quiet?: boolean }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
-interface Local { home?: string; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal }
+interface Local { home?: string; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -155,7 +163,20 @@ const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", slack: "Slack" };
 /** The routes the Directory answers over HTTP (src/api.ts). */
+/** How many paid-service calls a home takes from the Directory at once; any it hasn't used by midnight UTC are lost. */
+const CALL_BLOCK = 10;
+/** What the window and the agent hear when a home's paid-service calls for the day are used up. */
+const CALLS_REFUSED = {
+  home: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC.",
+  service: "Remy's daily limit for the beta has been reached. It resets at midnight UTC.",
+};
+/** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
+const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
+/** What a node hears when it sends faster than RATES. */
+const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(admin\/|v1\/account$|v1\/account\/redeem$|v1\/feedback$|v1\/crash-reports$)/;
+/** How often a connected install is checked with jarvis-keys again, so a revocation there closes its socket. */
+const RECHECK_MS = 5 * 60 * 1000;
 
 /** jarvis-keys' answer for an install token: 200, or the status it refused it with. */
 const installStatus = (env: Env) => async (token: string): Promise<number> => {
@@ -179,15 +200,10 @@ export default {
     if (DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
-    const found = await route(request, {
-      checkInstall: installStatus(env),
-      directory: { home: (install) => directory.home(install), bind: (install, name) => directory.bind(install, name) },
-      ownsNode: (token) => home(OWNER).ownsNode(token),
-    });
+    const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install) } });
     if ("refused" in found) return new Response(`${found.reason}\n`, { status: found.refused });
     const headers = new Headers(request.headers);
-    headers.delete(BILLING);
-    if (found.install) headers.set(BILLING, found.install);
+    headers.set(BILLING, found.install);
     headers.set(HOME, found.home);
     headers.delete(PLACE);
     const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
@@ -214,18 +230,19 @@ export class Directory extends DurableObject<Env> {
     return this.accounts.home(install);
   }
 
-  bind(install: string, home: string): string {
-    return this.accounts.bind(install, home);
+  /** Whether a home may make another model call today, holding `hold` cents of its day when it may; the refusal when it may not. */
+  spendCheck(home: string, hold = 0): SpendRefusal | undefined {
+    return this.spend.check(home, caps(this.env), hold);
   }
 
-  /** Whether a home may make another model call today; the refusal when it may not. */
-  spendCheck(home: string): SpendRefusal | undefined {
-    return this.spend.check(home, caps(this.env));
+  /** Adds what one model call cost to a home's day, and gives back the `hold` its check took at `heldAt`. */
+  spendCharge(home: string, cents: number, hold = 0, heldAt = Date.now()): void {
+    this.spend.settle(home, cents, hold, heldAt);
   }
 
-  /** Adds what one model call cost to a home's day. */
-  spendCharge(home: string, cents: number): void {
-    this.spend.charge(home, cents);
+  /** Takes up to `count` of a home's calls to a paid service for today (src/spend.ts). */
+  callsTake(home: string, service: Service, count: number): { granted: number; refused?: CallRefusal } {
+    return this.spend.take(home, service, count, caps(this.env));
   }
 
   /** Sign-in, feedback and crash reports from Macs, and the owner's admin command (src/api.ts). */
@@ -235,8 +252,12 @@ export class Directory extends DurableObject<Env> {
       accounts: this.accounts,
       inbox: this.inbox,
       adminToken: this.env.ADMIN_TOKEN,
+      reissue: this.env.ADMIN_REISSUE === "on",
+      ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
       usage: () => this.spend.usage(caps(this.env)),
+      admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
+      wipe: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).wipe(home),
     })) ?? new Response("Not found\n", { status: 404 });
   }
 
@@ -280,18 +301,31 @@ export class Home extends DurableObject<Env> {
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
   private memory?: { home: string; store: Memory };
+  /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
+  private readonly memoryWrites = new Set<Promise<unknown>>();
   /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
   private deletions = 0;
   /** The last read of the Gmail inbox, until a bulk change or an undo makes it stale. */
   private inboxScan?: { at: number; scan: Scan };
+  /** The paid-service calls this home holds from the Directory for today (`metered`). */
+  private allowances = new Map<Service, { day: string; left: number }>();
+  /** The Directory take in flight for each service, which calls that find the allowance empty wait on together. */
+  private refills = new Map<Service, Promise<CallRefusal | undefined>>();
 
   /** The home's memory: Supermemory over the SQLite facts when there's a key, the facts alone otherwise. */
   private memoryFor(home: string | undefined): Memory {
     if (!this.env.SUPERMEMORY_API_KEY || !home) return this.facts;
     if (this.memory?.home !== home) {
-      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.ctx.waitUntil(work)) };
+      this.memory = { home, store: new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work), this.metered("supermemory", home)) };
     }
     return this.memory.store;
+  }
+
+  private deferMemory(work: Promise<unknown>): void {
+    this.memoryWrites.add(work);
+    const done = () => { this.memoryWrites.delete(work); };
+    work.then(done, done);
+    this.ctx.waitUntil(work);
   }
 
   /**
@@ -305,9 +339,11 @@ export class Home extends DurableObject<Env> {
     return forecast;
   }
 
-  /** The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window. */
-
-  private async apps(home: string | undefined): Promise<ComposioApps | undefined> {
+  /**
+   * The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window.
+   * Its calls are metered unless `metered` is false, which only a disconnect uses, so a capped home can still revoke an app.
+   */
+  private async apps(home: string | undefined, metered = true): Promise<ComposioApps | undefined> {
     if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
     let key = await this.ctx.storage.get<string>("appsKey");
     if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
@@ -315,7 +351,7 @@ export class Home extends DurableObject<Env> {
     return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
-    }, undefined, callback);
+    }, metered ? this.metered("composio", home) : undefined, callback);
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -337,9 +373,10 @@ export class Home extends DurableObject<Env> {
     for (const old of this.ctx.getWebSockets()) old.close(4000, "replaced by a new connection");
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install: request.headers.get(BILLING) ?? undefined, home: request.headers.get(HOME) ?? undefined, checked: Date.now() } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
+    if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
     const place = request.headers.get(PLACE);
     if (place) await this.ctx.storage.put("placeIp", { ...JSON.parse(place), source: "ip" });
     return new Response(null, { status: 101, webSocket: client });
@@ -358,9 +395,66 @@ export class Home extends DurableObject<Env> {
     if (!home) return undefined;
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
     return {
-      check: async () => (home === OWNER ? undefined : (await directory.spendCheck(home)) as SpendRefusal | undefined),
-      charge: (cents) => this.ctx.waitUntil(directory.spendCharge(home, cents)),
+      check: async (hold) => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
+      charge: (cents, hold, checkedAt) => {
+        const held = home === OWNER ? 0 : hold;
+        if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt));
+      },
     };
+  }
+
+  /**
+   * `fetch` for one of the home's paid services, which takes one of its metered calls first (src/spend.ts) and
+   * refuses once the home's or the beta's day is used up. Calls are taken from the Directory CALL_BLOCK at a time.
+   * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
+   */
+  private metered(service: Service, home: string): typeof fetch {
+    return async (input, init) => {
+      if (init?.method === "DELETE") return fetch(input, init);
+      for (;;) {
+        const day = new Date().toISOString().slice(0, 10);
+        const held = this.allowances.get(service);
+        if (held?.day === day && held.left > 0) {
+          held.left--;
+          const body = init?.body;
+          if (service === "supermemory" && init?.method === "POST" && typeof body === "string" && String(input).endsWith("/document")) {
+            this.ctx.waitUntil(this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).spendCharge(home, body.length * INGEST_CENTS_PER_CHAR));
+          }
+          return fetch(input, init);
+        }
+        let refill = this.refills.get(service);
+        if (!refill) {
+          const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+          refill = directory.callsTake(home, service, CALL_BLOCK).then(({ granted, refused }) => {
+            this.allowances.set(service, { day, left: granted });
+            return refused as CallRefusal | undefined;
+          }).finally(() => this.refills.delete(service));
+          this.refills.set(service, refill);
+        }
+        const refused = await refill;
+        if (refused && !this.allowances.get(service)?.left) {
+          console.error(JSON.stringify({ event: "calls_refused", service, reason: refused }));
+          throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : CALLS_REFUSED.home);
+        }
+      }
+    };
+  }
+
+  /**
+   * Whether one more message of `kind` fits the home's rate (RATES); a bucket refills at its rate. The buckets live in
+   * storage, so a hibernated Home doesn't wake with them full.
+   */
+  private async allow(kind: keyof typeof RATES): Promise<boolean> {
+    const now = Date.now();
+    const { burst, perMinute } = RATES[kind];
+    const buckets = (await this.ctx.storage.get<Partial<Record<keyof typeof RATES, { tokens: number; at: number }>>>("rateBuckets")) ?? {};
+    const bucket = buckets[kind] ?? { tokens: burst, at: now };
+    bucket.tokens = Math.min(burst, bucket.tokens + ((now - bucket.at) / 60_000) * perMinute);
+    bucket.at = now;
+    const allowed = bucket.tokens >= 1;
+    if (allowed) bucket.tokens--;
+    await this.ctx.storage.put("rateBuckets", { ...buckets, [kind]: bucket });
+    return allowed;
   }
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
@@ -368,10 +462,50 @@ export class Home extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "signed out");
   }
 
-  /** Whether `token` is this home's node token, from the pairing before installs had homes. */
-  async ownsNode(token: string): Promise<boolean> {
-    const hash = await this.ctx.storage.get<string>("nodeTokenHash");
-    return hash !== undefined && hash === (await sha256(token));
+  /**
+   * Its account was removed: signs it out and deletes everything it holds, its Composio accounts and Supermemory
+   * namespace first and then all of its storage (conversation, facts, feed, calendar, settings). Throws, with the
+   * storage kept, when Composio or Supermemory refuses, so the admin's revoke can be run again.
+   */
+  async wipe(home: string): Promise<void> {
+    await this.signOut();
+    for (const run of this.runs.values()) run.turn.abort.abort();
+    await (await this.apps(home, false))?.disconnectAll();
+    this.memory = undefined;
+    while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
+    if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    console.log(JSON.stringify({ event: "home_wiped" }));
+  }
+
+  /**
+   * Whether jarvis-keys still admits this connection's install and the Directory still binds it to this home, asked
+   * again once it was last asked RECHECK_MS ago, so an install revoked there or unbound here loses its cloud apps too. A refused one is closed and goes back to the sign-in step;
+   * an unreachable jarvis-keys keeps it. Every connection the Worker routes carries its install.
+   */
+  private async admitted(ws: WebSocket): Promise<boolean> {
+    const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    if (!attachment.install) return true;
+    if (attachment.checked === undefined) {
+      ws.serializeAttachment({ ...attachment, checked: Date.now() });
+      return true;
+    }
+    if (Date.now() - attachment.checked < RECHECK_MS) return true;
+    let status: number;
+    let bound: string | null = null;
+    try {
+      status = await installStatus(this.env)(attachment.install);
+      if (status === 200) bound = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory")).home(await sha256(attachment.install));
+    } catch {
+      return true;
+    }
+    if (status === 401 || status === 403 || (status === 200 && bound !== attachment.home)) {
+      ws.close(4003, "signed out");
+      return false;
+    }
+    if (status === 200) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment>), checked: Date.now() });
+    return true;
   }
 
   async alarm(): Promise<void> {
@@ -379,6 +513,7 @@ export class Home extends DurableObject<Env> {
     if (Date.now() - at >= HISTORY_TTL_MS) await this.ctx.storage.delete(["history", "historyAt"]);
     const check = await this.ctx.storage.get<number>("checkAt");
     if (check !== undefined && check <= Date.now()) {
+      for (const ws of this.ctx.getWebSockets()) await this.admitted(ws);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("check timed out"), { name: "TimeoutError" })), CHECK_TIMEOUT_MS); });
       await Promise.race([this.suggest(), late])
@@ -442,6 +577,11 @@ export class Home extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
+    if (message.type !== "result" && message.type !== "stop" && !(await this.admitted(ws))) return;
+    if ((message.type === "hello" || message.type === "place.mac") && !(await this.allow("window"))) {
+      if (message.type === "hello") ws.close(1013, "too many requests");
+      return;
+    }
     switch (message.type) {
       case "hello":
         await this.ctx.storage.put(NODE_TOOLS, message.tools ?? []);
@@ -485,6 +625,10 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "request": {
+        if (!(await this.allow("request"))) {
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [] }));
+          break;
+        }
         const answering = !this.pending;
         this.ctx.waitUntil(this.answer(ws, message.id, message.text, message.apps ?? [], message.via, message.looking_at).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
@@ -532,6 +676,10 @@ export class Home extends DurableObject<Env> {
       case "suggestion.act":
       case "suggestion.feedback":
       case "suggestions.settings":
+        if (!(await this.allow("window"))) {
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
+          break;
+        }
         this.ctx.waitUntil(this.window(ws, message).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
           console.error(JSON.stringify({ event: "window_failed", type: message.type, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error", ...(typeof status === "number" ? { status } : {}) }));
@@ -583,7 +731,7 @@ export class Home extends DurableObject<Env> {
           : { type: "apps.connect", id: message.id, url: connection.url });
       }
       case "apps.disconnect": {
-        const apps = await this.apps(home);
+        const apps = await this.apps(home, false);
         if (apps) await apps.disconnect(String(message.slug ?? ""));
         this.feed.invalidate(String(message.slug ?? ""));
         this.calendar.invalidate(String(message.slug ?? ""));
@@ -744,7 +892,7 @@ export class Home extends DurableObject<Env> {
         this.pending = this.pendingAction = this.pendingConfirm = undefined;
         send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
         const apps = await this.apps(home);
-        const ran = this.local(action, { home, receipt: (item) => this.activity(ws, item) }) ?? apps?.run(action);
+        const ran = this.local(action, { home, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action);
         const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = ran ? await settle(ran) : { ok: false, text: "Cloud apps aren't available." };
         const app = apps && !this.receipted(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
@@ -881,7 +1029,7 @@ export class Home extends DurableObject<Env> {
           console.log(JSON.stringify({ event: "run_undo", app: change.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
           if (!result.ok) {
             failed++;
-            if (!result.unsure || action.tool === REMY_BULK_UNDO) this.undos.keep(change.activity, action);
+            if (builtUndo(action) || (!result.unsure && action.tool !== REMY_BULK_UNDO)) this.undos.keep(change.activity, action);
             continue;
           }
           undone++;
@@ -975,6 +1123,7 @@ export class Home extends DurableObject<Env> {
   private local(action: AppAction, context: Local = {}): Promise<{ ok: boolean; text: string }> | undefined {
     if (action.tool === REMY_BULK) return this.bulk(action, context);
     if (action.tool === REMY_BULK_UNDO) return this.unbulk(action, context);
+    if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
     if (action.tool !== REMY_DELETE_EVENT) return undefined;
     return Promise.resolve(this.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
@@ -982,7 +1131,7 @@ export class Home extends DurableObject<Env> {
 
   /** Whether an approved action's receipt comes from the home rather than from the app's answer. */
   private receipted(action: AppAction): boolean {
-    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_UNSUBSCRIBE;
+    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_UNDO || action.tool === REMY_UNSUBSCRIBE;
   }
 
   /** The Gmail inbox, read whole unless a read from the last few minutes still stands; undefined when Gmail isn't connected. */
@@ -1039,20 +1188,39 @@ export class Home extends DurableObject<Env> {
     });
   }
 
-  /** A spoken undo: the newest bulk change from the last week (of `app`, when given) goes back, and its receipt shows it was undone. */
-  private async undoLatest(ws: WebSocket, context: Local, app?: string): Promise<string> {
+  /**
+   * A spoken undo, put to him first (JARA-139-01): the newest bulk change from the last week (of `app`, when given) and a
+   * question naming its receipt; his yes runs that receipt's kept undo, which code built from the change he approved.
+   */
+  private async undoOffer(home: string | undefined, app?: string): Promise<UndoOffer> {
     const id = this.undos.latest(REMY_BULK_UNDO, app);
+    const action = id ? this.undos.peek(id) : undefined;
+    if (!id || !action || !builtUndo(action)) return "There's nothing from the last week to undo.";
+    const steps = (Array.isArray(action.arguments.steps) ? action.arguments.steps : []) as { tool?: string; ids?: unknown[] }[];
+    const count = new Set(steps.flatMap((step) => (Array.isArray(step.ids) ? step.ids : []).map(String))).size;
+    const slug = String(action.arguments.app ?? "");
+    const known = steps[0]?.tool ? (await (await this.apps(home))?.appOf(steps[0].tool).catch(() => undefined))?.name : undefined;
+    const name = known ?? (slug.charAt(0).toUpperCase() + slug.slice(1));
+    return {
+      question: `${name}: undo “${String(action.arguments.receipt ?? "the last change")}”, putting ${fmt(count)} ${String(action.arguments.noun ?? "items")} back as they were. Should I go ahead?`,
+      action: { tool: REMY_UNDO, arguments: { receipt: id } },
+      app: name,
+    };
+  }
+
+  /** The undo kept for receipt `id`, once he said yes to it; that receipt then shows it was undone. */
+  private async undoReceipt(id: string, context: Local): Promise<{ ok: boolean; text: string }> {
     const action = id ? this.undos.take(id) : undefined;
-    if (!id || !action) return "There's nothing from the last week to undo.";
+    if (!action || !builtUndo(action)) return { ok: false, text: "That change can't be undone any more." };
     const result = await settle(this.unbulk(action, context));
     console.log(JSON.stringify({ event: "bulk_undone", app: action.arguments.app, ok: result.ok, ...(result.unsure ? { unsure: true } : {}) }));
     if (!result.ok) {
       this.undos.keep(id, action);
-      return result.unsure ? "The app didn't say whether everything went back. Check it, then ask me again." : "The app didn't take it, so not everything went back. Ask me again in a moment.";
+      return { ok: false, text: result.unsure ? "The app didn't say whether everything went back. Check it, then ask me again." : "The app didn't take it, so not everything went back. Ask me again in a moment." };
     }
     this.undos.undone(undefined, id);
-    this.activity(ws, { id, at: Date.now(), app: String(action.arguments.app ?? "remy"), text: String(action.arguments.receipt ?? "Changed"), undoable: false, undone: true });
-    return result.text;
+    context.updated?.({ id, at: Date.now(), app: String(action.arguments.app ?? "remy"), text: String(action.arguments.receipt ?? "Changed"), undoable: false, undone: true });
+    return { ok: true, text: result.text };
   }
 
   /** After actions ran: the receipt for the delete the window asked about, and a fresh calendar or task list for each app a write touched. */
@@ -1364,19 +1532,19 @@ export class Home extends DurableObject<Env> {
     const memory = this.memoryFor(attachment.home);
     const cloud = await this.apps(attachment.home);
     const here: Local = {
-      home: attachment.home, signal: turn.abort.signal, receipt: (item) => link.activity?.(item),
+      home: attachment.home, signal: turn.abort.signal, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
     };
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
-      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoLatest(ws, here, app || "gmail"),
+      ? { scan: (progress, signal) => this.readInbox(attachment.home, progress, signal), undo: (app) => this.undoOffer(attachment.home, app || "gmail"),
         targets: async (scan) => {
           const apps = await this.apps(attachment.home);
           if (!apps) throw new Error("Cloud apps aren't available.");
           return unsubscribeTargets((tool, args) => apps.execute(tool, args), scan);
         } } : undefined;
-    const model: ModelStats = { calls: 0, ms: 0, tiered: 0 };
+    const model: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
     const plans = {
       calendar: this.calendar, tasks: this.tasks, timeZone, cloud: () => this.cloud(attachment.home),
       changed: (item: ActivityItem, what: "calendar" | "tasks") => {
@@ -1405,9 +1573,10 @@ export class Home extends DurableObject<Env> {
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
+    turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
     const runner = new Runner({
       tracingDisabled: true,
-      callModelInputFilter: ({ modelData }) => ({ ...modelData, input: trimScreenshots(modelData.input) }),
+      callModelInputFilter: cacheable,
     });
     link.status({ state: "thinking" });
     let reply: string;
@@ -1416,12 +1585,14 @@ export class Home extends DurableObject<Env> {
       const notes = [
         facts ? untrusted("memory", facts) : "", weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt),
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
+        clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
       if (simple) reply = spoken(simple);
       else {
         turn.abort.signal.throwIfAborted();
-        const result = await runner.run(agent, [...history, ...(notes ? [system(notes)] : []), user(text)], { signal: turn.abort.signal, maxTurns: 40 });
-        reply = spoken(String(result.finalOutput ?? "")) || "Done.";
+        const answer = await checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }),
+          [...history, system(notes), user(text)], windowCheck(client, this.env.MODEL, turn, goal(history, text), tier));
+        reply = spoken(answer) || "Done.";
       }
     } catch (error) {
       if (turn.consent) {
@@ -1479,16 +1650,18 @@ export class Home extends DurableObject<Env> {
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
       }));
     }
+    if (turn.asksForgetAll) await this.ctx.storage.put("forgetAllAskedAt", Date.now());
+    else if (turn.forgetAllAsked) await this.ctx.storage.delete("forgetAllAskedAt");
     if (turn.forgotAll || deleted) await this.ctx.storage.put({ history: [], historyAt: Date.now() });
     else await this.appendHistory(items, (item) => !mentionsForgotten(itemText(item), turn.forgotten));
     await this.schedule();
     const ms = Date.now() - started;
     console.log(JSON.stringify({
       event: "answered", request: id, ms, state, steps: turn.actions.length, agent: turn.agent, running: others.length, ...(lane ? { lane, handed_off: !simple } : {}),
-      memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
+      memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs, model_usage: model.usage,
     }));
     if (changes.length) link.finish(changes);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
+    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return { state, deleted };
