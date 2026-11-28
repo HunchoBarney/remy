@@ -1,4 +1,6 @@
 import handler, { createServerEntry } from "@tanstack/react-start/server-entry";
+import { env } from "cloudflare:workers";
+import { handleReservations } from "@/lib/reservations.server";
 import { contentSecurityPolicy, securityHeaders } from "@/lib/security-headers";
 
 declare module "@tanstack/react-start" {
@@ -12,10 +14,19 @@ export default createServerEntry({
     const nonce = btoa(
       String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))),
     );
-    const response = await handler.fetch(request, {
-      ...opts,
-      context: { ...opts?.context, nonce },
-    });
+    const path = new URL(request.url).pathname;
+    const reservationAction =
+      path === "/api/reservations"
+        ? "submit"
+        : path === "/api/reservations/confirm"
+          ? "confirm"
+          : null;
+    const response = reservationAction
+      ? await handleReservations(request, env, reservationAction)
+      : await handler.fetch(request, {
+          ...opts,
+          context: { ...opts?.context, nonce },
+        });
     if (import.meta.env.DEV) return response;
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(securityHeaders)) {

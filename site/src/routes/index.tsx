@@ -17,6 +17,8 @@ import {
   type ReactNode,
 } from "react";
 import { type Demo, ScrollDemos } from "@/components/home/scroll-demos";
+import { FocusBeam } from "@/components/focus-beam";
+import { LaunchWaitlist } from "@/components/launch-waitlist";
 import { Navbar } from "@/components/library/navbar";
 import { Logo } from "@/components/logo";
 import {
@@ -34,12 +36,16 @@ import {
 import { siteConfig } from "@/site.config";
 import homeCss from "@/styles/home.css?url";
 
+const launchHeadline = "Remy runs your computers for you. Just say it.";
+const launchSubhead =
+  'Say "Hey Remy" and it does the job on your Mac, in the background. It asks before it sends, deletes or buys anything. Windows PC and Fire TV are coming next.';
+
 export const Route = createFileRoute("/")({
   head: () => {
     const seo = buildPageSeo({
-      title: `${siteConfig.name}: say “Hey Remy” and your Mac does the work`,
+      title: launchHeadline,
       titleSuffix: null,
-      description: siteConfig.description,
+      description: launchSubhead,
       path: "/",
     });
     return {
@@ -335,8 +341,8 @@ function Home() {
           { label: "FAQ", href: "#faq" },
           { label: "Download", href: "/download" },
         ]}
-        loginLabel="Request an invite"
-        loginHref="#join"
+        loginLabel="Join the waitlist"
+        loginHref="#waitlist"
         expandedWidth="min(64rem, calc(100vw - 2rem))"
         collapsedWidth="min(19rem, calc(100vw - 2rem))"
         shrinkAfter={160}
@@ -345,18 +351,15 @@ function Home() {
         <section className="h-hero" aria-labelledby="h-title">
           <HeroDither />
           <div className="h-hero-copy">
-            <h1 id="h-title">Say “Hey Remy” and your Mac does the work</h1>
-            <p className="h-sub">
-              Remy tracks what’s due, what you’re waiting on and what you
-              promised. It asks before it sends, pays or deletes.
-            </p>
+            <h1 id="h-title">{launchHeadline}</h1>
+            <p className="h-sub">{launchSubhead}</p>
             <div className="h-ctas">
-              <a href="#join" className="h-btn">
-                Request an invite
+              <a href="#waitlist" className="h-btn">
+                Join the waitlist
                 <ArrowRightIcon aria-hidden="true" weight="bold" />
               </a>
-              <a href="#demos" className="h-link">
-                Watch it work
+              <a href="#join" className="h-link">
+                Request a beta invite
               </a>
             </div>
           </div>
@@ -449,8 +452,19 @@ function Home() {
           </ul>
         </section>
 
+        <section
+          id="waitlist"
+          className="h-final"
+          aria-labelledby="waitlist-title"
+        >
+          <h2 id="waitlist-title">Join the waitlist</h2>
+          <FocusBeam className="mx-auto mt-7 max-w-lg bg-bg-raised p-5 text-left sm:p-8">
+            <LaunchWaitlist />
+          </FocusBeam>
+        </section>
+
         <section id="join" className="h-final" aria-labelledby="h-final-title">
-          <h2 id="h-final-title">Request an invite</h2>
+          <h2 id="h-final-title">Request a beta invite</h2>
           <p className="h-lede">
             A free private beta for a small group of Mac users on macOS 26 or
             later. We’ll email you when there’s a spot.

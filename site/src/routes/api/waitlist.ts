@@ -8,6 +8,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
+import {
+  json,
+  rateLimitKey,
+  verifyTurnstile,
+} from "@/lib/form-security.server";
 
 /** Bump when the consent line under the form changes. */
 const CONSENT_VERSION = "2026-11-21";
@@ -23,55 +28,6 @@ const schema = z.object({
     .optional(),
   turnstileToken: z.string().max(4096).optional(),
 });
-
-/** IPv4 as is; IPv6 expanded and cut to its /64, the block one customer gets. */
-function rateLimitKey(ip: string | null) {
-  if (!ip) return "local";
-  if (!ip.includes(":") || ip.includes(".")) return ip;
-  const [head, tail = ""] = ip.split("::");
-  const left = head ? head.split(":") : [];
-  const right = tail ? tail.split(":") : [];
-  const groups = ip.includes("::")
-    ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right]
-    : left;
-  return groups
-    .slice(0, 4)
-    .map((g) => parseInt(g || "0", 16).toString(16))
-    .join(":");
-}
-
-function json(body: unknown, status: number) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-    },
-  });
-}
-
-async function verifyTurnstile(
-  secret: string,
-  token: string,
-  ip: string | null,
-) {
-  const body = new URLSearchParams({ secret, response: token });
-  if (ip) body.set("remoteip", ip);
-  try {
-    const res = await fetch(
-      "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-      { method: "POST", body },
-    );
-    if (!res.ok) return false;
-    const data = (await res.json()) as { success?: boolean; action?: string };
-    return (
-      data.success === true && (!data.action || data.action === "waitlist")
-    );
-  } catch (err) {
-    console.error("[waitlist] Turnstile unreachable:", err);
-    return false;
-  }
-}
 
 export const Route = createFileRoute("/api/waitlist")({
   server: {
@@ -121,7 +77,10 @@ export const Route = createFileRoute("/api/waitlist")({
         if (secret) {
           if (
             !turnstileToken ||
-            !(await verifyTurnstile(secret, turnstileToken, ip))
+            !(await verifyTurnstile(secret, turnstileToken, ip, {
+              action: "waitlist",
+              allowMissingAction: true,
+            }))
           ) {
             return json(
               {

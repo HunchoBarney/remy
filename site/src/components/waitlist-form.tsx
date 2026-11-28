@@ -1,34 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useId, useRef, useState } from "react";
-import { siteConfig } from "@/site.config";
-
-// Public by design. The dev server uses Cloudflare's documented always-pass
-// TEST key, so local work needs no Turnstile account; builds use the site's
-// widget, whose secret the Worker holds as TURNSTILE_SECRET_KEY.
-const TURNSTILE_SITE_KEY =
-  (import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined) ||
-  (import.meta.env.DEV
-    ? "1x00000000000000000000AA"
-    : siteConfig.turnstileSiteKey);
-
-/** How long a submit waits for a Turnstile token before going without one. */
-const TOKEN_TIMEOUT_MS = 10_000;
-
-type TurnstileApi = {
-  render(
-    container: HTMLElement,
-    options: {
-      sitekey: string;
-      appearance?: string;
-      action?: string;
-      callback: (token: string) => void;
-      "expired-callback"?: () => void;
-      "error-callback"?: () => void;
-      "timeout-callback"?: () => void;
-    },
-  ): string;
-  reset(widgetId?: string): void;
-};
+import { type FormEvent, useId, useState } from "react";
+import { useTurnstile } from "@/components/use-turnstile";
 
 type Status = "idle" | "sending" | "done" | "error";
 
@@ -45,72 +17,12 @@ export function WaitlistForm({ source }: { source: string }) {
   const asking = email.trim() !== "" || wants !== "";
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
-  const widgetRef = useRef<HTMLDivElement>(null);
-  const widgetId = useRef<string | null>(null);
-  const started = useRef(false);
-  /** True from the first start until Turnstile fails: a token may still come. */
-  const live = useRef(false);
-  const token = useRef("");
-  const waiting = useRef<((value: string) => void) | null>(null);
-
-  const receive = (value: string) => {
-    token.current = value;
-    waiting.current?.(value);
-    waiting.current = null;
-  };
-
-  const startTurnstile = () => {
-    if (started.current) return;
-    started.current = true;
-    live.current = true;
-    const w = window as unknown as {
-      turnstile?: TurnstileApi;
-      onloadRemyTurnstile?: () => void;
-    };
-    const render = () => {
-      if (!w.turnstile || !widgetRef.current || widgetId.current) return;
-      widgetId.current = w.turnstile.render(widgetRef.current, {
-        sitekey: TURNSTILE_SITE_KEY,
-        appearance: "interaction-only",
-        action: "waitlist",
-        callback: receive,
-        "expired-callback": () => {
-          token.current = "";
-        },
-        "error-callback": () => {
-          live.current = false;
-          receive("");
-        },
-        "timeout-callback": () => {
-          live.current = false;
-          receive("");
-        },
-      });
-    };
-    if (w.turnstile) return render();
-    w.onloadRemyTurnstile = render;
-    const script = document.createElement("script");
-    script.src =
-      "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onloadRemyTurnstile";
-    script.async = true;
-    script.onerror = () => {
-      live.current = false;
-      receive("");
-    };
-    document.head.appendChild(script);
-  };
-
-  const nextToken = () =>
-    new Promise<string>((resolve) => {
-      const timer = setTimeout(() => {
-        waiting.current = null;
-        resolve("");
-      }, TOKEN_TIMEOUT_MS);
-      waiting.current = (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      };
-    });
+  const {
+    region: widgetRef,
+    start: startTurnstile,
+    getToken,
+    reset,
+  } = useTurnstile("waitlist");
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -118,9 +30,7 @@ export function WaitlistForm({ source }: { source: string }) {
     const form = new FormData(e.currentTarget);
     setStatus("sending");
     setMessage("");
-    startTurnstile();
-    let value = token.current;
-    if (!value && live.current) value = await nextToken();
+    const value = await getToken();
     try {
       const res = await fetch("/api/waitlist", {
         method: "POST",
@@ -142,9 +52,7 @@ export function WaitlistForm({ source }: { source: string }) {
         err instanceof Error ? err.message : "Something went wrong. Try again.",
       );
     } finally {
-      token.current = "";
-      const w = window as unknown as { turnstile?: TurnstileApi };
-      if (w.turnstile && widgetId.current) w.turnstile.reset(widgetId.current);
+      reset();
     }
   };
 
@@ -162,7 +70,7 @@ export function WaitlistForm({ source }: { source: string }) {
   }
 
   return (
-    <form onSubmit={submit} noValidate={false}>
+    <form action="/api/waitlist" method="post" onSubmit={submit}>
       <div className="flex flex-col gap-2 sm:flex-row">
         <label htmlFor={`${id}-email`} className="sr-only">
           Email address

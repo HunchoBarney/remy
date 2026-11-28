@@ -26,6 +26,11 @@
       "namespace_id": "1001",
       "simple": { "limit": 5, "period": 60 },
     },
+    {
+      "name": "RESERVATIONS_RATE_LIMIT",
+      "namespace_id": "1002",
+      "simple": { "limit": 10, "period": 60 },
+    },
   ],
 
   // The beta waitlist (free tier). Schema: migrations/. Apply with
@@ -36,6 +41,12 @@
       "database_name": "remy-waitlist",
       "database_id": "b8a86af1-da66-4492-b598-7d178cd392fd",
       "migrations_dir": "migrations",
+    },
+    {
+      "binding": "RESERVATIONS_DB",
+      "database_name": "remy-reservations",
+      "database_id": "4b44bb3e-4dff-4ff1-a27d-77b3373e5c5a",
+      "migrations_dir": "reservation-migrations",
     },
   ],
 

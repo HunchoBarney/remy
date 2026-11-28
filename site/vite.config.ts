@@ -30,6 +30,14 @@ export default defineConfig({
       viteEnvironment: { name: "ssr" },
     }),
     tanstackStart({
+      pages: [
+        { path: "/" },
+        {
+          path: "/#waitlist",
+          prerender: { enabled: false },
+          sitemap: { exclude: true },
+        },
+      ],
       router: {
         // Split route `loader`s out of the eager route tree too, not just
         // `component`s. Without this, anything a loader imports lands in the

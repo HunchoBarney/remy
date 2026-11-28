@@ -86,7 +86,7 @@ export const Route = createFileRoute("/_site/pricing")({
     ...buildPageSeo({
       title: "Pricing",
       description:
-        "Remy is $30 a month, or $300 a year. Remy Pro is about 4\u00d7 Remy for $100 a month, and Remy Max about 8\u00d7 for $200. Try it free for 7 days.",
+        "See the upcoming Remy, Remy Pro and Remy Max plans. Join the waitlist to reserve a spot without paying.",
       path: "/pricing",
       image: pricingImage,
     }),
@@ -100,9 +100,9 @@ function Pricing() {
     <>
       <OdometerPricing
         title={["Say", "it.", "Remy", "does", "it."]}
-        subtitle="Try Remy free for 7 days."
+        subtitle="Paid plans aren’t open yet."
         plans={plans}
-        cta={{ label: "Start free trial", href: "/download" }}
+        cta={{ label: "Join the waitlist", href: "/#waitlist" }}
       />
 
       <div className="mx-auto max-w-3xl px-5 pb-16 md:px-6 md:pb-24">
@@ -116,13 +116,12 @@ function Pricing() {
 
         <section className="mt-12">
           <h2 className="text-2xl font-semibold tracking-tight">
-            Free for 7 days
+            When paid plans open
           </h2>
           <p className="mt-3 text-fg-muted">
-            We ask for a card so nothing stops if you stay. We&rsquo;ll email
-            you 2 days before your trial ends, and you can cancel in Settings in
-            two clicks. The trial works the same on every plan; the plan you
-            pick starts on day 8.
+            Each paid plan will start with a 7-day free trial. Joining the
+            waitlist or reserving a spot doesn&rsquo;t start a trial or charge
+            you anything.
           </p>
         </section>
 
