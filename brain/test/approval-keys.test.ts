@@ -60,6 +60,12 @@ test("a pending key needs its own signature, isn't the device key, is one per in
   const device = await crypto.subtle.exportKey("raw", first.pair.publicKey);
   const nonce = keys.nonce(me, "register")!.nonce;
   assert.equal(await keys.hold(me, "acct_x", nonce, { alg: "es256", key: first.key, signature: await first.sign(registerMessage(nonce, me, "es256", first.key)) }, b64url(device)), null, "the device key can't be the approval key");
+  const canonical = b64url(device);
+  const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const respelled = canonical.slice(0, -1) + ALPHABET[ALPHABET.indexOf(canonical.at(-1)!) ^ 1];
+  assert.deepEqual(Buffer.from(respelled, "base64url"), Buffer.from(device));
+  const again = keys.nonce(me, "register")!.nonce;
+  assert.equal(await keys.hold(me, "acct_x", again, { alg: "es256", key: first.key, signature: await first.sign(registerMessage(again, me, "es256", first.key)) }, respelled), null, "nor the device key spelled another way");
   assert.ok(keys.trust(me, first.keySha, "redeem"));
   const second = await approvalKey();
   await register(second);

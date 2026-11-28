@@ -105,11 +105,14 @@ const row = (r: Record<string, unknown>) => ({
 export type PendingKey = ReturnType<typeof row>;
 export type TrustedKey = PendingKey & { by: string };
 
-/** Whether an approval SPKI holds the same P-256 point as the install's device key (base64url uncompressed point). */
+/** Whether an approval SPKI holds the same P-256 point as the install's device key (base64url uncompressed point), compared as bytes since base64url has more than one spelling. */
 async function sameAsDeviceKey(alg: ApprovalAlg, key: string, deviceKey: string | null): Promise<boolean> {
-  if (!deviceKey || alg !== "es256") return false;
+  const device = deviceKey ? bytes(deviceKey) : null;
+  if (!device || alg !== "es256") return false;
   const imported = await publicKey(alg, key);
-  return imported !== null && b64url(new Uint8Array(await crypto.subtle.exportKey("raw", imported) as ArrayBuffer)) === deviceKey;
+  if (!imported) return false;
+  const point = new Uint8Array(await crypto.subtle.exportKey("raw", imported) as ArrayBuffer);
+  return point.length === device.length && point.every((byte, n) => byte === device[n]);
 }
 
 export class ApprovalKeys {
