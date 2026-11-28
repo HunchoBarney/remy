@@ -1,0 +1,150 @@
+import { useEffect, useId, useRef, useState } from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { Check } from "lucide-react"
+import { toast } from "sonner"
+import { Button } from "@/components/ui/button"
+import { DetailCard } from "@/components/detail-card"
+import { InlineError } from "@/components/inline-error"
+import type { PlanId } from "@/bridge/types"
+import { morphId, openDetail } from "@/lib/detail"
+import { PLANS, TOP_UP, TRIAL, UPGRADE, planPercent, renewsOn, resetsAt } from "@/lib/plans"
+import { cn } from "@/lib/utils"
+import { easeOut, useClient, useRemyState } from "@/state"
+
+const swap = { duration: 0.2, ease: easeOut }
+const blurIn = { initial: { opacity: 0, filter: "blur(2px)" }, animate: { opacity: 1, filter: "blur(0px)" }, exit: { opacity: 0, filter: "blur(2px)" }, transition: swap }
+
+type Ask = PlanId | "topup"
+
+/** What the plan is doing about it. Change plan opens the plans; a used-up month opens its soft landing first, with more for this month or a bigger plan. */
+export function PlanSheet({ paused, container, open }: { paused: boolean; container: HTMLElement | null; open: boolean }) {
+  const client = useClient()
+  const { usage, planEvent, errors, sent } = useRemyState()
+  const [view, setView] = useState<"landing" | "plans">(paused ? "landing" : "plans")
+  const [sending, setSending] = useState<Ask | null>(null)
+  const [asked, setAsked] = useState<Ask | null>(null)
+  const since = useRef(0)
+  const target = `plan-${useId()}`
+
+  useEffect(() => {
+    if (!open) return
+    setView(paused ? "landing" : "plans")
+    setAsked(null)
+    setSending(null)
+    client.clearError(target)
+  }, [open, paused])
+
+  useEffect(() => {
+    if (!sending) return
+    if ((sent[target] ?? 0) > since.current) {
+      setAsked(sending)
+      setSending(null)
+    } else if (errors[target]) {
+      setSending(null)
+    }
+  }, [sending, sent[target], errors[target]])
+
+  const current = PLANS.findIndex((p) => p.id === usage?.plan)
+  const top = current === PLANS.length - 1
+  const trial = usage?.plan === TRIAL.id
+  const renews = planEvent?.kind === "paused" ? planEvent.resets_at : usage ? resetsAt(usage.month) : null
+
+  const request = (ask: Ask, text: string) => {
+    if (sending) return
+    if (UPGRADE.via === "url") return client.send({ type: "open", target: `${UPGRADE.url}${UPGRADE.url.includes("?") ? "&" : "?"}${ask === "topup" ? "topup=1" : `plan=${ask}`}` })
+    since.current = Date.now() - 1
+    setSending(ask)
+    client.send({ type: "feedback.send", text }, target)
+  }
+
+  const title = !paused ? "Plans" : trial || !renews ? "Answers still work. Big jobs wait for a plan." : <>Answers still work. Big jobs wait until <span className="tabular">{renewsOn(renews)}</span>.</>
+
+  return (
+    <DetailCard
+      open={open}
+      onOpenChange={(o) => !o && openDetail(null)}
+      container={container}
+      layoutId={morphId({ kind: "plan", id: paused ? "paused" : "change" })}
+      title={title}
+      footer={asked ? (
+        <motion.p {...blurIn} role="status" className="flex items-center gap-2 text-body">
+          <Check className="size-4 text-lime-600 dark:text-lime" /> {asked === "topup" ? "We'll add it and let you know." : "We'll switch your plan and let you know."}
+        </motion.p>
+      ) : undefined}
+    >
+      <div className="@container">
+        <AnimatePresence mode="popLayout" initial={false}>
+          {view === "landing" ? (
+            <motion.div key="landing" {...blurIn} className="flex flex-col gap-2 pt-1 @md:flex-row">
+              <Button size="lg" className="flex-1 rounded-full" disabled={sending !== null || asked === "topup"} aria-busy={sending === "topup" || undefined} onClick={() => request("topup", `I'd like to add more this month ($${TOP_UP.price}).`)}>
+                <Swap on={asked === "topup"}>{`Add more this month — $${TOP_UP.price}`}</Swap>
+              </Button>
+              {!top && <Button size="lg" variant="outline" className="flex-1 rounded-full" onClick={() => setView("plans")}>Get a bigger plan</Button>}
+            </motion.div>
+          ) : (
+            <motion.ul key="plans" {...blurIn} className="grid gap-2.5 @md:grid-cols-3">
+              {PLANS.map((plan, i) => {
+                const mine = i === current
+                const up = current < 0 || i > current
+                return (
+                  <li
+                    key={plan.id}
+                    aria-current={mine || undefined}
+                    className={cn("flex min-w-0 flex-col rounded-[14px] border p-3.5", mine ? "border-foreground/20 bg-muted/50" : "bg-card")}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="truncate text-body font-semibold">{plan.name}</h3>
+                      {mine && <span className="shrink-0 text-meta font-medium text-muted-foreground">Current</span>}
+                    </div>
+                    <p className="mt-2 text-[24px] leading-[28px] font-semibold tracking-[-0.025em] tabular">${plan.price}<span className="ml-0.5 text-small font-normal tracking-normal text-muted-foreground">/mo</span></p>
+                    {plan.size && <p className="mt-1.5 text-small text-muted-foreground">About <span className="font-medium text-foreground tabular">{plan.size}×</span> Remy</p>}
+                    <div className="mt-auto flex items-center pt-4">
+                      {mine ? (
+                        usage && <span className="flex h-7 items-center text-small text-muted-foreground tabular">{planPercent(usage)}% used</span>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant={up ? "default" : "outline"}
+                          className="w-full rounded-full"
+                          disabled={sending !== null || asked === plan.id}
+                          aria-busy={sending === plan.id || undefined}
+                          onClick={() => request(plan.id, `I'd like to ${up ? "upgrade" : "switch"} to ${plan.name}.`)}
+                        >
+                          <Swap on={asked === plan.id}>{up ? "Upgrade" : "Switch"}</Swap>
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                )
+              })}
+            </motion.ul>
+          )}
+        </AnimatePresence>
+        <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
+      </div>
+    </DetailCard>
+  )
+}
+
+/** A button's label turning into Requested once the ask is through. */
+function Swap({ on, children }: { on: boolean; children: string }) {
+  return (
+    <AnimatePresence mode="popLayout" initial={false}>
+      <motion.span key={on ? "on" : "off"} {...blurIn} className="flex items-center gap-1">
+        {on ? <><Check /> Requested</> : children}
+      </motion.span>
+    </AnimatePresence>
+  )
+}
+
+/** The 80% notice as one quiet toast, once per usage.notice, and the soft landing when the month is used up. */
+export function PlanEvents() {
+  const { planEvent, usage } = useRemyState()
+  useEffect(() => {
+    if (!planEvent) return
+    if (planEvent.kind === "paused") return openDetail({ kind: "plan", id: "paused" })
+    const of = usage?.plan === TRIAL.id ? "your trial" : "this month's plan"
+    toast(`You've used ${usage ? planPercent(usage) : 80}% of ${of}`, { id: "plan-notice", duration: 8000, action: { label: "See plans", onClick: () => openDetail({ kind: "plan", id: "change" }) } })
+  }, [planEvent?.at])
+  return null
+}

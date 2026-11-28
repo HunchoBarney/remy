@@ -38,4 +38,20 @@ describe("RemyClient", () => {
     expect(s.agenda.map((a) => a.id)).toEqual(["e"])
     for (const value of [s.turns, s.facts, s.quick, s.feed, s.partial, s.apps, s.suggestions, s.features, s.mutes, s.tasks?.lists, s.tasks?.tasks, s.calendar?.calendars, s.calendar?.events]) expect(Array.isArray(value)).toBe(true)
   })
+
+  it("opens the paused sheet once per month, though the brain repeats usage.paused after each request", () => {
+    const { client, push } = harness()
+    const usage = { plan: "pro", month: "2026-11", budget: { cents: 6000, limit: 6000 }, today: { cents: 0, guard: 400 }, speed: { cents: 0, allowance: 100 }, tasks: 9, percent: 100 }
+    push({ type: "usage.paused", usage, live: { seconds: 60, limit: 42_000 }, resets_at: 1 })
+    const first = client.state.planEvent
+    expect(first?.kind).toBe("paused")
+    expect(client.state.usage?.live?.seconds).toBe(60)
+    vi.advanceTimersByTime(5)
+    push({ type: "usage.paused", usage, resets_at: 1 })
+    expect(client.state.planEvent).toBe(first)
+    push({ type: "usage.paused", usage: { ...usage, month: "2026-12" }, resets_at: 2 })
+    expect(client.state.planEvent).not.toBe(first)
+    push({ type: "usage", usage: { ...usage, budget: { cents: 6000, limit: 6500 }, percent: 92 } })
+    expect(client.state.usage?.percent).toBe(92)
+  })
 })
