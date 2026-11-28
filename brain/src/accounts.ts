@@ -146,12 +146,11 @@ export class Accounts {
     }
     const row = hash ? this.sql.exec("SELECT id, name, revoked_at, code_install FROM accounts WHERE code = ?", hash).toArray()[0] : undefined;
     if (!row) {
-      if (tries(ALL) >= ALL_TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
       this.sql.exec("DELETE FROM redeem_tries WHERE hour < ?", hour);
       for (const key of [install, ALL]) {
         this.sql.exec("INSERT INTO redeem_tries (install, hour, count) VALUES (?, ?, 1) ON CONFLICT (install, hour) DO UPDATE SET count = count + 1", key, hour);
       }
-      return { status: 400, error: "invalid" };
+      return tries(ALL) > ALL_TRIES_PER_HOUR ? { status: 429, error: "rate_limited" } : { status: 400, error: "invalid" };
     }
     const account = { id: row.id as string, ...(row.name ? { name: row.name as string } : {}) };
     if (row.revoked_at !== null || (row.code_install !== null && row.code_install !== install)) return { status: 410, error: "used_up" };

@@ -179,6 +179,18 @@ test("JARA-147-05/21: installs are free, so past 100 wrong codes an hour across 
   assert.deepEqual(await accounts.redeem("guesser-new", "REMY-ZZZZ-ZZZY", now + hour), { status: 400, error: "invalid" });
 });
 
+test("JARA-147-21: a wrong code past the global limit still counts against its install, so the lockout never lifts the per-install limit", async () => {
+  const accounts = new Accounts(memorySql());
+  const now = Date.now();
+  for (let n = 0; n < 10; n++) {
+    for (let guess = 0; guess < 10; guess++) await accounts.redeem(`flooder-${n}`, "REMY-ZZZZ-ZZZZ", now);
+  }
+  for (let guess = 0; guess < 10; guess++) assert.deepEqual(await accounts.redeem("guesser", "REMY-ZZZZ-ZZZY", now), { status: 429, error: "rate_limited" });
+  const { code } = await accounts.invite({});
+  assert.deepEqual(await accounts.redeem("guesser", code, now), { status: 429, error: "rate_limited" });
+  assert.equal("account" in await accounts.redeem("tester", code, now), true);
+});
+
 test("KAR-243: an account from before single-use codes keeps its Mac, and the installs it signed out can't use the old code", async () => {
   const sql = memorySql();
   const before = new Accounts(sql);
