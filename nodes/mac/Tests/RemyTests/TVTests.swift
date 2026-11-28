@@ -324,6 +324,7 @@ struct TVLinkTests {
         let store = defaults(name)
         store.set("192.168.1.154", forKey: "tv.host")
         store.set("amzn.dmgr:AD5C", forKey: "tv.service")
+        store.set("1c:93:c4:8c:0a:c9", forKey: "tv.mac")
         let keys = MemoryTVKeys()
         _ = keys.save(testKey)
         let link = TVLink(defaults: defaults(name), keys: keys, dial: { host in
@@ -437,6 +438,19 @@ struct TVLinkTests {
         #expect(store.string(forKey: "tv.host") == "192.168.1.246")
     }
 
+    @Test func withNoPinnedMACASleepingTVIsNeverSwappedForWhatAdvertisesItsName() async {
+        let name = suite()
+        let store = defaults(name)
+        store.set("192.168.1.246", forKey: "tv.host")
+        store.set("amzn.dmgr:AD5C", forKey: "tv.service")
+        let dialled = OSAllocatedUnfairLock(initialState: [String]())
+        let link = TVLink(defaults: defaults(name), keys: MemoryTVKeys(), dial: { host in dialled.withLock { $0.append(host) }; throw ADBError.unreachable },
+                          discover: { _ in ("192.168.1.170", "amzn.dmgr:AD5C") }, wakeOnLAN: { _, _ in }, macAddress: { _ in "02:00:00:00:00:01" })
+        await #expect(throws: TVError.off("192.168.1.246")) { _ = try await link.shell("echo") }
+        #expect(dialled.withLock { $0 } == ["192.168.1.246"])
+        #expect(store.string(forKey: "tv.host") == "192.168.1.246")
+    }
+
     @Test func aSavedAddressOffHisNetworkIsNeverDialled() async {
         let name = suite()
         defaults(name).set("8.8.8.8", forKey: "tv.host")
@@ -505,12 +519,13 @@ struct TVLinkTests {
         let store = defaults(name)
         store.set("192.168.1.154", forKey: "tv.host")
         store.set("amzn.dmgr:AD5C", forKey: "tv.service")
+        store.set("1c:93:c4:8c:0a:c9", forKey: "tv.mac")
         let keys = MemoryTVKeys()
         _ = keys.save(testKey)
         let link = TVLink(defaults: defaults(name), keys: keys, dial: { host in
             guard host == "192.168.1.170" else { throw ADBError.refused }
             return FakeADBDevice(trusting: [SecKeyCopyPublicKey(testKey.privateKey)!]) { _ in "ok" }
-        }, discover: { service in service == "amzn.dmgr:AD5C" ? ("192.168.1.170", "amzn.dmgr:AD5C") : nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in nil })
+        }, discover: { service in service == "amzn.dmgr:AD5C" ? ("192.168.1.170", "amzn.dmgr:AD5C") : nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in "1c:93:c4:8c:0a:c9" })
         #expect(try await link.shell("echo") == "ok")
         #expect(store.string(forKey: "tv.host") == "192.168.1.170")
     }
