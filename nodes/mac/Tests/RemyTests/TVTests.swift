@@ -844,7 +844,7 @@ struct TVToolTests {
         let asked = await call(tv, "tv_setup", ["host": "192.168.1.170"], tools: tools)
         #expect(asked.consent == "Switch the TV from 192.168.1.154 to 192.168.1.170?")
         #expect(tv.setupHost == nil)
-        #expect(await call(tv, "tv_setup", ["host": "192.168.1.170", "approved": .string(asked.consent!)], tools: tools).ok)
+        #expect(await call(tv, "tv_setup", ["host": "192.168.1.170", "approval": .string(asked.consentToken!)], tools: tools).ok)
         #expect(tv.setupHost == "192.168.1.170")
     }
 
@@ -856,7 +856,7 @@ struct TVToolTests {
         #expect(asked.consent == "What answers at 192.168.1.154 isn't the Fire TV Remy was set up with. Set it up as your TV now?")
         #expect(tv.setupHost == nil)
         #expect(await call(tv, "tv_setup", [:]).error?.hasPrefix("What answers at 192.168.1.154") == true)
-        #expect(await call(tv, "tv_setup", ["host": "192.168.1.154", "approved": .string(asked.consent!)], tools: tools).ok)
+        #expect(await call(tv, "tv_setup", ["host": "192.168.1.154", "approval": .string(asked.consentToken!)], tools: tools).ok)
         #expect(tv.setupHost == "192.168.1.154" && tv.replaced)
     }
 
