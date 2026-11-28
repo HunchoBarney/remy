@@ -476,10 +476,30 @@ struct TVToolTests {
         #expect(tv.keyevents == ["input keyevent 20"])
     }
 
+    @Test func selectGoesInAloneSoTheCheckSeesWhatItChooses() async {
+        let tv = FakeTV()
+        tv.ui = #"<hierarchy><node text="Rent HD $3.99" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
+        #expect(await call(tv, "tv_key", ["keys": ["right", "select"]]).ok == false)
+        #expect(await call(tv, "tv_key", ["keys": ["select"], "times": 2]).ok == false)
+        #expect(tv.keyevents.isEmpty)
+    }
+
+    @Test func enterAfterTypingGetsTheSameCheckAsSelect() async {
+        let tv = FakeTV()
+        tv.ui = #"<hierarchy><node text="Rent HD $3.99" focused="true" bounds="[0,0][10,10]" /></hierarchy>"#
+        let tools = NodeTools()
+        let asked = await call(tv, "tv_type", ["text": "x", "submit": true], tools: tools)
+        #expect(asked.consent == "Select “Rent HD $3.99” on the TV? It may buy, rent or subscribe.")
+        #expect(tv.commands.filter { $0.hasPrefix("input") }.isEmpty)
+        let done = await call(tv, "tv_type", ["text": "x", "submit": true, "approved": .string(asked.consent!)], tools: tools)
+        #expect(done.ok && tv.commands.filter { $0.hasPrefix("input") } == ["input text 'x'", "input keyevent 66"])
+        #expect(await call(tv, "tv_type", ["text": "x"]).ok)
+    }
+
     @Test func typingGoesInAsInputTextWithSpacesEscaped() async {
         let tv = FakeTV()
         #expect(await call(tv, "tv_type", ["text": "lofi beats", "submit": true]).text == "Typed “lofi beats” on the TV and pressed enter.")
-        #expect(tv.commands == ["input text 'lofi%sbeats'", "input keyevent 66"])
+        #expect(tv.commands.filter { $0.hasPrefix("input") } == ["input text 'lofi%sbeats'", "input keyevent 66"])
         #expect(TV.typed("it's") == "'it'\\''s'")
         #expect(TV.typed("café") == nil && TV.typed("") == nil)
     }

@@ -70,6 +70,7 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
   if (tool === "window") return args.action === "quit_app";
   if (tool === "system") return args.action === "wifi" && args.on === false;
   if (tool === "set_bluetooth") return args.on === false;
+  if (tool === "tv_type") return args.submit === true;
   if (tool === "tv_key") return Array.isArray(args.keys) && args.keys.some((key) => ["select", "ok", "center", "enter"].includes(String(key)));
   if (tool === "computer") {
     const kind = (args.action as { type?: string } | undefined)?.type ?? "";

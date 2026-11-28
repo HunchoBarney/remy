@@ -139,7 +139,7 @@ enum TV {
             case "tv_status": return NodeResult(text: try await status(tv))
             case "tv_open": return try await open(args, tv: tv)
             case "tv_key": return try await press(args, tv: tv, confirm: confirm)
-            case "tv_type": return try await type(args, tv: tv)
+            case "tv_type": return try await type(args, tv: tv, confirm: confirm)
             case "tv_volume": return try await volume(args, tv: tv)
             case "tv_power": return try await power(args["action"]?.string ?? "", tv: tv)
             case "tv_look": return try await look(tv)
@@ -309,8 +309,13 @@ enum TV {
         if let unknown = names.first(where: { keys[$0] == nil }) {
             return .failed("The remote has no \(unknown) button. It has \(keys.keys.sorted().joined(separator: ", ")).")
         }
-        if names.contains(where: presses.contains), let question = try await pressCheck(tv), let ask = confirm(question) { return ask }
         let times = min(max(args["times"]?.integer ?? 1, 1), 20)
+        if names.contains(where: presses.contains) {
+            guard names.count == 1, times == 1 else {
+                return .failed("Press select on its own, once, after the arrows have moved the focus, so I can check what it chooses.")
+            }
+            if let question = try await pressCheck(tv), let ask = confirm(question) { return ask }
+        }
         let codes = names.flatMap { name in Array(repeating: String(keys[name]!), count: times) }
         let long = args["long"]?.bool == true && codes.count == 1
         _ = try await tv.shell("input keyevent " + (long ? "--longpress " : "") + codes.joined(separator: " "))
@@ -378,14 +383,16 @@ enum TV {
         return out
     }
 
-    static func type(_ args: [String: JSONValue], tv: TVShell) async throws -> NodeResult {
+    static func type(_ args: [String: JSONValue], tv: TVShell, confirm: (String) -> NodeResult?) async throws -> NodeResult {
         let text = args["text"]?.string ?? ""
+        let submit = args["submit"]?.bool == true
         guard let typed = typed(text) else {
             return .failed(text.isEmpty ? "Say what to type." : "The TV only types plain letters, digits and punctuation.")
         }
+        if submit, let question = try await pressCheck(tv), let ask = confirm(question) { return ask }
         _ = try await tv.shell("input text " + typed)
-        if args["submit"]?.bool == true { _ = try await tv.shell("input keyevent 66") }
-        return NodeResult(text: "Typed “\(text)” on the TV\(args["submit"]?.bool == true ? " and pressed enter" : "").")
+        if submit { _ = try await tv.shell("input keyevent 66") }
+        return NodeResult(text: "Typed “\(text)” on the TV\(submit ? " and pressed enter" : "").")
     }
 
     /// The argument \`input text\` takes for \`text\`: spaces as %s, shell-quoted. Nil for empty or non-ASCII text, which it can't type.

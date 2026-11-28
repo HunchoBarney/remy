@@ -39,6 +39,7 @@ test("each TV action is one node call with a step he can read", () => {
 test("a select on the TV spends an approval; arrows, typing, volume and power don't", () => {
   assert.equal(gated("tv_key", { keys: ["select"] }), true);
   assert.equal(gated("tv_key", { keys: ["down", "ok"] }), true);
+  assert.equal(gated("tv_type", { text: "x", submit: true }), true);
   for (const [tool, args] of [["tv_key", { keys: ["down", "back"] }], ["tv_open", { app: "Netflix" }], ["tv_type", { text: "x" }], ["tv_volume", { action: "up" }], ["tv_power", { action: "off" }], ["tv_status", {}]] as const) {
     assert.equal(gated(tool, args), false, tool);
   }
