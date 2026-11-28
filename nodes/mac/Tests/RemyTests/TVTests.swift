@@ -840,10 +840,11 @@ struct TVToolTests {
         #expect(await call(tv, "tv_setup", ["host": "8.8.8.8"]).ok == false)
         #expect(await call(tv, "tv_setup", ["host": "tv.attacker.example"]).ok == false)
         #expect(tv.setupHost == nil)
-        let tools = NodeTools()
+        let tools = NodeTools(run: AgentRun(id: "tv-switch", label: "TV", slot: 0), consent: LocalConsent())
         let asked = await call(tv, "tv_setup", ["host": "192.168.1.170"], tools: tools)
         #expect(asked.consent == "Switch the TV from 192.168.1.154 to 192.168.1.170?")
         #expect(tv.setupHost == nil)
+        tools.consent.tapped(run: "tv-switch")
         #expect(await call(tv, "tv_setup", ["host": "192.168.1.170", "approval": .string(asked.consentToken!)], tools: tools).ok)
         #expect(tv.setupHost == "192.168.1.170")
     }
@@ -851,11 +852,12 @@ struct TVToolTests {
     @Test func aReplacedTVAtTheSameAddressIsSetUpOnlyAfterHisYes() async {
         let tv = FakeTV()
         tv.pinnedElsewhere = true
-        let tools = NodeTools()
+        let tools = NodeTools(run: AgentRun(id: "tv-replace", label: "TV", slot: 0), consent: LocalConsent())
         let asked = await call(tv, "tv_setup", ["host": "192.168.1.154"], tools: tools)
         #expect(asked.consent == "What answers at 192.168.1.154 isn't the Fire TV Remy was set up with. Set it up as your TV now?")
         #expect(tv.setupHost == nil)
         #expect(await call(tv, "tv_setup", [:]).error?.hasPrefix("What answers at 192.168.1.154") == true)
+        tools.consent.tapped(run: "tv-replace")
         #expect(await call(tv, "tv_setup", ["host": "192.168.1.154", "approval": .string(asked.consentToken!)], tools: tools).ok)
         #expect(tv.setupHost == "192.168.1.154" && tv.replaced)
     }
