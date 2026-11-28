@@ -34,6 +34,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let tools = NodeTools()
     private let tvPairing = TVPairing()
     private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
+    /// Other devices asking to join with this Mac's code.
+    private let deviceJoins = DeviceJoins()
     /// Sign-in reopens at most once a launch, so closing it doesn't loop.
     private var askedToSignIn = false
     private var movedSignInMessage: String?
@@ -82,10 +84,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onRefused = { [weak self] in self?.signInAgain() }
         brain.onHome = { [weak self] message in
             guard let self else { return }
-            if let object = message.foundation as? [String: Any], self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
+            if let object = message.foundation as? [String: Any],
+               self.deviceJoins.fromBrain(object) || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
             self.home.fromBrain(message)
         }
         wireOnboarding()
+        deviceJoins.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }

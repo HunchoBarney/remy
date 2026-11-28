@@ -132,6 +132,7 @@ enum OnboardingHarness {
         let shots: [(String, AnyView, Bool)] = [
             ("01-invite", first(onboarding(0)), true),
             ("02-invite-error", first(onboarding(0) { $0.code = "REMY-7K2D-QX9P"; $0.codeError = Account.RedeemError.invalid.message() }), true),
+            ("02a-link-code-waiting", first(onboarding(0) { $0.code = "K7Q-2XP"; $0.redeeming = true; $0.waitingForAllow = true; $0.waitingFingerprint = "R4TN-7CWE-MQ3K-PZ2A" }), true),
             ("02b-link-code-used", first(onboarding(0) { $0.code = "K7Q-2XP"; $0.codeError = Account.RedeemError.usedUp.message(link: true) }), true),
             recovery,
             ("03-microphone", first(onboarding(1)), true),
@@ -149,6 +150,7 @@ enum OnboardingHarness {
             ("12c-apps-unavailable", first(onboarding(6) { $0.apps.refresh() }), true),
             ("12d-devices-iphone", first(onboarding(7) { devices($0) }), true),
             ("12e-devices-computer", first(onboarding(7) { devices($0, select: .computer) }), true),
+            ("12f0-join-prompt", { let joins = DeviceJoins(); joins.presents = false; joins.fromBrain(["type": "devices.join", "join": "j1", "device": ["id": "pc", "kind": "windows", "name": "Karanvir's PC", "fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": Date.distantFuture.timeIntervalSince1970 * 1000]); return AnyView(JoinPrompt(joins: joins)) }(), false),
             ("12f-devices-joined", first(onboarding(7) { devices($0, joined: [("ios", "Karanvir's iPhone"), ("windows", "Karanvir's PC")]) }), true),
             ("12g-devices-no-tv", first(onboarding(7) { devices($0, tv: false, select: .computer) }), true),
             ("12h-devices-unavailable", first(onboarding(7) { devices($0, error: "unavailable") }), true),
