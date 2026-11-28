@@ -50,6 +50,16 @@ final class FakeRoku: RokuLink {
     }
 }
 
+/// Whatever answers at an address that isn't a Roku: nothing (0), or an HTTP status.
+private struct NotRoku: RokuLink {
+    var status = 0
+
+    func request(_ host: String, _ path: String, post: Bool) async throws -> (status: Int, body: Data) {
+        guard status > 0 else { throw TVError.off(host) }
+        return (status, Data())
+    }
+}
+
 @MainActor
 struct RokuTests {
     private let on = TVSettings(enabled: true, host: "192.168.1.60")
@@ -97,6 +107,37 @@ struct RokuTests {
         #expect(roku.posts == ["keypress/Up", "keypress/Up", "keypress/Select"])
         let unknown = await call(roku, "tv_key", ["key": "captions"])
         #expect(unknown.error?.hasPrefix("The Roku remote has no captions button.") == true)
+    }
+
+    @Test func submitAndASelectInTheStoreAskFirst() async {
+        let roku = FakeRoku()
+        var asked: String?
+        let typed = await call(roku, "tv_type", ["text": "cars", "submit": true]) { asked = $0; return .failed("asked") }
+        #expect(typed.error == "asked" && asked?.contains("doesn't show me its screen") == true && roku.posts.isEmpty)
+        roku.state.withLockUnchecked { $0.front = "11" }
+        asked = nil
+        let store = await call(roku, "tv_key", ["key": "select"]) { asked = $0; return .failed("asked") }
+        #expect(store.error == "asked" && asked?.hasPrefix("Choose this in the Channel Store?") == true && roku.posts.isEmpty)
+        roku.state.withLockUnchecked { $0.front = "837" }
+        asked = nil
+        #expect(await call(roku, "tv_key", ["key": "select"]) { asked = $0; return .failed("asked") }.ok)
+        #expect(asked == nil && roku.posts == ["keypress/Select"])
+    }
+
+    @Test func setupWithAnAddressGoesToWhateverAnswersThere() async {
+        let roku = FakeRoku()
+        var fire = TVSettings(enabled: true, host: "192.168.1.246")
+        fire.brand = TVFound.Brand.fireTV.rawValue
+        var rokuSaved = fire
+        rokuSaved.brand = TVFound.Brand.roku.rawValue
+        #expect(await Roku.meant("tv_setup", ["host": "192.168.1.60"], settings: fire, link: roku))
+        #expect(await Roku.meant("tv_setup", ["host": "192.168.1.246"], settings: rokuSaved, link: NotRoku()) == false)
+        #expect(await Roku.meant("tv_setup", [:], settings: rokuSaved, link: NotRoku()))
+        #expect(await Roku.meant("tv_key", ["key": "home"], settings: fire, link: roku) == false)
+        #expect(await Roku.meant("tv_key", ["key": "home"], settings: rokuSaved, link: NotRoku()))
+        #expect(await Roku.answers("192.168.1.60", link: NotRoku(status: 403)))
+        #expect(await Roku.answers("192.168.1.60", link: NotRoku(status: 404)) == false)
+        #expect(roku.requests == ["GET query/device-info"])
     }
 
     @Test func typingSendsEachCharacterAsALiteral() async {
