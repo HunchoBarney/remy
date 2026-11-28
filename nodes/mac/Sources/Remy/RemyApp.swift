@@ -309,8 +309,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Words the Mac heard after "Hey Remy" with no session open: one exact
     /// command runs here and nothing is said, since he sees it happen. True
     /// when it worked; nil (not one) or false opens Live on the same breath.
+    /// A scroll that keeps going goes to Live, which keeps hearing the room
+    /// for his "stop".
     private func runOnMac(id: String, text: String) async -> Bool? {
         guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
+        if case .keepScrolling = command { return nil }
         home.requested(id: id, text: text)
         local.insert(id)
         return await runLane(command, id: id, text: text).result.ok
