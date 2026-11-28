@@ -76,6 +76,11 @@ enum CodeSurfaces {
         }
     }
 
+    static func canWaitForSpeech(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        if args["x"] != nil || args["y"] != nil { return false }
+        return !["click", "double_click"].contains(tool) || args["element_token"]?.string != nil
+    }
+
     /// What Remy has typed on the line once a step has run: what follows a typed
     /// newline, nothing after a run key, or nil when the step may have put text
     /// there that Remy can't follow. A left click, a scroll, moving the
