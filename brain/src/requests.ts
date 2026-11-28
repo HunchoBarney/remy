@@ -119,6 +119,13 @@ export class TurnLog {
     sql.exec("CREATE INDEX IF NOT EXISTS turns_at ON turns (at)");
   }
 
+  /** Deletes the rows past their 30 days; when the oldest row left expires, undefined when none is left. */
+  prune(now = Date.now()): number | undefined {
+    this.sql.exec("DELETE FROM turns WHERE at < ?", now - KEEP_DAYS * DAY);
+    const oldest = this.sql.exec("SELECT MIN(at) AS at FROM turns").toArray()[0]?.at;
+    return oldest == null ? undefined : Number(oldest) + KEEP_DAYS * DAY;
+  }
+
   add(row: TurnRow, now = Date.now()): void {
     this.sql.exec("DELETE FROM turns WHERE at < ?", now - KEEP_DAYS * DAY);
     this.sql.exec("INSERT OR REPLACE INTO turns (id, at, app, outcome, reason, ms, cents, steps) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -149,7 +156,10 @@ const summary = (row: Record<string, unknown>) => ({
   ...(row.reason ? { reason: row.reason as string } : {}), ms: Number(row.ms), cents: Math.round(Number(row.cents) * 100) / 100,
 });
 
-/** Every home's requests by day, the funnel's milestones and the runs going now, in the Directory. */
+/**
+ * Every home's requests by day, the funnel's milestones and the runs going now, in the Directory. Day rollups are kept
+ * 30 days; milestones, which are only first-seen times, stay until the account is revoked.
+ */
 export class RequestStats {
   /** @param revoked whether a home's account is revoked, so a request still running when it was can't put its rows back. */
   constructor(private readonly sql: Sql, private readonly revoked: (home: string) => boolean = () => false) {
@@ -222,6 +232,14 @@ export class RequestStats {
       groups.set(key, group);
     }
     return [...groups.values()].filter((group) => group.total > 0).sort((a, b) => b.total - a.total);
+  }
+
+  /** Deletes day rollups past their 30 days and runs that never ended; whether any rollup is left to expire. */
+  prune(now = Date.now()): boolean {
+    this.sql.exec("DELETE FROM request_days WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
+    this.sql.exec("DELETE FROM latency_days WHERE day < ?", utcDay(now - KEEP_DAYS * DAY));
+    this.sql.exec("DELETE FROM live_runs WHERE since < ?", now - LIVE_MS);
+    return this.sql.exec("SELECT 1 FROM request_days UNION ALL SELECT 1 FROM latency_days LIMIT 1").toArray().length > 0;
   }
 
   /** Each home's first-seen time for every milestone it has reached. */

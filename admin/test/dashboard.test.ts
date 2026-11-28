@@ -292,6 +292,19 @@ test("the request detail holds the words only when the tester attached it to fee
   assert.equal(((await get(`/api/requests/${plain.id}`)) as { text?: string }).text, undefined);
 });
 
+test("a request opens scoped to its home, an install's home included, and a malformed home is refused", async () => {
+  const { deps } = setup();
+  const homes: (string | undefined)[] = [];
+  const source = { ...deps.source, request: async (id: string, home?: string) => (homes.push(home), deps.source.request(id)) };
+  const get = (path: string) => handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), { ...deps, source });
+  const { requests } = (await (await get("/api/requests?outcome=problems")).json()) as { requests: { id: string }[] };
+  const install = "install:" + "a".repeat(64);
+  assert.equal((await get(`/api/requests/${requests[0].id}?home=${encodeURIComponent(install)}`)).status, 200);
+  assert.equal((await get(`/api/requests/${requests[0].id}?home=acct_${"1".repeat(20)}`)).status, 200);
+  assert.deepEqual(homes, [install, "acct_" + "1".repeat(20)]);
+  assert.equal((await get(`/api/requests/${requests[0].id}?home=install:nothex`)).status, 400);
+});
+
 test("the audit is written before acting: a failed start write stops the action, a failed outcome write doesn't undo it", async () => {
   const { deps, store, log } = setup();
   let calls = 0;

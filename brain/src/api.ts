@@ -1,4 +1,6 @@
 import type { Accounts } from "./accounts.ts";
+import { type DeviceKeys, sentProof } from "./device-keys.ts";
+import { KIND } from "./devices.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
@@ -12,6 +14,10 @@ export interface ApiDeps {
   /** jarvis-keys' answer for this install token: 200, or the status it refused it with. */
   checkInstall(token: string): Promise<number>;
   accounts: Accounts;
+  /** Each install's device key and challenge (src/device-keys.ts). */
+  devices: DeviceKeys;
+  /** Whether redeem refuses an install with no device key (DEVICE_KEYS = "required"). */
+  deviceKeysRequired?: boolean;
   inbox: Inbox;
   /** admin.mjs's bearer token on the public URL (the CLI_TOKEN secret); without it the public URL has no admin routes. */
   cliToken?: string;
@@ -21,6 +27,8 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Puts an account on a paid plan (src/plans.ts), or back on the beta's caps with null; false when there's no such account. */
   setPlan?(id: string, plan: Plan | null): boolean;
+  /** The plan an account is on (src/spend.ts), which its installs carry at jarvis-keys; null on no plan. */
+  planOf?(id: string): Plan | null;
   /** The request log for the dashboard (src/requests.ts): the rollup here, each home's own rows on demand, and spend per day. */
   requests?: {
     stats: RequestStats;
@@ -43,14 +51,20 @@ const HASH = /^[0-9a-f]{64}$/;
 /** InstallAdmin calls the backfill keeps in flight at once: jarvis-keys' RPC drops some when every install is sent together. */
 const ADMIT_AT_ONCE = 4;
 
-/** Sets an install's tier at jarvis-keys; false when it refused or couldn't be reached. */
-async function setTier(admission: InstallAdmin | undefined, install: InstallRef, tier: InstallTier): Promise<boolean> {
+/** Sets an install's tier, and a member's plan, at jarvis-keys; false when it refused or couldn't be reached. No plan is no plan there. */
+async function setTier(admission: InstallAdmin | undefined, install: InstallRef, tier: InstallTier, plan: Plan | null = null): Promise<boolean> {
   if (!admission) return true;
   try {
-    return (await admission.setTier(install, tier)).ok;
+    return (await (plan ? admission.setTier(install, tier, plan) : admission.setTier(install, tier))).ok;
   } catch {
     return false;
   }
+}
+
+/** The tier an install bound to `home` should have at jarvis-keys, and its plan: only a member carries one, its account's. */
+function grantFor(deps: ApiDeps, home: string | null): { tier: InstallTier; plan: Plan | null } {
+  const tier = tierFor(home);
+  return { tier, plan: tier === "member" && home ? deps.planOf?.(home) ?? null : null };
 }
 
 /** Revokes installs at jarvis-keys by their hashes; how many it couldn't. One jarvis-keys never had counts as revoked. */
@@ -102,7 +116,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const { pathname } = new URL(request.url);
   const method = request.method;
   const route = `${method} ${pathname}`;
-  if (!["GET /v1/account", "POST /v1/account/redeem", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
+  if (!["GET /v1/account", "POST /v1/account/redeem", "POST /v1/device/challenge", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
   const token = bearer(request);
   if (!INSTALL_TOKEN.test(token)) return error(401, "unknown_install");
   const status = await deps.checkInstall(token);
@@ -118,10 +132,17 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     case "POST /v1/account/redeem": {
       const body = await readJSON(request, JSON_BYTES);
       if (body instanceof Response) return body;
+      const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
+      if ("refused" in checked) return error(401, checked.refused);
+      const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
+      if (checked.unregistered && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
       const redeemed = await deps.accounts.redeem(install, typeof body.code === "string" ? body.code : "");
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
+      if (checked.unregistered && fresh && !deps.devices.register(install, checked.unregistered)) return error(401, "device_proof_invalid");
+      deps.devices.forget(deps.accounts.strays(redeemed.account.id));
+      const grant = grantFor(deps, redeemed.account.id);
       const [admitted, ...demoted] = await Promise.all([
-        setTier(deps.admission, token, tierFor(redeemed.account.id)),
+        setTier(deps.admission, token, grant.tier, grant.plan),
         ...deps.accounts.strays(redeemed.account.id).map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")),
       ]);
       if (demoted.includes(false)) console.error(JSON.stringify({ event: "demote_failed", installs: demoted.filter((ok) => !ok).length }));
@@ -129,7 +150,11 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
         console.error(JSON.stringify({ event: "admit_failed" }));
         return error(503, "unavailable");
       }
-      return json({ account: redeemed.account });
+      return json({ account: redeemed.account, ...(checked.unregistered ? { device_key: fresh ? "registered" : "relink_required" } : {}) });
+    }
+    case "POST /v1/device/challenge": {
+      const challenge = deps.devices.challenge(install);
+      return challenge ? json(challenge) : error(429, "rate_limited");
     }
     case "POST /v1/feedback": {
       const body = await readJSON(request, JSON_BYTES);
@@ -222,28 +247,34 @@ async function requestRoutes(pathname: string, query: URLSearchParams, limit: nu
  * The backfill: puts every install the brain knows at its tier in jarvis-keys, so turning anonymous access off
  * there leaves no admitted Mac behind. A bound install gets its home's tier (the owner's developer, an account's
  * member); one that signed in to an account and was moved off it, or sits in a pre-account install home, gets none;
- * one of a revoked account is revoked. Each is read back. Safe to run again; `dry` only reads.
+ * one of a revoked account is revoked. A member also carries its account's plan, so a plan that differs there needs
+ * a fix too. Each is read back. Safe to run again; `dry` only reads.
  */
 async function admit(deps: ApiDeps, dry: boolean) {
   const admission = deps.admission;
   if (!admission) return { error: "no_keys_admin" };
-  const wanted = new Map<string, InstallTier | "revoked">();
-  for (const row of deps.accounts.installs()) wanted.set(row.install, tierFor(row.home));
+  type Want = { tier: InstallTier | "revoked"; plan: Plan | null };
+  const wanted = new Map<string, Want>();
+  for (const row of deps.accounts.installs()) wanted.set(row.install, grantFor(deps, row.home));
   for (const account of deps.accounts.list()) {
-    for (const install of deps.accounts.strays(account.id)) wanted.set(install, account.revoked ? "revoked" : "none");
+    for (const install of deps.accounts.strays(account.id)) wanted.set(install, { tier: account.revoked ? "revoked" : "none", plan: null });
   }
   const entries = [...wanted];
   const rows: { install: string; want: InstallTier | "revoked"; ok: boolean }[] = [];
   let next = 0;
-  const one = async ([install, want]: [string, InstallTier | "revoked"]) => {
+  const one = async ([install, { tier: want, plan }]: [string, Want]) => {
     const tokenHash = install;
+    const wantPlan = want === "member" ? { wantPlan: plan } : {};
     try {
-      if (!dry) await (want === "revoked" ? admission.revoke({ tokenHash }) : admission.setTier({ tokenHash }, want));
+      if (!dry) {
+        if (want === "revoked") await admission.revoke({ tokenHash });
+        else await (plan ? admission.setTier({ tokenHash }, want, plan) : admission.setTier({ tokenHash }, want));
+      }
       const state = await admission.getInstall({ tokenHash });
-      const ok = state.ok && (want === "revoked" ? state.revoked : state.tier === want && !state.revoked);
-      return { install: install.slice(0, 12), want, ...(state.ok ? { tier: state.tier, revoked: state.revoked } : { error: state.error }), ok };
+      const ok = state.ok && (want === "revoked" ? state.revoked : state.tier === want && (state.plan ?? null) === plan && !state.revoked);
+      return { install: install.slice(0, 12), want, ...wantPlan, ...(state.ok ? { tier: state.tier, plan: state.plan ?? null, revoked: state.revoked } : { error: state.error }), ok };
     } catch {
-      return { install: install.slice(0, 12), want, error: "unreachable", ok: false };
+      return { install: install.slice(0, 12), want, ...wantPlan, error: "unreachable", ok: false };
     }
   };
   await Promise.all(Array.from({ length: Math.min(ADMIT_AT_ONCE, entries.length) }, async () => {
@@ -300,6 +331,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const issued = await deps.accounts.reissue(reissue[1]);
     if (!issued) return error(404, "not_found");
     for (const install of holders) deps.accounts.unbind(install);
+    deps.devices.forget(holders);
     if (holders.length) await deps.signOut?.(issued.account.id);
     return json({ ...issued, signedOut: holders.length }, 201);
   }
@@ -309,14 +341,15 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const id = revoke[1];
     if (!deps.accounts.revoke(id)) return error(404, "not_found");
     const installs = deps.accounts.strays(id);
+    deps.devices.forget(installs);
     const failed = await revokeAll(deps.admission, installs);
+    deps.inbox.forget(id);
     try {
       await (deps.wipe ?? deps.signOut)?.(id);
     } catch {
       return error(502, "wipe_failed");
     }
     deps.requests?.stats.forget(id);
-    deps.inbox.forget(id);
     return json({ id, revoked: true, installs: installs.length - failed, failed });
   }
   const plan = /^\/admin\/accounts\/([^/]+)\/plan$/.exec(pathname);
@@ -324,12 +357,24 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const body = await readJSON(request, JSON_BYTES);
     if (body instanceof Response) return body;
     if (body.plan !== null && !isPlan(body.plan)) return error(400, "invalid");
-    if (!deps.setPlan(plan[1], body.plan)) return error(404, "not_found");
-    return json({ id: plan[1], plan: body.plan });
+    const id = plan[1];
+    if (!deps.setPlan(id, body.plan)) return error(404, "not_found");
+    const installs = deps.accounts.installs(id).map((row) => row.install);
+    const set = await Promise.all(installs.map((tokenHash) => setTier(deps.admission, { tokenHash }, "member", body.plan as Plan | null)));
+    const failed = set.filter((ok) => !ok).length;
+    if (failed) console.error(JSON.stringify({ event: "plan_sync_failed", installs: failed }));
+    return json({ id, plan: body.plan, installs: installs.length - failed, failed });
   }
   if (method === "GET" && pathname === "/admin/installs") {
     const home = new URL(request.url).searchParams.get("home") ?? undefined;
-    return json({ installs: deps.accounts.installs(home) });
+    return json({ installs: deps.accounts.installs(home).map((row) => ({ ...row, deviceKey: deps.devices.key(row.install) !== null })) });
+  }
+  const reset = /^\/admin\/installs\/([^/]+)\/device-key\/reset$/.exec(pathname);
+  if (method === "POST" && reset) {
+    if (!HASH.test(reset[1])) return error(400, "invalid");
+    deps.devices.forget([reset[1]]);
+    console.log(JSON.stringify({ event: "device_key_reset", install: reset[1].slice(0, 12) }));
+    return json({ install: reset[1], deviceKey: false });
   }
   const unbind = /^\/admin\/installs\/([^/]+)\/revoke$/.exec(pathname);
   if (method === "POST" && unbind) {
@@ -338,6 +383,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (!deps.accounts.home(install)) return error(404, "not_found");
     if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
     const home = deps.accounts.unbind(install)!;
+    deps.devices.forget([install]);
     await deps.signOut?.(home);
     return json({ install, home, revoked: true });
   }
@@ -345,7 +391,8 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "POST" && (owned || pathname === "/admin/owner-code") && !deps.ownerGrant) return error(403, "owner_grant_off");
   if (method === "POST" && owned) {
     const install = owned[1];
-    if (!HASH.test(install)) return error(400, "invalid");
+    const kind = new URL(request.url).searchParams.get("kind");
+    if (!HASH.test(install) || (kind !== null && !Object.hasOwn(KIND, kind))) return error(400, "invalid");
     const bound = deps.accounts.home(install);
     if (bound && bound !== OWNER && !bound.startsWith("install:")) return error(409, "already_bound");
     if (deps.admission) {
@@ -361,13 +408,15 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (!(await setTier(deps.admission, { tokenHash: install }, "developer"))) return error(502, "keys_unavailable");
     const current = deps.accounts.home(install);
     if (current !== bound) {
-      if (!(await setTier(deps.admission, { tokenHash: install }, tierFor(current)))) console.error(JSON.stringify({ event: "restore_tier_failed", install: install.slice(0, 12) }));
+      const grant = grantFor(deps, current);
+      if (!(await setTier(deps.admission, { tokenHash: install }, grant.tier, grant.plan))) console.error(JSON.stringify({ event: "restore_tier_failed", install: install.slice(0, 12) }));
       return error(409, "already_bound");
     }
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);
-    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
-    return json({ install, home: OWNER, tier: "developer" });
+    if (kind) deps.accounts.setKind(install, kind);
+    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(kind ? { kind } : {}) }));
+    return json({ install, home: OWNER, tier: "developer", ...(kind ? { kind } : {}) });
   }
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
   if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));

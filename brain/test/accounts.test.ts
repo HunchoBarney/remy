@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts, normalizeCode } from "../src/accounts.ts";
+import { DeviceKeys } from "../src/device-keys.ts";
 import { admin, api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
 import { type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
 import { Inbox, redact } from "../src/inbox.ts";
+import { isPlan, type Plan } from "../src/plans.ts";
 import { memorySql } from "./sqlite.ts";
 
 const install = (n: number) => `jv1_${String(n).repeat(43).slice(0, 43)}`;
@@ -15,19 +17,23 @@ const CLI = "cli-secret";
 /** jarvis-keys' InstallAdmin, keyed by the token's hash: each install's tier and whether it's revoked, and every call made. */
 function keysAdmin() {
   const installs = new Map<string, { tier: InstallTier | null; revoked: boolean }>();
+  const plans = new Map<string, Plan>();
   const calls: string[] = [];
   let down = false;
   const hash = async (install: InstallRef) => (typeof install === "string" ? sha256(install) : install.tokenHash);
   const state = (key: string): InstallState => {
     const found = installs.get(key) ?? { tier: null, revoked: false };
-    return { ok: true, installID: key.slice(0, 8), ...found };
+    return { ok: true, installID: key.slice(0, 8), ...found, plan: plans.get(key) ?? null };
   };
   const admin: InstallAdmin = {
-    async setTier(install, tier) {
+    async setTier(install, tier, plan) {
       if (down) throw new Error("unreachable");
       const key = await hash(install);
-      calls.push(`setTier ${key.slice(0, 8)} ${tier}`);
+      calls.push(`setTier ${key.slice(0, 8)} ${tier}${plan === undefined ? "" : ` ${plan}`}`);
+      if (plan !== undefined && (tier !== "member" || !isPlan(plan))) return { ok: false, error: "unknown_plan" };
       installs.set(key, { tier, revoked: installs.get(key)?.revoked ?? false });
+      if (plan) plans.set(key, plan);
+      else plans.delete(key);
       return state(key);
     },
     async revoke(install) {
@@ -42,7 +48,7 @@ function keysAdmin() {
       return state(await hash(install));
     },
   };
-  return { admin, installs, calls, outage: (on: boolean) => { down = on; } };
+  return { admin, installs, plans, calls, outage: (on: boolean) => { down = on; } };
 }
 
 function brain(statuses: Record<string, number> = {}) {
@@ -53,6 +59,7 @@ function brain(statuses: Record<string, number> = {}) {
   const deps: ApiDeps = {
     checkInstall: async (token) => statuses[token] ?? 200,
     accounts: new Accounts(sql),
+    devices: new DeviceKeys(sql),
     inbox: new Inbox(sql),
     cliToken: CLI,
     ownerGrant: true,
@@ -72,7 +79,7 @@ function brain(statuses: Record<string, number> = {}) {
     return { status: reply.status, body: await reply.json().catch(() => null) as Record<string, any> | null };
   };
   const invite = async (body: Record<string, unknown> = {}) => (await call("POST", "/admin/invites", ADMIN, body)).body as { code: string; account: { id: string; name?: string } };
-  const routing = { checkInstall: deps.checkInstall, directory: { home: async (key: string) => deps.accounts.home(key) } };
+  const routing = { checkInstall: deps.checkInstall, directory: { home: async (key: string) => deps.accounts.home(key), proof: async (key: string) => deps.devices.check(key, "node", {}, false) } };
   const connect = (token: string) => route(new Request("https://brain/v1/node", { headers: { authorization: `Bearer ${token}` } }), routing);
   const tier = async (token: string) => keys.installs.get(await sha256(token)) ?? { tier: null, revoked: false };
   /** A new code for an account, from the owner's reissue. */
@@ -81,6 +88,124 @@ function brain(statuses: Record<string, number> = {}) {
   const signIn = async (...ns: number[]) => { for (const n of ns) deps.accounts.bind(await sha256(install(n)), OWNER); };
   return { sql, deps, call, invite, connect, signedOut, wiped, keys, tier, signIn, reissue };
 }
+
+/** A brain whose accounts keep plans the way the Directory's Spend.plans does, and jarvis-keys' plan for a token. */
+function planned() {
+  const b = brain();
+  const stored = new Map<string, Plan>();
+  b.deps.setPlan = (id, plan) => {
+    if (!b.deps.accounts.list().some((account) => account.id === id)) return false;
+    if (plan) stored.set(id, plan);
+    else stored.delete(id);
+    return true;
+  };
+  b.deps.planOf = (id) => stored.get(id) ?? null;
+  const planAt = async (token: string) => b.keys.plans.get(await sha256(token)) ?? null;
+  const short = async (token: string) => (await sha256(token)).slice(0, 8);
+  return { ...b, stored, planAt, short };
+}
+
+test("KAR-262: signing in passes the account's plan to jarvis-keys, and an account on no plan passes none", async () => {
+  const { call, invite, keys, planAt, short } = planned();
+  const sam = await invite();
+  assert.deepEqual((await call("POST", `/admin/accounts/${sam.account.id}/plan`, ADMIN, { plan: "max" })).body, { id: sam.account.id, plan: "max", installs: 0, failed: 0 });
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code: sam.code })).status, 200);
+  const kim = await invite();
+  assert.equal((await call("POST", "/v1/account/redeem", install(2), { code: kim.code })).status, 200);
+  assert.deepEqual(keys.calls, [`setTier ${await short(install(1))} member max`, `setTier ${await short(install(2))} member`]);
+  assert.deepEqual([await planAt(install(1)), await planAt(install(2))], ["max", null]);
+});
+
+test("KAR-262: setting a plan stores it and puts every Mac on the account on it at jarvis-keys; no plan is passed as none", async () => {
+  const { call, invite, keys, deps, tier, planAt, short, stored } = planned();
+  const sam = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code: sam.code });
+  deps.accounts.bind(await sha256(install(2)), sam.account.id);
+  const other = await invite();
+  await call("POST", "/v1/account/redeem", install(3), { code: other.code });
+  keys.calls.length = 0;
+  assert.deepEqual(await call("POST", `/admin/accounts/${sam.account.id}/plan`, ADMIN, { plan: "pro" }), { status: 200, body: { id: sam.account.id, plan: "pro", installs: 2, failed: 0 } });
+  assert.equal(stored.get(sam.account.id), "pro");
+  assert.deepEqual(keys.calls.sort(), [`setTier ${await short(install(1))} member pro`, `setTier ${await short(install(2))} member pro`].sort());
+  assert.deepEqual([await planAt(install(1)), await planAt(install(2)), await planAt(install(3))], ["pro", "pro", null]);
+  assert.deepEqual((await tier(install(2))).tier, "member");
+  keys.calls.length = 0;
+  assert.deepEqual((await call("POST", `/admin/accounts/${sam.account.id}/plan`, ADMIN, { plan: null })).body, { id: sam.account.id, plan: null, installs: 2, failed: 0 });
+  assert.deepEqual(keys.calls.sort(), [`setTier ${await short(install(1))} member`, `setTier ${await short(install(2))} member`].sort());
+  assert.deepEqual([await planAt(install(1)), await planAt(install(2))], [null, null]);
+  assert.equal(stored.has(sam.account.id), false);
+});
+
+test("KAR-262: a Mac jarvis-keys couldn't move to the new plan is reported as failed, and the brain keeps the plan", async () => {
+  const { call, invite, keys, deps, planAt, stored } = planned();
+  const sam = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code: sam.code });
+  deps.accounts.bind(await sha256(install(2)), sam.account.id);
+  const broken = await sha256(install(2));
+  const real = keys.admin.setTier;
+  keys.admin.setTier = async (ref, wanted, plan) => {
+    if (typeof ref !== "string" && ref.tokenHash === broken) throw new Error("rpc dropped");
+    return real(ref, wanted, plan);
+  };
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual(await call("POST", `/admin/accounts/${sam.account.id}/plan`, ADMIN, { plan: "max" }), { status: 200, body: { id: sam.account.id, plan: "max", installs: 1, failed: 1 } });
+  } finally {
+    console.error = errors;
+  }
+  assert.equal(stored.get(sam.account.id), "max");
+  assert.deepEqual([await planAt(install(1)), await planAt(install(2))], ["max", null]);
+  deps.admission = undefined;
+  assert.deepEqual((await call("POST", `/admin/accounts/${sam.account.id}/plan`, ADMIN, { plan: "standard" })).body, { id: sam.account.id, plan: "standard", installs: 2, failed: 0 });
+  assert.equal(stored.get(sam.account.id), "standard");
+});
+
+test("KAR-262: the backfill counts a member on the wrong plan as needing a fix, reports it on a dry run, and fixes it", async () => {
+  const { call, invite, keys, deps, planAt, stored, short } = planned();
+  deps.accounts.bind(await sha256(install(1)), OWNER);
+  const sam = await invite();
+  await call("POST", "/v1/account/redeem", install(2), { code: sam.code });
+  const kim = await invite();
+  await call("POST", "/v1/account/redeem", install(3), { code: kim.code });
+  stored.set(sam.account.id, "pro");
+  await keys.admin.setTier({ tokenHash: await sha256(install(1)) }, "developer");
+  keys.calls.length = 0;
+  const dry = (await call("POST", "/admin/admit?dry=1", ADMIN)).body;
+  assert.deepEqual([dry?.total, dry?.ok], [3, 2]);
+  const wrong = dry?.installs.find((row: { ok: boolean }) => !row.ok);
+  assert.deepEqual([wrong.want, wrong.wantPlan, wrong.tier, wrong.plan], ["member", "pro", "member", null]);
+  assert.equal(dry?.installs.find((row: { want: string }) => row.want === "developer").wantPlan, undefined);
+  assert.deepEqual(keys.calls, []);
+  const done = (await call("POST", "/admin/admit", ADMIN)).body;
+  assert.deepEqual([done?.total, done?.ok], [3, 3]);
+  assert.ok(keys.calls.includes(`setTier ${await short(install(1))} developer`));
+  assert.ok(keys.calls.includes(`setTier ${await short(install(2))} member pro`));
+  assert.ok(keys.calls.includes(`setTier ${await short(install(3))} member`));
+  assert.deepEqual([await planAt(install(2)), await planAt(install(3))], ["pro", null]);
+});
+
+test("KAR-262: when a Mac signs in to an account while the owner's grant runs, its member tier is put back with the account's plan", async () => {
+  const { call, invite, keys, deps, planAt, stored, short } = planned();
+  const sam = await invite();
+  stored.set(sam.account.id, "max");
+  const hash = await sha256(install(1));
+  const real = keys.admin.setTier;
+  keys.admin.setTier = async (ref, wanted, plan) => {
+    const state = await real(ref, wanted, plan);
+    if (wanted === "developer") deps.accounts.bind(hash, sam.account.id);
+    return state;
+  };
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual(await call("POST", `/admin/installs/${hash}/owner`, ADMIN), { status: 409, body: { error: "already_bound" } });
+  } finally {
+    console.error = errors;
+  }
+  assert.deepEqual(keys.calls, [`setTier ${await short(install(1))} developer`, `setTier ${await short(install(1))} member max`]);
+  assert.equal(await planAt(install(1)), "max");
+});
 
 test("the admin command puts an account on a paid plan and back on the beta's caps, and refuses unknown plans and accounts", async () => {
   const { call, invite, deps } = brain();
@@ -91,9 +216,9 @@ test("the admin command puts an account on a paid plan and back on the beta's ca
     return true;
   };
   const { account } = await invite({ name: "Sam" });
-  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, { plan: "pro" }), { status: 200, body: { id: account.id, plan: "pro" } });
+  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, { plan: "pro" }), { status: 200, body: { id: account.id, plan: "pro", installs: 0, failed: 0 } });
   assert.equal(plans.get(account.id), "pro");
-  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, { plan: null }), { status: 200, body: { id: account.id, plan: null } });
+  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, { plan: null }), { status: 200, body: { id: account.id, plan: null, installs: 0, failed: 0 } });
   assert.equal(plans.get(account.id), null);
   assert.equal((await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, { plan: "gold" })).status, 400);
   assert.equal((await call("POST", `/admin/accounts/${account.id}/plan`, ADMIN, {})).status, 400);
@@ -292,6 +417,16 @@ test("revoking an account deletes the feedback it sent and keeps everyone else's
   assert.deepEqual(sql.exec("SELECT home FROM feedback ORDER BY home").toArray().map((row) => row.home), [account.id, OWNER].sort());
   assert.equal((await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN)).status, 200);
   assert.deepEqual(sql.exec("SELECT text, home FROM feedback").toArray().map((row) => [row.text, row.home]), [["from the owner", OWNER]]);
+});
+
+test("a revoke whose wipe fails has already deleted the account's feedback (J1)", async () => {
+  const { sql, deps, call, invite } = brain();
+  const { code, account } = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  assert.equal((await call("POST", "/v1/feedback", install(1), { text: "from the tester" })).status, 201);
+  deps.wipe = async () => { throw new Error("composio down"); };
+  assert.equal((await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN)).status, 502);
+  assert.deepEqual(sql.exec("SELECT home FROM feedback").toArray(), []);
 });
 
 test("codes are stored only as their hash", async () => {
@@ -556,6 +691,19 @@ test("the owner puts a new Mac of his in his home by its install's hash, with no
   keys.admin.getInstall = async () => ({ ok: false, error: "unknown_install" });
   assert.deepEqual(await call("POST", `/admin/installs/${await sha256(install(5))}/owner`, ADMIN), { status: 404, body: { error: "unknown_install" } });
   assert.equal(deps.accounts.home(await sha256(install(5))), null);
+});
+
+test("bind-owner can register the kind of device an install is; otherwise its first hello's kind is the one every later hello must say", async () => {
+  const { deps, call } = brain();
+  const pc = await sha256(install(1));
+  assert.deepEqual(await call("POST", `/admin/installs/${pc}/owner?kind=toaster`, ADMIN), { status: 400, body: { error: "invalid" } });
+  assert.deepEqual(await call("POST", `/admin/installs/${pc}/owner?kind=windows`, ADMIN), { status: 200, body: { install: pc, home: OWNER, tier: "developer", kind: "windows" } });
+  assert.equal(deps.accounts.kind(pc, "mac"), "windows");
+  const mac = await sha256(install(2));
+  assert.equal((await call("POST", `/admin/installs/${mac}/owner`, ADMIN)).status, 200);
+  assert.equal(deps.accounts.kind(mac, "mac"), "mac");
+  assert.equal(deps.accounts.kind(mac, "windows"), "mac");
+  assert.equal(deps.accounts.kind(await sha256(install(3)), "mac"), null);
 });
 
 test("bind-owner leaves the install where it was when jarvis-keys won't set it to developer", async () => {

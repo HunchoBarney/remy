@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { Turn } from "../src/agent.ts";
 import { admin, type ApiDeps } from "../src/api.ts";
+import { DeviceKeys } from "../src/device-keys.ts";
 import { OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
 import { appOf, errorClass, recording, RequestStats, type Step, TurnLog, turnRow } from "../src/requests.ts";
@@ -121,6 +122,7 @@ function brain() {
   const deps: ApiDeps = {
     checkInstall: async () => 200,
     accounts,
+    devices: new DeviceKeys(sql),
     inbox: new Inbox(sql),
     cliToken: "cli-secret",
     signOut: async () => {},
@@ -222,4 +224,23 @@ test("feedback attaches only its sender's own request with that id, and a revoke
   assert.deepEqual(deps.inbox.feedbackList().map((note) => note.home), [B]);
   deps.inbox.forget(B);
   assert.deepEqual(deps.inbox.feedbackList(), []);
+});
+
+test("R-03: pruning drops request rows and day rollups past 30 days with no new requests, and keeps milestones until revoke", () => {
+  const D = 24 * 60 * 60 * 1000;
+  const sql = memorySql();
+  const log = new TurnLog(sql);
+  log.add(turnRow("old", NOW - 31 * D, [], "ok", undefined, 0, NOW - 31 * D + 800), NOW - 31 * D);
+  log.add(turnRow("new", NOW - D, [], "ok", undefined, 0, NOW - D + 800), NOW - D);
+  assert.equal(log.prune(NOW), NOW - D + 30 * D);
+  assert.deepEqual(sql.exec("SELECT id FROM turns").toArray().map((row) => row.id), ["new"]);
+  assert.equal(new TurnLog(memorySql()).prune(NOW), undefined);
+
+  const stats = new RequestStats(memorySql());
+  stats.recorded(A, { id: "r1", at: NOW - 31 * D, app: "Calendar", outcome: "ok", ms: 1000, cents: 0, steps: 1 }, NOW - 31 * D);
+  stats.started(B, "stuck", NOW - 2 * 60 * 60_000);
+  assert.equal(stats.prune(NOW), false);
+  assert.deepEqual(stats.failures(14, NOW), []);
+  assert.deepEqual(stats.live(NOW), []);
+  assert.ok(stats.funnel().some((row) => row.home === A && row.firstRequest === NOW - 31 * D), "milestones stay");
 });

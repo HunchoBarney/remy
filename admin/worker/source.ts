@@ -20,7 +20,7 @@ export interface Source {
   /** Requests newest first, filtered; at most 200. */
   /** Requests newest first, filtered, at most 200; null where the brain doesn't report them yet. */
   requests(filter: RequestFilter): Promise<RequestRow[] | null>;
-  request(id: string): Promise<RequestDetail>;
+  request(id: string, home?: string): Promise<RequestDetail>;
   failures(): Promise<FailureGroup[] | null>;
   funnel(): Promise<Funnel | null>;
   live(): Promise<LiveRun[] | null>;
