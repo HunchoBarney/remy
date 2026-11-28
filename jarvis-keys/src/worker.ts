@@ -186,6 +186,7 @@ export default {
       crashReports: env.CRASH_REPORTS,
       ipLimiter: env.IP_LIMITER,
       sendAlert: (subject, text) => deliverAlert(env, subject, text),
+      waitUntil: (promise) => ctx.waitUntil(promise),
       clientIP: (c) => c.req.header("cf-connecting-ip"),
       startMeter: (session) => {
         const meter = env.LIVE_METER.get(env.LIVE_METER.idFromName(session.sessionID)) as unknown as LiveMeter;

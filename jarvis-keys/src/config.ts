@@ -72,6 +72,26 @@ export const SERVICE_TIER_MULTIPLIERS: Record<string, number> = {
 };
 export const ULTRAFAST_RISE = { at: Date.parse("2027-03-01T08:00:00Z"), multiplier: 6 };
 
+/**
+ * What bounds a Responses call's cost before OpenAI answers, from OpenAI's
+ * model and vision docs (read 2026-11-27). Both allowed models take at most
+ * 922,000 input tokens. An image is billed by 32-pixel patches, at most
+ * 30,000 an image, at 1.2 tokens a patch from GPT-5.2 on. Web search runs at
+ * most `webSearchCalls` searches (the Worker sets `max_tool_calls`), each
+ * adding search content billed as input and another pass over the context.
+ * `overheadTokens` covers what OpenAI adds around the request, such as tool
+ * prompts and message framing.
+ */
+export const RESPONSES_BOUNDS = {
+  maxInputTokens: 922_000,
+  overheadTokens: 4_000,
+  imagePatchPixels: 32,
+  maxImagePatches: 30_000,
+  tokensPerPatch: 1.2,
+  webSearchCalls: 3,
+  webSearchContentTokens: 30_000,
+};
+
 /** What `tier` multiplies Standard prices by at `now`: 1 when it's absent, undefined when it isn't allowed. */
 export function serviceTierMultiplier(tier: unknown, now: number): number | undefined {
   if (tier === undefined) return 1;
@@ -178,6 +198,10 @@ export function loadConfig(env: Record<string, unknown>): Config {
         live: number("LIVE_PER_MINUTE", 6),
         responses: number("RESPONSES_PER_MINUTE", 20),
         jev: number("JEV_PER_MINUTE", 120),
+      },
+      inFlight: {
+        perInstall: number("RESPONSES_IN_FLIGHT_PER_INSTALL", 4),
+        global: number("RESPONSES_IN_FLIGHT_GLOBAL", 64),
       },
       installDailyCents: number("INSTALL_DAILY_CENTS", 100),
       globalDailyCents: number("GLOBAL_DAILY_CENTS", 500),

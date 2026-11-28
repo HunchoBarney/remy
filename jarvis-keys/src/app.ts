@@ -1,5 +1,5 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
+import { RESPONSES_BOUNDS, SERVICE_TIER_MULTIPLIERS, serviceTierMultiplier, type Config } from "./config.ts";
 import type { Denial, LedgerClient, Route } from "./ledger.ts";
 import { PAUSED } from "./ledger.ts";
 
@@ -16,6 +16,8 @@ export interface Deps {
   ipLimiter?: RateLimiter;
   /** Emails one operator alert to ALERT_EMAIL; absent means alerts can't be sent from here. */
   sendAlert?: (subject: string, text: string) => Promise<AlertDelivery>;
+  /** Keeps work running after the client hangs up: the request's ExecutionContext.waitUntil. */
+  waitUntil?: (promise: Promise<unknown>) => void;
   now?: () => number;
 }
 
@@ -208,6 +210,51 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
 function tokens(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
+
+/**
+ * The most input tokens a Responses request can be billed for in one pass.
+ * A token is at least a byte of text, so the body's size bounds all but
+ * images and files. An image counts by its PNG size in patches instead of
+ * its base64, or as the patch limit when that size can't be read; a file can
+ * expand past its bytes, so it counts as the whole context.
+ */
+function inputTokens(input: unknown, bytes: number): number {
+  const { maxInputTokens, overheadTokens } = RESPONSES_BOUNDS;
+  let total = bytes + overheadTokens;
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(visit);
+    if (!value || typeof value !== "object") return;
+    const item = value as Record<string, unknown>;
+    if (item.type === "input_file") total += maxInputTokens;
+    if (item.type === "input_image" || item.type === "computer_screenshot") {
+      const url = typeof item.image_url === "string" ? item.image_url : "";
+      total += imageTokens(url) - url.length;
+    }
+    Object.values(item).forEach(visit);
+  };
+  visit(input);
+  return Math.min(total, maxInputTokens);
+}
+
+/** An image's most tokens: its PNG header's width and height in patches, or the patch limit for any other image. */
+function imageTokens(url: string): number {
+  const { imagePatchPixels: side, maxImagePatches, tokensPerPatch } = RESPONSES_BOUNDS;
+  const prefix = "data:image/png;base64,";
+  let patches = maxImagePatches;
+  if (url.startsWith(prefix)) {
+    let head = new Uint8Array();
+    try { head = Uint8Array.from(atob(url.slice(prefix.length, prefix.length + 32)), (char) => char.charCodeAt(0)); } catch {}
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52];
+    if (head.length === 24 && png.every((byte, i) => head[i] === byte)) {
+      const view = new DataView(head.buffer);
+      patches = Math.min(patches, Math.ceil(view.getUint32(16) / side) * Math.ceil(view.getUint32(20) / side));
+    }
+  }
+  return Math.ceil(patches * tokensPerPatch);
+}
+
+const searchesWeb = (request: Record<string, unknown>) =>
+  Array.isArray(request.tools) && request.tools.some((tool) => (tool as { type?: unknown } | null)?.type === "web_search");
 
 /**
  * The HTTP surface. Installs register for an opaque token, then open
@@ -740,7 +787,10 @@ export function createApp(deps: Deps) {
    * Admits an install for one call: reserves `reserve` cents, or what it
    * returns for the request, before the handler runs, then settles to what
    * the handler recorded in `spentCents`. A call that fails or is refused is
-   * refunded in full.
+   * refunded in full. A Responses call also holds an in-flight slot until it
+   * settles. The call and its settlement run under `waitUntil`, so a client
+   * that hangs up mid-call doesn't skip settlement; if the runtime ends it
+   * anyway, the ledger keeps the whole reserve.
    */
   const admitted = (route: Route, reserve: number | ((c: Context<Env>) => Promise<number>)): MiddlewareHandler<Env> => async (c, next) => {
     const token = bearer(c);
@@ -748,17 +798,24 @@ export function createApp(deps: Deps) {
     const reserveCents = typeof reserve === "number" ? reserve : await reserve(c);
     const admittedAt = now();
     const live = route === "live" && config.metering.enabled;
+    const inFlight = route === "responses" ? crypto.randomUUID() : undefined;
     const result = await ledger.admit({
-      tokenHash: await sha256Hex(token), route, reserveCents, limits: config.limits, now: admittedAt, live,
+      tokenHash: await sha256Hex(token), route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight,
     });
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
     c.set("spentCents", 0);
-    try {
-      await next();
-    } finally {
-      await ledger.charge({ installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live });
-    }
+    const settled = (async () => {
+      try {
+        await next();
+      } finally {
+        await ledger.charge({
+          installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight,
+        });
+      }
+    })();
+    deps.waitUntil?.(settled.catch(() => {}));
+    await settled;
   };
 
   /**
@@ -855,15 +912,34 @@ export function createApp(deps: Deps) {
     return c.body(text, 201, { "content-type": "application/json" });
   });
 
+  const outputTokens = (request: Record<string, unknown>) =>
+    Math.min(tokens(request.max_output_tokens) || config.maxOutputTokens, config.maxOutputTokens);
+
   /**
-   * Responses calls reserve their requested `service_tier`'s multiple of the
-   * model's Standard price and pay the multiple of the tier OpenAI reports
-   * serving, which a project default or a downgrade can change.
+   * Responses calls reserve their worst case at their requested
+   * `service_tier`'s multiple of the model's Standard price: every input
+   * token the body can be billed for (see `inputTokens`) at the full input
+   * price, the capped `max_output_tokens`, and with web search, each search's
+   * fee, its content and another pass over the input. Never less than
+   * RESPONSES_RESERVE_CENTS at that multiple. They pay the multiple of the
+   * tier OpenAI reports serving, which a project default or a downgrade can
+   * change.
    */
   const responsesReserve = async (c: Context<Env>) => {
     const parsed = await readJSON(c, config.maxResponsesBytes);
-    const tier = "value" in parsed ? parsed.value.service_tier : undefined;
-    return config.prices.responsesReserveCents * (serviceTierMultiplier(tier, now()) ?? 1);
+    const request = "value" in parsed ? parsed.value : {};
+    const multiplier = serviceTierMultiplier(request.service_tier, now()) ?? 1;
+    const floor = config.prices.responsesReserveCents * multiplier;
+    const model = request.model;
+    if (typeof model !== "string" || !Object.hasOwn(config.prices.responses, model)) return floor;
+    const price = config.prices.responses[model];
+    const searches = searchesWeb(request) ? RESPONSES_BOUNDS.webSearchCalls : 0;
+    const bytes = (await c.req.arrayBuffer()).byteLength;
+    const pass = Math.min(inputTokens(request.input, bytes) + searches * RESPONSES_BOUNDS.webSearchContentTokens,
+      RESPONSES_BOUNDS.maxInputTokens);
+    const worst = multiplier * ((searches + 1) * pass * price.input + outputTokens(request) * price.output) / 1e6
+      + searches * config.prices.webSearchCallCents;
+    return Math.max(floor, worst);
   };
 
   app.post("/v1/responses", admitted("responses", responsesReserve), async (c) => {
@@ -876,8 +952,8 @@ export function createApp(deps: Deps) {
     const refused = refusedResponsesField(request);
     if (refused) return fail(c, { status: 400, code: "field_not_allowed", message: refused });
     request.store = false;
-    const asked = tokens(request.max_output_tokens) || config.maxOutputTokens;
-    request.max_output_tokens = Math.min(asked, config.maxOutputTokens);
+    request.max_output_tokens = outputTokens(request);
+    if (searchesWeb(request)) request.max_tool_calls = RESPONSES_BOUNDS.webSearchCalls;
 
     const reply = await upstream(`${config.openAIBaseURL}/v1/responses`, {
       method: "POST",

@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createApp, LIVE_CLIENT_EVENTS } from "../src/app.ts";
@@ -10,6 +10,7 @@ const TYPESAFE_KEY = "ts-owner-typesafe-fixture";
 const ADMIN = "admin-fixture-token";
 
 const body = (response: Response): Promise<any> => response.json();
+const hashed = (text: string) => createHash("sha256").update(text).digest("hex");
 
 interface Call { url: string; method: string; headers: Record<string, string>; body: any }
 
@@ -30,6 +31,7 @@ function harness(vars: Record<string, string> = {}, options: {
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
   ) as LedgerClient;
   const meters: { sessionID: string; installID: string }[] = [];
+  const background: Promise<unknown>[] = [];
   const crashes = new Map<string, { body: string; options: unknown }>();
   const calls: Call[] = [];
   let reply: (call: Call) => Response | Promise<Response> = (call) => {
@@ -57,6 +59,7 @@ function harness(vars: Record<string, string> = {}, options: {
     sendAlert: options.sendAlert,
     clientIP: () => ip,
     startMeter: (session) => { meters.push(session); },
+    waitUntil: (promise) => { background.push(promise); },
     crashReports: options.crashStore === false ? undefined : {
       put: async (key, value, putOptions) => { crashes.set(key, { body: new TextDecoder().decode(value), options: putOptions }); },
     },
@@ -85,7 +88,7 @@ function harness(vars: Record<string, string> = {}, options: {
     return (await body(response)) as { installID: string; token: string };
   };
   return {
-    db, calls, request, register, config, local, meters, crashes,
+    db, calls, request, register, config, local, meters, crashes, background,
     now: () => clock,
     setReply: (next: typeof reply) => { reply = next; },
     advance: (ms: number) => { clock += ms; },
@@ -653,7 +656,7 @@ describe("Responses proxy", () => {
     }));
     const request = { ...sol, tools: [{ type: "function", name: "open_app", parameters: {} }, search], tool_choice: "auto" };
     expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
-    expect(h.calls[0].body).toEqual({ ...request, store: false });
+    expect(h.calls[0].body).toEqual({ ...request, store: false, max_tool_calls: 3 });
     expect((await body(await h.admin("/admin/usage", "GET"))).globalCents).toBeCloseTo((10_000 * 200 + 100 * 1000) / 1e6 + 2, 6);
   });
 
@@ -840,6 +843,134 @@ describe("reservations", () => {
     const over = await h.request("/v1/jev", { token, body: jev });
     expect(over.status).toBe(429);
     expect(h.calls).toHaveLength(1);
+  });
+
+  const gate = (h: ReturnType<typeof harness>, usage: Record<string, unknown>, served?: string) => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    h.setReply(async (call) => {
+      if (!call.url.endsWith("/v1/responses")) return Response.json({ answers: {} });
+      await held;
+      return Response.json({ output: [], ...(served ? { service_tier: served } : {}), usage });
+    });
+    return release;
+  };
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 500 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(done()).toBe(true);
+  };
+  const png = (width: number, height: number, padding = 0) => {
+    const header = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header, 0);
+    header.writeUInt32BE(13, 8);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(width, 16);
+    header.writeUInt32BE(height, 20);
+    return `data:image/png;base64,${Buffer.concat([header, Buffer.alloc(padding)]).toString("base64")}`;
+  };
+  const screenshots = (urls: string[]) => [{ role: "user", content: urls.map((image_url) => ({ type: "input_image", image_url, detail: "original" })) }];
+
+  it("reserves each Responses call's worst case, so 8 installs x 7 concurrent Ultrafast calls can't pass the global cap (C-01)", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "100000" });
+    const release = gate(h, { input_tokens: 400_000, output_tokens: 4_000 }, "ultrafast");
+    const installs = [];
+    for (let i = 0; i < 8; i++) installs.push(await h.register());
+    const request = { ...sol, service_tier: "ultrafast", max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(400_000) }] };
+    let finished = 0;
+    const calls = installs.flatMap(({ token }) => Array.from({ length: 7 }, () =>
+      Promise.resolve(h.request("/v1/responses", { token, body: request })).then((response) => { finished++; return response; })));
+    await until(() => finished + h.calls.length === calls.length);
+    release();
+    const statuses = await Promise.all(calls.map(async (call) => (await call).status));
+    const oneCall = (3 * (400_000 * 200 + 4_000 * 1000)) / 1e6;
+    const { globalCents } = await body(await h.admin("/admin/usage", "GET"));
+    expect(statuses.filter((status) => status === 200).length).toBeGreaterThan(0);
+    expect(globalCents).toBeLessThanOrEqual(500 + oneCall);
+  });
+
+  it("refuses a call whose worst case alone passes the install's cap, before calling upstream", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    const large = { ...sol, max_output_tokens: 4_000, input: [{ role: "user", content: "x".repeat(400_000) }] };
+    const refused = await h.request("/v1/responses", { token, body: { ...large, service_tier: "ultrafast" } });
+    expect(refused.status).toBe(429);
+    expect((await body(refused)).error.code).toBe("daily_limit");
+    expect(h.calls).toHaveLength(0);
+    expect((await h.request("/v1/responses", { token, body: large })).status).toBe(200);
+  });
+
+  it("counts each image by its PNG dimensions, up to OpenAI's patch limit, not by its base64 length", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "20" });
+    const { token } = await h.register();
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    const small = Array.from({ length: 20 }, () => png(32, 32, 100_000));
+    expect((await h.request("/v1/responses", { token, body: { ...sol, input: screenshots(small) } })).status).toBe(200);
+    const huge = Array.from({ length: 20 }, () => png(6000, 6000));
+    expect((await h.request("/v1/responses", { token, body: { ...sol, input: screenshots(huge) } })).status).toBe(429);
+    for (const image_url of ["https://example.com/screen.png", "data:image/jpeg;base64,/9j/4AAQ", png(32, 32).replace("iVBOR", "iVBXR")]) {
+      expect((await h.request("/v1/responses", { token, body: { ...sol, input: screenshots(Array(4).fill(image_url)) } })).status).toBe(429);
+    }
+    const file = [{ role: "user", content: [{ type: "input_file", file_data: "data:application/pdf;base64,JVBERi0=" }] }];
+    expect((await h.request("/v1/responses", { token, body: { ...terra, input: file } })).status).toBe(429);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("bounds web search to three calls and reserves their fees and search content", async () => {
+    const h = harness({ INSTALL_DAILY_CENTS: "20" });
+    const { token } = await h.register();
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    expect((await h.request("/v1/responses", { token, body: terra })).status).toBe(200);
+    const searching = { ...terra, tools: [{ type: "web_search" }] };
+    expect((await h.request("/v1/responses", { token, body: searching })).status).toBe(429);
+    const roomy = harness({ INSTALL_DAILY_CENTS: "100" });
+    roomy.setReply(() => Response.json({ output: [], usage: { input_tokens: 1_000, output_tokens: 100 } }));
+    expect((await roomy.request("/v1/responses", { token: (await roomy.register()).token, body: searching })).status).toBe(200);
+    expect(roomy.calls[0].body.max_tool_calls).toBe(3);
+  });
+
+  it("limits Responses calls in flight per install and across the service, freeing a slot when a call settles or goes stale", async () => {
+    const h = harness({ RESPONSES_IN_FLIGHT_PER_INSTALL: "2", RESPONSES_IN_FLIGHT_GLOBAL: "3" });
+    const release = gate(h, { input_tokens: 1_000, output_tokens: 100 });
+    const [a, b, c] = [await h.register(), await h.register(), await h.register()];
+    const held = [h.request("/v1/responses", { token: a.token, body: terra }), h.request("/v1/responses", { token: a.token, body: terra })];
+    await until(() => h.calls.length === 2);
+    const perInstall = await h.request("/v1/responses", { token: a.token, body: terra });
+    expect(perInstall.status).toBe(429);
+    expect((await body(perInstall)).error.code).toBe("too_many_in_flight");
+    held.push(h.request("/v1/responses", { token: b.token, body: terra }));
+    await until(() => h.calls.length === 3);
+    const global = await h.request("/v1/responses", { token: c.token, body: terra });
+    expect(global.status).toBe(503);
+    expect((await body(global)).error.code).toBe("service_busy");
+    expect((await h.request("/v1/jev", { token: c.token, body: jev })).status).toBe(200);
+    release();
+    expect((await Promise.all(held)).map((response) => response.status)).toEqual([200, 200, 200]);
+
+    expect((await h.request("/v1/responses", { token: c.token, body: terra })).status).toBe(200);
+
+    const admit = () => h.local.admit({
+      tokenHash: hashed(a.token), route: "responses", reserveCents: 0, limits: h.config.limits, now: h.now(),
+      inFlight: crypto.randomUUID(),
+    });
+    expect(admit()).toEqual({ installID: a.installID });
+    expect(admit()).toEqual({ installID: a.installID });
+    expect(admit()).toMatchObject({ code: "too_many_in_flight" });
+    h.advance(10 * 60_000 + 1);
+    expect(admit()).toEqual({ installID: a.installID });
+  });
+
+  it("settles a Responses call in waitUntil, so a client that hangs up can't skip settlement", async () => {
+    const h = harness();
+    const { token } = await h.register();
+    const release = gate(h, { input_tokens: 10_000, output_tokens: 1_000 });
+    const pending = h.request("/v1/responses", { token, body: sol });
+    await until(() => h.calls.length === 1);
+    expect(h.background).toHaveLength(1);
+    release();
+    await h.background[0];
+    expect((await body(await h.admin("/admin/usage", "GET"))).globalCents).toBeCloseTo((10_000 * 200 + 1_000 * 1000) / 1e6, 6);
+    expect((await pending).status).toBe(200);
   });
 });
 

@@ -2,6 +2,8 @@ export type Route = "live" | "responses" | "jev";
 
 export interface Limits {
   perMinute: Record<Route, number>;
+  /** Responses calls running at once, per install and across the service. */
+  inFlight: { perInstall: number; global: number };
   installDailyCents: number;
   globalDailyCents: number;
   /** New devices per network per day before the accounts signed in there add to it. */
@@ -100,6 +102,12 @@ export const SCHEMA = [
     cents REAL NOT NULL,
     PRIMARY KEY (scope, day)
   )`,
+  `CREATE TABLE IF NOT EXISTS in_flight (
+    id TEXT PRIMARY KEY,
+    install_id TEXT NOT NULL,
+    started_at INTEGER NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS in_flight_install ON in_flight (install_id)",
   `CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -155,6 +163,8 @@ export const SCHEMA = [
 
 const DAY = 86_400_000;
 const MINUTE = 60_000;
+/** How long a call holds its in-flight slot when its settlement never arrives; its reserve stays charged. */
+const IN_FLIGHT_EXPIRY = 10 * MINUTE;
 
 export const PAUSED: Denial = {
   status: 503,
@@ -276,10 +286,15 @@ export class Ledger {
    * flight together can't spend past a cap. The caller settles the
    * difference with `charge`. A `live` request (metered Live) is bounded by
    * the tier's monthly minutes, so it skips the install's daily cap and its
-   * spend is booked apart from it; the global cap still applies.
+   * spend is booked apart from it; the global cap still applies. A call
+   * admitted with an `inFlight` id also takes one of the install's and the
+   * service's in-flight slots until `charge` settles it with that id, or
+   * until it expires.
    */
-  admit(input: { tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean }): { installID: string } | Denial {
-    const { route, reserveCents, limits, now, live = false } = input;
+  admit(input: {
+    tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string;
+  }): { installID: string } | Denial {
+    const { route, reserveCents, limits, now, live = false, inFlight } = input;
     const found = this.lookup(input);
     if ("status" in found) return found;
     const install = { id: found.installID };
@@ -305,6 +320,17 @@ export class Ledger {
         retryAfter: untilTomorrow(now),
       };
     }
+    if (inFlight !== undefined) {
+      this.sql.all("DELETE FROM in_flight WHERE started_at <= ?", now - IN_FLIGHT_EXPIRY);
+      const running = (where = "", ...params: SqlValue[]) =>
+        this.sql.all<{ count: number }>(`SELECT COUNT(*) AS count FROM in_flight ${where}`, ...params)[0]?.count ?? 0;
+      if (running("WHERE install_id = ?", install.id) >= limits.inFlight.perInstall) {
+        return { status: 429, code: "too_many_in_flight", message: "This Mac has too many requests running. Try again in a moment.", retryAfter: 5 };
+      }
+      if (running() >= limits.inFlight.global) {
+        return { status: 503, code: "service_busy", message: "Remy's service is busy. Try again shortly.", retryAfter: 5 };
+      }
+    }
     const minute = Math.floor(now / MINUTE);
     const account = this.sql.all<{ account_id: string }>(
       "SELECT account_id FROM install_accounts WHERE install_id = ?", install.id)[0]?.account_id;
@@ -316,6 +342,9 @@ export class Ledger {
         message: "Too many requests. Try again in a moment.",
         retryAfter: Math.ceil((MINUTE - (now % MINUTE)) / 1000),
       };
+    }
+    if (inFlight !== undefined) {
+      this.sql.all("INSERT INTO in_flight (id, install_id, started_at) VALUES (?, ?, ?)", inFlight, install.id, now);
     }
     this.charge({ installID: install.id, cents: reserveCents, now, live });
     return { installID: install.id };
@@ -571,9 +600,11 @@ export class Ledger {
   /**
    * Adds `cents` to the install's (its Mac's, see `spendScope`) and the
    * global spend for the day; negative refunds. `live` spend is booked as
-   * `live:<scope>`, outside the daily cap.
+   * `live:<scope>`, outside the daily cap. `inFlight` frees the slot the
+   * call was admitted with.
    */
-  charge(input: { installID: string; cents: number; now: number; live?: boolean }): void {
+  charge(input: { installID: string; cents: number; now: number; live?: boolean; inFlight?: string }): void {
+    if (input.inFlight !== undefined) this.sql.all("DELETE FROM in_flight WHERE id = ?", input.inFlight);
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
     const own = this.spendScope(input.installID);
