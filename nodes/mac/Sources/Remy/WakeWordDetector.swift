@@ -33,16 +33,15 @@ final class Vosk: @unchecked Sendable {
         return vosk
     }
 
-    static func directory() -> URL? {
-        let bundled = Bundle.main.resourceURL?.appendingPathComponent("Vosk", isDirectory: true)
-        let checkout = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("build/vendor/Vosk", isDirectory: true)
-        return [bundled, checkout].compactMap { $0 }.first {
-            FileManager.default.fileExists(atPath: $0.appendingPathComponent("libvosk.dylib").path)
-                && FileManager.default.fileExists(atPath: $0.appendingPathComponent("model/am/final.mdl").path)
-        }
+    /// Only the app's own copy, which make app re-verifies and signs. A path
+    /// outside the bundle, like a checkout's build/vendor baked in at compile
+    /// time, is one any same-user process can fill.
+    static func directory(bundle: Bundle = .main) -> URL? {
+        guard let bundled = bundle.resourceURL?.appendingPathComponent("Vosk", isDirectory: true),
+              FileManager.default.fileExists(atPath: bundled.appendingPathComponent("libvosk.dylib").path),
+              FileManager.default.fileExists(atPath: bundled.appendingPathComponent("model/am/final.mdl").path)
+        else { return nil }
+        return bundled
     }
 
     private init(directory: URL) throws {

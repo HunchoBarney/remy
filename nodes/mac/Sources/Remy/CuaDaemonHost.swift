@@ -1,11 +1,13 @@
 import Foundation
+import Security
 
 /// Where the daemon's sockets live: one directory per app run, made by
 /// mkdtemp (mode 0700, random name) in the per-user temp folder. Nothing
-/// publishes its path in a well-known file; the app hands it to its own
-/// agent MCP children as `--cua-dir`. This is obscurity, not access
-/// control: any same-user process can still find the socket (lsof, a proxy's
-/// argv, a directory scan) and the daemon checks only the peer's uid.
+/// publishes its path. That keeps other users out, but any same-user process
+/// can still find the socket (lsof, a proxy's argv, a directory scan), so
+/// finding it must grant nothing: the daemon is told to admit only the peers
+/// `CuaPeerRequirements` names. Upstream 0.38.0 checks only the peer's uid;
+/// the check needs the driver built with ThirdParty/Cua/peer-requirement.patch.
 enum CuaSocketDirectory {
     static let current: String? = create(in: NSTemporaryDirectory())
 
@@ -33,6 +35,33 @@ enum CuaSocketDirectory {
 
     private static func modified(_ path: String) -> Date {
         (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast
+    }
+}
+
+/// Who the daemon admits on its socket. Any process the user runs can reach
+/// the socket, and the daemon drives the whole Mac under Remy's privacy
+/// grants with none of CuaPolicy's consent, so a uid check is not enough.
+/// The patched driver (ThirdParty/Cua/peer-requirement.patch) checks each
+/// peer's audit token: it admits Remy itself (`host`: its designated
+/// requirement), or a `cua-driver mcp` proxy (`proxy`: the driver's
+/// designated requirement) whose parent is Remy. A designated requirement
+/// names the identifier and the signing certificate (`identifier
+/// "com.karanvirkang.remy" and certificate leaf = …`), or the exact code hash
+/// for an ad-hoc build, so other code signed by the same identity never
+/// matches.
+struct CuaPeerRequirements: Equatable, Sendable {
+    let host: String
+    let proxy: String
+
+    /// The requirements for this process and the driver at `driver`, or nil
+    /// when either has no code identity to require.
+    static func current(driver: URL) -> CuaPeerRequirements? {
+        var bundled: SecStaticCode?
+        guard let running = CodeSignature.running,
+              let host = CodeSignature.designatedRequirement(of: running),
+              SecStaticCodeCreateWithPath(driver as CFURL, [], &bundled) == errSecSuccess, let bundled,
+              let proxy = CodeSignature.designatedRequirement(of: bundled) else { return nil }
+        return CuaPeerRequirements(host: host, proxy: proxy)
     }
 }
 
@@ -88,8 +117,10 @@ final class EmbeddedDaemon {
     /// env_clear + allowlist contract). The window-change tail knobs are
     /// the one deliberate exception: a host-exported value passes through
     /// so operators can loosen the clamp without a rebuild; unset, the
-    /// clamped defaults above apply.
-    static func daemonEnvironment(host: [String: String]) -> [String: String] {
+    /// clamped defaults above apply. `peers`, set for the daemon only, names
+    /// who it admits on its socket.
+    static func daemonEnvironment(host: [String: String],
+                                  peers: CuaPeerRequirements? = nil) -> [String: String] {
         var environment: [String: String] = [:]
         for key in ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL",
                     "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "__CF_USER_TEXT_ENCODING"] {
@@ -101,6 +132,8 @@ final class EmbeddedDaemon {
         environment["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "0"
         environment["CUA_DRIVER_HOST_BUNDLE_ID"] = CuaDependency.hostBundleID
         environment["CUA_DRIVER_EMBEDDED_HOST_PID"] = "\(ProcessInfo.processInfo.processIdentifier)"
+        environment["CUA_DRIVER_PEER_REQUIREMENT"] = peers?.host
+        environment["CUA_DRIVER_PROXY_REQUIREMENT"] = peers?.proxy
         environment["CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS"] =
             host["CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS"] ?? Self.windowChangeTimeoutMS
         environment["CUA_DRIVER_WINDOW_CHANGE_POLL_MS"] =
@@ -109,9 +142,12 @@ final class EmbeddedDaemon {
     }
 
     func start() async throws {
+        guard let peers = CuaPeerRequirements.current(driver: executable) else {
+            throw DriverConnectionError.unavailable
+        }
         let socket = Self.socketPath(in: directory)
         try? FileManager.default.removeItem(atPath: socket)
-        let environment = Self.daemonEnvironment(host: ProcessInfo.processInfo.environment)
+        let environment = Self.daemonEnvironment(host: ProcessInfo.processInfo.environment, peers: peers)
         let liveness = Pipe()
         let daemon = Process()
         daemon.executableURL = executable
@@ -203,10 +239,7 @@ actor CuaDaemonHost {
         let task = Task<String, Error> {
             if let mintOverride = self.mintOverride { return try await mintOverride() }
             let executable = CuaDependency.executable
-            let expected = executable == CuaDependency.bundledExecutable
-                ? (CuaDependency.bundledSHA256 ?? CuaDependency.executableSHA256)
-                : CuaDependency.executableSHA256
-            try CuaDependency.verify(executable, expectedSHA256: expected)
+            try CuaDependency.verifyExecutable(executable)
             guard let directory = CuaSocketDirectory.current else { throw DriverConnectionError.unavailable }
             let daemon = EmbeddedDaemon(executable: executable, directory: directory)
             try await daemon.start()

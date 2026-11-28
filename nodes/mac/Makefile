@@ -10,9 +10,10 @@ DSYM = build/Remy-$(VERSION)-$(BUILD).dSYM
 # permissions the owner already gave Remy carry over.
 INSTALL_APP = $(HOME)/remy-local/Remy.app
 # HARDENED_RUNTIME=1 signs with the hardened runtime and the entitlements in
-# scripts/release/entitlements (RELEASE.md). make dmg always does.
+# scripts/release/entitlements (RELEASE.md). make dmg always does, whatever
+# the command line says; make app and make install stay unhardened until the
+# owner's retest on a hardened install.
 HARDENED_RUNTIME ?= 0
-export HARDENED_RUNTIME
 
 .PHONY: vendor build home app dmg publish-update install run clean
 
@@ -48,14 +49,17 @@ app: build home
 	cp scripts/remove-remy.sh "$(APP)/Contents/Resources/remove-remy.sh"
 	cp ThirdParty/Cua/LICENSE.md ThirdParty/Cua/THIRD_PARTY_NOTICES.md "$(APP)/Contents/Resources/ThirdParty/CuaDriver/"
 	cp ThirdParty/Sparkle/LICENSE ThirdParty/Sparkle/README.md "$(APP)/Contents/Resources/ThirdParty/Sparkle/"
-	scripts/sign-app.sh "$(APP)"
+	ThirdParty/Vosk/fetch.sh --verify "$(APP)/Contents/Resources/Vosk"
+	python3 -I ThirdParty/WebRTC/fetch.py --verify-framework "$(APP)/Contents/Frameworks/LiveKitWebRTC.framework"
+	ThirdParty/Cua/fetch.sh --verify-app "$(APP)"
+	HARDENED_RUNTIME=$(HARDENED_RUNTIME) scripts/sign-app.sh "$(APP)"
 	rm -rf "$(DSYM)"
 	dsymutil .build/release/Remy -o "$(DSYM)"
 
 # The drag-to-Applications DMG, hardened and signed like the app, then
 # notarized and stapled when REMY_TEAM_ID and REMY_NOTARY_PROFILE are set (a
 # no-op until Remy has a Developer ID). RELEASE.md has the whole release.
-dmg: HARDENED_RUNTIME = 1
+dmg: override HARDENED_RUNTIME = 1
 dmg: app
 	scripts/release/make-dmg.sh "$(APP)" "$(DMG)"
 	scripts/release/notarize.sh "$(DMG)"

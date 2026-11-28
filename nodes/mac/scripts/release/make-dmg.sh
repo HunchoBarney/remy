@@ -21,6 +21,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 [ -d "$APP" ] || { echo "make-dmg: no app at $APP" >&2; exit 1; }
 codesign --verify --strict "$APP"
+codesign -dv "$APP" 2>&1 | grep -q '^CodeDirectory .*flags=.*runtime' \
+    || { echo "make-dmg: $APP isn't signed with the hardened runtime; build it with make dmg" >&2; exit 1; }
 
 (cd "$here/dmg" && corepack pnpm install --frozen-lockfile --silent)
 

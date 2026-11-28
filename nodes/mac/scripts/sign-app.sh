@@ -131,10 +131,18 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# True when the executable links a library that isn't part of macOS.
+links_bundled_library() {
+    otool -L "$1" | awk '/^\t/ { print $1 }' | grep -qv -e '^/System/' -e '^/usr/lib/'
+}
+
 # The entitlements plist one executable gets under the hardened runtime, or
 # nothing. Without a Developer ID there is no team for library validation to
-# match, so an executable would be refused the app's own dylibs and
-# frameworks: those builds also disable library validation.
+# match, so an executable that loads the app's own dylibs or frameworks would
+# be refused them. Only those executables disable library validation: the
+# host (WebRTC and Sparkle, and Vosk through dlopen) and anything that links
+# a bundled library. Everything else, cua-driver and Sparkle's helpers
+# included, keeps library validation on.
 entitlements_for() {
     local file="$1" base="" out
     [ "$HARDENED_RUNTIME" = 1 ] || return 0
@@ -149,7 +157,7 @@ entitlements_for() {
     else
         printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict/></plist>' > "$out"
     fi
-    if [ "$developer_id" != 1 ]; then
+    if [ "$developer_id" != 1 ] && { [ "$file" = "$EXECUTABLE" ] || links_bundled_library "$file"; }; then
         entitle "$out" com.apple.security.cs.disable-library-validation
     fi
     echo "$out"
@@ -161,14 +169,17 @@ entitle() {
 }
 
 # Signing a bundle re-signs its main executable, so a bundle gets that
-# executable's entitlements.
+# executable's entitlements. The Cua driver is named explicitly: Remy refuses
+# to spawn an embedded driver unless it is signed as "cua-driver" with Remy's
+# own certificate (CuaDependency.bundledRequirement).
 sign() {
-    local path="$1" target="$1" entitlements
+    local path="$1" target="$1" entitlements identifier=()
     case "$path" in
         *.app|*.xpc) target="$path/Contents/MacOS/$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$path/Contents/Info.plist" 2>/dev/null || true)" ;;
+        */Resources/cua-driver) identifier=(--identifier cua-driver) ;;
     esac
     entitlements="$(entitlements_for "$target")"
-    codesign --force --sign "$SIGN" ${runtime[@]+"${runtime[@]}"} ${entitlements:+--entitlements "$entitlements"} "$path" || {
+    codesign --force --sign "$SIGN" ${identifier[@]+"${identifier[@]}"} ${runtime[@]+"${runtime[@]}"} ${entitlements:+--entitlements "$entitlements"} "$path" || {
         echo "sign-app: could not sign $path" >&2
         return 1
     }
@@ -218,8 +229,6 @@ if [ "$HARDENED_RUNTIME" = 1 ] && [ ${#nested[@]} -gt 0 ]; then
     done
 fi
 
-/usr/libexec/PlistBuddy -c "Delete :RemyCuaDriverSHA256" "$APP/Contents/Info.plist" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :RemyCuaDriverSHA256 string $(shasum -a 256 "$APP/Contents/Resources/cua-driver" | cut -d' ' -f1)" "$APP/Contents/Info.plist"
 if [ "$HARDENED_RUNTIME" = 1 ]; then
     sign "$APP"
 else

@@ -20,7 +20,9 @@ flowchart LR
    `CFBundleShortVersionString`, adds one to `CFBundleVersion` (the number
    Sparkle compares) and writes `release-notes/<version>.md`. Commit both.
    Bump the build on every republish, even of the same version.
-2. `make dmg` builds `build/Remy.app` with the hardened runtime, packs
+2. `make dmg` builds `build/Remy.app` with the hardened runtime (always:
+   `HARDENED_RUNTIME=0` on the command line can't turn it off there, and
+   `make-dmg.sh` refuses an app without it), packs
    `build/Remy-<version>.dmg` (create-dmg's drag-to-Applications window,
    pinned in `scripts/release/dmg`), signs, mounts and verifies it, then runs
    `scripts/release/notarize.sh`. The dSYM stays at
@@ -47,6 +49,27 @@ cat /tmp/remy-check.txt
 
 `FAIL` on a line whose permission macOS already allows means a missing
 entitlement (`scripts/release/entitlements/` says why each one is there).
+
+### What the build trusts
+
+- **Entitlement exceptions.** Under the hardened runtime no executable gets
+  `allow-dyld-environment-variables`, `get-task-allow` or unsigned
+  executable memory. Until the Developer ID there's no Team ID for library
+  validation to match, so `disable-library-validation` goes only to Remy
+  itself (WebRTC, Sparkle, and Vosk through `dlopen`) and to an executable
+  that links a bundled library. cua-driver and Sparkle's helpers link only
+  macOS and keep library validation on. With a Developer ID nothing gets it.
+- **Vendored downloads.** `ThirdParty/Vosk/fetch.sh` and
+  `ThirdParty/WebRTC/fetch.py` re-hash a cached copy on every run and stop
+  when it no longer matches the pins ("changed after it was fetched"):
+  inspect it, delete it and rerun. `make app` checks the staged Vosk,
+  WebRTC and cua-driver copies against the same pins right before signing.
+- **The embedded cua-driver.** `sign-app.sh` signs it as `cua-driver`, and
+  Remy starts it only if its signature is `identifier "cua-driver"` with the
+  certificate that signed the running Remy (`CuaDependency.verifyExecutable`).
+  An ad-hoc (`SIGN_IDENTITY=-`) Remy has no certificate, so it refuses its
+  embedded driver.
+- `scripts/test-packaging.sh` checks all of this on ad-hoc fixtures, offline.
 
 ## Hosting and the custom domain
 
@@ -148,9 +171,8 @@ bundle id in the same release, so people grant them once.
 - **Paths.** `make install`'s `~/remy-local` is for the self-signed build;
   the Developer ID build goes to /Applications from the DMG. Quit and trash
   the old copy so two Remys don't listen at once.
-- **Names.** The cua-driver digest key is `RemyCuaDriverSHA256`. The
-  self-signed identity keeps its old name, "Jev Voice Local Dev": a new
-  certificate would change the designated requirement.
+- **Names.** The self-signed identity keeps its old name, "Jev Voice Local
+  Dev": a new certificate would change the designated requirement.
 
 ### The owner's own Mac: the one-time re-grant
 
