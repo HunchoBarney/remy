@@ -3,7 +3,9 @@
 # Uploads it to R2 as windows/RemySetup-<version>.exe, checks the public URL
 # serves exactly those bytes, signs them with the Windows Ed25519 key, and
 # publishes windows/latest.json, the record Remy for Windows checks for a new
-# version. The key is its own, never the Mac's Sparkle key: the login Keychain,
+# version: "signature" covers the installer bytes, and "manifest_signature"
+# covers "remy-windows-update\n<version>\n<url>\n<sha256>\n<size>" (no
+# trailing newline), which the app checks before it shows any notice. The key is its own, never the Mac's Sparkle key: the login Keychain,
 # Sparkle account remy-windows, exported by generate_keys to a private
 # temporary folder only for the signature and erased on exit.
 #
@@ -27,7 +29,7 @@ echo "$SHA256  $EXE" | shasum -a 256 -c --status - || fail "$EXE doesn't have SH
 [ -n "$MINIMUM" ] && [ -n "$NOTES" ] || fail "give the minimum Windows version and one line of notes"
 
 work="$(mktemp -d)"
-trap 'rm -P "$work/key/ed25519" 2>/dev/null; rm -rf "$work"' EXIT
+trap 'rm -P "$work/key/ed25519" 2>/dev/null || true; rm -rf "$work"' EXIT
 status="$(curl -sSL -o "$work/live.json" -w '%{http_code}' "$REMY_UPDATES_BASE/windows/latest.json")" || status=000
 case "$status" in
     200) python3 -I -c 'import json, sys
@@ -48,14 +50,20 @@ tools="$root/build/vendor/Sparkle"
 "$tools/bin/generate_keys" --account "$account" -x "$work/key/ed25519" >/dev/null
 signature="$("$tools/bin/sign_update" --ed-key-file "$work/key/ed25519" -p "$EXE")"
 "$tools/bin/sign_update" --ed-key-file "$work/key/ed25519" --verify "$EXE" "$signature"
+url="$download_base/windows/$name"
+size="$(stat -f %z "$EXE")"
+printf 'remy-windows-update\n%s\n%s\n%s\n%s' "$version" "$url" "$SHA256" "$size" > "$work/manifest"
+manifest_signature="$("$tools/bin/sign_update" --ed-key-file "$work/key/ed25519" -p "$work/manifest")"
+"$tools/bin/sign_update" --ed-key-file "$work/key/ed25519" --verify "$work/manifest" "$manifest_signature"
 rm -P "$work/key/ed25519"
 
 python3 -I -c 'import datetime, json, sys
-version, url, sha256, size, minimum, notes, signature = sys.argv[1:8]
+version, url, sha256, size, minimum, notes, signature, manifest_signature = sys.argv[1:9]
 published = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 print(json.dumps({"version": version, "url": url, "sha256": sha256, "size": int(size), "minimum_windows": minimum,
-                  "notes": notes, "published": published, "signature": signature}, indent=2))' \
-    "$version" "$download_base/windows/$name" "$SHA256" "$(stat -f %z "$EXE")" "$MINIMUM" "$NOTES" "$signature" > "$work/latest.json"
+                  "notes": notes, "published": published, "signature": signature,
+                  "manifest_signature": manifest_signature}, indent=2))' \
+    "$version" "$url" "$SHA256" "$size" "$MINIMUM" "$NOTES" "$signature" "$manifest_signature" > "$work/latest.json"
 "$here/r2.sh" put "$work/latest.json" windows/latest.json "application/json; charset=utf-8" "public, max-age=300"
 curl -fsS "$REMY_UPDATES_BASE/windows/latest.json" | cmp -s - "$work/latest.json" || fail "the served latest.json isn't the one just written"
 echo "publish-windows: Remy for Windows $version is live at $download_base/RemySetup.exe"

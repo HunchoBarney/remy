@@ -249,9 +249,18 @@ exactly those bytes, signs them, and publishes `windows/latest.json`:
 ```json
 {"version": "0.1.0", "url": "https://updates.heyremy.net/windows/RemySetup-0.1.0.exe",
  "sha256": "…", "size": 123, "minimum_windows": "10.0.19045", "notes": "…",
- "published": "2026-12-03T18:00:00Z", "signature": "<base64 Ed25519 over the installer bytes>"}
+ "published": "2026-12-03T18:00:00Z", "signature": "<base64 Ed25519 over the installer bytes>",
+ "manifest_signature": "<base64 Ed25519 over the manifest below>"}
 ```
 
+The manifest is the UTF-8 text
+`remy-windows-update
+<version>
+<url>
+<sha256>
+<size>`, with no trailing newline.
+Remy for Windows checks `manifest_signature` before it shows a notice, and
+shows none when it's missing or wrong. `signature` is for a future updater.
 A version that isn't newer than the published one is refused.
 `/RemySetup.exe` redirects to the installer latest.json names, so the
 download link never changes. Testers download only over HTTPS from
