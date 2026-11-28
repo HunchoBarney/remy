@@ -154,7 +154,7 @@ const NODES_SEEN = "nodesSeen";
  * and anything added later) needs a socket that proved its device key once DEVICE_KEYS asks for it.
  */
 const OPEN_WINDOW = new Set<string>([
-  "history.get", "apps.list", "apps.catalog", "apps.connect", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
+  "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings",
 ]);

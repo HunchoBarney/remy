@@ -706,6 +706,7 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
       { type: "history.delete", id: "s12" },
       { type: "tasks.create", id: "s13", task: { title: "x" } },
       { type: "tasks.complete", id: "s14", task: { id: "t1" }, done: true },
+      { type: "apps.connect", id: "s16", slug: "notion" },
     ];
     for (const message of refused) await say(message);
     await (instance as any).window(ws, { type: "something.new", id: "s15" });
