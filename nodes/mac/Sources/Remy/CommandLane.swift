@@ -62,10 +62,11 @@ enum LaneCommand: Equatable {
     private static let openVerbs = ["open up", "open", "launch", "reopen", "bring up", "pull up", "switch to", "go back to", "go to"]
     private static let windowVerbs = [("minimize", "minimize"), ("minimise", "minimize"), ("hide", "hide_app"), ("close", "close")]
 
-    /// How each command can begin, "*" for an app name or a number.
+    /// How each command can begin, "*" for any word and "#" for a number.
     private static let beginnings: [[String]] = (Array(phrases.keys) + Array(whileScrolling.keys)
         + openVerbs.map { $0 + " *" } + windowVerbs.map { $0.0 + " *" }
-        + ["make *", "set *", "start *", "timer for", "desktop *", "go desktop", "switch desktop"])
+        + ["make *", "set *", "start *", "timer for", "a #", "an hour", "# second", "# seconds", "# minute", "# minutes", "# hour", "# hours",
+           "desktop *", "go desktop", "switch desktop"])
         .map { $0.split(separator: " ").map(String.init) }
 
     /// Words at the start of a request that aren't the command yet: "can you", "hey".
@@ -81,7 +82,7 @@ enum LaneCommand: Equatable {
         let count = min(words.count, 2)
         guard count > 0 else { return true }
         return beginnings.contains { begins in
-            begins.count >= count && zip(begins, words.prefix(count)).allSatisfy { $0 == "*" || $0 == $1 }
+            begins.count >= count && zip(begins, words.prefix(count)).allSatisfy { $0 == "*" || $0 == $1 || $0 == "#" && (Int($1) != nil || numbers[$1] != nil) }
         }
     }
 
@@ -132,7 +133,7 @@ enum LaneCommand: Equatable {
         }
         guard rest.last == "timer" else { return nil }
         rest = rest.dropLast()
-        if let first = rest.first, ["a", "an"].contains(first) { rest = rest.dropFirst() }
+        if rest.count > 2, let first = rest.first, ["a", "an"].contains(first) { rest = rest.dropFirst() }
         return length(Array(rest))
     }
 
