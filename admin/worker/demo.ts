@@ -1,4 +1,4 @@
-import type { Crash, Day, FailureGroup, Feedback, Funnel, GazeDiagnostics, Inbox, Invite, Issued, LiveRun, Outcome, Overview, Person, RequestDetail, Step } from "../shared/types.ts";
+import type { ApprovalKey, Approvals, Crash, Day, DeviceKind, FailureGroup, Feedback, Funnel, GazeDiagnostics, Inbox, Invite, Issued, LiveRun, Outcome, Overview, Person, RequestDetail, Step } from "../shared/types.ts";
 import { funnelOf } from "./insights.ts";
 import { MAX_EXTRA_CENTS, type Source, SourceError } from "./source.ts";
 
@@ -78,6 +78,7 @@ interface State {
   inbox: Inbox;
   requests: RequestDetail[];
   journeys: Map<string, Funnel["people"][number]>;
+  approvals: Approvals;
   serial: () => number;
 }
 
@@ -121,6 +122,21 @@ function requestsFor(random: () => number, now: number, days: Day[], testers: Pe
 }
 
 let state: State | undefined;
+
+/** Sample approval keys: the owner's first device trusted, his second waiting for him, and one tester's trusted. */
+function demoApprovals(people: Person[], now: number): Approvals {
+  const owner = people.find((person) => person.owner)!;
+  const tester = people.find((person) => !person.owner)!;
+  const key = (home: string, short: string, fingerprint: string, trusted: boolean, kind: DeviceKind, name: string, at: number): ApprovalKey => ({ short, home, fingerprint, trusted, at, kind, name });
+  return {
+    keys: [
+      key(owner.id, owner.installs[0].short, "R3TW-9HQA", true, "mac", "Karanvir's MacBook Pro", now - 6 * DAY_MS),
+      key(owner.id, owner.installs[1].short, "K7Q2-MX4D", false, "windows", "Karanvir's PC", now - 25 * 60_000),
+      key(tester.id, tester.installs[0].short, "PZ8C-4LNE", true, "mac", "MacBook Air", now - 9 * DAY_MS),
+    ],
+    passkeys: [],
+  };
+}
 
 function build(now: number): State {
   const random = seeded(245);
@@ -193,7 +209,7 @@ function build(now: number): State {
     });
   }
   let id = 0;
-  return { now, people, invites, days, inbox: { feedback, crashes }, requests, journeys, serial: () => ++id };
+  return { now, people, invites, days, inbox: { feedback, crashes }, requests, journeys, approvals: demoApprovals(people, now), serial: () => ++id };
 }
 
 export function demoSource(): Source {
@@ -246,6 +262,30 @@ export function demoSource(): Source {
       person.installs.splice(at, 1);
     },
     bindOwner: async () => {},
+    approvals: async () => s.approvals,
+    passkeyChallenge: async () => {
+      const nonce = hex(random, 32);
+      return { nonce, challenge: nonce };
+    },
+    async addPasskey(added) {
+      s.approvals.passkeys.push({ credential: added.credential, transports: added.transports, at: Date.now() });
+    },
+    async removePasskey(credential) {
+      s.approvals.passkeys = s.approvals.passkeys.filter((row) => row.credential !== credential);
+    },
+    async trustChallenge(short) {
+      const key = s.approvals.keys.find((row) => row.home === "owner" && row.short === short && !row.trusted);
+      if (!key) throw new SourceError(404, "no_pending_key");
+      if (!s.approvals.passkeys.length) throw new SourceError(409, "no_passkey");
+      const nonce = hex(random, 32);
+      return { nonce, challenge: nonce, keySha256: hex(random, 64), fingerprint: key.fingerprint };
+    },
+    async trust(short) {
+      const key = s.approvals.keys.find((row) => row.home === "owner" && row.short === short && !row.trusted);
+      if (!key) throw new SourceError(404, "no_pending_key");
+      key.trusted = true;
+      return { fingerprint: key.fingerprint };
+    },
     ownerCode: async () => ({ code: code(random), expires: Date.now() + 15 * 60_000, account: { id: "owner" } }),
 
     async requests(filter) {

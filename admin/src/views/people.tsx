@@ -2,7 +2,9 @@ import { CircleDashed, Desktop, DeviceMobile, Laptop, Television } from "@phosph
 import { clsx } from "clsx";
 import { useState } from "react";
 import { toast } from "sonner";
-import type { DeviceKind, Funnel, Issued, Overview, Person, Plan } from "../../shared/types.ts";
+import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
+import type { ApprovalKey, Approvals, DeviceKind, Funnel, Issued, Overview, Person, Plan } from "../../shared/types.ts";
+import { ApprovalPasskeys, CeremonySheet } from "../components/approvals.tsx";
 import { CodeReveal, Confirm, Sheet } from "../components/dialog.tsx";
 import { Button, Card, Dot, Empty, Loading, Meter, Pill } from "../components/ui.tsx";
 import { ApiError, describe, post, useResource } from "../lib/api.ts";
@@ -111,6 +113,10 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
   const [issued, setIssued] = useState<Issued>();
   const [bind, setBind] = useState("");
   const [kind, setKind] = useState<DeviceKind | null>(null);
+  const approvals = useResource<Approvals | null>("/api/approvals");
+  const [trusting, setTrusting] = useState<ApprovalKey>();
+  const [adding, setAdding] = useState(false);
+  const keyOf = (short: string) => approvals.data?.keys.find((key) => key.home === person.id && key.short === short);
   const close = (next: boolean) => {
     setOpen(next);
     if (!next) setTimeout(onClose, 150);
@@ -184,18 +190,28 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         )}
         <h3 className="px-6 pt-5 pb-2 text-[12px] font-medium text-muted">Devices</h3>
         <ul className="mx-6 divide-y divide-line rounded-[14px] border border-line">
-          {person.installs.length ? person.installs.map((install) => (
+          {person.installs.length ? person.installs.map((install) => {
+            const key = keyOf(install.short);
+            return (
             <li key={install.short} className="flex items-center gap-3 px-4 py-3 text-[13px]">
-              <KindIcon kind={install.kind} />
+              <KindIcon kind={install.kind ?? key?.kind} />
               <div className="min-w-0 flex-1">
-                <div className="font-mono text-[12px]">{install.short}</div>
+                <div className="text-[12px]">{key?.name && <span className="mr-2 text-[13px] font-medium">{key.name}</span>}<span className="font-mono">{install.short}</span></div>
                 <div className="text-[12px] text-muted">
                   {[install.version && `v${install.version}`, `since ${date(install.at)}`, install.lastSeen && `seen ${ago(install.lastSeen)}`].filter(Boolean).join(" · ")}
                 </div>
+                {key && (
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <span className={clsx("font-mono tracking-[0.06em]", key.trusted ? "text-[12px] text-muted" : "text-[15px] font-semibold")}>{key.fingerprint}</span>
+                    <Pill tone={key.trusted ? "green" : "violet"}>{key.trusted ? "Key trusted" : "Key waiting"}</Pill>
+                  </div>
+                )}
               </div>
+              {key && !key.trusted && person.owner && <Button variant="primary" disabled={busy} onClick={() => setTrusting(key)}>Trust</Button>}
               <Button onClick={() => setConfirm({ short: install.short })}>Sign out</Button>
             </li>
-          )) : <li className="px-4 py-3 text-[13px] text-faint">None signed in</li>}
+            );
+          }) : <li className="px-4 py-3 text-[13px] text-faint">None signed in</li>}
         </ul>
         {person.owner && (
           <form className="px-6 pt-5" onSubmit={(event) => {
@@ -228,6 +244,10 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
               ))}
             </div>
           </form>
+        )}
+        {person.owner && approvals.data && (
+          <ApprovalPasskeys passkeys={approvals.data.passkeys} busy={busy} onAdd={() => setAdding(true)}
+            onRemove={(credential) => void run(async () => (await post("/api/approvals/passkeys/remove", { credential }), approvals.reload(), "Passkey removed"))} />
         )}
         <div className="mt-5 flex justify-end gap-2 border-t border-line px-6 py-4">
           <Button className="mr-auto" onClick={() => go("requests", { home: person.id, outcome: "all" })}>Requests</Button>
@@ -263,6 +283,29 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         busy={busy}
         onConfirm={() => typeof confirm === "object" && run(async () => (await post(`/api/homes/${person.id}/installs/${confirm.short}/revoke`), "Signed out"))}
       />
+      {trusting && (
+        <CeremonySheet title="Trust this device's key" button="Trust with Touch ID" onClose={(done) => (setTrusting(undefined), done && approvals.reload())}
+          begin={() => post<{ nonce: string; keySha256: string; options: Parameters<typeof startAuthentication>[0]["optionsJSON"] }>(`/api/approvals/owner/${trusting.short}/options`)}
+          finish={async ({ nonce, keySha256, options }) => {
+            const response = await startAuthentication({ optionsJSON: options });
+            await post(`/api/approvals/owner/${trusting.short}/trust`, { nonce, keySha256, response });
+            return `${trusting.name ?? "The device"} is trusted`;
+          }}>
+          <p className="text-center text-[13px] text-muted">Trust it only if {trusting.name ?? `device ${trusting.short}`} shows</p>
+          <p className="font-mono text-[28px] font-semibold tracking-[0.08em]">{trusting.fingerprint}</p>
+        </CeremonySheet>
+      )}
+      {adding && (
+        <CeremonySheet title="Add a passkey" button="Create with Touch ID" onClose={(done) => (setAdding(false), done && approvals.reload())}
+          begin={() => post<{ nonce: string; options: Parameters<typeof startRegistration>[0]["optionsJSON"] }>("/api/approvals/passkey-options")}
+          finish={async ({ nonce, options }) => {
+            const response = await startRegistration({ optionsJSON: options });
+            await post("/api/approvals/passkeys", { nonce, response });
+            return "Passkey added";
+          }}>
+          <p className="text-center text-[13px] text-muted">The brain checks this passkey itself, and only it can trust your devices' approval keys.</p>
+        </CeremonySheet>
+      )}
       <Sheet open={!!issued} onOpenChange={(next) => !next && setIssued(undefined)} title="Add a Mac to your home">
         {issued && <CodeReveal code={issued.code} note={issued.expires ? `Shown once · expires ${new Date(issued.expires).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" })}` : undefined} />}
       </Sheet>
