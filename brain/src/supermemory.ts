@@ -25,6 +25,8 @@ const API = "https://api.supermemory.ai";
 const READ_MS = 400;
 /** How long "forget about X" waits for Supermemory before queueing the forget for retry. */
 const FORGET_MS = 1500;
+/** The most of one exchange Supermemory takes in, which it bills by size. */
+const EXCHANGE_CHARS = 8000;
 const PROFILE_TTL_MS = 10 * 60 * 1000;
 /** How long the Memory page waits for what Supermemory learned before showing the saved facts alone. */
 const LIST_MS = 3000;
@@ -262,7 +264,7 @@ export class SupermemoryMemory implements Memory {
     this.local.sql.exec("INSERT OR REPLACE INTO supermemory_exchanges (id, text, at, facts) VALUES (?, ?, ?, ?)",
       id, exchange, at, facts.length ? `,${facts.join(",")},` : "");
     this.write(async () => {
-      await this.call("POST", "/document", { id, content: exchange, metadata: { source: "conversation", day } });
+      await this.call("POST", "/document", { id, content: exchange.slice(0, EXCHANGE_CHARS), metadata: { source: "conversation", day } });
       if (!this.local.sql.exec("SELECT id FROM supermemory_exchanges WHERE id = ?", id).toArray().length) this.delete("/document", { ids: [id] });
     });
     return id;

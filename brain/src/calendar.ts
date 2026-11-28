@@ -377,6 +377,7 @@ export class Calendar {
       () => CALENDAR_APPS[calendar.source].events(run!, native(calendar.id), from, end, timeZone))
       .then((found) => found.map((event) => ({ ...event, calendar: calendar.id, ...(event.attendees ? { attendees: event.attendees.map((attendee) =>
         (calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee)) } : {}) })), (error) => {
+        if (error instanceof Refusal) throw error;
         console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));
         return [] as CalEvent[];
       })));

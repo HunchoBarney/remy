@@ -97,9 +97,32 @@ export function replyCents(model: string, reply: unknown, now = Date.now()): num
  * asked when a reply wants to run `steps` more tool steps: a refusal ends the request there instead.
  */
 export interface Budget {
-  check(): Promise<string | undefined>;
-  charge(cents: number): void;
+  /** Whether the call may run, holding `hold` cents (holdCents) of the home's day when it may. */
+  check(hold: number): Promise<string | undefined>;
+  charge(cents: number, hold: number, checkedAt: number): void;
   step?(steps: number): Promise<string | undefined>;
+}
+
+/** The least a model call holds, about jarvis-keys' own hold. */
+export const HOLD_FLOOR_CENTS = 5;
+/** Tokens an image in the input is held at: the node's screenshots are at most 1280 px. */
+const IMAGE_TOKENS = 1600;
+
+/**
+ * The most a call can cost, held against its home's day while it runs: its input as if none were cached (text at
+ * about 4 characters a token, each image at IMAGE_TOKENS), its whole output allowance and a web search, at its
+ * tier's price, and never less than HOLD_FLOOR_CENTS. Its reply settles it to what it cost.
+ */
+export function holdCents(body: Record<string, unknown>, now = Date.now()): number {
+  const price = PRICES[String(body.model ?? "")] ?? PRICES["gpt-6.2-sol"];
+  const tier = String(body.service_tier ?? "default");
+  const multiplier = tier === "ultrafast" && now >= ULTRAFAST_RISE.at ? ULTRAFAST_RISE.multiplier : TIER_MULTIPLIERS[tier] ?? 1;
+  let images = 0;
+  const text = JSON.stringify([body.instructions, body.input, body.tools]).replace(/data:image\/[^"]+/g, () => (images++, ""));
+  const input = Math.ceil(text.length / 4) + images * IMAGE_TOKENS;
+  const output = Number(body.max_output_tokens) || MAX_OUTPUT_TOKENS;
+  const searches = JSON.stringify(body.tools ?? []).includes("web_search") ? WEB_SEARCH_CENTS : 0;
+  return Math.max(HOLD_FLOOR_CENTS, (multiplier * (input * price.input + output * price.output)) / 1e6 + searches);
 }
 
 /** Seconds until a refusal's limit resets: the start of the next UTC month for a plan's month or tasks, else midnight UTC. */
@@ -127,10 +150,9 @@ export interface ModelStats { calls: number; ms: number; tiered: number }
 export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget): OpenAI {
   const send = keysFetch(env);
   const shaped: typeof fetch = async (input, init) => {
-    const refused = await budget?.check();
-    if (refused) return refusal(refused);
     let body = init?.body;
     let model = "";
+    let hold = HOLD_FLOOR_CENTS;
     if (typeof body === "string") {
       const parsed = JSON.parse(body) as Record<string, unknown>;
       model = String(parsed.model ?? "");
@@ -142,8 +164,12 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       if (tier && (asked === undefined || asked === tier)) parsed.service_tier = tier;
       if (stats && parsed.service_tier) stats.tiered++;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
+      hold = holdCents(parsed);
       body = JSON.stringify(parsed);
     }
+    const checkedAt = Date.now();
+    const refused = await budget?.check(hold);
+    if (refused) return refusal(refused);
     const started = Date.now();
     if (stats) stats.calls++;
     let cost = 0;
@@ -165,7 +191,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       }
     } finally {
-      budget?.charge(cost);
+      budget?.charge(cost, hold, checkedAt);
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });

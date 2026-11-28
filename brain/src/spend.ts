@@ -20,16 +20,17 @@ export interface PlanUsage {
   percent: number;
 }
 
-/** What a model call holds against its home's day until its reply says what it cost: about jarvis-keys' own 5¢ hold. */
-export const HOLD_CENTS = 5;
 
 /** The paid services a home calls besides the model, each metered per home. */
 export type Service = "composio" | "supermemory";
 /**
  * What one call costs the brain, in cents, charged to the home's day with its model calls: Composio bills $0.0003 a
- * tool call (README); Supermemory's per-call price is an estimate.
+ * tool call (README), and Supermemory $0.10 per 1,000 operations (its searches cost less, its document writes more:
+ * INGEST_CENTS_PER_CHAR).
  */
 export const CALL_CENTS: Record<Service, number> = { composio: 0.03, supermemory: 0.01 };
+/** What Supermemory bills to take in a document beyond the call: $0.005 per 1,000 tokens of text, at about 4 characters a token. */
+export const INGEST_CENTS_PER_CHAR = 0.5 / 1000 / 4;
 /** Calls a home may make to each service in a UTC day, a backstop under the cents caps: a tester's, and the owner's, whose cents aren't capped. */
 export const CALLS_PER_DAY: Record<Service, { home: number; owner: number }> = {
   composio: { home: 3000, owner: 20000 },
@@ -91,6 +92,12 @@ export class Spend {
     return refused;
   }
 
+  /** Whether a paid home has a task left this month: `plan_task_limit` when it hasn't. Money isn't checked here. */
+  taskCheck(home: string, now = Date.now()): "plan_task_limit" | undefined {
+    const used = this.planUsage(home, now);
+    return used && used.tasks.used >= used.tasks.limit ? "plan_task_limit" : undefined;
+  }
+
   private refusal(home: string, caps: Caps, now: number, task = false): Refusal | undefined {
     if (home === OWNER) return undefined;
     const day = utcDay(now);
@@ -99,7 +106,7 @@ export class Spend {
       const used = this.planUsage(home, now)!;
       if (used.today.cents >= used.today.guard) return "plan_daily_limit";
       if (used.budget.cents >= used.budget.limit) return "plan_monthly_limit";
-      return task && used.tasks.used >= used.tasks.limit ? "plan_task_limit" : undefined;
+      return task ? this.taskCheck(home, now) : undefined;
     }
     const all = Number(this.sql.exec("SELECT COALESCE(SUM(cents), 0) AS cents FROM spend WHERE day = ? AND home != ? AND home NOT IN (SELECT account FROM plans)", day, OWNER).toArray()[0]?.cents ?? 0);
     if (all >= caps.all) return "beta_service_limit";
@@ -158,6 +165,13 @@ export class Spend {
       plan, month, tasks: { used: tasks, limit: limits.tasks }, budget: { cents: round(cents), limit: limits.monthCents },
       today: { cents: round(today), guard: limits.dayCents }, percent: Math.min(100, Math.max(0, Math.round(share * 100))),
     };
+  }
+
+  /** Charges a model call's cost to today and gives its hold back to the day it was taken, so a call over midnight UTC leaves neither day wrong. */
+  settle(home: string, cents: number, hold: number, heldAt: number, now = Date.now()): void {
+    if (utcDay(heldAt) === utcDay(now)) return this.charge(home, cents - hold, now);
+    this.charge(home, cents, now);
+    this.charge(home, -hold, heldAt);
   }
 
   /** Adds what one call cost to the home's day; a negative amount gives back what a hold took beyond it. */
