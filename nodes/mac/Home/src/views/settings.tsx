@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 import NumberFlow from "@number-flow/react"
 import { Check } from "lucide-react"
+import { motion } from "motion/react"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -9,11 +10,17 @@ import { AppLogo } from "@/components/app-logo"
 import { Switch } from "@/components/ui/switch"
 import { AppBrowser } from "@/components/app-browser"
 import { PlacePicker } from "@/components/place-picker"
+import { FeedbackDialog } from "@/components/feedback"
 import type { SuggestionKind } from "@/bridge/types"
 import { InlineError } from "@/components/inline-error"
-import { useClient, useRemyState } from "@/state"
+import { morphId, openDetail } from "@/lib/detail"
+import { PLANS, TRIAL, daysLeft, isPaused, planName, planPercent, renewsOn, resetsAt } from "@/lib/plans"
+import { clock } from "@/lib/clock"
+import { cn } from "@/lib/utils"
+import { spring, useClient, useRemyState } from "@/state"
+import type { View } from "@/shell"
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
+export function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="mb-6">
       <h2 className="mb-1.5 px-1 text-[11.5px] font-semibold text-muted-foreground">{title}</h2>
@@ -22,9 +29,9 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Row({ label, hint, morph, children }: { label: string; hint?: string; morph?: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-12 items-center gap-4 px-3.5 py-2.5">
+    <div data-morph={morph} className="flex min-h-12 items-center gap-4 px-3.5 py-2.5">
       <div className="min-w-0 flex-1">
         <p className="text-[13px]">{label}</p>
         {hint && <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{hint}</p>}
@@ -34,15 +41,53 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   )
 }
 
+const tvSetup = { kind: "tv", id: "setup" } as const
+
+/** This month's plan: one percentage, of whichever limit is closest, and when it resets. Hidden for anyone without a plan. */
+function PlanGroup() {
+  const { usage } = useRemyState()
+  if (!usage) return null
+  const percent = planPercent(usage)
+  const paused = isPaused(usage)
+  const top = usage.plan === PLANS[PLANS.length - 1].id
+  const trial = usage.plan === TRIAL.id
+  const upgrade = !top && (trial || percent >= 80)
+  const open = () => openDetail({ kind: "plan", id: "change" })
+  return (
+    <Group title="Plan">
+      <div data-morph={morphId({ kind: "plan", id: "change" })} className="px-3.5 pt-3 pb-3.5">
+        <div className="flex items-center gap-4">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[13px] font-medium">{planName(usage.plan)}</p>
+            <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground tabular">{trial ? (usage.ends_at ? daysLeft(usage.ends_at, clock()) : null) : `${paused ? "Big jobs wait until" : "Resets"} ${renewsOn(resetsAt(usage.month))}`}</p>
+          </div>
+          <NumberFlow value={percent} suffix="%" className="text-[15px] font-semibold tracking-[-0.01em] tabular" aria-label={`${percent}% used`} />
+          <Button size="xs" variant={upgrade ? "default" : "outline"} className="rounded-full px-2.5" onClick={open}>{upgrade ? "Upgrade" : "Change plan"}</Button>
+        </div>
+        <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+          <motion.div
+            className={cn("h-full origin-left rounded-full transition-colors duration-300", paused ? "bg-coral" : percent >= 80 ? "bg-amber-500" : "bg-blue")}
+            initial={false}
+            animate={{ scaleX: percent / 100 }}
+            transition={spring}
+          />
+        </div>
+      </div>
+    </Group>
+  )
+}
+
 const kinds: Record<SuggestionKind, string> = { brief: "Morning brief", nudge: "Heads-ups", follow_up: "Follow-ups", offer: "Offers" }
 
-export function SettingsView() {
+export function SettingsView({ go }: { go?: (view: View) => void }) {
   const client = useClient()
-  const { settings, errors, apps, proactive, place, mutes } = useRemyState()
+  const { settings, errors, apps, devices, proactive, place, mutes, features } = useRemyState()
   useEffect(() => { client.send({ type: "feed.mutes" }) }, [client])
+  const usageReady = features.includes("usage.get")
+  useEffect(() => { client.loadUsage() }, [client, usageReady])
   const [adding, setAdding] = useState(false)
+  const [feedback, setFeedback] = useState(false)
   if (!settings) return <div className="mx-auto max-w-[620px] space-y-3 px-8 pt-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 rounded-[14px]" />)}</div>
-  const minutes = settings.liveMinutes
   return (
     <div className="mx-auto w-full max-w-[620px] px-8 pt-2 pb-10">
       <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
@@ -53,17 +98,17 @@ export function SettingsView() {
         </Row>
       </Group>
 
-      {settings.eyes && (
+      {(settings.eyes || settings.tv) && (
         <Group title="Labs">
-          <Row
+          {settings.eyes && <Row
             label="Use my eyes"
             hint={settings.eyes.camera === "unavailable"
               ? "No camera to read right now. With the lid closed, this needs an external camera."
               : "While you talk, the camera tells Remy what “this” means. It stays on this Mac, and nothing is saved."}
           >
             <Switch checked={settings.eyes.on} disabled={settings.eyes.camera === "unavailable" && !settings.eyes.on} onCheckedChange={(on) => client.send({ type: "eyes.settings", on }, "settings")} aria-label="Use my eyes" />
-          </Row>
-          {settings.eyes.on && settings.eyes.camera !== "unavailable" && (settings.eyes.camera === "denied" ? (
+          </Row>}
+          {settings.eyes?.on && settings.eyes.camera !== "unavailable" && (settings.eyes.camera === "denied" ? (
             <Row label="Camera">
               <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => client.send({ type: "permission.request", app: "Camera" }, "settings")}>Allow…</Button>
             </Row>
@@ -72,6 +117,19 @@ export function SettingsView() {
               <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => client.send({ type: "eyes.calibrate" }, "settings")}>{settings.eyes.calibrated ? "Recalibrate" : "Calibrate"}</Button>
             </Row>
           ))}
+          {settings.tv && (
+            <Row label="Control my TV">
+              <Switch checked={settings.tv.on} onCheckedChange={(on) => client.send({ type: "tv.settings", on }, "settings")} aria-label="Control my TV" />
+            </Row>
+          )}
+          {settings.tv?.on && (
+            <Row label={settings.tv.tv?.name ?? "No TV yet"} hint={settings.tv.tv?.host} morph={morphId(tvSetup)}>
+              <span className="flex gap-1">
+                {settings.tv.tv && <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" aria-label={`Forget ${settings.tv.tv.name}`} onClick={() => client.send({ type: "tv.forget" }, "settings")}>Forget</Button>}
+                <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => openDetail(tvSetup)}>{settings.tv.tv ? "Change…" : "Set up…"}</Button>
+              </span>
+            </Row>
+          )}
         </Group>
       )}
 
@@ -98,6 +156,14 @@ export function SettingsView() {
         </div>
       </Group>
       <AppBrowser open={adding} onOpenChange={setAdding} />
+
+      {devices && go && (
+        <Group title="Your devices">
+          <Row label={devices.length === 1 ? "1 device" : devices.length + " devices"}>
+            <Button size="xs" variant="outline" className="rounded-full px-3" onClick={() => go("devices")}>Open Devices</Button>
+          </Row>
+        </Group>
+      )}
 
       {proactive && (
         <Group title="Proactive">
@@ -156,19 +222,14 @@ export function SettingsView() {
         ))}
       </Group>
 
-      {minutes && minutes.total > 0 && (
-        <Group title="Plan">
-          <div className="px-3.5 py-3">
-            <div className="flex items-baseline justify-between">
-              <p className="text-[13px]">Live voice this month</p>
-              <p className="text-[12px] text-muted-foreground tabular"><NumberFlow value={minutes.used} /> of {minutes.total} min</p>
-            </div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
-              <div className="h-full rounded-full bg-blue" style={{ width: `${(minutes.used / minutes.total) * 100}%` }} />
-            </div>
-          </div>
-        </Group>
-      )}
+      <Group title="Help">
+        <Row label="Send feedback">
+          <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => setFeedback(true)}>Send…</Button>
+        </Row>
+      </Group>
+      <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
+
+      <PlanGroup />
     </div>
   )
 }

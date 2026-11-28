@@ -39,8 +39,13 @@ enum Keychain {
     }
 
     @discardableResult
-    static func write(_ account: String, _ value: String) -> Bool {
-        teamID == nil ? toolWrite(account, value) : itemWrite(account, value)
+    static func write(_ account: String, _ value: String, replacing: Bool = true) -> Bool {
+        teamID == nil ? toolWrite(account, value, replacing: replacing) : itemWrite(account, value, replacing: replacing)
+    }
+
+    static func delete(_ account: String) {
+        if teamID != nil { SecItemDelete(itemQuery(account) as CFDictionary) }
+        _ = run(["delete-generic-password", "-s", toolService, "-a", account])
     }
 
     /// Every item Remy keeps, in both stores. For "Remove Remy…".
@@ -74,11 +79,13 @@ enum Keychain {
         return value
     }
 
-    private static func itemWrite(_ account: String, _ value: String) -> Bool {
+    private static func itemWrite(_ account: String, _ value: String, replacing: Bool = true) -> Bool {
         guard !value.isEmpty else { return false }
         let data = Data(value.utf8)
-        let status = SecItemUpdate(itemQuery(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        if replacing {
+            let status = SecItemUpdate(itemQuery(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            guard status == errSecItemNotFound else { return status == errSecSuccess }
+        }
         var item = itemQuery(account)
         item[kSecValueData as String] = data
         item[kSecAttrLabel as String] = "Remy"
@@ -92,9 +99,10 @@ enum Keychain {
     }
 
     /// The value goes in on stdin through `security -i`, never on a command line.
-    private static func toolWrite(_ account: String, _ value: String) -> Bool {
+    private static func toolWrite(_ account: String, _ value: String, replacing: Bool) -> Bool {
         guard !value.isEmpty, value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.~+/=".contains($0)) }) else { return false }
-        _ = run(["-i"], stdin: "add-generic-password -U -A -s \(toolService) -a \(account) -w \"\(value)\"\n")
+        let update = replacing ? "-U " : ""
+        _ = run(["-i"], stdin: "add-generic-password \(update)-A -s \(toolService) -a \(account) -w \"\(value)\"\n")
         return toolRead(account) == value
     }
 

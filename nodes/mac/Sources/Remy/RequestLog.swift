@@ -1,20 +1,40 @@
 import Foundation
+import Synchronization
 
 /// What was said and done, one JSON line per event, in
 /// ~/Library/Logs/Remy/requests.jsonl on this Mac only, so a session can be
 /// reviewed afterwards. It never leaves the Mac and rolls over at 5 MB.
 final class RequestLog: @unchecked Sendable {
-    static let shared = RequestLog()
+    static let shared: RequestLog = {
+        #if DEBUG
+        if let directory { return RequestLog(directory: directory) }
+        #endif
+        return RequestLog()
+    }()
+
+    #if DEBUG
+    /// A debug harness sets this before the first write, so its log stays out of the person's.
+    nonisolated(unsafe) static var directory: URL?
+    #endif
 
     private let queue = DispatchQueue(label: "com.karanvirkang.remy.request-log", qos: .utility)
     private let file: URL
     private static let limit = 5 << 20
+    /// The ids of the latest requests, newest last, for Send Feedback.
+    private let recent = Mutex<[String]>([])
 
     init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Remy")) {
         file = directory.appending(path: "requests.jsonl")
     }
 
     func write(_ event: String, _ fields: [String: Any]) {
+        if event == "request" || event == "lane", let id = fields["id"] as? String {
+            recent.withLock { ids in
+                ids.removeAll { $0 == id }
+                ids.append(id)
+                if ids.count > 10 { ids.removeFirst(ids.count - 10) }
+            }
+        }
         var line = fields
         line["event"] = event
         line["at"] = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withInternetDateTime, .withFractionalSeconds])
@@ -38,4 +58,7 @@ final class RequestLog: @unchecked Sendable {
             }
         }
     }
+
+    /// Up to the last 10 request ids, ids only.
+    func recentRequests() -> [String] { recent.withLock { $0 } }
 }

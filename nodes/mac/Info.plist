@@ -13,17 +13,23 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.1.1</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSCameraUsageDescription</key>
     <string>With eye tracking on, Remy uses the camera while it's listening or working to see which window you mean. Nothing from the camera is saved or sent.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Remy uses your approximate location to answer local questions, like weather and what's nearby.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Remy uses your approximate location to answer local questions, like weather and what's nearby.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Remy listens for “Hey Remy” on this Mac and hears what you ask it.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Remy hears short commands like “open Safari” on this Mac, so they run at once without going online.</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>Remy plays music, writes notes and changes settings like dark mode when you ask.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
@@ -35,10 +41,16 @@
     <key>NSRemindersFullAccessUsageDescription</key>
     <string>Remy reads your reminders and adds or completes them when you ask.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Remy finds your Fire TV on your Wi-Fi and controls it when you ask.</string>
+    <string>Remy finds your TV on your Wi-Fi and controls it when you ask.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>NSBonjourServices</key>
     <array>
         <string>_amzn-wplay._tcp</string>
+        <string>_androidtvremote2._tcp</string>
     </array>
     <!-- Sparkle 2 auto-update (RELEASE.md). SUPublicEDKey is the public half of the key
          scripts/release/sparkle-keys.sh keeps in the owner's login Keychain; without it Remy never
@@ -56,8 +68,8 @@
     <true/>
     <key>SURequireSignedFeed</key>
     <true/>
-    <!-- MetricKit crash reports (CrashReportUploader) go to jarvis-keys, which keeps them in R2 for 90 days. -->
+    <!-- MetricKit crash and hang reports (CrashReportUploader) go to the brain, scrubbed of messages and home folders. -->
     <key>RemyCrashReportsURL</key>
-    <string>https://jarvis-keys.gokayakusa.workers.dev/v1/crash-reports</string>
+    <string>https://remy-brain.gokayakusa.workers.dev/v1/crash-reports</string>
 </dict>
 </plist>

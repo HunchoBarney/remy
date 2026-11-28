@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import type { Session } from "../../shared/types.ts";
 
 let session: Promise<Session> | undefined;
@@ -54,6 +55,7 @@ async function send<T>(path: string, body: unknown): Promise<T> {
     });
   let reply = await send(false);
   if (reply.status === 403 && (await reply.clone().json().catch(() => ({}))).error === "csrf") reply = await send(true);
+  if (reply.headers.get("x-audit") === "incomplete") toast.warning("Done, but its audit entry is incomplete");
   return read<T>(reply);
 }
 
@@ -85,13 +87,20 @@ const MESSAGES: Record<string, string> = {
   cancelled: "Cancelled",
   passkey: "Touch ID didn't verify",
   enroll_required: "Enter the setup code",
-  reissue_off: "New codes are off until the brain's admin is private",
+  owner_grant_off: "Off: turn on ADMIN_OWNER_GRANT with wrangler",
+  kind_mismatch: "That device is already pinned as another kind",
+  no_passkey: "Add a passkey for trusting devices first",
+  no_pending_key: "That device has no key waiting",
+  passkey_invalid: "The passkey didn't verify",
+  passkey_unsupported: "This browser can't create that passkey",
+  nonce_invalid: "That took too long, try again",
+  key_changed: "The device's key changed, compare it again",
   allowance_max: "That's past today's most",
   audit_unavailable: "Audit log unavailable, nothing was done",
   revoked: "Already revoked",
   invalid: "Not accepted",
   wipe_failed: "Data not fully deleted, revoke again",
-  revoke_incomplete: "Some Macs weren't signed out, revoke again",
+  revoke_incomplete: "Some devices weren't signed out, revoke again",
   not_deleted: "Revoked, but this brain can't delete data yet",
   keys_unavailable: "Couldn't reach jarvis-keys, try again",
   unavailable: "Brain unavailable",

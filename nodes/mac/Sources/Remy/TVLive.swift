@@ -44,25 +44,67 @@ actor TVLink: TVShell {
         String(decoding: try await run("shell:" + command), as: UTF8.self)
     }
 
-    func screencap() async throws -> Data {
-        try await run("exec:screencap -p", timeout: .seconds(20))
+    func screenShell(_ command: String, authorize: @escaping TVScreens.Authorization) async throws -> String {
+        String(decoding: try await run("shell:" + command, authorize: authorize), as: UTF8.self)
     }
 
-    func setup(host: String?, promptWait: Duration) async throws -> String {
-        if let host, host != defaults.string(forKey: "tv.host") {
-            defaults.set(host, forKey: "tv.host")
-            defaults.removeObject(forKey: "tv.service")
-            defaults.removeObject(forKey: "tv.mac")
-        }
+    func screencap() async throws -> Data {
+        try await run("exec:screencap -p", timeout: .seconds(20), limit: 48 << 20)
+    }
+
+    /// Connects to the TV at `host` (or the saved one) and remembers it. A new address is saved, with the MAC it's
+    /// pinned to, only once a Fire TV there has checked Remy's key, so a wrong or failed address changes nothing.
+    func setup(host: String?, promptWait: Duration, replacing: Bool = false) async throws -> String {
+        try await setup(host: host, promptWait: promptWait, replacing: replacing, prompted: nil)
+    }
+
+    /// Setup, telling `prompted` when the TV at the new address shows its Allow prompt.
+    private func setup(host: String?, promptWait: Duration, replacing: Bool, prompted: (@Sendable () -> Void)?) async throws -> String {
         await drop()
-        let session = try await connected(promptWait: promptWait)
-        let banner = await session.banner
-        let model = banner.firstMatch(of: #/ro\.product\.model=([^;]+)/#).map { String($0.1) }
+        let session: ADBSession
+        if let host, replacing || host != defaults.string(forKey: "tv.host") {
+            guard TV.cleanHost(host) == host else { throw TVError.notTheTV(host) }
+            let transport: ADBTransport
+            do { transport = try await dial(host) } catch { throw TVError(error, host: host) }
+            let (made, mac) = try await handshake(transport, host: host, pinned: nil, promptWait: promptWait, offered: prompted)
+            guard Self.model(await made.banner)?.hasPrefix("AFT") == true else {
+                await made.close()
+                throw TVError.notTheTV(host)
+            }
+            defaults.set(host, forKey: "tv.host")
+            defaults.set(TVFound.Brand.fireTV.rawValue, forKey: "tv.brand")
+            defaults.removeObject(forKey: "tv.service")
+            if let mac { defaults.set(mac, forKey: "tv.mac") } else { defaults.removeObject(forKey: "tv.mac") }
+            self.session = made
+            session = made
+        } else {
+            session = try await connected(promptWait: promptWait)
+        }
+        let model = Self.model(await session.banner)
         let address = defaults.string(forKey: "tv.host") ?? ""
         if defaults.string(forKey: "tv.service") == nil, let found = await discover(nil), found.host == address {
             defaults.set(found.service, forKey: "tv.service")
         }
         return "the Fire TV at \(address)" + (model.map { " (\($0))" } ?? "")
+    }
+
+    /// Pairs with the TV he picked in setup, which is his yes to replacing a TV pinned at that address: connects as
+    /// setup does, telling `prompted` when the TV shows its Allow prompt, then remembers its Bonjour name and name.
+    func pair(_ tv: TVFound, promptWait: Duration, prompted: @escaping @Sendable () -> Void) async throws {
+        _ = try await setup(host: tv.host, promptWait: promptWait, replacing: true, prompted: prompted)
+        defaults.set(tv.name, forKey: "tv.name")
+        if let service = tv.service { defaults.set(service, forKey: "tv.service") }
+    }
+
+    /// Forgets the TV: its address, Bonjour name, pinned MAC, name and kind.
+    func forget() async {
+        await drop()
+        for key in ["tv.host", "tv.service", "tv.mac", "tv.name", "tv.brand"] { defaults.removeObject(forKey: key) }
+    }
+
+    /// Closes the kept connection, as when he turns TV control off.
+    func disconnect() async {
+        await drop()
     }
 
     func wake() async throws {
@@ -88,11 +130,17 @@ actor TVLink: TVShell {
     }
 
     /// Runs one service, reconnecting once when the kept connection turns out to be dead (the TV slept or restarted).
-    private func run(_ service: String, timeout: Duration = .seconds(15)) async throws -> Data {
+    private func run(_ service: String, timeout: Duration = .seconds(15), limit: Int = 4 << 20,
+                     authorize: TVScreens.Authorization? = nil) async throws -> Data {
         for attempt in 0..<2 {
+            if let authorize { try await authorize() }
             let session = try await connected(promptWait: .seconds(20))
             do {
-                return try await session.run(service, timeout: timeout)
+                return try await session.run(service, timeout: timeout, limit: limit, authorize: authorize)
+            } catch let error as CancellationError {
+                throw error
+            } catch TVError.pairingChanged {
+                throw TVError.pairingChanged
             } catch ADBError.closed where attempt == 0 {
                 Self.log.notice("tv_reconnect")
                 self.session = nil
@@ -115,37 +163,65 @@ actor TVLink: TVShell {
         return made
     }
 
+    /// The TV at its saved address. When nothing answers there and its Bonjour name and MAC are known, the TV found by
+    /// that name, but only if its MAC is the one pinned at setup; the new address is saved once that TV has checked Remy's key and
+    /// reported a Fire TV model. With no address saved yet, the only Fire TV on the network, saved the same way.
     private func connect(promptWait: Duration) async throws -> ADBSession {
-        var settings = TVSettings(defaults)
-        if settings.host == nil, let found = await discover(nil) {
-            remember(found)
-            settings = TVSettings(defaults)
+        let settings = TVSettings(defaults)
+        var host: String
+        var found: (host: String, service: String)?
+        if let saved = settings.host {
+            guard let clean = TV.cleanHost(saved) else { throw TVError.notTheTV(saved) }
+            host = clean
+        } else {
+            guard let only = await discover(nil), let clean = TV.cleanHost(only.host) else { throw TVError.notFound }
+            (host, found) = (clean, only)
         }
-        guard var host = settings.host else { throw TVError.notFound }
         let transport: ADBTransport
         do {
             transport = try await dial(host)
-        } catch let error as ADBError where error == .unreachable || error == .refused {
-            guard let found = await discover(settings.service), found.host != host else { throw TVError(error, host: host) }
+        } catch let error as ADBError where settings.service != nil && settings.mac != nil && (error == .unreachable || error == .refused) {
+            guard let moved = await discover(settings.service), let clean = TV.cleanHost(moved.host), clean != host else { throw TVError(error, host: host) }
             Self.log.notice("tv_moved")
-            remember(found)
-            host = found.host
+            (host, found) = (clean, moved)
             do { transport = try await dial(host) } catch { throw TVError(error, host: host) }
         } catch {
             throw TVError(error, host: host)
         }
+        let (session, mac) = try await handshake(transport, host: host, pinned: settings.mac, promptWait: promptWait)
+        if let found {
+            guard Self.model(await session.banner)?.hasPrefix("AFT") == true else {
+                await session.close()
+                throw TVError.notTheTV(host)
+            }
+            defaults.set(found.host, forKey: "tv.host")
+            defaults.set(found.service, forKey: "tv.service")
+        }
+        if settings.mac == nil, let mac { defaults.set(mac, forKey: "tv.mac") }
+        return session
+    }
+
+    /// adb's handshake with whatever answered at `host`, and that device's MAC. With a pinned MAC, a device whose MAC
+    /// differs (or can't be read) is refused before Remy signs anything, so a stand-in on the Wi-Fi can't use his TV's
+    /// trust in Remy's key.
+    private func handshake(_ transport: ADBTransport, host: String, pinned: String?, promptWait: Duration,
+                           offered: (@Sendable () -> Void)? = nil) async throws -> (ADBSession, String?) {
+        let mac = macAddress(host)
+        if let pinned, mac?.lowercased() != pinned.lowercased() {
+            transport.close()
+            Self.log.error("tv_not_pinned")
+            throw TVError.notTheTV(host)
+        }
         do {
-            let session = try await ADBSession.connect(transport, key: try adbKey(), name: "remy@" + (Host.current().localizedName ?? "mac"), promptWait: promptWait)
-            if settings.mac == nil, let mac = macAddress(host) { defaults.set(mac, forKey: "tv.mac") }
-            return session
+            return (try await ADBSession.connect(transport, key: try adbKey(), name: "remy@" + (Host.current().localizedName ?? "mac"), promptWait: promptWait, offered: offered), mac)
         } catch {
             throw TVError(error, host: host)
         }
     }
 
-    private func remember(_ found: (host: String, service: String)) {
-        defaults.set(found.host, forKey: "tv.host")
-        defaults.set(found.service, forKey: "tv.service")
+    /// The model from an adb banner, like AFTDCT31. Every Fire TV's starts with AFT.
+    static func model(_ banner: String) -> String? {
+        banner.firstMatch(of: #/ro\.product\.model=([^;]+)/#).map { String($0.1) }
     }
 
     /// Remy's key, made once and kept, so he accepts the TV's prompt only the first time.
@@ -164,21 +240,59 @@ actor TVLink: TVShell {
 /// Finds Fire TVs on the Wi-Fi by their Whisperplay Bonjour service.
 enum TVDiscovery {
     static let type = "_amzn-wplay._tcp"
+    static let googleType = "_androidtvremote2._tcp"
 
     /// The TV named \`service\`, or the only Fire TV on the network when \`service\` is nil, with its IPv4 address.
     static func find(_ service: String?, timeout: Duration = .seconds(3)) async -> (host: String, service: String)? {
         let names = await browse(timeout: timeout)
         let name = service.flatMap { names.keys.contains($0) ? $0 : nil } ?? (service == nil && names.count == 1 ? names.keys.first : nil)
-        guard let name, let endpoint = names[name], let host = await address(of: endpoint) else { return nil }
+        guard let name, let endpoint = names[name]?.0, let host = await address(of: endpoint) else { return nil }
         return (host, name)
     }
 
-    private static func browse(timeout: Duration) async -> [String: NWEndpoint] {
-        let browser = NWBrowser(for: .bonjour(type: type, domain: "local."), using: .tcp)
-        let found = OSAllocatedUnfairLock(initialState: [String: NWEndpoint]())
+    /// Every Fire TV and Roku on the Wi-Fi with its address and the name it shows, each told to `found` as soon as it resolves.
+    static func all(timeout: Duration = .seconds(4), found: @escaping @Sendable (TVFound) -> Void) async -> [TVFound] {
+        async let rokus = RokuDiscovery.all(found: found)
+        async let google = devices(type: googleType, brand: .googleTV, timeout: timeout, found: found)
+        async let fire = devices(type: type, brand: .fireTV, timeout: timeout, found: found)
+        async let lg = LGWebOS.discover(timeout: timeout, found: found)
+        async let samsung = SamsungTV.discover(timeout: timeout, found: found)
+        let candidates = await fire + rokus + lg + google + samsung
+        var byHost: [String: TVFound] = [:]
+        for device in candidates { byHost[device.host] = device }
+        return byHost.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private static func devices(type: String, brand: TVFound.Brand, timeout: Duration,
+                                found: @escaping @Sendable (TVFound) -> Void) async -> [TVFound] {
+        let named = await browse(type: type, timeout: timeout)
+        return await withTaskGroup(of: TVFound?.self) { group in
+            for (service, (endpoint, shown)) in named {
+                group.addTask {
+                    guard let host = await address(of: endpoint).flatMap(TV.cleanHost) else { return nil }
+                    let tv = TVFound(name: shown ?? service, host: host, brand: brand, service: service)
+                    found(tv)
+                    return tv
+                }
+            }
+            var tvs: [TVFound] = []
+            for await tv in group { if let tv { tvs.append(tv) } }
+            return tvs
+        }
+    }
+
+    /// The Whisperplay services by instance name, with the friendly name their TXT record gives (n=), if any.
+    private static func browse(type: String = TVDiscovery.type, timeout: Duration) async -> [String: (NWEndpoint, String?)] {
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: type, domain: "local."), using: .tcp)
+        let found = OSAllocatedUnfairLock(initialState: [String: (NWEndpoint, String?)]())
         browser.browseResultsChangedHandler = { results, _ in
             found.withLock { names in
-                for result in results { if case .service(let name, _, _, _) = result.endpoint { names[name] = result.endpoint } }
+                for result in results {
+                    guard case .service(let name, _, _, _) = result.endpoint else { continue }
+                    var shown: String?
+                    if case .bonjour(let txt) = result.metadata, let n = txt["n"], !n.isEmpty { shown = n }
+                    names[name] = (result.endpoint, shown)
+                }
             }
         }
         browser.start(queue: .global())

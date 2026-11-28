@@ -3,10 +3,10 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { buildAgent, gated, Turn, type NodeLink, type NodeResult } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
-import { tvCall } from "../src/tools/tv.ts";
+import { tvAllowed, tvCall } from "../src/tools/tv.ts";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: "data:text/javascript," + encodeURIComponent(WORKERS), shortCircuit: true }
@@ -94,4 +94,19 @@ test("only the owner's home gets the TV, and only when his Mac's flag is on", as
   assert.equal(await linkFor({ home: "owner", tv: true }), true);
   assert.equal(await linkFor({ home: "owner" }), false);
   assert.equal(await linkFor({ home: "acct_tester", tv: true }), false);
+});
+
+test("testers' homes get the TV once the TV var says testers, and still only with their Mac's flag on", async () => {
+  const home = new Home({ storage: { sql: memorySql(), get: async () => undefined, put: async () => {}, delete: async () => {}, setAlarm: async () => {} }, getWebSockets: () => [], waitUntil() {} } as never, { TV: "testers" } as never);
+  const linkFor = async (attachment: Record<string, unknown>) => {
+    const ws = { deserializeAttachment: () => ({ device: "mac", timeZone: "UTC", screen: true, ...attachment }), send() {} };
+    const link = await (home as any).link(ws, "r1", Date.now());
+    link.close();
+    return link.tv;
+  };
+  assert.equal(await linkFor({ home: "acct_tester", tv: true }), true);
+  assert.equal(await linkFor({ home: "acct_tester" }), false);
+  assert.equal(tvAllowed(false, undefined), false);
+  assert.equal(tvAllowed(false, "testers"), true);
+  assert.equal(tvAllowed(true, undefined), true);
 });

@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
-import { CalendarDays, Inbox, ListChecks, History, House, MessageCircle, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
+import { CalendarDays, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
@@ -16,14 +16,17 @@ import { Tasks } from "@/views/tasks"
 import { Inbox as InboxView } from "@/views/inbox"
 import { Chat } from "@/views/chat"
 import { Memory } from "@/views/memory"
+import { DevicesView } from "@/views/devices"
 import { Activity } from "@/views/activity"
 import { SettingsView } from "@/views/settings"
+import { FeedbackDialog } from "@/components/feedback"
 import { DetailHost } from "@/components/details"
+import { PlanEvents } from "@/components/plan-sheet"
 import { HomeDither } from "@/components/home-dither"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 
-export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "memory" | "activity" | "settings"
+export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "devices" | "memory" | "activity" | "settings"
 
 const nav: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "home", label: "Home", icon: House },
@@ -31,6 +34,7 @@ const nav: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "tasks", label: "Tasks", icon: ListChecks },
   { view: "inbox", label: "Inbox", icon: Inbox },
   { view: "chat", label: "Chat", icon: MessageCircle },
+  { view: "devices", label: "Devices", icon: MonitorSmartphone },
   { view: "memory", label: "Memory", icon: NotebookText },
   { view: "activity", label: "Activity", icon: History },
   { view: "settings", label: "Settings", icon: Settings2 },
@@ -156,7 +160,7 @@ function Sidebar({ view, go, native, collapsed }: { view: View; go: (view: View)
   )
 }
 
-const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks: "Tasks", inbox: "Inbox", chat: "Chat", memory: "Memory", activity: "Activity", settings: "Settings" }
+const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks: "Tasks", inbox: "Inbox", chat: "Chat", devices: "Devices", memory: "Memory", activity: "Activity", settings: "Settings" }
 
 export function Shell({ native }: { native: boolean }) {
   const client = useClient()
@@ -165,6 +169,7 @@ export function Shell({ native }: { native: boolean }) {
   const [view, setView] = useState<View>("home")
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [palette, setPalette] = useState(false)
+  const [feedback, setFeedback] = useState(false)
   const [query, setQuery] = useState("")
   const sidebar = useSidebar()
   const m = useMotions(Boolean(useReducedMotionConfig()))
@@ -201,7 +206,7 @@ export function Shell({ native }: { native: boolean }) {
 
   return (
     <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
-      {view === "home" && <HomeDither />}
+      {(view === "home" || view === "devices") && <HomeDither />}
       <Sidebar view={view} go={setView} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
@@ -244,13 +249,16 @@ export function Shell({ native }: { native: boolean }) {
               {view === "tasks" && <Tasks />}
               {view === "inbox" && <InboxView />}
               {view === "chat" && <Chat />}
+              {view === "devices" && <DevicesView />}
               {view === "memory" && <Memory />}
               {view === "activity" && <Activity />}
-              {view === "settings" && <SettingsView />}
+              {view === "settings" && <SettingsView go={setView} />}
             </div>
         </div>
       </main>
       <DetailHost container={root} go={setView} />
+      <PlanEvents />
+      <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
       <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Jump to a section or run an action">
         <Command filter={(value, search) => (value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 1 : 0)}>
@@ -275,6 +283,7 @@ export function Shell({ native }: { native: boolean }) {
             <CommandItem value="Talk to Remy" onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy <CommandShortcut>⌃⌥Space</CommandShortcut></CommandItem>
             <CommandItem value="Stop everything" onSelect={() => run(() => { client.send({ type: "stop" }, "stop-all"); toast("Stopped everything Remy was doing") })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
+            <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
             <CommandItem value="Toggle appearance dark light" onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>
           </CommandGroup>
           {query.trim() && (

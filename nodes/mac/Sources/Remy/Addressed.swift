@@ -1,0 +1,110 @@
+import Foundation
+
+/// Splits what Live heard before a delegation into the request (the words
+/// said to Remy) and the aside (what was said in the room before them: a phone
+/// call, people talking, a TV). Only the request is acted on or remembered;
+/// the aside goes to the brain as labelled background for that one request.
+enum Addressed {
+    /// This much silence before the request's words starts a new utterance.
+    static let pauseMs = 4000
+    /// At most this much of the aside goes along, its end kept.
+    static let asideLimit = 400
+    /// Words starting this soon after the delegation's offset still belong to it, as in the old app's DelegationBridge.
+    static let settleMs = 300
+
+    /// `fragments`: the input transcript since the last delegation, in order.
+    /// `liveSpoke`: the end of each of Live's output fragments, on the same clock.
+    /// Speech that starts `settleMs` or more after `offsetMs` belongs to the next request.
+    static func split(_ fragments: [LiveTranscriptDelta], offsetMs: Int, liveSpoke: [Int]) -> (request: String, aside: String) {
+        let before = fragments.filter { belongs($0, to: offsetMs) }
+        guard let last = before.last else { return ("", "") }
+        var cut = Int.min
+        if let spoke = liveSpoke.filter({ $0 <= last.startMs }).max(), let first = before.first(where: { $0.endMs > spoke }) {
+            cut = first.startMs
+        }
+        for (earlier, later) in zip(before, before.dropFirst()) where later.startMs - earlier.endMs >= pauseMs {
+            cut = max(cut, later.startMs)
+        }
+        var aside = before.filter { $0.startMs < cut }.map(\.text).joined()
+        var request = before.filter { $0.startMs >= cut }.map(\.text).joined()
+        if let name = request.ranges(of: #/(?i)\b(?:hey|hi|ok|okay)[,\s]+remy\b[,.!?]*/#).last {
+            aside += request[..<name.lowerBound]
+            request = String(request[name.upperBound...])
+        }
+        let said = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        if said.isEmpty { return (before.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines), "") }
+        return (said, String(aside.trimmingCharacters(in: .whitespacesAndNewlines).suffix(asideLimit)))
+    }
+
+    static func belongs(_ fragment: LiveTranscriptDelta, to offsetMs: Int) -> Bool { fragment.startMs < offsetMs + settleMs }
+}
+
+struct VoiceRequest {
+    let id: String
+    let offsetMs: Int
+    var fragments: [LiveTranscriptDelta]
+    let spokenThrough: [Int]
+    let readyAt: ContinuousClock.Instant
+
+    var split: (request: String, aside: String) { Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough) }
+
+    func finalized(at now: ContinuousClock.Instant) -> (request: String, aside: String)? {
+        now >= readyAt ? split : nil
+    }
+}
+
+@MainActor
+final class VoiceRequestQueue {
+    private var pending: [VoiceRequest] = []
+    private var cancelled: Set<String> = []
+    private var sentEarly: Set<String> = []
+    private var closedThrough: Int?
+
+    func append(_ request: VoiceRequest) { pending.append(request) }
+
+    func dispatchEarly(_ id: String, fragments: Int? = nil, _ send: (String, String) -> Void) {
+        guard !cancelled.contains(id), !sentEarly.contains(id), let request = pending.first(where: { $0.id == id }),
+              fragments == nil || fragments == request.fragments.count else { return }
+        let split = request.split
+        guard !split.request.isEmpty, !LocalConsent.couldBeYes(split.request), sentEarly.insert(id).inserted else { return }
+        send(split.request, split.aside)
+    }
+
+    func consume(_ delta: LiveTranscriptDelta, appended: (String, Int) -> Void = { _, _ in }) -> Bool {
+        if let closedThrough, Addressed.belongs(delta, to: closedThrough) { return true }
+        guard let index = pending.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) else { return false }
+        let id = pending[index].id
+        if !cancelled.contains(id) {
+            pending[index].fragments.append(delta)
+            if !sentEarly.contains(id) { appended(id, pending[index].fragments.count) }
+        }
+        return true
+    }
+
+    @discardableResult
+    func cancel(_ id: String) -> Bool {
+        guard pending.contains(where: { $0.id == id }) else { return false }
+        cancelled.insert(id)
+        return true
+    }
+
+    @discardableResult
+    func reset() -> Set<String> {
+        let interrupted = sentEarly
+        pending.removeAll()
+        cancelled.removeAll()
+        sentEarly.removeAll()
+        closedThrough = nil
+        return interrupted
+    }
+
+    func dispatch(_ id: String, at now: ContinuousClock.Instant, _ send: (VoiceRequest, String, String, Bool) -> Void) {
+        guard let index = pending.firstIndex(where: { $0.id == id }), now >= pending[index].readyAt else { return }
+        let request = pending.remove(at: index)
+        closedThrough = max(closedThrough ?? request.offsetMs, request.offsetMs)
+        let alreadySent = sentEarly.remove(id) != nil
+        if cancelled.remove(id) == nil, let split = request.finalized(at: now) {
+            send(request, split.request, split.aside, alreadySent)
+        }
+    }
+}

@@ -17,9 +17,14 @@ const LEGACY = "legacy";
 const HOUR = 60 * 60 * 1000;
 /** How long an owner code from the admin command stays good. */
 export const OWNER_CODE_MS = 15 * 60 * 1000;
+/** How long a re-link code stays good. */
+export const RELINK_MS = 10 * 60 * 1000;
+const RELINK_MIN_AGE_MS = 24 * HOUR;
 
 export interface Account { id: string; name?: string }
-export type Redeemed = { account: Account } | { status: 400 | 409 | 410 | 429; error: "invalid" | "already_bound" | "used_up" | "rate_limited" };
+interface Relinking { hash: string; install: string; home: string; key: string; expires: number; movedTo: string | null; finished: boolean }
+export type RelinkRefusal = { status: 410; error: "used_up" } | { status: 503; error: "unavailable" };
+export type Redeemed = { account: Account } | RelinkRefusal | { status: 400 | 401 | 409 | 410 | 429; error: "invalid" | "device_proof_invalid" | "already_bound" | "used_up" | "rate_limited" };
 
 /** The 8 characters of an invite code, however it was typed: any case, spaces, dashes, the REMY prefix, O for 0 and I or L for 1. */
 export function normalizeCode(code: string): string | null {
@@ -44,18 +49,54 @@ const shown = (plain: string) => `REMY-${plain.slice(0, 4)}-${plain.slice(4)}`;
  * an account's, whose id is the home's name.
  */
 export class Accounts {
+  private readonly ownerGrants = new Set<string>();
+
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS homes (install TEXT PRIMARY KEY, home TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT, code TEXT NOT NULL UNIQUE, uses INTEGER NOT NULL, revoked_at INTEGER, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS sign_ins (account TEXT NOT NULL, install TEXT NOT NULL, PRIMARY KEY (account, install))");
     sql.exec("CREATE TABLE IF NOT EXISTS redeem_tries (install TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (install, hour))");
     sql.exec("CREATE TABLE IF NOT EXISTS owner_codes (code TEXT PRIMARY KEY, expires INTEGER NOT NULL, install TEXT)");
+    sql.exec("CREATE TABLE IF NOT EXISTS relinks (install TEXT PRIMARY KEY, home TEXT NOT NULL, key TEXT NOT NULL, code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, moved_to TEXT UNIQUE, at INTEGER, finished_at INTEGER)");
     try {
       sql.exec(`ALTER TABLE accounts ADD COLUMN code_install TEXT DEFAULT '${LEGACY}'`);
       sql.exec("UPDATE accounts SET code_install = (SELECT install FROM homes WHERE home = accounts.id) WHERE EXISTS (SELECT 1 FROM homes WHERE home = accounts.id)");
     } catch (error) {
       if (!/duplicate column/i.test(String(error))) throw error;
     }
+    for (const column of ["kind", "name"]) {
+      try {
+        sql.exec(`ALTER TABLE homes ADD COLUMN ${column} TEXT`);
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error))) throw error;
+      }
+    }
+  }
+
+  /**
+   * The kind of device an install was registered as: the one bind-owner named, or else what its first hello said, which
+   * every later hello must match. Null when it isn't bound. A hello of that kind also keeps the device's `name` for the dashboard.
+   */
+  kind(install: string, said: string, name?: string): string | null {
+    this.sql.exec("UPDATE homes SET kind = ? WHERE install = ? AND kind IS NULL", said, install);
+    if (name) this.sql.exec("UPDATE homes SET name = ? WHERE install = ? AND kind = ?", name, install, said);
+    return (this.sql.exec("SELECT kind FROM homes WHERE install = ?", install).toArray()[0]?.kind as string | null | undefined) ?? null;
+  }
+
+  /** What a bound install's last hello said it is, for the dashboard: its kind and the device's own name. */
+  device(install: string): { kind: string | null; name: string | null } {
+    const found = this.sql.exec("SELECT kind, name FROM homes WHERE install = ?", install).toArray()[0];
+    return { kind: (found?.kind as string | null | undefined) ?? null, name: (found?.name as string | null | undefined) ?? null };
+  }
+
+  /** Registers the kind of device a bound install is, unless it's pinned already. */
+  setKind(install: string, kind: string): void {
+    this.sql.exec("UPDATE homes SET kind = ? WHERE install = ? AND kind IS NULL", kind, install);
+  }
+
+  /** The kind a bound install is pinned to, or null when it's unbound or not pinned yet. */
+  pinned(install: string): string | null {
+    return (this.sql.exec("SELECT kind FROM homes WHERE install = ?", install).toArray()[0]?.kind as string | null | undefined) ?? null;
   }
 
   /** The home an install is bound to, if any. */
@@ -69,10 +110,22 @@ export class Accounts {
     return this.home(install) ?? home;
   }
 
+  /** Puts an install in a home beside its other devices (a device link), and records it as the account's, so revoking the account revokes it too. */
+  join(install: string, home: string, kind: string | null, now = Date.now()): void {
+    this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at, kind) VALUES (?, ?, ?, ?)", install, home, now, kind);
+    if (ACCOUNT.test(home)) this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
+  }
+
+  /** Whether an install, or every install together, has tried as many wrong codes as an hour allows. */
+  limited(install: string, now = Date.now()): boolean {
+    const tries = (key: string) => Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", key, Math.floor(now / HOUR)).toArray()[0]?.count ?? 0);
+    return tries(install) >= TRIES_PER_HOUR || tries(ALL) >= ALL_TRIES_PER_HOUR;
+  }
+
   /** Every bound install, by its token's SHA-256, with its home: one home's, or all of them. */
-  installs(home?: string): { install: string; home: string; at: number }[] {
-    return this.sql.exec(`SELECT install, home, at FROM homes${home ? " WHERE home = ?" : ""} ORDER BY at DESC, install`, ...(home ? [home] : [])).toArray()
-      .map((row) => ({ install: row.install as string, home: row.home as string, at: Number(row.at) }));
+  installs(home?: string): { install: string; home: string; at: number; kind: string | null }[] {
+    return this.sql.exec(`SELECT install, home, at, kind FROM homes${home ? " WHERE home = ?" : ""} ORDER BY at DESC, install`, ...(home ? [home] : [])).toArray()
+      .map((row) => ({ install: row.install as string, home: row.home as string, at: Number(row.at), kind: (row.kind as string | null | undefined) ?? null }));
   }
 
   /** Takes an install out of its home, the owner's included; the home it was in, or null when it wasn't bound. */
@@ -80,6 +133,11 @@ export class Accounts {
     const home = this.home(install);
     if (home) this.sql.exec("DELETE FROM homes WHERE install = ?", install);
     return home;
+  }
+
+  /** Whether an install ever signed in to an account. */
+  everSignedIn(install: string): boolean {
+    return this.sql.exec("SELECT 1 FROM sign_ins WHERE install = ?", install).toArray().length > 0;
   }
 
   /** Every install that ever signed in to an account, by its token's SHA-256. */
@@ -126,11 +184,14 @@ export class Accounts {
   /**
    * Signs `install` in to the account whose code this is, and its other Macs out. A code is spent by the first install
    * that redeems it; that install redeeming it again changes nothing. Wrong codes are limited per install and for
-   * every install together, since installs are free.
+   * every install together, since installs are free. `claim` runs in the same synchronous step that spends the code, just
+   * before it does (D-03): the redeem registers the device's key there, and false refuses without spending anything.
    */
-  async redeem(install: string, code: string, now = Date.now()): Promise<Redeemed> {
+  async redeem(install: string, code: string, now = Date.now(), claim: () => boolean = () => true): Promise<Redeemed> {
     const plain = normalizeCode(code);
     const hash = plain ? await sha256(plain) : undefined;
+    const blocked = this.relinkRefusal(install);
+    if (blocked) return blocked;
     const hour = Math.floor(now / HOUR);
     const tries = (key: string) => Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", key, hour).toArray()[0]?.count ?? 0);
     if (tries(install) >= TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
@@ -140,6 +201,7 @@ export class Accounts {
       if (owner.install === install && bound === OWNER) return { account: { id: OWNER } };
       if (owner.install !== null || Number(owner.expires) < now) return { status: 410, error: "used_up" };
       if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
+      if (!claim()) return { status: 401, error: "device_proof_invalid" };
       this.sql.exec("UPDATE owner_codes SET install = ? WHERE code = ?", install, hash!);
       this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, OWNER, now);
       console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
@@ -158,11 +220,109 @@ export class Accounts {
     const bound = this.home(install);
     if (bound === account.id && row.code_install === install) return { account };
     if (bound && bound !== account.id && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
+    if (!claim()) return { status: 401, error: "device_proof_invalid" };
     this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ?", install, account.id);
     this.sql.exec("DELETE FROM homes WHERE home = ?", account.id);
     this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, account.id, now);
     this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", account.id, install);
     return { account };
+  }
+
+  /**
+   * A one-time re-link code for a keyless install that's signed in (K-02, JARA-116 (C)): good for RELINK_MS, bound to
+   * the install, its home and the Secure Enclave key its socket proved, so only a new token proving that same key on this
+   * Mac can redeem it. A new code replaces one that wasn't used; an install that already moved gets none. Each request
+   * counts against the install's redeem tries.
+   */
+  async relinkCode(install: string, key: string, now = Date.now()): Promise<{ code: string; expires_at: number } | { error: "no_account" | "already_relinked" | "rate_limited" | "too_recent" | "pending" }> {
+    if (this.movedAt(install) !== null) {
+      console.log(JSON.stringify({ event: "relink_already_moved", install: install.slice(0, 12) }));
+      return { error: "already_relinked" };
+    }
+    const home = this.home(install);
+    if (!home || (home !== OWNER && !this.account(install))) return { error: "no_account" };
+    const bound = this.sql.exec("SELECT at FROM homes WHERE install = ?", install).toArray()[0];
+    if (!bound || Number(bound.at) + RELINK_MIN_AGE_MS > now) return { error: "too_recent" };
+    const hour = Math.floor(now / HOUR);
+    if (Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", install, hour).toArray()[0]?.count ?? 0) >= TRIES_PER_HOUR) return { error: "rate_limited" };
+    this.sql.exec("INSERT INTO redeem_tries (install, hour, count) VALUES (?, ?, 1) ON CONFLICT (install, hour) DO UPDATE SET count = count + 1", install, hour);
+    const plain = newCode();
+    const code = await sha256(plain);
+    if (this.home(install) !== home || this.movedAt(install) !== null) return { error: "no_account" };
+    const issued = this.sql.exec("INSERT INTO relinks (install, home, key, code, expires) VALUES (?, ?, ?, ?, ?) ON CONFLICT (install) DO UPDATE SET home = excluded.home, key = excluded.key, code = excluded.code, expires = excluded.expires WHERE relinks.expires < ? AND relinks.moved_to IS NULL RETURNING install", install, home, key, code, now + RELINK_MS, now).toArray();
+    if (!issued.length) return { error: "pending" };
+    console.log(JSON.stringify({ event: "relink_code", install: install.slice(0, 12) }));
+    return { code: shown(plain), expires_at: now + RELINK_MS };
+  }
+
+  /** The re-link a code is for, if it's one: the old install, its home and the key it must be redeemed with. */
+  async relinking(code: string): Promise<Relinking | null> {
+    const plain = normalizeCode(code);
+    return plain ? this.relinkByHash(await sha256(plain)) : null;
+  }
+
+  relinkByHash(hash: string): Relinking | null {
+    const row = this.sql.exec("SELECT install, home, key, expires, moved_to, finished_at FROM relinks WHERE code = ?", hash).toArray()[0];
+    return row ? { hash, install: String(row.install), home: String(row.home), key: String(row.key), expires: Number(row.expires), movedTo: (row.moved_to as string | null) ?? null, finished: row.finished_at !== null } : null;
+  }
+
+  /**
+   * Moves a re-link's home from the old install to `install`, the new token on the same Mac: its kind and name, its
+   * account's Mac and sign-in go with it. Claims its device key only after validating both bindings.
+   */
+  relink(old: string, install: string, claim: () => boolean, now = Date.now()): "moved" | "used_up" | "device_proof_invalid" {
+    const row = this.sql.exec("SELECT home, expires, moved_to FROM relinks WHERE install = ?", old).toArray()[0];
+    if (!row || row.moved_to !== null) return "used_up";
+    const home = String(row.home);
+    const device = this.sql.exec("SELECT at, kind, name FROM homes WHERE install = ? AND home = ?", old, home).toArray()[0];
+    if (Number(row.expires) < now || device?.kind !== "mac" || Number(device.at) + RELINK_MIN_AGE_MS > now ||
+        this.account(old)?.id !== home || this.home(install) || this.relinkRefusal(install) ||
+        this.ownerGrants.has(old) || this.ownerGrants.has(install)) return "used_up";
+    if (!claim()) return "device_proof_invalid";
+    this.sql.exec("DELETE FROM homes WHERE install = ?", old);
+    this.sql.exec("INSERT INTO homes (install, home, at, kind, name) VALUES (?, ?, ?, ?, ?)", install, home, now, device.kind, device.name as string | null);
+    if (home !== OWNER) {
+      this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ? AND code_install = ?", install, home, old);
+      this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
+    }
+    this.sql.exec("UPDATE relinks SET moved_to = ?, at = ? WHERE install = ?", install, now, old);
+    console.log(JSON.stringify({ event: "relinked", from: old.slice(0, 12), to: install.slice(0, 12), owner: home === OWNER }));
+    return "moved";
+  }
+
+  /** Whether an install re-linked to a new token, so it was signed out on purpose. */
+  movedAt(install: string): number | null {
+    const row = this.sql.exec("SELECT at FROM relinks WHERE install = ? AND moved_to IS NOT NULL", install).toArray()[0];
+    return row ? Number(row.at) : null;
+  }
+
+  pendingRelink(install: string): boolean {
+    return this.sql.exec("SELECT 1 FROM relinks WHERE moved_to = ? AND finished_at IS NULL", install).toArray().length > 0;
+  }
+
+  relinkRefusal(install: string): RelinkRefusal | null {
+    if (this.movedAt(install) !== null) return { status: 410, error: "used_up" };
+    return this.pendingRelink(install) ? { status: 503, error: "unavailable" } : null;
+  }
+
+  async withOwnerGrant<T>(install: string, grant: () => Promise<T>): Promise<T | null> {
+    if (this.ownerGrants.has(install)) return null;
+    this.ownerGrants.add(install);
+    try {
+      return await grant();
+    } finally {
+      this.ownerGrants.delete(install);
+    }
+  }
+
+  finishRelink(install: string): boolean {
+    return this.sql.exec("UPDATE relinks SET finished_at = ? WHERE moved_to = ? AND finished_at IS NULL RETURNING install", Date.now(), install).toArray().length > 0;
+  }
+
+  /** The newest 50 completed re-links from the last 30 days, optionally scoped to one home. */
+  relinks(home?: string, now = Date.now()): { from: string; to: string; home: string; at: number }[] {
+    return this.sql.exec(`SELECT install, moved_to, home, at FROM relinks WHERE finished_at >= ?${home ? " AND home = ?" : ""} ORDER BY finished_at DESC, install LIMIT 50`, now - 30 * 24 * HOUR, ...(home ? [home] : [])).toArray()
+      .map((row) => ({ from: String(row.install), to: String(row.moved_to), home: String(row.home), at: Number(row.at) }));
   }
 
   /** The account an install is signed in to: the owner's, or an invited person's that isn't revoked. */
@@ -172,6 +332,11 @@ export class Accounts {
     if (!home || !ACCOUNT.test(home)) return null;
     const row = this.sql.exec("SELECT id, name FROM accounts WHERE id = ? AND revoked_at IS NULL", home).toArray()[0];
     return row ? { id: row.id as string, ...(row.name ? { name: row.name as string } : {}) } : null;
+  }
+
+  /** Whether `id` is an account that was revoked. */
+  revoked(id: string): boolean {
+    return this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND revoked_at IS NOT NULL", id).toArray().length > 0;
   }
 
   /** Turns an account's code off and signs out every Mac on it. False when there's no such account. */

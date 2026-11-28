@@ -1,3 +1,5 @@
+import { OWNER_AGENTS, type Plan, PLANS } from "./plans.ts";
+
 /**
  * Several agent runs at once in one home. A run is one request the brain is working on: it has an id (the
  * request's), a short label the person can call it by ("the desk one") and a colour slot, which the Mac turns
@@ -5,10 +7,12 @@
  * home's tier.
  */
 
-export type Tier = "standard" | "pro" | "max" | "owner";
+export type Tier = Plan | "owner";
 
-/** Agents at once per tier: one cursor colour each, so never more than the palette (SLOTS). RUN_LIMITS overrides them. */
-export const DEFAULT_LIMITS: Record<Tier, number> = { standard: 4, pro: 6, max: 8, owner: 8 };
+/** Agents at once per tier (src/plans.ts): one cursor colour each, so never more than the palette (SLOTS). RUN_LIMITS overrides them. */
+export const DEFAULT_LIMITS: Record<Tier, number> = {
+  trial: PLANS.trial.agents, standard: PLANS.standard.agents, pro: PLANS.pro.agents, max: PLANS.max.agents, owner: OWNER_AGENTS,
+};
 
 /** Cursor colours: slot n is the nth colour on the Mac and in Home. */
 export const SLOTS = 8;

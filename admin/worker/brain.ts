@@ -1,9 +1,14 @@
-import type { Crash, Day, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
+import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
 import { funnelOf } from "./insights.ts";
-import { type Source, SourceError } from "./source.ts";
+import { type Assertion, type Source, SourceError } from "./source.ts";
 
+interface BrainKey { install: string; home: string; fingerprint: string; keySha256: string; at: number; kind?: DeviceKind | null; name?: string | null }
+interface BrainPasskey { credential: string; transports?: string[]; at: number }
+/** An assertion in the brain's field names (brain/src/passkeys.ts). */
+const signedBy = ({ credential, authenticatorData, clientDataJson, signature }: Assertion) =>
+  ({ credential, authenticator_data: authenticatorData, client_data_json: clientDataJson, signature });
 interface Account { id: string; name?: string; uses: number; used: number; signedIn: boolean; revoked: boolean; at: number }
-interface BoundInstall { install: string; home: string; at: number }
+interface BoundInstall { install: string; home: string; at: number; kind?: DeviceKind | null }
 /** `plan` is JARA-153's planUsage (#113); `extraCents` is today's extra allowance (proposed, with POST /admin/homes/:id/allowance). */
 interface Usage {
   day: string; caps: { home: number; all: number }; testers: number; owner: number;
@@ -31,12 +36,12 @@ const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10);
 /** Not on this brain yet: a route that isn't deployed answers 404 with plain text. */
 class Missing extends Error {}
 
-/** The brain's /admin routes over the service binding, with the ADMIN_TOKEN it already checks. */
-export function brainSource(brain: Fetcher, token: string): Source {
+/** The brain's /admin routes on its BrainAdmin entrypoint; the service binding is what lets the dashboard in, so there's no token. */
+export function brainSource(brain: Fetcher): Source {
   async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
     const reply = await brain.fetch(`https://remy-brain${path}`, {
       method,
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: body === undefined ? {} : { "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const json = /application\/json/.test(reply.headers.get("content-type") ?? "") ? ((await reply.json()) as Record<string, unknown>) : undefined;
@@ -65,9 +70,16 @@ export function brainSource(brain: Fetcher, token: string): Source {
   const accounts = async () => (await call<{ accounts: Account[] }>("GET", "/admin/accounts")).accounts;
   const installs = async () => (await optional(call<{ installs: BoundInstall[] }>("GET", "/admin/installs")))?.installs;
   const usage = () => call<Usage>("GET", "/admin/usage");
+  const keys = (home?: string) => call<{ trusted: BrainKey[]; pending: BrainKey[] }>("GET", `/admin/approval-keys${home ? `?home=${encodeURIComponent(home)}` : ""}`);
+  /** The full install hash of the owner's one pending key that a 12-character prefix names. */
+  const pendingInstall = async (short: string) => {
+    const matches = (await action(keys(OWNER))).pending.filter((row) => row.install.startsWith(short));
+    if (matches.length !== 1) throw new SourceError(404, "no_pending_key");
+    return matches[0].install;
+  };
   const names = async () => new Map<string, string>([[OWNER, "You"], ...(await accounts()).map((row): [string, string] => [row.id, row.name ?? "Unnamed"])]);
   const overview = () => optional(call<BrainOverview>("GET", "/admin/overview"));
-  const feedback = async () => (await call<{ feedback: { id: string; day: string; text: string; requests: string[]; app: { version?: string; build?: string }; os?: string; gaze?: Feedback["gaze"] }[] }>("GET", "/admin/feedback?limit=200")).feedback;
+  const feedback = async () => (await call<{ feedback: { id: string; day: string; text: string; requests: string[]; app: { version?: string; build?: string }; os?: string; gaze?: Feedback["gaze"]; home?: string }[] }>("GET", "/admin/feedback?limit=200")).feedback;
   const crashes = async () => (await call<{ crashes: { id: string; day: string; app: { version?: string; build?: string }; os?: string; arch?: string; bytes: number }[] }>("GET", "/admin/crashes?limit=200")).crashes;
 
   return {
@@ -96,7 +108,7 @@ export function brainSource(brain: Fetcher, token: string): Source {
       const person = (id: string, name: string, owner: boolean, revoked: boolean, signedIn: boolean): Person => {
         const home = stats?.homes[id];
         const list: Install[] = (bound ?? []).filter((row) => row.home === id).map((row) => ({
-          short: row.install.slice(0, 12), at: row.at,
+          short: row.install.slice(0, 12), at: row.at, ...(row.kind ? { kind: row.kind } : {}),
           ...(home?.installs?.[row.install]?.lastSeen ? { lastSeen: home.installs[row.install].lastSeen } : {}),
           ...(home?.installs?.[row.install]?.version ? { version: home.installs[row.install].version } : {}),
         }));
@@ -124,10 +136,10 @@ export function brainSource(brain: Fetcher, token: string): Source {
     },
 
     async inbox(): Promise<Inbox> {
-      const [notes, reports] = await Promise.all([feedback(), crashes()]);
+      const [notes, reports, named] = await Promise.all([feedback(), crashes(), names()]);
       return {
         feedback: notes.map((row) => ({
-          id: row.id, day: row.day, text: row.text, requests: row.requests.length, requestIds: row.requests,
+          id: row.id, day: row.day, text: row.text, ...(row.home ? { home: row.home, person: named.get(row.home) ?? "Unknown" } : {}), requests: row.requests.length, requestIds: row.requests,
           ...(row.app.version ? { version: row.app.version } : {}), ...(row.app.build ? { build: row.app.build } : {}),
           ...(row.os ? { os: row.os } : {}), ...(row.gaze ? { gaze: row.gaze } : {}),
         })),
@@ -152,6 +164,57 @@ export function brainSource(brain: Fetcher, token: string): Source {
       if (matches.length !== 1) throw new SourceError(404, "not_found");
       await action(call("POST", `/admin/installs/${matches[0].install}/revoke`, {}));
     },
+    async bindOwner(install, kind) {
+      await action(call("POST", `/admin/installs/${install}/owner${kind ? `?kind=${kind}` : ""}`, {}));
+    },
+
+    async approvals() {
+      const [found, passkeys] = await Promise.all([optional(keys()), optional(call<{ passkeys: BrainPasskey[] }>("GET", "/admin/passkeys"))]);
+      if (!found) return null;
+      const row = (trusted: boolean) => (key: BrainKey): ApprovalKey => ({
+        short: key.install.slice(0, 12), home: key.home, fingerprint: key.fingerprint, keySha256: key.keySha256, trusted, at: key.at,
+        ...(key.kind ? { kind: key.kind } : {}), ...(key.name ? { name: key.name } : {}),
+      });
+      return {
+        keys: [...found.pending.map(row(false)), ...found.trusted.map(row(true))],
+        passkeys: (passkeys?.passkeys ?? []).map(({ credential, transports, at }) => ({ credential, transports: transports ?? [], at })),
+      };
+    },
+
+    async passkeyChallenge() {
+      const { nonce, challenge, endorse } = await action(call<{ nonce: string; challenge: string; endorse?: boolean }>("POST", "/admin/passkeys/challenge", {}));
+      return { nonce, challenge, endorse: endorse === true };
+    },
+
+    async addPasskey(added) {
+      await action(call("POST", "/admin/passkeys", {
+        nonce: added.nonce, credential: added.credential, key: added.key, authenticator_data: added.authenticatorData,
+        client_data_json: added.clientDataJson, transports: added.transports, rp: added.rp, origin: added.origin,
+        ...(added.assertion ? { assertion: signedBy(added.assertion) } : {}),
+      }));
+    },
+
+    async removeChallenge(credential) {
+      const { nonce, challenge } = await action(call<{ nonce: string; challenge: string }>("POST", `/admin/passkeys/${encodeURIComponent(credential)}/challenge`, {}));
+      return { nonce, challenge };
+    },
+
+    async removePasskey(credential, nonce, assertion) {
+      await action(call("POST", `/admin/passkeys/${encodeURIComponent(credential)}/remove`, { nonce, assertion: signedBy(assertion) }));
+    },
+
+    async trustChallenge(short) {
+      const made = await action(call<{ nonce: string; challenge: string; keySha256: string; fingerprint: string }>("POST", `/admin/approval-keys/${await pendingInstall(short)}/challenge`, {}));
+      return { nonce: made.nonce, challenge: made.challenge, keySha256: made.keySha256, fingerprint: made.fingerprint };
+    },
+
+    async trust(short, signed) {
+      const { fingerprint } = await action(call<{ fingerprint: string }>("POST", `/admin/approval-keys/${await pendingInstall(short)}/trust`, {
+        key_sha256: signed.keySha256, nonce: signed.nonce, ...signedBy(signed),
+      }));
+      return { fingerprint };
+    },
+
     async ownerCode() {
       const { code, expires } = await action(call<{ code: string; expires: number }>("POST", "/admin/owner-code", {}));
       return { code, expires, account: { id: OWNER } };
@@ -164,8 +227,8 @@ export function brainSource(brain: Fetcher, token: string): Source {
       const [found, named] = await Promise.all([optional(call<{ requests: BrainRequest[] }>("GET", `/admin/requests?${query}`)), names()]);
       return found ? found.requests.map((row) => ({ ...row, person: named.get(row.home) ?? "Unknown" })) : null;
     },
-    async request(id) {
-      const [{ steps, feedback: note, ...row }, named] = await Promise.all([action(call<BrainDetail>("GET", `/admin/requests/${encodeURIComponent(id)}`)), names()]);
+    async request(id, home) {
+      const [{ steps, feedback: note, ...row }, named] = await Promise.all([action(call<BrainDetail>("GET", `/admin/requests/${encodeURIComponent(id)}${home ? `?home=${encodeURIComponent(home)}` : ""}`)), names()]);
       return { ...row, person: named.get(row.home) ?? "Unknown", steps: steps.length, stepList: steps, ...(note ? { text: note.text, feedbackId: note.id } : {}) };
     },
     failures: async () => (await optional(call<{ groups: FailureGroup[] }>("GET", "/admin/failures?days=7")))?.groups ?? null,

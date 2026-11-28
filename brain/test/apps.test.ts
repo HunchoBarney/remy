@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asksFirst, ComposioApps, ComposioError, question, shown, tooLarge } from "../src/apps.ts";
+import { asksFirst, ComposioApps, ComposioError, question, settle, shown, tooLarge } from "../src/apps.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
 import { type Bulk, REMY_BULK, runBulk, undoBulk } from "../src/bulk.ts";
 import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
+
+test("JARA-174 gap 11: a read-named slug in a known app that also merges, approves, submits, transfers, publishes, runs or subscribes asks first", () => {
+  for (const write of ["GITHUB_GET_AND_MERGE_PULL_REQUEST", "GITHUB_FIND_AND_APPROVE_REVIEW", "GOOGLEDRIVE_FIND_FILE_AND_TRANSFER_OWNERSHIP", "NOTION_FETCH_AND_PUBLISH_PAGE",
+    "GITHUB_LIST_AND_RUN_WORKFLOW", "GITHUB_GET_WORKFLOW_AND_EXECUTE", "GITHUB_FIND_WORKFLOW_TRIGGER", "SLACK_SEARCH_AND_SUBSCRIBE", "ASANA_GET_TASK_SUBMIT",
+    "GITHUB_GET_AND_RERUN_WORKFLOW", "LINEAR_FETCH_AND_CLOSE_ISSUE", "GITHUB_GET_AND_DISPATCH_WORKFLOW", "GMAIL_FETCH_AND_UNSUBSCRIBE",
+    "GITHUB_GET_ISSUE_AND_COMMENT", "NOTION_FETCH_PAGE_THEN_BLOCK_USER", "GITHUB_RUN_AND_GET_WORKFLOW", "SPOTIFY_SEARCH_AND_QUEUE_TRACK"]) {
+    assert.equal(asksFirst(write), true, write);
+  }
+  for (const read of ["GITHUB_LIST_WORKFLOW_RUNS", "GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", "SPOTIFY_GET_USER_S_SAVED_TRACKS", "TODOIST_GET_COMPLETED_TASKS",
+    "NOTION_FETCH_BLOCK_CONTENTS", "NOTION_FETCH_NOTION_BLOCK", "NOTION_FETCH_BLOCK_METADATA", "NOTION_RETRIEVE_COMMENT", "SPOTIFY_GET_THE_USER_S_QUEUE",
+    "GITHUB_GET_A_WORKFLOW_RUN", "GITHUB_GET_A_CHECK_RUN", "GITHUB_GET_AN_ISSUE_COMMENT", "GOOGLEDRIVE_GET_COMMENT", "GOOGLEDRIVE_GET_CHANGES_START_PAGE_TOKEN"]) {
+    assert.equal(asksFirst(read), false, read);
+  }
+});
 
 test("reads run at once; sends, posts, deletes and every other change ask first", () => {
   for (const read of ["GMAIL_FETCH_EMAILS", "GMAIL_LIST_THREADS", "GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_FIND_EVENT", "SLACK_SEARCH_MESSAGES", "NOTION_FETCH_DATA", "SLACK_WHO_AM_I",
@@ -115,6 +129,48 @@ test("one Composio session per home, open to every toolkit, and remade once if C
   drop();
   assert.deepEqual(await apps.run({ tool: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } }), { ok: true, text: '{"messages":[{"subject":"Hi"}]}', data: { messages: [{ subject: "Hi" }] } });
   assert.deepEqual(calls.slice(-1)[0], { method: "POST", path: "/tool_router/session/trs_2/execute", body: { tool_slug: "GMAIL_FETCH_EMAILS", arguments: { query: "from:priya" } } });
+});
+
+test("Stop during Composio session lookup or refresh suppresses dispatch", async () => {
+  for (const retry of [false, true]) {
+    const stop = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    const apps = new ComposioApps("key", "owner", {
+      get: async () => {
+        if (!retry) { waiting.resolve(); await release.promise; }
+        return "saved";
+      },
+      put: async () => { waiting.resolve(); await release.promise; },
+    }, async (input) => {
+      const path = new URL(String(input)).pathname;
+      assert.ok(path.endsWith("/execute"));
+      writes.push(path);
+      return new Response(null, { status: 404 });
+    });
+    const result = settle(apps.run({ tool: "GMAIL_SEND_EMAIL", arguments: {} }, stop.signal));
+    await waiting.promise;
+    stop.abort();
+    release.resolve();
+    assert.deepEqual(await result, { ok: false, text: "Stopped before the step was sent." });
+    assert.equal(writes.length, retry ? 1 : 0, "only an already refused attempt may have reached the provider");
+  }
+});
+
+test("Stop after Composio dispatch keeps the write outcome unconfirmed", async () => {
+  const stop = new AbortController();
+  const dispatched = Promise.withResolvers<void>();
+  const apps = new ComposioApps("key", "owner", { get: async () => "saved", put: async () => {} }, async (_input, init) => {
+    const response = Promise.withResolvers<Response>();
+    init?.signal?.addEventListener("abort", () => response.reject(init.signal?.reason), { once: true });
+    dispatched.resolve();
+    return response.promise;
+  });
+  const result = settle(apps.run({ tool: "GMAIL_SEND_EMAIL", arguments: {} }, stop.signal));
+  await dispatched.promise;
+  stop.abort();
+  assert.deepEqual(await result, { ok: false, unsure: true, text: "The app didn't say whether it went through." });
 });
 
 test("any app in Composio's catalog connects by name, with its managed auth config made only if it's missing", async () => {

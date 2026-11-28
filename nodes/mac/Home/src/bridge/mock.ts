@@ -1,8 +1,16 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
+
+/** A Pro home this month at the given share of its budget, with Live minutes a little behind; ?plan=trial makes it a trial with 5 days left. */
+function planUsage(percent: number, month = new Date(clock()).toISOString().slice(0, 7)): PlanUsage {
+  const trial = globalThis.location?.search.includes("plan=trial")
+  const limit = trial ? 900 : 6000
+  const minutes = trial ? 90 : 700
+  return { plan: trial ? "trial" : "pro", month, budget: { cents: Math.round((limit * percent) / 100), limit }, today: { cents: 140, guard: 600 }, speed: { cents: 0, allowance: 150 }, tasks: Math.round(percent * 1.4), percent, live: { seconds: Math.round(minutes * 60 * percent * 0.0068), limit: minutes * 60 }, ends_at: trial ? clock() + 4.6 * 86_400_000 : undefined }
+}
 
 type RawTurn = Omit<Turn, "conversation"> & { conversation?: string }
 
@@ -47,13 +55,17 @@ function seed(now: number) {
 
   const turns = conv([
     { id: "r-301", at: now - 229 * MIN, who: "you", via: "voice", text: "Hey Remy, move my 1:1 with Priya to 3:30" },
-    { id: "r-301:remy", at: now - 228 * MIN, who: "remy", text: "Done. It's at 3:30 PM now and Priya has the update.", actions: [{ tool: "calendar.move", app: "Calendar", summary: "Moved 1:1 with Priya to 3:30 PM" }] },
+    { id: "r-301:remy", at: now - 228 * MIN, who: "remy", text: "Done. It's at 3:30 PM now and Priya has the update.", actions: [{ tool: "calendar.move", app: "Calendar", summary: "Moved 1:1 with Priya to 3:30 PM", device_id: "mac" }] },
     { id: "r-302", at: now - 200 * MIN, who: "you", via: "voice", text: "Play my focus playlist" },
-    { id: "r-302:remy", at: now - 200 * MIN + 3000, who: "remy", text: "Playing Focus on Spotify.", actions: [{ tool: "spotify.play", app: "Spotify", summary: "Played Focus" }] },
+    { id: "r-302:remy", at: now - 200 * MIN + 3000, who: "remy", text: "Playing Focus on Spotify.", actions: [{ tool: "spotify.play", app: "Spotify", summary: "Played Focus", device_id: "mac" }] },
     { id: "r-303", at: now - 96 * MIN, who: "you", via: "voice", text: "Tell Maya I'm running ten minutes late" },
     { id: "r-303:remy", at: now - 95 * MIN, who: "remy", text: "Sent after your yes: “Running 10 late, sorry!”", actions: [{ tool: "messages.send", app: "Messages", summary: "Sent to Maya" }] },
     { id: "r-304", at: now - 38 * MIN, who: "you", via: "typed", text: "put safari and notes side by side" },
-    { id: "r-304:remy", at: now - 38 * MIN + 2000, who: "remy", text: "Safari is on the left, Notes on the right.", actions: [{ tool: "window.tile", app: "Safari", summary: "Tiled Safari and Notes" }] },
+    { id: "r-304:remy", at: now - 38 * MIN + 2000, who: "remy", text: "Safari is on the left, Notes on the right.", actions: [{ tool: "window.tile", app: "Safari", summary: "Tiled Safari and Notes", device_id: "mac" }] },
+    { id: "r-306", at: now - 30 * MIN, who: "you", via: "voice", text: "Put some lo-fi on the living room TV" },
+    { id: "r-306:remy", at: now - 30 * MIN + 4000, who: "remy", text: "Lofi Girl is playing on the Living Room TV.", actions: [{ tool: "tv.open", app: "YouTube", summary: "Played Lofi Girl on YouTube", device_id: "mac" }] },
+    { id: "r-307", at: now - 3 * MIN, who: "you", via: "voice", text: "Export the Q4 deck as a PDF on my PC" },
+    { id: "r-307:remy", at: now - 3 * MIN + 3000, who: "remy", text: "Opening it in PowerPoint on your PC now.", actions: [{ tool: "open_app", app: "PowerPoint", summary: "Opened Q4 Review.pptx", device_id: "pc" }] },
     { id: "r-305", at: now - 6 * MIN, who: "you", via: "voice", text: "Compare standing desks under 600 dollars and put the best three in a note" },
     { id: "r-305:remy", at: now - 6 * MIN + 3000, who: "remy", text: "On it. I'm reading reviews in Safari now and will drop the top three in Notes." },
   ])
@@ -86,8 +98,9 @@ function seed(now: number) {
   ]
 
   const runs: Run[] = [
-    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", label: "Desk", slot: 0, step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
-    { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", label: "Table", slot: 1, app: "Safari", device: "MacBook Pro", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
+    { id: "run-deck", title: "Export the Q4 deck as a PDF", app: "PowerPoint", device: "Karanvir's PC", device_id: "pc", label: "Deck", slot: 2, step: "Saving to Desktop", state: "running", progress: 0.7, started_at: now - 2 * MIN },
+    { id: "run-desk", title: "Compare standing desks under $600", app: "Safari", device: "MacBook Pro", device_id: "mac", label: "Desk", slot: 0, step: "Reading Wirecutter's pick", state: "running", progress: 0.42, started_at: now - 6 * MIN, frame: frames[0], stage: { n: 1, of: 4 } },
+    { id: "run-nopa", title: "Book a table for two at Nopa, 7 pm", label: "Table", slot: 1, app: "Safari", device: "MacBook Pro", device_id: "mac", step: "Signing in to OpenTable", state: "running", started_at: now - 4 * MIN, stuck: "Stuck on the OpenTable sign-in page for 2 min" },
   ]
 
   const confirms: Confirm[] = [
@@ -180,8 +193,8 @@ function seed(now: number) {
       { app: "Spotify", granted: true },
       { app: "Safari", granted: true },
     ],
-    liveMinutes: { used: 212, total: 600 },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
+    tv: { on: true, tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
   }
 
   const logo = (slug: string) => `https://logos.composio.dev/api/${slug}`
@@ -384,6 +397,32 @@ function seed(now: number) {
 const frames = ["desk-1", "desk-2", "desk-3"].map((f) => `${import.meta.env.BASE_URL}frames/${f}.jpg`)
 const deskSteps = ["Reading Wirecutter's pick", "Checking prices on Amazon", "Reading r/StandingDesk", "Writing the note"]
 
+const mockTvs: Tv[] = [
+  { name: "Living Room TV", host: "192.168.1.246", brand: "fire_tv" },
+  { name: "Bedroom Fire TV", host: "192.168.1.154", brand: "fire_tv" },
+  { name: "Den Roku", host: "192.168.1.60", brand: "roku" },
+  { name: "Bedroom Google TV", host: "192.168.1.80", brand: "google_tv" },
+]
+
+const MIN_ = 60_000
+const tracks = ["Deep Focus", "Brain Food", "Peaceful Piano", "Lo-Fi Beats"]
+/** A typical home: this Mac, a PC that's on, an iPhone asleep for 4 minutes. The TV is the Mac's paired TV (settings.tv), not a device. */
+function homeDevices(): Device[] {
+  const now = clock()
+  return [
+    { id: "mac", kind: "mac", name: "Karanvir's MacBook Pro", online: true, this: true, linked_at: now - 41 * 86_400_000 },
+    { id: "pc", kind: "windows", name: "Karanvir's PC", online: true, linked_at: now - 2 * 86_400_000 },
+    { id: "phone", kind: "ios", name: "Karanvir's iPhone", online: false, seen_at: now - 4 * MIN_, linked_at: now - 9 * 86_400_000 },
+  ]
+}
+/** The Fire TV reads and sets a level out of 15; the Mac plays Spotify. */
+function homeStates(): Record<string, DeviceState> {
+  return {
+    tv: { device_id: "tv", playing: { app: "YouTube", title: "lofi hip hop radio – beats to relax/study to" }, volume: { level: 6, max: 15, muted: false }, power: true, can: { playback: true, volume: "level", mute: "state", power: true } },
+    mac: { device_id: "mac", playing: { app: "Spotify", title: "Deep Focus", paused: true }, volume: { level: 42, max: 100 }, can: { playback: true, skip: true, volume: "level", mute: "state" } },
+  }
+}
+
 export class MockBrain implements Bridge {
   private listeners = new Set<(message: Inbound) => void>()
   private timers = new Set<ReturnType<typeof setTimeout>>()
@@ -408,6 +447,8 @@ export class MockBrain implements Bridge {
   private paused = false
   private used = 0
   failWrites = false
+  private tvRun = 0
+  private usage: PlanUsage | null = planUsage(45)
 
   subscribe(listener: (message: Inbound) => void) {
     this.listeners.add(listener)
@@ -420,6 +461,41 @@ export class MockBrain implements Bridge {
       this.listeners.forEach((listener) => listener(message))
     }, delay)
     this.timers.add(timer)
+  }
+
+  private tvConnected(run: number, tv: Tv, delay: number) {
+    this.later(() => {
+      if (run !== this.tvRun) return
+      this.emit({ type: "tv.pairing", host: tv.host, state: "connected", brand: tv.brand }, 0)
+      this.data.settings = { ...this.data.settings, tv: { on: true, tv } }
+      this.emit({ type: "settings", settings: this.data.settings }, 0)
+    }, delay)
+  }
+
+  private devices: Device[] = homeDevices()
+  private states: Record<string, DeviceState> = homeStates()
+  /** break-ui: the longest names, a device still setting up, one asleep for weeks, a Roku-style TV (steps, mute toggle) paused on a long title. */
+  worstDevices() {
+    const now = clock()
+    this.devices = [
+      { id: "mac", kind: "mac", name: "Aleksandra Wiśniewska-Kowalczyk's MacBook Pro (16-inch, 2025)", online: true, this: true, linked_at: now - 400 * 86_400_000 },
+      { id: "pc", kind: "windows", name: "DESKTOP-7F3K2QH", online: true, linked_at: now - 86_400_000 },
+      { id: "jo", kind: "ios", name: "Jo", online: true, linked_at: now - 3 * 86_400_000 },
+      { id: "jp", kind: "ios", name: "アレクサンドラのiPhone 17 Pro Max", online: false, seen_at: now - 23 * 86_400_000, linked_at: now - 90 * 86_400_000 },
+      { id: "new", name: "New device", linked_at: now - 30_000 },
+      { id: "studio", kind: "mac", name: "Studio", online: false, linked_at: now - 9 * 86_400_000 },
+    ]
+    this.states = { ...this.states, tv: { device_id: "tv", playing: { app: "Prime Video", title: "The Lord of the Rings: The Rings of Power — Season 2, Episode 8: “Shadow and Flame” (Extended Director's Cut)", paused: true }, volume: { muted: true }, power: true, can: { playback: true, volume: "steps", mute: "toggle", power: true } } }
+    this.data.settings = { ...this.data.settings, tv: { on: true, tv: { name: "Living Room TV (Fire TV Stick 4K Max, 2nd gen)", host: "192.168.1.40" } } }
+    this.emit({ type: "settings", settings: this.data.settings }, 0)
+    this.emit({ type: "device.state", states: Object.values(this.states) }, 0)
+    this.emit({ type: "devices", devices: this.devices }, 0)
+    this.manyRuns()
+  }
+  /** The brain's devices push when a device connects or drops: flips the PC. */
+  togglePC() {
+    this.devices = this.devices.map((x) => (x.id !== "pc" ? x : x.online ? { ...x, online: false, seen_at: clock() } : { ...x, online: true, seen_at: undefined }))
+    this.emit({ type: "devices", devices: this.devices }, 0)
   }
 
   private later(fn: () => void, delay: number) {
@@ -435,11 +511,37 @@ export class MockBrain implements Bridge {
     this.timers.clear()
     this.mode = mode
     this.data = seed(clock())
+    this.devices = homeDevices()
+    this.states = homeStates()
     if (mode === "empty") {
+      this.devices = this.devices.filter((x) => x.this)
+      this.states = { mac: this.states.mac }
+      this.data.settings = { ...this.data.settings, tv: { on: false } }
       this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
+    this.usage = mode === "empty" ? null : planUsage(45)
     this.learning = true
     this.hidden.clear()
+  }
+
+  /** The brain's once-a-month notice at 80%. A home without a plan never gets one. */
+  planNotice() {
+    if (!this.usage) return
+    this.usage = planUsage(80, this.usage.month)
+    this.emitUsage("usage.notice")
+  }
+
+  /** The month's budget is used up: tasks pause until the plan renews. */
+  planUsedUp() {
+    if (!this.usage) return
+    this.usage = planUsage(100, this.usage.month)
+    this.emitUsage("usage.paused")
+  }
+
+  private emitUsage(type: "usage.notice" | "usage.paused") {
+    const usage = this.usage!
+    const [year, month] = usage.month.split("-").map(Number)
+    this.emit({ type, usage, resets_at: Date.UTC(year, month, 1) }, 200)
   }
 
   private async locate() {
@@ -463,7 +565,7 @@ export class MockBrain implements Bridge {
       this.pendingBoot.push(message)
       return
     }
-    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete"]
+    const writes = ["device.control", "reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "tv.settings", "tv.forget", "feedback.send"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
       const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
@@ -480,7 +582,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review"] }, 0)
+        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review", "usage.get", "devices.link", "device.control"] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -498,6 +600,38 @@ export class MockBrain implements Bridge {
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "History is unavailable while Remy is offline." }, 500)
         if (!message.before) return this.emit({ type: "history", id: message.id, turns: d.turns, more: d.older.length > 0 }, 380)
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
+      case "devices.list":
+        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Remy can't reach its home to check your devices." }, 400)
+        this.emit({ type: "device.state", states: Object.values(this.states) }, 200)
+        return this.emit({ type: "devices", id: message.id, devices: this.devices }, 200)
+      case "device.control": {
+        const cur = this.states[message.device_id] ?? { device_id: message.device_id }
+        const a = message.action
+        const next: DeviceState = { ...cur, volume: cur.volume && { ...cur.volume } }
+        const max = cur.volume?.max ?? 100
+        if ((a === "play" || a === "pause") && cur.playing) next.playing = { ...cur.playing, paused: a === "pause" }
+        if ((a === "next" || a === "previous") && cur.playing) next.playing = { ...cur.playing, title: tracks[(tracks.indexOf(cur.playing.title) + (a === "next" ? 1 : tracks.length - 1)) % tracks.length] ?? cur.playing.title, paused: false }
+        if (next.volume && a === "volume") next.volume = { ...next.volume, level: Math.max(0, Math.min(max, message.level ?? 0)), muted: false }
+        if (next.volume && (a === "volume_up" || a === "volume_down")) next.volume = { ...next.volume, level: Math.max(0, Math.min(max, (cur.volume?.level ?? 0) + (a === "volume_up" ? 1 : -1))), muted: false }
+        if (next.volume && (a === "mute" || a === "unmute" || a === "mute_toggle")) next.volume = { ...next.volume, muted: a === "mute_toggle" ? !cur.volume?.muted : a === "mute" }
+        if (a === "power") next.power = !(cur.power ?? true)
+        this.states = { ...this.states, [message.device_id]: next }
+        this.emit({ type: "ok", id: message.id }, 140)
+        return this.emit({ type: "device.state", states: [next] }, 140)
+      }
+      case "devices.link":
+        if (this.mode === "offline") return this.emit({ type: "devices.link", id: message.id, error: "unavailable" }, 300)
+        this.emit({ type: "devices.link", id: message.id, code: "K7Q2XP", url: "https://brain.remy.example/link/K7Q2XP", app_url: "remy://link?code=K7Q2XP", expires_at: clock() + 10 * MIN }, 320)
+        if (!this.devices.some((d) => d.kind === "ios")) {
+          this.later(() => {
+            this.devices = [...this.devices, { id: "phone", kind: "ios", name: "Karanvir's iPhone", online: true, linked_at: clock() }]
+            this.emit({ type: "devices", devices: this.devices }, 0)
+          }, 6000)
+        }
+        return
+      case "device.remove":
+        this.devices = this.devices.filter((d) => d.id !== message.device)
+        return this.emit({ type: "devices", id: message.id, devices: this.devices }, 220)
       case "apps.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Connected apps are unavailable while Remy is offline." }, 400)
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 300)
@@ -564,6 +698,44 @@ export class MockBrain implements Bridge {
         this.emit({ type: "settings", settings: d.settings }, 1600)
         return this.emit({ type: "ok", id: message.id }, 1600)
       }
+      case "tv.settings":
+        d.settings = { ...d.settings, tv: { ...d.settings.tv, on: message.on } }
+        this.emit({ type: "settings", settings: d.settings }, 120)
+        return this.emit({ type: "ok", id: message.id }, 120)
+      case "tv.forget":
+        d.settings = { ...d.settings, tv: { on: d.settings.tv?.on ?? false } }
+        this.emit({ type: "settings", settings: d.settings }, 160)
+        return this.emit({ type: "ok", id: message.id }, 160)
+      case "tv.scan": {
+        const run = ++this.tvRun
+        const tvs = mockTvs.slice(0, Number(new URLSearchParams(globalThis.location?.search).get("tvs") ?? mockTvs.length))
+        const found = (n: number, done: boolean, delay: number) => this.later(() => run === this.tvRun && this.emit({ type: "tv.found", tvs: tvs.slice(0, n), done }, 0), delay)
+        tvs.forEach((_, i) => found(i + 1, false, 300 * (i + 1)))
+        return found(tvs.length, true, 1500)
+      }
+      case "tv.pair": {
+        const { host } = message
+        const run = ++this.tvRun
+        const tv = mockTvs.find((t) => t.host === host)
+        const step = (state: TvPairState, delay: number, extra?: { message?: string; length?: number }) => this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", host, state, brand: tv?.brand, ...extra }, 0), delay)
+        step("connecting", 60)
+        if (!tv) return step("failed", 1400, { message: `Nothing answers at ${host}.` })
+        if (tv.brand === "google_tv") return step("needs_code", 1000, { length: 6 })
+        const allowAt = tv.brand === "roku" ? 0 : host === "192.168.1.154" ? 1300 + 6000 : 1100
+        if (host === "192.168.1.154") step("needs_debugging", 1300)
+        if (allowAt) step("waiting_for_allow", allowAt)
+        return this.tvConnected(run, tv, allowAt ? allowAt + 3000 : 900)
+      }
+      case "tv.code": {
+        const run = ++this.tvRun
+        const tv = mockTvs.find((t) => t.host === message.host)
+        if (!tv) return
+        if (message.code.length !== 6) return this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", host: tv.host, state: "needs_code", brand: tv.brand, length: 6, message: "That code didn't work." }, 0), 700)
+        return this.tvConnected(run, tv, 1200)
+      }
+      case "tv.cancel":
+        this.tvRun++
+        return
       case "suggestions.settings": {
         const { kinds, unmute, on, brief_at } = message
         d.proactive = { ...d.proactive, on: on ?? d.proactive.on, brief_at: brief_at ?? d.proactive.brief_at, kinds: { ...d.proactive.kinds, ...kinds }, muted: d.proactive.muted.filter((m) => m.id !== unmute) }
@@ -734,6 +906,10 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "settings", settings: d.settings }, 1100)
       case "voice.start":
         return this.heyRemy()
+      case "feedback.send":
+        return this.emit({ type: "ok", id: message.id }, 600)
+      case "usage.get":
+        return this.emit({ type: "usage", id: message.id, usage: this.usage }, 180)
       case "request":
         return this.answer(message.id, message.text, "typed")
       case "open":

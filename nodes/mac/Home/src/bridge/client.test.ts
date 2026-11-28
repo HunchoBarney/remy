@@ -38,4 +38,52 @@ describe("RemyClient", () => {
     expect(s.agenda.map((a) => a.id)).toEqual(["e"])
     for (const value of [s.turns, s.facts, s.quick, s.feed, s.partial, s.apps, s.suggestions, s.features, s.mutes, s.tasks?.lists, s.tasks?.tasks, s.calendar?.calendars, s.calendar?.events]) expect(Array.isArray(value)).toBe(true)
   })
+
+  it("streams a TV scan, names a pairing from it, and clears both on cancel", () => {
+    const { client, push } = harness()
+    client.scanTv()
+    push({ type: "tv.found", tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: false })
+    expect(client.state.tv).toMatchObject({ scanning: true, found: [{ host: "10.0.0.2" }] })
+    push({ type: "tv.found", tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: true })
+    expect(client.state.tv.scanning).toBe(false)
+    client.pairTv("10.0.0.2")
+    push({ type: "tv.pairing", host: "10.0.0.2", state: "needs_debugging" })
+    expect(client.state.tv.pairing).toEqual({ host: "10.0.0.2", name: "Living Room TV", state: "needs_debugging", message: undefined })
+    vi.advanceTimersByTime(20_000)
+    expect(client.state.errors.tv).toBeUndefined()
+    client.cancelTv()
+    expect(client.state.tv.pairing).toBeNull()
+  })
+
+  it("puts a failure for an address the Mac couldn't use on the pairing in flight", () => {
+    const { client, push } = harness()
+    client.pairTv("8.8.8.8")
+    push({ type: "tv.pairing", host: "", state: "failed", message: "That isn't an address on this Wi-Fi." })
+    expect(client.state.tv.pairing).toMatchObject({ host: "8.8.8.8", state: "failed", message: "That isn't an address on this Wi-Fi." })
+  })
+
+  it("opens the paused sheet once per month, though the brain repeats usage.paused after each request", () => {
+    const { client, push } = harness()
+    const usage = { plan: "pro", month: "2026-11", budget: { cents: 6000, limit: 6000 }, today: { cents: 0, guard: 400 }, speed: { cents: 0, allowance: 100 }, tasks: 9, percent: 100 }
+    push({ type: "usage.paused", usage, live: { seconds: 60, limit: 42_000 }, resets_at: 1 })
+    const first = client.state.planEvent
+    expect(first?.kind).toBe("paused")
+    expect(client.state.usage?.live?.seconds).toBe(60)
+    vi.advanceTimersByTime(5)
+    push({ type: "usage.paused", usage, resets_at: 1 })
+    expect(client.state.planEvent).toBe(first)
+    push({ type: "usage.paused", usage: { ...usage, month: "2026-12" }, resets_at: 2 })
+    expect(client.state.planEvent).not.toBe(first)
+    push({ type: "usage", usage: { ...usage, budget: { cents: 6000, limit: 6500 }, percent: 92 } })
+    expect(client.state.usage?.percent).toBe(92)
+  })
+
+  it("keeps the Live minutes that usage.get carries beside the usage", () => {
+    const { client, push } = harness()
+    const usage = { plan: "pro", month: "2026-11", budget: { cents: 1200, limit: 6000 }, today: { cents: 0, guard: 400 }, speed: { cents: 0, allowance: 100 }, tasks: 2, percent: 20 }
+    push({ type: "usage", id: "u1", usage, live: { seconds: 26_040, limit: 42_000 } })
+    expect(client.state.usage?.live).toEqual({ seconds: 26_040, limit: 42_000 })
+    push({ type: "usage", id: "u2", usage: null })
+    expect(client.state.usage).toBeNull()
+  })
 })

@@ -16,8 +16,10 @@ import { AppLogo } from "./app-logo"
 import { DetailCard, Fact, Group } from "./detail-card"
 import { appName, Attendees, Conversation, DraftBox, FileTile, MapTile, RelatedList } from "./evidence"
 import { InlineError } from "./inline-error"
+import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { SourceIcon } from "./source-icon"
+import { TVSetup } from "./tv-setup"
 
 export const suggestionKinds = {
   nudge: { label: "Heads up", dot: "bg-blue" },
@@ -347,6 +349,14 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
   )
 }
 
+function TvCard({ container, open }: CardProps) {
+  return (
+    <DetailCard open={open} onOpenChange={onOpenChange} container={container} layoutId={morphId({ kind: "tv", id: "setup" })} title="TV" size="sm">
+      <TVSetup onDone={close} />
+    </DetailCard>
+  )
+}
+
 export function DetailHost({ container, go }: { container: HTMLElement | null; go: (view: View) => void }) {
   const current = useDetail()
   const { feed, suggestions, tasks } = useRemyState()
@@ -355,6 +365,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   const detail = current ?? last
   const open = current !== null
   if (!detail) return null
+  if (detail.kind === "tv") return <TvCard container={container} open={open} />
   if (detail.kind === "feed") {
     const item = feed.find((f) => f.id === detail.id)
     return item ? <Thread key={item.id} item={item} container={container} open={open} caret={detail.caret} /> : null
@@ -363,6 +374,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
     const s = suggestions.find((x) => x.id === detail.id)
     return s ? <SuggestionDetail key={s.id} s={s} container={container} open={open} go={go} /> : null
   }
+  if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />
   if (detail.kind === "task") {
     const t = tasks?.tasks.find((x) => x.id === detail.id)
     return t ? <TaskDetail key={t.id} task={t} container={container} open={open} /> : null

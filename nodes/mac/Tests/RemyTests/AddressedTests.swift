@@ -1,0 +1,116 @@
+import Testing
+@testable import Remy
+
+struct AddressedTests {
+    private func heard(_ parts: [(String, Int, Int)]) -> [LiveTranscriptDelta] {
+        parts.map { LiveTranscriptDelta(text: $0.0, startMs: $0.1, endMs: $0.2) }
+    }
+
+    /// From the owner's requests.jsonl (Nov 24 08:27): the tail of a phone call went to the brain as the request.
+    @Test func aPhoneCallBeforeHeyRemyIsAnAsideNotTheRequest() {
+        let call = heard([("Thank you.", 0, 700), (" Yo, I honestly didn't mean to call you, it's an accident.", 1500, 4200),
+                          (" I didn't mean to lie Heck.", 4600, 6000), (" Hey Remy, pause the music.", 6800, 8600)])
+        let split = Addressed.split(call, offsetMs: 9100, liveSpoke: [])
+        #expect(split.request == "pause the music.")
+        #expect(!split.request.lowercased().contains("call you"))
+        #expect(split.aside == "Thank you. Yo, I honestly didn't mean to call you, it's an accident. I didn't mean to lie Heck.")
+    }
+
+    @Test func speechBeforeRemyLastSpokeOrALongPauseIsAnAside() {
+        let room = heard([("Pretty fire, huh", 0, 1200), (" What do you think of it, bro", 1400, 2800), (" Pause the music", 7400, 8500)])
+        #expect(Addressed.split(room, offsetMs: 9000, liveSpoke: []) == ("Pause the music", "Pretty fire, huh What do you think of it, bro"))
+        let afterRemy = heard([("is she coming tonight", 0, 1500), (" and turn the lights down", 2600, 4000)])
+        #expect(Addressed.split(afterRemy, offsetMs: 4500, liveSpoke: [2400]) == ("and turn the lights down", "is she coming tonight"))
+    }
+
+    @Test func wordsBegunWhileRemyWasStillTalkingStayInTheRequest() {
+        let interrupted = heard([("is she coming", 0, 900), (" Open", 1800, 2200), (" Safari", 2200, 2600)])
+        #expect(Addressed.split(interrupted, offsetMs: 3000, liveSpoke: [1200, 2000]) == ("Open Safari", "is she coming"))
+    }
+
+    @Test func aRequestAcrossAShortPauseStaysWholeAndLaterSpeechWaits() {
+        let request = heard([("Open Safari", 0, 900), (" and search for flights to Denver", 2600, 4800), (" mom, one sec", 5600, 6400)])
+        #expect(Addressed.split(request, offsetMs: 5200, liveSpoke: [9000]) == ("Open Safari and search for flights to Denver", ""))
+    }
+
+    @Test func nothingLeftAfterTheCutKeepsEverything() {
+        let said = heard([("text Sam I'm late", 0, 1500), (" hey Remy.", 1700, 2200)])
+        #expect(Addressed.split(said, offsetMs: 2600, liveSpoke: []) == ("text Sam I'm late hey Remy.", ""))
+        #expect(Addressed.split([], offsetMs: 100, liveSpoke: []) == ("", ""))
+    }
+
+    @Test func remyNamedInsideARequestIsntACut() {
+        let said = heard([("tell Sam that Remy booked it", 0, 2000)])
+        #expect(Addressed.split(said, offsetMs: 2500, liveSpoke: []).request == "tell Sam that Remy booked it")
+    }
+
+    @MainActor @Test func stopPreventsQueuedVoiceDispatchAndDiscardsItsTail() {
+        let queue = VoiceRequestQueue()
+        let now = ContinuousClock.now
+        let deadline = now + .milliseconds(600)
+        let yes = heard([("yes", 100, 200)])
+        let tail = heard([(", send it", 200, 400)])[0]
+        var sent: [String] = []
+        let send: (VoiceRequest, String, String, Bool) -> Void = { _, text, _, _ in sent.append(text) }
+
+        queue.append(VoiceRequest(id: "first", offsetMs: 500, fragments: yes, spokenThrough: [], readyAt: deadline))
+        queue.dispatch("first", at: now, send)
+        #expect(sent.isEmpty)
+        #expect(queue.cancel("first"))
+        #expect(queue.consume(tail))
+        queue.dispatch("first", at: deadline, send)
+        #expect(sent.isEmpty)
+        #expect(queue.consume(tail))
+
+        queue.append(VoiceRequest(id: "second", offsetMs: 2000, fragments: heard([("hello", 1500, 1600)]), spokenThrough: [], readyAt: deadline))
+        queue.dispatch("second", at: deadline, send)
+        queue.dispatch("second", at: deadline, send)
+        #expect(sent == ["hello"])
+
+        queue.append(VoiceRequest(id: "third", offsetMs: 3000, fragments: heard([("run git status", 2500, 2900)]), spokenThrough: [], readyAt: deadline))
+        queue.dispatchEarly("third") { _, _ in }
+        #expect(queue.reset() == ["third"])
+        queue.dispatch("third", at: deadline, send)
+        #expect(sent == ["hello"])
+    }
+
+    @MainActor @Test func ordinarySpeechDispatchesImmediatelyButApprovalSpeechWaits() {
+        let queue = VoiceRequestQueue()
+        let now = ContinuousClock.now
+        let deadline = now + .milliseconds(600)
+        var early: [String] = []
+        var late: [String] = []
+        var settleOnly: [String] = []
+        let sendEarly: (String, String) -> Void = { text, _ in early.append(text) }
+        let sendFinal: (VoiceRequest, String, String, Bool) -> Void = { _, text, _, alreadySent in
+            if alreadySent { settleOnly.append(text) } else { late.append(text) }
+        }
+
+        queue.append(VoiceRequest(id: "ordinary", offsetMs: 1000, fragments: heard([("open Safari", 100, 300)]), spokenThrough: [], readyAt: deadline))
+        queue.dispatchEarly("ordinary", sendEarly)
+        queue.dispatch("ordinary", at: now, sendFinal)
+        #expect(early == ["open Safari"])
+        #expect(late.isEmpty)
+        #expect(settleOnly.isEmpty)
+        queue.dispatch("ordinary", at: deadline, sendFinal)
+        #expect(settleOnly == ["open Safari"])
+        #expect(late.isEmpty)
+
+        queue.append(VoiceRequest(id: "approval", offsetMs: 2400, fragments: heard([("go", 1800, 2000)]), spokenThrough: [], readyAt: deadline))
+        queue.dispatchEarly("approval", sendEarly)
+        #expect(early == ["open Safari"])
+        #expect(queue.consume(heard([(" ahead", 2100, 2300)])[0]))
+        queue.dispatch("approval", at: deadline, sendFinal)
+        #expect(late == ["go ahead"])
+
+        queue.append(VoiceRequest(id: "trailing", offsetMs: 4000, fragments: [], spokenThrough: [], readyAt: deadline))
+        queue.dispatchEarly("trailing", sendEarly)
+        #expect(early == ["open Safari"])
+        #expect(queue.consume(heard([("open", 3200, 3300)])[0]))
+        #expect(queue.consume(heard([(" Mail", 3400, 3600)])[0]))
+        queue.dispatchEarly("trailing", fragments: 1, sendEarly)
+        #expect(early == ["open Safari"])
+        queue.dispatchEarly("trailing", fragments: 2, sendEarly)
+        #expect(early == ["open Safari", "open Mail"])
+    }
+}

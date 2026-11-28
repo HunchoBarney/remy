@@ -37,10 +37,11 @@ export interface KeysEnv {
   /** The brain's own install token, billed for nodes that connect without one (the owner's Mac before its update). */
   KEYS_TOKEN: string;
   /**
-   * The processing tier, such as "ultrafast", for the calls in the middle of
-   * a task: those that carry a tool's output (a screenshot, a window's
-   * outline, an action's result), in the owner's home. A request's first call,
-   * and every call in other homes, runs on Standard.
+   * The processing tier, such as "ultrafast", for every call the owner is
+   * waiting on in his home (typed or spoken, in the newest run that isn't a
+   * handoff), uncapped. Paid homes get theirs from their day's speed
+   * allowance (src/plans.ts), only while this is set. Handoffs, older runs
+   * and other homes stay on Standard.
    */
   SERVICE_TIER?: string;
 }
@@ -51,51 +52,93 @@ export const keysFetch = (env: KeysEnv) => (request: Request) => (env.KEYS ? env
 /** What Remy says when jarvis-keys refused a call for a limit, a burst of requests or a revoked install; undefined for any other failure. */
 export function limitReply(error: unknown): string | undefined {
   switch ((error as { code?: unknown } | null)?.code) {
-    case "daily_limit": return "I've reached today's usage limit for this Mac, so I can't do that until it resets.";
-    case "monthly_limit": return "I've reached this month's usage limit for this Mac, so I can't do that until next month.";
+    case "daily_limit": return "You've reached today's limit. It resets at midnight UTC.";
+    case "monthly_limit": return "I've paused tasks until your plan renews. You can upgrade in Settings to keep going.";
     case "service_daily_limit": return "Remy's service has reached its limit for today, so I can't do that right now.";
     case "revoked": return "This Mac's access to Remy has been turned off.";
     case "rate_limited": return "Too many requests at once. Try again in a moment.";
     case "beta_daily_limit": return "You've reached Remy's daily limit. It resets at midnight UTC.";
     case "beta_service_limit": return "Remy's daily limit for the beta has been reached. It resets at midnight UTC.";
+    case "plan_monthly_limit": return "I've paused Remy until your plan renews. You can add more this month in Settings.";
+    case "plan_big_job": return "That's a bigger job, and those are paused until your plan renews. You can add more this month in Settings.";
+    case "trial_ended": return "Your trial has ended. Choose a plan in Settings to keep going.";
     default: return undefined;
   }
+}
+
+/** A model call that may work if asked again: a timeout, a 5xx or a dropped connection. A refusal with a limit code never is. */
+export function transient(error: unknown): boolean {
+  if (limitReply(error)) return false;
+  const status = (error as { status?: unknown } | null | undefined)?.status;
+  if (typeof status === "number") return status >= 500 || status === 408;
+  return error instanceof Error && /timed? ?out|timeout|connection|network|fetch failed|socket|ECONNRESET/i.test(`${error.name} ${error.message}`);
+}
+
+/** The one sentence a failed run ends on: what failed and what to do, never the error's own text. */
+export function failedReply(error: unknown, acted: boolean): string {
+  if (acted) return "Something went wrong partway through, so check what changed before you try again.";
+  if (transient(error)) return "I couldn't finish that because my model didn't answer. Try again in a moment.";
+  if (error instanceof Error && error.name === "MaxTurnsExceededError") return "I couldn't finish that because it took too many steps. Try asking for one part at a time.";
+  return "I couldn't finish that because something went wrong on my side. Try again in a moment.";
 }
 
 /** Standard prices in cents per million tokens, as jarvis-keys bills them (CredentialService/src/config.ts); a model not listed is priced as Sol. */
 const PRICES: Record<string, { input: number; cachedInput: number; output: number }> = {
   "gpt-6.1-terra": { input: 100, cachedInput: 5, output: 500 },
   "gpt-6.2-sol": { input: 200, cachedInput: 10, output: 1000 },
+  "gpt-6-luna": { input: 10, cachedInput: 1, output: 50 },
 };
 /** What a processing tier multiplies Standard prices by; Ultrafast doubles again from 2027-03-01 (Pacific). */
 const TIER_MULTIPLIERS: Record<string, number> = { default: 1, auto: 1, fast: 2, priority: 2, ultrafast: 3 };
 const ULTRAFAST_RISE = { at: Date.parse("2027-03-01T08:00:00Z"), multiplier: 6 };
+/** What `tier` multiplies Standard prices by at `now`. */
+export const tierMultiplier = (tier: string | undefined, now = Date.now()) =>
+  tier === "ultrafast" && now >= ULTRAFAST_RISE.at ? ULTRAFAST_RISE.multiplier : TIER_MULTIPLIERS[tier ?? "default"] ?? 1;
 /** OpenAI's fee per web search a call runs. */
 const WEB_SEARCH_CENTS = 1;
 
-/** What one Responses reply cost, in cents, the way jarvis-keys bills it. */
+/** What writing input to the prompt cache costs, as a multiple of uncached input: 30-minute writes, and 12-hour ones. */
+const CACHE_WRITE = { ttl30m: 1.25, ttl12h: 2.5 };
+
+/** What one Responses reply cost, in cents: cached reads, cache writes, the tier it ran on and its web searches. */
 export function replyCents(model: string, reply: unknown, now = Date.now()): number {
   const { usage, service_tier: tier, output } = (reply ?? {}) as {
-    usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } }; service_tier?: string; output?: { type?: string }[];
+    usage?: {
+      input_tokens?: number; output_tokens?: number;
+      input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number; cache_write_tokens_details?: { ttl_12h_tokens?: number } };
+    }; service_tier?: string; output?: { type?: string }[];
   };
   const count = (value: unknown) => (typeof value === "number" && value > 0 ? value : 0);
   const input = count(usage?.input_tokens);
   const cached = Math.min(count(usage?.input_tokens_details?.cached_tokens), input);
+  const written = Math.min(count(usage?.input_tokens_details?.cache_write_tokens), input - cached);
+  const written12h = Math.min(count(usage?.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens), written);
+  const writes = (written - written12h) * CACHE_WRITE.ttl30m + written12h * CACHE_WRITE.ttl12h;
   const price = PRICES[model] ?? PRICES["gpt-6.2-sol"];
-  const multiplier = tier === "ultrafast" && now >= ULTRAFAST_RISE.at ? ULTRAFAST_RISE.multiplier : TIER_MULTIPLIERS[tier ?? "default"] ?? 1;
+  const multiplier = tierMultiplier(tier, now);
   const searches = Array.isArray(output) ? output.filter((item) => item?.type === "web_search_call").length : 0;
-  return multiplier * ((input - cached) * price.input + cached * price.cachedInput + count(usage?.output_tokens) * price.output) / 1e6 + searches * WEB_SEARCH_CENTS;
+  return multiplier * ((input - cached - written + writes) * price.input + cached * price.cachedInput + count(usage?.output_tokens) * price.output) / 1e6 + searches * WEB_SEARCH_CENTS;
 }
 
+/** A budget's answer for one call: its refusal code, or the hold it took and how the call runs. */
+export type Admitted = { refused: string } | { held: number; model?: string; tier?: string };
+
 /**
- * A home's daily allowance: asked before each model call (a refusal code when it's used up, otherwise a hold is taken)
- * and charged, once per call that was let through, with what it cost: 0 when it failed.
+ * A home's allowance: asked once before each model call, which it refuses (a refusal code) or lets through with a
+ * hold taken, the `model` to run on in place of the asked one (the soft landing) and its processing `tier` in place
+ * of the client's own; then charged, once per call that was let through, with what it cost (0 when it failed), the
+ * hold it took and what its faster tier added over Standard. `steps`, when there is one, hears how many steps each
+ * reply asks for and whether the call ran on the light model: a refusal ends the request there.
  */
 export interface Budget {
-  /** Whether the call may run, holding `hold` cents (holdCents) of the home's day when it may. */
-  check(hold: number): Promise<string | undefined>;
-  charge(cents: number, hold: number, checkedAt: number): void;
+  /** Whether and how the call may run, holding `hold` cents (holdCents, at Standard prices) of the home's day when it may. */
+  check(hold: number): Promise<Admitted>;
+  charge(cents: number, hold: number, checkedAt: number, premium: number): void;
+  steps?(steps: number, light: boolean): string | undefined;
 }
+
+/** Reply items that ask the brain to run a step, one each. */
+const STEPS = new Set(["function_call", "computer_call"]);
 
 /** The least a model call holds, about jarvis-keys' own hold. */
 export const HOLD_FLOOR_CENTS = 5;
@@ -109,8 +152,7 @@ const IMAGE_TOKENS = 1600;
  */
 export function holdCents(body: Record<string, unknown>, now = Date.now()): number {
   const price = PRICES[String(body.model ?? "")] ?? PRICES["gpt-6.2-sol"];
-  const tier = String(body.service_tier ?? "default");
-  const multiplier = tier === "ultrafast" && now >= ULTRAFAST_RISE.at ? ULTRAFAST_RISE.multiplier : TIER_MULTIPLIERS[tier] ?? 1;
+  const multiplier = tierMultiplier(String(body.service_tier ?? "default"), now);
   let images = 0;
   const text = JSON.stringify([body.instructions, body.input, body.tools]).replace(/data:image\/[^"]+/g, () => (images++, ""));
   const input = Math.ceil(text.length / 4) + images * IMAGE_TOKENS;
@@ -119,7 +161,17 @@ export function holdCents(body: Record<string, unknown>, now = Date.now()): numb
   return Math.max(HOLD_FLOOR_CENTS, (multiplier * (input * price.input + output * price.output)) / 1e6 + searches);
 }
 
-const untilMidnightUTC = (now: number) => Math.ceil((86_400_000 - (now % 86_400_000)) / 1000);
+/** Seconds until a refusal's limit resets: the start of the next UTC month for a plan's budget, else midnight UTC. */
+function retryAfter(code: string, now: number): number {
+  const date = new Date(now);
+  const reset = code === "plan_monthly_limit" || code === "plan_big_job"
+    ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
+    : now - (now % 86_400_000) + 86_400_000;
+  return Math.ceil((reset - now) / 1000);
+}
+
+const refusal = (code: string) => Response.json({ error: { code, message: limitReply({ code }) } },
+  code === "trial_ended" ? { status: 403 } : { status: 429, headers: { "retry-after": String(retryAfter(code, Date.now())) } });
 
 /** One model call's tokens, from the reply's `usage`: cached and cache_write are parts of input. */
 export interface CallTokens { input: number; cached: number; cache_write: number; output: number }
@@ -137,39 +189,45 @@ export function callTokens(reply: unknown): CallTokens {
 /** A request's model calls: how many, their total time, how many ran on the faster tier, and each answered call's tokens and time. */
 export interface ModelStats { calls: number; ms: number; tiered: number; usage: (CallTokens & { ms: number; tier?: string })[] }
 
-const TOOL_OUTPUTS = new Set(["computer_call_output", "function_call_output"]);
-
-/** An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the brain's own. */
+/**
+ * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
+ * brain's own. Its calls run on `tier` (or the model and tier the budget picks), unless a call asks for another tier.
+ */
 export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget): OpenAI {
   const send = keysFetch(env);
   const shaped: typeof fetch = async (input, init) => {
     let body = init?.body;
     let model = "";
     let hold = HOLD_FLOOR_CENTS;
+    let parsed: Record<string, unknown> | undefined;
+    let asked: unknown;
     if (typeof body === "string") {
-      const parsed = JSON.parse(body) as Record<string, unknown>;
+      parsed = JSON.parse(body) as Record<string, unknown>;
       model = String(parsed.model ?? "");
       for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
       parsed.store = false;
       if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction).map(developer);
-      const asked = parsed.service_tier;
+      asked = parsed.service_tier;
       delete parsed.service_tier;
-      const last = Array.isArray(parsed.input) ? (parsed.input.at(-1) as { type?: string } | undefined) : undefined;
-      if (tier && (asked === tier || TOOL_OUTPUTS.has(last?.type ?? ""))) parsed.service_tier = tier;
-      if (stats && parsed.service_tier) stats.tiered++;
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       hold = holdCents(parsed);
-      body = JSON.stringify(parsed);
     }
     const checkedAt = Date.now();
-    const refused = await budget?.check(hold);
-    if (refused) {
-      return Response.json({ error: { code: refused, message: limitReply({ code: refused }) } },
-        { status: 429, headers: { "retry-after": String(untilMidnightUTC(Date.now())) } });
+    const admitted = await budget?.check(hold);
+    if (admitted && "refused" in admitted) return refusal(admitted.refused);
+    if (admitted) hold = admitted.held;
+    const light = admitted?.model;
+    if (parsed) {
+      if (light) model = String(parsed.model = light);
+      const chosen = light ? undefined : admitted ? admitted.tier : tier;
+      if (chosen && (asked === undefined || asked === chosen)) parsed.service_tier = chosen;
+      if (stats && parsed.service_tier) stats.tiered++;
+      body = JSON.stringify(parsed);
     }
     const started = Date.now();
     if (stats) stats.calls++;
     let cost = 0;
+    let premium = 0;
     try {
       for (let attempt = 0; ; attempt++) {
         const reply = await send(new Request(input as RequestInfo, { ...init, body }));
@@ -177,15 +235,22 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
           const ms = Date.now() - started;
           if (stats) stats.ms += ms;
-          const json = reply.ok && (budget || stats) ? (await reply.clone().json().catch(() => null)) as { service_tier?: string } | null : null;
-          if (budget && reply.ok) cost = replyCents(model, json);
+          const json = reply.ok && (budget || stats) ? (await reply.clone().json().catch(() => null)) as { service_tier?: string; output?: { type?: string }[] } | null : null;
+          if (budget && reply.ok) {
+            cost = replyCents(model, json);
+            premium = json?.service_tier && json.service_tier !== "default" ? cost - replyCents(model, { ...json, service_tier: "default" }) : 0;
+          }
           if (stats && json) stats.usage.push({ ...callTokens(json), ms, ...(json.service_tier && json.service_tier !== "default" ? { tier: json.service_tier } : {}) });
-          return reply;
+          const steps = Array.isArray(json?.output) ? json.output.filter((item) => STEPS.has(item?.type ?? "")).length : 0;
+          const stopped = budget?.steps && steps ? budget.steps(steps, Boolean(light)) : undefined;
+          if (!stopped) return reply;
+          await reply.body?.cancel();
+          return refusal(stopped);
         }
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       }
     } finally {
-      budget?.charge(cost, hold, checkedAt);
+      budget?.charge(cost, hold, checkedAt, premium);
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });

@@ -1,12 +1,18 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
 export interface RemyState {
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean }
   apps: ConnectedApp[]
+  /** This home's devices, pushed whenever one joins or is removed. */
+  devices: Device[] | null
+  /** What each device is playing and its volume, by Device.id or "tv". Proposed; only sent with the device.control feature. */
+  deviceStates: Record<string, DeviceState>
+  /** The newest code for adding a device, or why there isn't one. */
+  deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
   partial: string[]
   place: Place | null
@@ -34,14 +40,25 @@ export interface RemyState {
   tasks: { lists: TaskList[]; tasks: Task[] } | null
   catalog: { query: string; category: string; apps: CatalogApp[]; total: number; next?: string; categories: CatalogCategory[]; loading: boolean } | null
   settings: Settings | null
+  /** The Fire TV setup card: what the latest scan has found, and the latest pairing attempt. */
+  tv: { found: Tv[]; scanning: boolean; pairing: { host: string; name?: string; brand?: TvBrand; state: TvPairState; length?: number; message?: string } | null }
+  /** This home's plan this month; null for a beta tester or the owner, who have no plan. */
+  usage: PlanUsage | null
+  /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
+  planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
+  /** When each target's latest write was answered with ok. */
+  sent: Record<string, number>
 }
 
 const initial: RemyState = {
   loaded: { history: false, memory: false, node: false, apps: false, feed: false, place: false },
   apps: [],
+  devices: null,
+  deviceStates: {},
+  deviceCode: null,
   feed: [],
   partial: [],
   place: null,
@@ -69,8 +86,12 @@ const initial: RemyState = {
   mutes: [],
   tasks: null,
   settings: null,
+  tv: { found: [], scanning: false, pairing: null },
+  usage: null,
+  planEvent: null,
   features: [],
   errors: {},
+  sent: {},
 }
 
 let seq = 0
@@ -91,6 +112,8 @@ export class RemyClient {
   private firstHistory?: string
   private search?: { id: string; query: string }
   private browsing?: string
+  private tvAsk?: string
+  private linking?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
@@ -107,12 +130,19 @@ export class RemyClient {
     this.firstHistory = this.send({ type: "history.get", limit: 20 })
     this.send({ type: "memory.list" })
     this.send({ type: "apps.list" })
+    this.send({ type: "devices.list" })
     this.refreshFeed()
     this.send({ type: "suggestions.get", shape: 2 })
     this.send({ type: "tasks.get" })
     const today = new Date(clock()); today.setHours(0, 0, 0, 0)
     this.loadCalendar(today.getTime(), today.getTime() + 3 * 86_400_000)
     setTimeout(() => this.set({ loaded: { ...this.state.loaded, history: true, memory: true, apps: true, feed: true, place: true } }), LOAD_MS)
+  }
+
+  /** Asks for a fresh code to add a device with; the answer replaces the last one. */
+  linkDevice() {
+    this.set({ deviceCode: null })
+    this.linking = this.send({ type: "devices.link" }, "devices")
   }
 
   refreshFeed() {
@@ -189,6 +219,42 @@ export class RemyClient {
     if (more && (!c?.next || c.loading)) return
     this.set({ catalog: { query, category, apps: more && c ? c.apps : [], total: more && c ? c.total : 0, next: undefined, categories: c?.categories ?? [], loading: true } })
     this.browsing = this.send({ type: "apps.catalog", query: query.trim() || undefined, category: category || undefined, ready: true, cursor: more ? c?.next : undefined, limit: 60 }, "catalog")
+  }
+
+  /** Browses the network for Fire TVs; the native side streams what it finds for about 4 s. */
+  scanTv() {
+    this.set({ tv: { ...this.state.tv, found: [], scanning: true } })
+    this.tvAsk = this.send({ type: "tv.scan" }, "tv")
+  }
+
+  pairTv(host: string, name?: string) {
+    const brand = this.state.tv.found.find((t) => t.host === host)?.brand
+    this.set({ tv: { ...this.state.tv, pairing: { host, name, brand, state: "connecting" } } })
+    this.tvAsk = this.send({ type: "tv.pair", host, name }, "tv")
+  }
+
+  /** The code the TV shows, for a TV that pairs with one. */
+  sendTvCode(host: string, code: string) {
+    const was = this.state.tv.pairing
+    if (was?.host === host) this.set({ tv: { ...this.state.tv, pairing: { ...was, state: "connecting", message: undefined } } })
+    this.tvAsk = this.send({ type: "tv.code", host, code }, "tv")
+  }
+
+  cancelTv() {
+    this.tvAnswered()
+    this.clearError("tv")
+    this.set({ tv: { ...this.state.tv, scanning: false, pairing: null } })
+    this.send({ type: "tv.cancel" })
+  }
+
+  private tvAnswered() {
+    if (this.tvAsk) this.pending.delete(this.tvAsk)
+    this.tvAsk = undefined
+  }
+
+  /** Asks the brain for this month's plan usage, when it says it can answer. */
+  loadUsage() {
+    if (this.state.features.includes("usage.get")) this.send({ type: "usage.get" })
   }
 
   loadEarlier() {
@@ -281,12 +347,42 @@ export class RemyClient {
       }
       case "settings":
         return this.set({ settings: message.settings })
+      case "tv.found":
+        this.tvAnswered()
+        return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
+      case "tv.pairing": {
+        this.tvAnswered()
+        const host = message.host || s.tv.pairing?.host || ""
+        const was = s.tv.pairing?.host === host ? s.tv.pairing : null
+        const found = s.tv.found.find((t) => t.host === host)
+        return this.set({ tv: { ...s.tv, pairing: { host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
+      }
+      case "usage":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ usage: message.usage ? { ...message.usage, live: message.live ?? message.usage.live } : null })
+      case "usage.notice":
+      case "usage.paused": {
+        if (!message.usage) return
+        const kind = message.type === "usage.paused" ? "paused" : "notice"
+        const repeat = kind === "paused" && s.planEvent?.kind === "paused" && s.planEvent.resets_at === message.resets_at
+        this.set({ usage: { ...message.usage, live: message.live ?? message.usage.live }, planEvent: repeat ? s.planEvent : { kind, resets_at: message.resets_at, at: Date.now() } })
+        return this.loadUsage()
+      }
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)
         return this.set({ turns: s.turns.filter((turn) => !list(message.turns, []).includes(turn.id)) })
       case "apps":
         if (message.id) this.pending.delete(message.id)
         return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: true } })
+      case "device.state":
+        return this.set({ deviceStates: { ...s.deviceStates, ...Object.fromEntries(message.states.map((x) => [x.device_id, x])) } })
+      case "devices":
+        if (message.id) this.pending.delete(message.id)
+        return this.set({ devices: list(message.devices, s.devices ?? []) })
+      case "devices.link":
+        this.pending.delete(message.id)
+        if (message.id !== this.linking) return
+        return this.set({ deviceCode: message.code && message.url?.startsWith("https://") ? { code: message.code, url: message.url, expires_at: message.expires_at ?? Date.now() + 600_000 } : { error: message.error ?? "unavailable" } })
       case "apps.connect":
         this.pending.delete(message.id)
         if (message.url) this.send({ type: "open", target: message.url })
@@ -304,13 +400,16 @@ export class RemyClient {
         cacheWeather(weather)
         return this.set({ weather })
       }
-      case "ok":
+      case "ok": {
+        const target = this.pending.get(message.id)
         this.pending.delete(message.id)
+        if (target) this.set({ sent: { ...s.sent, [target]: Date.now() } })
         return
+      }
       case "error": {
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)
-        return this.set({ errors: { ...s.errors, [target]: message.error || "That didn't work. Try again in a moment." }, loadingHistory: false, catalog: target === "catalog" && s.catalog ? { ...s.catalog, loading: false } : s.catalog })
+        return this.set({ errors: { ...s.errors, [target]: message.error || "That didn't work. Try again in a moment." }, loadingHistory: false, catalog: target === "catalog" && s.catalog ? { ...s.catalog, loading: false } : s.catalog, tv: target === "tv" ? { ...s.tv, scanning: false, pairing: null } : s.tv })
       }
     }
   }

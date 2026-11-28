@@ -183,19 +183,22 @@ enum Consequence: String, CaseIterable, Sendable {
     }
 
     /// What Remy says before acting, naming the control in its own words.
-    func question(target: String) -> String {
+    /// A drag asks about where it drops (JARA-174 gap 5), in the same words.
+    func question(target: String, dropping: Bool = false) -> String {
         let name = "\u{201C}\(target)\u{201D}"
+        let lead = dropping ? "Dropping that on \(name)" : "Pressing \(name)", verb = dropping ? "drop" : "press"
         switch self {
-        case .pay: return "Pressing \(name) spends money. Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
-        case .account: return "Pressing \(name) changes your account. Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
-        case .send: return "Pressing \(name) sends this to other people. Send it? Say \u{201C}yes, send it\u{201D}, or \u{201C}not yet\u{201D}."
-        case .delete: return "Pressing \(name) deletes or erases something. Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
-        case .call: return "Pressing \(name) starts a call. Call now? Say \u{201C}yes, call\u{201D}, or \u{201C}not yet\u{201D}."
-        case .permission: return "Pressing \(name) gives an app new access to your Mac. Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
-        case .restart: return "Pressing \(name) restarts or shuts down your Mac, and anything you haven't saved could be lost. Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+        case .pay: return "\(lead) spends money. Do you want me to \(verb) it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+        case .account: return "\(lead) changes your account. Do you want me to \(verb) it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+        case .send: return "\(lead) sends this to other people. Send it? Say \u{201C}yes, send it\u{201D}, or \u{201C}not yet\u{201D}."
+        case .delete: return "\(lead) deletes or erases something. Do you want me to \(verb) it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+        case .call: return "\(lead) starts a call. Call now? Say \u{201C}yes, call\u{201D}, or \u{201C}not yet\u{201D}."
+        case .permission: return "\(lead) gives an app new access to your Mac. Do you want me to \(verb) it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+        case .restart: return "\(lead) restarts or shuts down your Mac, and anything you haven't saved could be lost. Do you want me to \(verb) it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
         case .unnamed:
             let near = target.isEmpty ? "" : ", near \(name)"
-            return "I'm about to press something on screen I can't name for sure\(near). Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+            let thing = dropping ? "drop that on something" : "press something"
+            return "I'm about to \(thing) on screen I can't name for sure\(near). Do you want me to \(verb) it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
         }
     }
 

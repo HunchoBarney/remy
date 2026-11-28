@@ -123,7 +123,8 @@ test("in the feed a promise due today comes right after what's due and says so; 
   const broken = new Feed(memorySql(), () => {}, () => WED);
   const failing: Extract = async () => { throw new Error("model down"); };
   const inbox = async (tool: string, args: any) => (tool === "GMAIL_FETCH_EMAILS" && String(args.query).startsWith("in:inbox")
-    ? { messages: [{ messageId: "i1", threadId: "t2", messageTimestamp: new Date(WED - HOUR).toISOString(), sender: "Kim <kim@example.com>", subject: "Lunch?", messageText: "Lunch Friday?" }] }
+    ? { messages: [{ messageId: "i1", threadId: "t2", messageTimestamp: new Date(WED - HOUR).toISOString(), sender: "Kim <kim@example.com>", subject: "Lunch?", messageText: "Lunch Friday?",
+      payload: { headers: [{ name: "From", value: "Kim <kim@example.com>" }] } }] }
     : run(tool, args));
   const original = console.error;
   console.error = () => {};

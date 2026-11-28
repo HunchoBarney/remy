@@ -56,6 +56,24 @@ struct TurnTimingTests {
         #expect((written["brain_calls"] as? [[String: Int]]) == brain)
     }
 
+    /// "Hey Remy, open Messages" heard and run on the Mac: one row with no session, and no row after it.
+    @Test func aCommandRunOnTheMacIsOneRowWithItsSpans() throws {
+        var log = TurnLog()
+        _ = log.woke(phraseEnded: 50.0, at: 50.3, warm: true)
+        log.decidedOnMac(at: 51.65)
+        let finished = log.ranOnMac("mac-1", speechEnded: 50.95, at: 52.1)
+        let row = try #require(finished)
+        #expect(row["on_mac"] as? Bool == true)
+        #expect(row["request"] as? String == "mac-1")
+        #expect(row["wake_confirm_ms"] as? Int == 300)
+        #expect(row["mac_hear_ms"] as? Int == 1350)
+        #expect(row["mac_run_ms"] as? Int == 450)
+        #expect(row["speech_done_ms"] as? Int == 1150)
+        #expect(row["wake_session_ms"] == nil)
+        let none = log.end()
+        #expect(none == nil)
+    }
+
     @Test func theNextTurnHasNoWakeAndSpeechWithNoAnswerIsNoTurn() throws {
         var log = TurnLog()
         _ = log.woke(phraseEnded: 10, at: 10.3, warm: false)

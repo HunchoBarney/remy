@@ -6,3 +6,4 @@ scripts/release/wrangler/node_modules/
 Home/node_modules/
 Home/dist/
 .wrangler/
+evals/results/

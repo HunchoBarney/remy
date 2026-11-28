@@ -41,12 +41,12 @@ interface Kept { key: string; fetched: number; expires: number; modified?: strin
 
 interface Storage { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void> }
 
-/** The home's place: the one the person set, else the Mac's own location, else the IP guess, which is never promoted to a set place. */
-export async function homePlace(storage: Storage): Promise<Place | undefined> {
+/** The Home widget's pinned city, then its connected device's location or the legacy IP guess. */
+export async function homePlace(storage: Storage, mac?: Place, ip?: Place): Promise<Place | undefined> {
   const set = await storage.get<Place>("placeSet");
   if (set) return { ...set, source: "set" };
-  const mac = await storage.get<Place>("placeMac");
   if (mac) return { ...mac, source: "mac" };
+  if (ip) return { ...ip, source: "ip" };
   const guess = (await storage.get<Place>("placeIp")) ?? (await storage.get<Place>("place"));
   return guess && Number.isFinite(guess.lat) && Number.isFinite(guess.lon) ? { ...guess, source: "ip" } : undefined;
 }
@@ -154,7 +154,8 @@ export function steps(data: unknown): Step[] {
 export class Weather {
   private latest?: { key: string; forecast: Forecast };
   private running?: { key: string; forecast: Promise<Forecast | undefined> };
-  private failed?: number;
+  private automatic?: Kept;
+  private failed?: { key: string; at: number };
 
   constructor(
     private readonly storage: Storage,
@@ -182,11 +183,12 @@ export class Weather {
     const lat = place.lat.toFixed(2);
     const lon = place.lon.toFixed(2);
     const key = lat + "," + lon;
-    let kept = await this.storage.get<Kept>("weather");
+    const pinned = place.source === "set";
+    let kept = pinned ? await this.storage.get<Kept>("weather") : this.automatic;
     if (kept?.key !== key) kept = undefined;
     const now = this.now();
     const due = !kept || (now >= kept.expires && now - kept.fetched >= REFETCH_MS);
-    if (due && (this.failed === undefined || now - this.failed >= RETRY_MS)) {
+    if (due && (this.failed?.key !== key || now - this.failed.at >= RETRY_MS)) {
       const started = Date.now();
       try {
         const response = await this.fetcher(MET + "?lat=" + lat + "&lon=" + lon, {
@@ -199,13 +201,16 @@ export class Weather {
           const fetched = steps(await response.json());
           if (fetched.length) kept = { key, fetched: now, expires, modified: response.headers.get("last-modified") ?? undefined, steps: fetched };
         }
-        this.failed = kept?.fetched === now ? undefined : now;
+        this.failed = kept?.fetched === now ? undefined : { key, at: now };
         console.log(JSON.stringify({ event: "weather_fetched", status: response.status, ms: Date.now() - started }));
       } catch (error) {
-        this.failed = now;
+        this.failed = { key, at: now };
         console.error(JSON.stringify({ event: "weather_failed", error: error instanceof Error ? error.name : "error", ms: Date.now() - started }));
       }
-      if (kept) await this.storage.put("weather", kept);
+      if (kept) {
+        if (pinned) await this.storage.put("weather", kept);
+        else this.automatic = kept;
+      }
     }
     const forecast = kept ? shape(kept.steps, place, now, place.tz ?? timeZone) : undefined;
     if (forecast) this.latest = { key: latestKey, forecast };
@@ -236,7 +241,7 @@ export function weatherNote(forecast: Forecast, timeZone: string, guide = true):
     "Now: " + forecast.now.text.toLowerCase() + ", " + forecast.now.temp + unit + ", feels like " + forecast.now.feels + unit + ", wind " + forecast.now.wind + " " + wind + ", humidity " + forecast.now.humidity + "%" + (sun ? "; " + sun : "") + ".",
     ...(hours.length ? ["Next hours: " + hours.join(", ") + "."] : []),
     ...days,
-    ...(guide ? ["Answer weather questions about here from this forecast, in one short sentence, without web_search. Use web_search only for somewhere else."] : []),
+    ...(guide ? ["If this forecast answers the question, answer in one short sentence without web_search. Use web_search for somewhere else or when the time requested isn't covered."] : []),
   ].join("\n");
 }
 

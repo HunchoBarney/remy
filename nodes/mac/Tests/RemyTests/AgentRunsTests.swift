@@ -102,6 +102,50 @@ struct AgentRunsTests {
         await #expect(throws: RunEnded.self) { try await tools.cua() }
     }
 
+    @Test func stopRejectsALateCallBeforeTheFirstToolRuns() async {
+        let link = BrainLink(tools: NodeTools())
+        link.recordRequest("early-stop")
+        link.stopRun()
+        var calls: [String] = []
+
+        let stopped = await link.dispatchCall("test", [:], run: "early-stop", slot: 0, label: "Test") { _, _, _ in
+            calls.append("stopped")
+            return NodeResult(text: "invoked")
+        }
+        let other = await link.dispatchCall("test", [:], run: "other", slot: 0, label: "Test") { _, _, _ in
+            calls.append("other")
+            return NodeResult(text: "invoked")
+        }
+
+        #expect(!stopped.ok)
+        #expect(link.runs["early-stop"] == nil)
+        #expect(other.ok)
+        #expect(calls == ["other"])
+    }
+
+    @Test func stopAfterSpeechSettlesStillInvalidatesTheCodeGate() async {
+        let consent = LocalConsent()
+        let link = BrainLink(tools: NodeTools())
+        let id = "settled-stop"
+        link.runs[id] = NodeTools(run: AgentRun(id: id, label: "Test", slot: 0), consent: consent)
+        consent.stageSpeech("run git status", run: id)
+        let (entries, entered) = AsyncStream<Bool>.makeStream()
+        let waiting = Task {
+            await link.dispatchCall("test", [:], run: id, slot: 0, label: "Test") { target, _, _ in
+                entered.yield(true)
+                if await target.canContinueAfterSpeechSettles() { return NodeResult(text: "code ran") }
+                return .failed("Stopped")
+            }
+        }
+        var entry = entries.makeAsyncIterator()
+        _ = await entry.next()
+        consent.settleSpeech("run git status", run: id, quiet: true)
+        link.stopRun(id)
+        let stopped = await waiting.value
+        #expect(!stopped.ok)
+        await link.ending?.value
+    }
+
     @Test func anotherRunsAppIsRefusedNamingTheRunThatHoldsIt() throws {
         let desk = NodeTools(run: AgentRun(id: "desk-app", label: "Desk", slot: 0))
         let table = NodeTools(run: AgentRun(id: "table-app", label: "Table", slot: 1))

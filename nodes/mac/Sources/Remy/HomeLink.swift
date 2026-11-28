@@ -12,11 +12,12 @@ final class HomeLink {
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review",
+        "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review", "usage.get",
+        "devices.link", "devices.list", "device.remove",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list"]
 
     let window = HomeWindow()
     var ask: ((_ id: String, _ text: String) -> Void)?
@@ -31,6 +32,10 @@ final class HomeLink {
     var eyes: (() -> [String: Any]?)?
     var setEyes: ((Bool) -> Void)?
     var calibrateEyes: (() -> Void)?
+    /// Labs' TV settings, nil when the brain doesn't offer TV control to this home.
+    var tv: (() -> [String: Any]?)?
+    /// Home's TV setup requests: tv.settings, tv.scan, tv.pair, tv.code, tv.cancel and tv.forget.
+    var tvRequest: ((_ type: String, _ message: [String: Any]) -> Void)?
 
     private let brain: BrainLink
     /// Set by the first Home message from the brain: from then on it sends
@@ -45,7 +50,7 @@ final class HomeLink {
     private var place: [String: Any]?
     /// What the Mac has made from the brain's replies, replayed when Home
     /// opens: a window that was shut, or reopened, would otherwise miss it.
-    private var made: [[String: Any]] = []
+    private(set) var made: [[String: Any]] = []
     private var paused = false
     /// The Mac's calendars and Reminders, and the range Home last showed.
     private let eventKit = HomeEventKit()
@@ -94,6 +99,15 @@ final class HomeLink {
         update(run: id, ["title": text, "state": "running", "started_at": at])
         guard !brainSpeaks else { return }
         make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: at, via: typed.contains(id) ? "typed" : "voice")])
+    }
+
+    /// A command the Mac heard and ran itself, with no session: shown only
+    /// once it worked. A failed one shows nothing here: Live takes the same
+    /// breath, and its delegation shows the request once.
+    func ranOnMac(id: String, text: String, reply: String, ok: Bool) {
+        guard ok else { return }
+        requested(id: id, text: text)
+        replied(id: id, text: reply, state: "done")
     }
 
     /// The brain's progress on a request. A status after the reply carries the
@@ -186,6 +200,12 @@ final class HomeLink {
         let id = message["id"] as? String ?? ""
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
+            var message = message
+            if type == "confirm.answer" {
+                let request = "home-" + UUID().uuidString
+                message["request"] = request
+                if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+            }
             return brain.forward(message) { [weak self] in
                 guard !Self.loads.contains(type) else { return }
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
@@ -204,6 +224,9 @@ final class HomeLink {
             ok(id)
         case "eyes.calibrate":
             calibrateEyes?()
+            ok(id)
+        case "tv.settings", "tv.scan", "tv.pair", "tv.code", "tv.cancel", "tv.forget":
+            tvRequest?(type, message)
             ok(id)
         case "request":
             guard let text = (message["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
@@ -245,6 +268,17 @@ final class HomeLink {
                 window.send(["type": "settings", "settings": settings()])
                 ok(id)
                 if app == "Calendar" || app == "Reminders" { window.send(["type": "agenda", "items": await agenda()]) }
+            }
+        case "feedback.send":
+            let text = (message["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            Task {
+                do {
+                    guard !text.isEmpty else { throw Feedback.Failed() }
+                    try await Feedback.send(text)
+                    ok(id)
+                } catch {
+                    window.send(["type": "error", "id": id, "error": "Couldn't send. Try again."])
+                }
             }
         case "reminder.complete":
             Task { await complete(reminder: message["reminder"] as? String ?? "", id: id) }
@@ -294,6 +328,7 @@ final class HomeLink {
             "apps": apps,
         ]
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
+        if let tv = tv?() ?? nil { settings["tv"] = tv }
         return settings
     }
 

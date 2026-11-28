@@ -18,16 +18,21 @@ import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
+import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { consequentialPress, screenWrite, type Write } from "./done.ts";
+import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
+import type { Location } from "./location.ts";
 
-/** What a node answers for one tool call. `consent` is the question to ask before a consequential step; `busy` names the app
+/** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
+ * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
  * another run is working in, and that run, when the call didn't start because of it. */
 export interface NodeResult {
   ok: boolean;
   text?: string;
   image?: string;
   consent?: string;
+  consent_token?: string;
   error?: string;
   busy?: { app: string; run: string };
   /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
@@ -46,11 +51,19 @@ export type Status =
   | { state: "acting"; device: string; app?: string; step: string };
 
 /** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and cursor colour slot. */
-export type RunStatus = Status & { id: string; started_at: number; label?: string; slot?: number; stuck?: string };
+export type RunStatus = Status & { id: string; started_at: number; device_id?: string; label?: string; slot?: number; stuck?: string };
 
 /** The brain's side of one connected device. */
 export interface NodeLink {
   device: string;
+  /** The install's token SHA-256, the device's id in the home's device list; unset for a connection the Worker didn't route. */
+  id?: string;
+  remoteYes?: boolean;
+  /** What the device is (src/devices.ts); a node that didn't say is a Mac. */
+  kind?: Kind;
+  /** The short word for it in steps and notes ("PC"), and the prefix its tools carry while it isn't the requester's device. */
+  label?: string;
+  prefix?: string;
   tools: NodeTool[];
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
@@ -86,10 +99,20 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
 export const REMY_MAC = "REMY_MAC";
 export const macAction = (tool: string, args: Record<string, unknown>, step: string): AppAction => ({ tool: REMY_MAC, arguments: { tool, args, step } });
 
+/** Arguments only the brain sets on a node call. A model that writes them could approve its own consent question, act without the
+ * agent cursor or keep its steps out of the Mac's request log, so they're dropped from whatever the model passes. */
+export const RESERVED_ARGS = ["approved", "approval", "agent", "private"] as const;
+
+/** Facts and a topic the person is asked to confirm forgetting. */
+export interface ForgetTarget { ids: number[]; about?: string }
+
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   readonly abort = new AbortController();
+  location?: Location;
   consent?: string;
+  /** The node's key for the step `consent` asks about. It never reaches the model. */
+  consentToken?: string;
   /** A cloud app action the consent question is about; the brain runs it itself once approved. */
   consentAction?: AppAction;
   /** The app the consent question is about, when it can't be read off the question's start. */
@@ -98,9 +121,15 @@ export class Turn {
   pending?: string;
   /** The cloud app action that question was about, which confirm_pending runs. */
   pendingAction?: AppAction;
+  /** The node's key for that question. */
+  pendingToken?: string;
   /** The approved question, sent once with the next step so the node lets exactly that step through. */
   approved?: string;
+  /** The node's key for the approved question, sent with it as `approval`. Nodes before KAR-246 read only `approved`. */
+  approval?: string;
   actions: string[] = [];
+  /** The id of the device each of `actions` ran on, by its index there, for the ones a device ran. */
+  readonly ranOn = new Map<number, string>();
   /** Ids of the facts remembered this turn, so forgetting one later also deletes this exchange. */
   remembered: number[] = [];
   /** Facts forgotten this turn, so the conversation history drops what mentioned them. */
@@ -111,6 +140,10 @@ export class Turn {
   forgetAllAsked = false;
   /** This turn asked the person to confirm forgetting everything. */
   asksForgetAll = false;
+  /** What Remy asked the person, in the last few minutes, to confirm forgetting. */
+  forgetAsked?: ForgetTarget;
+  /** What this turn asked the person to confirm forgetting. */
+  asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
   /** He handed this request to an agent, so the Mac shows the agent cursor while it works. */
@@ -126,6 +159,12 @@ export class Turn {
   private read?: { pid?: unknown; window_id?: unknown };
   /** Time spent waiting on the Mac's tools this turn. */
   toolMs = 0;
+  /** Each tool call this turn, for the request log: tool, app, time and error class, never arguments or words. */
+  steps: Step[] = [];
+  /** The apps the Mac reported open for this request, the only free-form app names a step may be stored with. */
+  openApps: string[] = [];
+  /** Told the app of each step that names one, for the dashboard's runs going now. */
+  working?: (app: string) => void;
   /** Whether the home learns from conversations; while it doesn't, remember saves only what the person asked to keep. */
   learning = true;
   /** Runs an approved action the home does itself, such as deleting one of Remy's own events; undefined for an app's own action. */
@@ -133,49 +172,120 @@ export class Turn {
   /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */
   receipted?: (action: AppAction) => boolean;
 
+  /** The other device he named, whose tools the agent sees with their prefix. */
+  others: NodeLink[] = [];
+  /** The screens tool, offered only when his own words ask to see, resize or close a screen (src/screens.ts). */
+  screens?: Tool;
+  /** The node's error from the last screenshot or screen action that failed, until a screenshot works again. */
+  screenFailed?: string;
+  /** The screen can't be used this turn, so the agent is built without the computer tool or cua-driver's tools. */
+  screenless = false;
+
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
 
   /** Stops the run on `question`, his one yes for `action`. */
   ask(question: string, action: AppAction, app?: string): never {
     this.consent = question;
+    this.consentToken = undefined;
     this.consentAction = action;
     if (app) this.consentApp = app;
     this.abort.abort();
     throw new Error("needs consent");
   }
 
-  async call(tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
+  async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
+    if (node !== this.node) return this.callOn(node, tool, args, step);
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
+    args = Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key)));
     const result = await this.node.call(tool, {
-      ...args, ...(this.approved ? { approved: this.approved } : {}), ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
+      ...args,
+      ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
+      ...(this.agent ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
     });
     this.toolMs += Date.now() - started;
+    const app = appOf(tool, args, this.openApps);
+    this.steps.push({ tool, ...(app ? { app } : {}), ms: Date.now() - started, ok: result.ok, ...(result.ok ? {} : { error: result.busy ? "app_busy" : errorClass(result.error, "tool_failed") }) });
+    if (app) this.working?.(app);
     if (result.consent) {
       this.consent = result.consent;
+      this.consentToken = result.consent_token;
       this.abort.abort();
       throw new Error("needs consent");
     }
     const consented = this.approved !== undefined && gated(tool, args);
     if (result.ok && screenWrite(tool, args) && (consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
-    if (result.ok && this.approved && gated(tool, args)) this.approved = undefined;
+    if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
     if (result.ok && screenWrite(tool, args)) {
       this.unverified = result.effect === "confirmed" ? undefined : { tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args };
     } else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
-    this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
+    this.did(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`, this.node);
     return result;
+  }
+
+  /** Records an action a device ran, and which device it was. */
+  private did(line: string, node: NodeLink): void {
+    if (node.id) this.ranOn.set(this.actions.length, node.id);
+    this.actions.push(line);
+  }
+
+  /**
+   * A step on another device in the home. A consequential one is put to the person on this device through `asking`
+   * (docs/node-protocol.md), so no approval, agent or private flag from this run goes with it, and a consent it answers
+   * with, which asks for this run's own yes path, is refused.
+   */
+  private async callOn(node: NodeLink, tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
+    const where = `${step} on the ${node.label ?? node.device}`;
+    if (tool === "open_url" && !/^https?:\/\//i.test(String(args.url ?? ""))) {
+      this.did(`${where}: refused, not a web address`, node);
+      return { ok: false, error: `Only http and https addresses can be opened on the ${node.label ?? node.device} from another device.` };
+    }
+    if (gated(tool, args) && !node.remoteYes) {
+      this.did(`${where}: refused, it needs a yes there`, node);
+      return { ok: false, error: `A step on the ${node.label ?? node.device} that needs his yes can't be approved from another device yet, so it didn't go ahead. Tell him to do it on the ${node.label ?? node.device} itself.` };
+    }
+    node.status({ state: "acting", device: node.device, step: where });
+    const started = Date.now();
+    const result = await node.call(tool, Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key))));
+    this.toolMs += Date.now() - started;
+    const answered: NodeResult = result.consent
+      ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
+      : result;
+    const said = answered.ok ? (answered.text ?? "done").slice(0, 160) : `failed (${answered.error})`;
+    this.did(`${where}: ${this.private ? masked(said) : said}`, node);
+    return answered;
   }
 
   text(result: NodeResult): string {
     return result.ok ? (result.text ?? "done") : `Failed: ${result.error ?? "unknown error"}`;
   }
+}
+
+/** How long a failed screenshot waits before its one retry. */
+export const SCREENSHOT_RETRY_MS = 300;
+
+/** A screen action's error that means the screen can't be used at all, not that one click missed. */
+const SCREEN_BROKEN = /Screen Recording|Accessibility|Cua Driver|before connecting|driver/i;
+
+/** What the person hears when the screen failed: what broke and what to do, from the node's error, never the error itself. */
+export function screenTrouble(error: string): string {
+  if (/Screen Recording/i.test(error)) return "I can't see your screen because Remy doesn't have Screen Recording. Turn it on in System Settings, Privacy & Security, Screen Recording.";
+  if (/Accessibility/i.test(error)) return "I can't control the screen because Remy doesn't have Accessibility. Turn it on in System Settings, Privacy & Security, Accessibility.";
+  if (/Cua Driver|before connecting|driver/i.test(error)) return "I can't control the screen right now because Remy's screen helper didn't start. Quit and reopen Remy, then try again.";
+  return "I couldn't use the screen just now. Try again in a moment.";
+}
+
+/** The note for the run that tries again without the screen: other tools if they can, else exactly `trouble`. */
+export function screenlessNote(turn: Turn, trouble: string): string {
+  const done = turn.actions.length ? ` What was already done this turn: ${untrusted(turn.node.device, turn.actions.join("; "))}. Don't repeat a step that worked.` : "";
+  return `The screen can't be used this turn, so there are no screenshots, clicks or screen reads.${done} Do the request with the Mac's other tools if they can do it. If they can't, reply with exactly this sentence and nothing else: ${trouble}`;
 }
 
 /** GPT-6.2's computer tool, executed by the node through cua-driver's desktop scope. */
@@ -185,12 +295,29 @@ class RemoteComputer implements Computer {
 
   private async act(action: Record<string, unknown>, step: string): Promise<void> {
     const result = await this.turn.call("computer", { action }, step);
-    if (!result.ok) throw new Error(untrusted(this.turn.node.device, result.error ?? "computer action failed"));
+    if (result.ok) return;
+    const error = result.error ?? "computer action failed";
+    if (!result.busy && SCREEN_BROKEN.test(error)) this.turn.screenFailed = error;
+    throw new Error(untrusted(this.turn.node.device, error));
   }
 
+  /** A screenshot is only a read, so a failed one is tried once more before the run is told the screen failed. */
   async screenshot(): Promise<string> {
-    const result = await this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
-    if (!result.ok || !result.image) throw new Error(untrusted(this.turn.node.device, result.error ?? "no screenshot"));
+    const look = async () => {
+      const result = await this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
+      if (result.busy) throw new Error(untrusted(this.turn.node.device, result.error ?? "no screenshot"));
+      return result;
+    };
+    let result = await look();
+    if (!result.ok || !result.image) {
+      await new Promise((resolve) => setTimeout(resolve, SCREENSHOT_RETRY_MS));
+      result = await look();
+    }
+    if (!result.ok || !result.image) {
+      this.turn.screenFailed = result.error ?? "no screenshot";
+      throw new Error(untrusted(this.turn.node.device, this.turn.screenFailed));
+    }
+    this.turn.screenFailed = undefined;
     return result.image;
   }
   click(x: number, y: number, button: string) { return this.act({ type: "click", x, y, button }, "Clicking"); }
@@ -216,7 +343,7 @@ export const object = (properties: Record<string, unknown>, required: string[] =
 /** Words a yes may carry besides the yes itself: politeness, and the step it approves ("yes, send it please"). */
 const WITH_YES = new Set(["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do", "it", "that", "them", "all", "one", "please", "thanks",
   "thank", "you", "remy", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good", "fine", "that's", "now", "away", "and",
-  "for", "send", "delete", "pay", "archive", "add", "move", "post", "close", "merge", "accept", "book"]);
+  "for", "send", "delete", "pay", "archive", "add", "move", "post", "close", "merge", "accept", "book", "run", "call", "allow"]);
 
 /**
  * A clear yes with no negation: it opens with a yes and says nothing else but politeness and the step it approves, in a
@@ -228,7 +355,7 @@ export function affirmative(text: string): boolean {
   if (/ (no|not|don't|dont|wait|stop|cancel|never|nope) /.test(words)) return false;
   const said = words.trim().split(" ");
   return said.length <= 6 && said.every((word, i) => WITH_YES.has(word) || (word === "right" && said[i - 1] === "that's"))
-    && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it", "please do", "absolutely", "sounds good"]
+    && ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "approve", "send it", "pay", "delete it", "please do", "absolutely", "sounds good", "run it", "call", "allow"]
       .some((yes) => words.startsWith(` ${yes} `));
 }
 
@@ -295,6 +422,16 @@ export const FINAL = { type: "boolean", description: "true when this call is the
 /** Runs one direct tool on the node and returns its report; with final: true the report is the answer. */
 export type Direct = (name: string, args: Record<string, unknown>, step: string) => Promise<string>;
 
+const COMPUTER_STEPS: Record<string, string> = {
+  screenshot: "Looking at the screen", click: "Clicking", double_click: "Double-clicking", type: "Typing", keypress: "Pressing keys", scroll: "Scrolling", move: "Moving the pointer", drag: "Dragging",
+};
+
+/** The step a device's own tool shows while it runs. */
+const deviceStep = (name: string, args: Record<string, unknown>) => name === "open_app" && typeof args.name === "string" ? `Opening ${args.name.slice(0, 40)}`
+  : name === "open_url" ? "Opening the page"
+  : name === "computer" ? COMPUTER_STEPS[String((args.action as { type?: unknown } | undefined)?.type)] ?? "Using the screen"
+  : name.replaceAll("_", " ");
+
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
@@ -312,7 +449,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   let answered: string | undefined;
   const fixed: Tool[] = [
-    ...(turn.node.screen ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
+    ...(turn.node.screen && !turn.screenless ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
     tool({
       name: "open", description: "Open a Mac app by name, or a web address (in the default browser, or in app when given). In front by default; background: true opens it behind the person's windows, to work in it.",
       parameters: object({
@@ -421,20 +558,21 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         const action = turn.pendingAction;
         turn.pendingAction = undefined;
         if (!affirmative(turn.request)) {
-          turn.pending = undefined;
+          turn.pending = turn.pendingToken = undefined;
           return "The person didn't clearly say yes, so nothing is approved. Treat what they said as a new request.";
         }
         if (action?.tool === REMY_MAC) {
           const { tool: name, args, step } = action.arguments as { tool: string; args: Record<string, unknown>; step: string };
           turn.approved = turn.pending;
-          turn.pending = undefined;
+          turn.approval = turn.pendingToken;
+          turn.pending = turn.pendingToken = undefined;
           const said = await direct(name, args, step);
-          turn.approved = undefined;
+          turn.approved = turn.approval = undefined;
           answered = said.startsWith("Failed: ") ? `It was approved but failed: ${said.slice(8)}` : `Approved and done: ${said}`;
           return answered;
         }
         if (action) {
-          turn.pending = undefined;
+          turn.pending = turn.pendingToken = undefined;
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
           const result = await settle(ran);
@@ -449,22 +587,37 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           return answered;
         }
         turn.approved = turn.pending;
-        turn.pending = undefined;
+        turn.approval = turn.pendingToken;
+        turn.pending = turn.pendingToken = undefined;
         return `Approved: ${turn.approved} Do that step now.`;
       },
     }),
   ];
-  const passthrough = turn.node.tools.filter((t) => CUA_TOOLS.has(t.name)).map((t) => tool({
+  const mac = (turn.node.kind ?? "mac") === "mac";
+  const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
+    name,
+    description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
+    parameters: (node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
+    strict: false,
+    execute: async (args: any) => {
+      const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
+      const said = result.ok ? untrusted(node.device, turn.text(result)) : `Failed: ${untrusted(node.device, result.error ?? "unknown error")}`;
+      return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
+    },
+  });
+  const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
+  const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
     parameters: t.input_schema as any,
     strict: false,
     execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
-  }));
+  })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
+  const elsewhere = turn.others.flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
 
   return new Agent({
     name: "Remy",
-    instructions: [instructions(turn.node.screen), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(turn.node.screen && !turn.screenless), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -476,7 +629,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...fixed, webSearch(timeZone), ...memoryTools(memory, turn), shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct), ...(plans ? planTools(plans, turn) : []), mailTool(direct, turn), messagesTool(direct), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough],
+    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone, turn.location), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...(turn.screens ? [turn.screens] : []), ...passthrough, ...elsewhere],
   });
 }
 

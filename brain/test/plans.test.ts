@@ -7,7 +7,7 @@ import { TASK_APPS, Tasks } from "../src/tasks.ts";
 import { planTools } from "../src/tools/plans.ts";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
@@ -510,7 +510,7 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
   await withFetch(fake.send, async () => {
     const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "eyes", "eyes.buttons"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "event.rsvp", id: "v0", event: "googlecalendar:e1", answer: "yes" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v0", error: "Refresh the calendar first." });
     await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + DAY });
@@ -732,4 +732,45 @@ test("a Google delete Composio says wasn't successful is put back, and a retry a
 test("JARA-139-07: a metered refusal while listing calendars reaches the window instead of an empty calendar", async () => {
   const calendar = new Calendar(memorySql(), () => NOW);
   await assert.rejects(calendar.calendars(["googlecalendar"], (async () => { throw new Refusal("limit"); }) as never), Refusal);
+});
+
+test("KAR-319: with no calendar app connected a voice add goes to the Mac's Calendar, and a voice add already in the calendar isn't made twice", async () => {
+  const sql = memorySql();
+  const calendar = new Calendar(sql, () => NOW);
+  const tasks = new Tasks(sql, () => NOW);
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_CREATE_EVENT: { response_data: { id: "e9" } },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "l1", summary: "lunch with Anouk", start: { dateTime: "2026-11-27T15:00:00-08:00" }, end: { dateTime: "2026-11-27T16:00:00-08:00" } }] },
+  }, []);
+  let cloud: { apps: string[]; run?: typeof fake.run } = { apps: [] };
+  const node = { device: "mac", tools: [], screen: false, status() {}, async call() { return { ok: true }; } } as unknown as NodeLink;
+  const turn = new Turn(node, "put lunch with Anouk on my calendar");
+  const sent: [string, Record<string, unknown>][] = [];
+  const mac = async (name: string, args: Record<string, unknown>) => { sent.push([name, args]); return "Added Lunch with Anouk to the calendar, Fri, Nov 27, 3:00 PM."; };
+  const plans = { calendar, tasks, timeZone: PACIFIC, cloud: async () => cloud, changed: () => {} };
+  const [addEvent] = planTools(plans, turn, mac);
+  const say = (tool: typeof addEvent, args: unknown) => (tool as any).invoke({}, JSON.stringify(args));
+
+  assert.equal(await say(addEvent, { title: "Lunch with Anouk", start: "2026-11-27T15:00:00-08:00", place: "Cafe", final: true }),
+    "Added Lunch with Anouk to the calendar, Fri, Nov 27, 3:00 PM.");
+  await say(addEvent, { title: "Hike", start: "2027-03-14" });
+  assert.deepEqual(sent, [
+    ["new_event", { title: "Lunch with Anouk", start: "2026-11-27T23:00:00Z", end: "2026-11-28T00:00:00Z", place: "Cafe", final: true }],
+    ["new_event", { title: "Hike", start: "2027-03-14T08:00:00Z", end: "2027-03-15T07:00:00Z", all_day: true, final: undefined }],
+  ]);
+  assert.deepEqual((await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC)).events, []);
+  assert.equal(await say(addEvent, { title: "Lunch", start: "2026-11-27T15:00:00-08:00", calendar: "Work" }), "Not done: There's no calendar called Work.");
+  assert.equal(sent.length, 2);
+
+  const [ownAdd] = planTools(plans, turn);
+  assert.equal(await say(ownAdd, { title: "Dentist", start: "2026-11-27T15:00:00-08:00" }), 'Added "Dentist" to your calendar for Fri 3 pm.');
+  assert.equal(await say(ownAdd, { title: "dentist ", start: "2026-11-27T15:00:00-08:00" }), '"dentist" is already on your calendar for Fri 3 pm.');
+  assert.equal((await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC)).events.length, 1);
+
+  cloud = { apps: ["googlecalendar"], run: fake.run };
+  assert.equal(await say(addEvent, { title: "Lunch with Anouk", start: "2026-11-27T15:00:00-08:00" }), '"Lunch with Anouk" is already on your calendar for Fri 3 pm.');
+  assert.equal(fake.executed.some((call) => call.tool_slug === "GOOGLECALENDAR_CREATE_EVENT"), false);
+  assert.equal(await say(addEvent, { title: "Haircut", start: "2026-11-27T15:00:00-08:00" }), 'Added "Haircut" to your calendar for Fri 3 pm.');
+  assert.equal(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_CREATE_EVENT").length, 1);
+  assert.equal(sent.length, 2);
 });

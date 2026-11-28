@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react"
 
-/** caret: open the card's draft straight into editing, with the caret at this offset. */
-export type Detail = { kind: "feed" | "suggestion" | "task" | "event"; id: string; caret?: number } | null
+/** caret: open the card's draft straight into editing, with the caret at this offset. A plan card's id is "change", or "paused" when the month's budget ran out. */
+export type Detail = { kind: "feed" | "suggestion" | "task" | "event" | "plan" | "tv"; id: string; caret?: number } | null
 
 let current: Detail = null
 const listeners = new Set<() => void>()

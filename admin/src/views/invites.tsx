@@ -105,7 +105,7 @@ export function InvitesView() {
         onOpenChange={(next) => !next && setConfirm(undefined)}
         title={`Revoke ${confirm?.invite.name ?? "this invite"}?`}
         body={confirm?.invite.status !== "unused"
-          ? "Signs out every Mac, turns the code off and deletes their home: connected apps, memory and history. This can't be undone."
+          ? "Signs out every device, turns the code off and deletes their home: connected apps, memory and history. This can't be undone."
           : "The code stops working."}
         action="Revoke"
         danger

@@ -133,29 +133,56 @@ enum CuaPolicy {
                                        "email", "mail", "subject", "imessage", "tweet"]
 
     /// The consequential press a dispatch makes, or nil: a labelled
-    /// consequential control; a press with no label (`.unnamed`); or a
-    /// keyboard send, which is ⌘Return anywhere and Return in a compose or
-    /// reply field. A press with no label asks as `.unnamed`, and the
+    /// consequential control (a menu item by its name); a press with no
+    /// label (`.unnamed`); a keyboard send, which is ⌘Return or Mail's ⌘⇧D
+    /// anywhere and Return in a compose or reply field; or ⌘Delete, which
+    /// moves to the Trash or deletes in most apps. A press with no label asks as `.unnamed`, and the
     /// no-op ladder's pixel retry re-presses an element that was already
     /// identified. `coverage` is the control name the person's words must
     /// use to cover it.
     static func consequentialPress(tool: String, args: [String: JSONValue], elementText: String?)
         -> (consequence: Consequence, label: String, coverage: String)? {
         let label = elementText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if tool == "drag" {
+            if let consequence = dropConsequence(label) { return (consequence, label, label) }
+            return label.isEmpty ? (.unnamed, label, "") : nil
+        }
         if pressTools.contains(tool) {
             if let consequence = Consequence.of(control: label) { return (consequence, label, label) }
             return label.isEmpty ? (.unnamed, label, "") : nil
         }
         guard tool == "press_key" || tool == "hotkey" else { return nil }
-        let raw = [args["key"]?.string].compactMap { $0 } + (args["keys"]?.array ?? []).compactMap(\.string)
-        let keys = raw.flatMap { $0.lowercased().split(whereSeparator: { $0 == "+" || $0 == " " }).map(String.init) }
+        let keys = keyNames(args)
+        let command = keys.contains("cmd")
+        if command, Set(keys).isSuperset(of: ["shift", "d"]) { return (.send, "\u{2318}\u{21E7}D", "send") }
+        if command, !Set(keys).isDisjoint(with: ["delete", "backspace", "forward_delete", "forwarddelete"]) { return (.delete, "\u{2318}Delete", "delete") }
         let returns: Set<String> = ["return", "enter", "kp_enter"]
+        if !keys.isEmpty, keys.isSubset(of: returns.union(["space"])), let consequence = Consequence.of(control: label) { return (consequence, label, label) }
         guard keys.contains(where: returns.contains) else { return nil }
-        let modifiers = Set(keys).subtracting(returns)
-        let command = !modifiers.isDisjoint(with: ["cmd", "command", "meta"])
+        let modifiers = keys.subtracting(returns)
         let field = " " + normalize(label.lowercased()) + " "
         guard command || (modifiers.isEmpty && composeWords.contains { field.contains(" \($0) ") }) else { return nil }
         return (.send, command ? "\u{2318}Return" : "Return", "send")
+    }
+
+    /// What a drag does by where it lands, so it's judged as a press of its drop target (JARA-174 gap 5): onto a Trash or
+    /// bin (or Recently Deleted, Deleted Items) it deletes, onto a Send, Pay or Delete it presses that, and onto an upload,
+    /// attach or compose area it sends.
+    static func dropConsequence(_ target: String) -> Consequence? {
+        let words = " " + normalize(target.lowercased()) + " "
+        if [" trash ", " bin ", " deleted "].contains(where: { words.contains($0) }) { return .delete }
+        if let consequence = Consequence.of(control: target) { return consequence }
+        let areas = ["upload", "attach", "drop file", "drop here", "drop a ", "drop your", "drag and drop", "drag file"]
+        if areas.contains(where: { words.contains(" \($0)") }) || (composeWords + ["compose"]).contains(where: { words.contains(" \($0) ") }) { return .send }
+        return nil
+    }
+
+    /// The keys a press_key or hotkey call presses: its key, its keys or chord, and its modifiers, with ⌘ and ⌃ under one name each.
+    static func keyNames(_ args: [String: JSONValue]) -> Set<String> {
+        let raw = [args["key"]?.string].compactMap { $0 } + (args["keys"]?.array ?? []).compactMap(\.string)
+            + (args["modifiers"]?.array ?? []).compactMap(\.string)
+        return Set(raw.flatMap { $0.lowercased().split(whereSeparator: { $0 == "+" || $0 == " " }).map(String.init) }
+            .map { ["command", "meta", "super"].contains($0) ? "cmd" : ["control", "ctl"].contains($0) ? "ctrl" : $0 })
     }
 
     /// Typing tools never touch a password box: Remy doesn't type,
