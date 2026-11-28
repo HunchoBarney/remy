@@ -193,6 +193,30 @@ function asks(ws: Socket, tell: (ws: Socket, message: Record<string, unknown>) =
 }
 const showOnPhone = (body: any) => (outputs(body).has("c1") ? [say("Showing it.")] : [call("c1", "screens", { action: "show", on: "iphone" })]);
 
+test("a tapped view uses the exact keyed source even when two Macs are online, and waits for its consent", async () => {
+  const { tell, settled, connect, bodies } = home(() => []);
+  const first = await connect("a1", { ...MAC, screens: { send: true, view: true } }, 1);
+  const chosen = await connect("b2", { ...MAC, screens: { send: true, view: true } }, 2);
+  const viewer = await connect("c3", { ...MAC, screens: { view: true } }, 3);
+  const legacy = await connect("e5", { ...MAC, screens: { view: true } }, 4, false);
+  await tell(chosen, { type: "screen.pair", id: "p1", device: id("c3") });
+  await settled();
+  await tell(legacy, { type: "screen.request", id: "q0", device: id("b2") });
+  await tell(viewer, { type: "screen.request", id: "q1", device: id("b2") });
+  await until(() => of(chosen, "screen.ask").length === 1);
+  assert.equal(of(legacy, "error").at(-1)?.error, "device_key_required");
+  assert.equal(of(first, "screen.ask").length, 0);
+  assert.equal(of(viewer, "screen.view").length, 0);
+  const [ask] = of(chosen, "screen.ask");
+  await tell(chosen, { type: "screen.answer", session: ask.session, yes: true });
+  await settled();
+  assert.equal(of(viewer, "screen.view")[0]?.sender.id, id("b2"));
+  assert.equal(of(chosen, "screen.start")[0]?.session, ask.session);
+  assert.equal(of(viewer, "screen.requested")[0]?.id, "q1");
+  assert.equal(bodies.length, 0);
+  await tell(viewer, { type: "screen.stop", session: ask.session });
+});
+
 test("his Mac on his iPhone: pairing pins the iPhone's key, show starts both ends with each other's key, and the relay forwards only setup between them", async () => {
   const { tell, settled, connect, bodies, instance } = home(showOnPhone);
   const mac = await connect("a1", MAC, 1);

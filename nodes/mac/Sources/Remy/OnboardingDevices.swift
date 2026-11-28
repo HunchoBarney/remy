@@ -320,7 +320,7 @@ struct DevicesStage: View {
     @ViewBuilder private func code(size: CGFloat, showCode: Bool) -> some View {
         if let link = links.link {
             HStack(alignment: .center, spacing: 12) {
-                if let image = QRCode.image(link.url.absoluteString) {
+                if let image = QRCode.image((DeviceKey.screenLink(code: link.code) ?? link.url).absoluteString) {
                     Image(decorative: image, scale: 1)
                         .interpolation(.none)
                         .resizable()

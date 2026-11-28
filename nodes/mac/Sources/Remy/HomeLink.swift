@@ -31,6 +31,7 @@ final class HomeLink {
     var stop: ((String?) -> Void)?
     var listen: (() -> String?)?
     var permissionsChanged: (() -> Void)?
+    var openScreens: (() -> Void)?
     var pause: ((Bool) -> Void)?
     /// Listen for "Hey Remy" on this Mac, and its switch.
     var wake: (() -> Bool)?
@@ -240,6 +241,8 @@ final class HomeLink {
         switch object["type"] as? String {
         case "features": features = object["types"] as? [String]
         case "place": place = object
+        case "devices.link":
+            object["qr_url"] = (object["code"] as? String).flatMap { DeviceKey.screenLink(code: $0)?.absoluteString }
         case "calendar", "tasks": object["part"] = "brain"
         case "activity":
             if let item = object["item"] as? [String: Any] { rememberActivity(item) }
@@ -287,6 +290,8 @@ final class HomeLink {
         switch type {
         case "hello":
             hello()
+        case "screens.open":
+            if Services.screensStaging { openScreens?() }
         case "pause":
             pause?(message["on"] as? Bool ?? !paused)
             ok(id)
@@ -551,6 +556,7 @@ final class HomeLink {
             native.account = signedIn
             settings.merge(native.fields) { $1 }
         }
+        if Services.screensStaging { settings["screens"] = true }
         return settings
     }
 

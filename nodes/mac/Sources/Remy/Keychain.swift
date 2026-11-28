@@ -14,8 +14,8 @@ import Security
 /// access list is any app: a rebuilt Remy (new cdhash) never raises a
 /// Keychain prompt, at the cost of any app being able to read them.
 enum Keychain {
-    static let service = "com.karanvirkang.remy.secrets"
-    static let toolService = "com.karanvirkang.remy.node"
+    static let service = Services.screensStaging ? "com.karanvirkang.remy.screens-staging.secrets" : "com.karanvirkang.remy.secrets"
+    static let toolService = Services.screensStaging ? "com.karanvirkang.remy.screens-staging.node" : "com.karanvirkang.remy.node"
     private static let tool = URL(fileURLWithPath: "/usr/bin/security")
     private static let itemLock = NSLock()
 

@@ -472,7 +472,8 @@ final class BrainLink {
                 var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 if let node = Services.pairedNodeToken { request.setValue(node, forHTTPHeaderField: "X-Remy-Node") }
-                for (name, value) in (try? await DeviceKey.connectHeaders(token: token)) ?? [:] { request.setValue(value, forHTTPHeaderField: name) }
+                let proof = (try? await DeviceKey.connectHeaders(token: token)) ?? [:]
+                for (name, value) in proof { request.setValue(value, forHTTPHeaderField: name) }
                 guard isCurrent(generation) else { return }
                 let socket = URLSession.shared.webSocketTask(with: request)
                 self.socket = socket
@@ -486,6 +487,9 @@ final class BrainLink {
                                             "capabilities": [Self.receiptsCapability, Self.windowLayoutCapability, Self.mailActionsCapability,
                                                              Self.consentTiersCapability, Self.remyViewsCapability, Self.typingVerifyCapability]]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
+                if Services.screensStaging, proof[DeviceKey.keyHeader] != nil {
+                    hello["screens"] = ["send": CGPreflightScreenCaptureAccess(), "view": true]
+                }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
                 let pinger = Task { [weak socket] in
