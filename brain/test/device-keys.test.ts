@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
+import { ApprovalKeys } from "../src/approval-keys.ts";
 import { admin, api, type ApiDeps } from "../src/api.ts";
 import { CHALLENGE_MS, DEVICE_KEY, DEVICE_PROOF, DeviceKeys, LIVE_CHALLENGES, type ProofPurpose, proofMessage } from "../src/device-keys.ts";
 import { OWNER, route, type Routing, sha256 } from "../src/homes.ts";
@@ -23,7 +24,7 @@ async function deviceKey() {
 function brain({ required = false } = {}) {
   const sql = memorySql();
   const devices = new DeviceKeys(sql);
-  const deps: ApiDeps = { checkInstall: async () => 200, accounts: new Accounts(sql), devices, deviceKeysRequired: required, inbox: new Inbox(sql) };
+  const deps: ApiDeps = { checkInstall: async () => 200, accounts: new Accounts(sql), devices, approvals: new ApprovalKeys(sql), deviceKeysRequired: required, inbox: new Inbox(sql) };
   const routing: Routing = {
     checkInstall: deps.checkInstall,
     directory: { home: async (key) => deps.accounts.home(key), proof: (key, sent) => devices.check(key, "node", sent, required) },
