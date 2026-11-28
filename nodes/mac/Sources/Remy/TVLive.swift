@@ -44,6 +44,10 @@ actor TVLink: TVShell {
         String(decoding: try await run("shell:" + command), as: UTF8.self)
     }
 
+    func screenShell(_ command: String, authorize: @escaping TVScreens.Authorization) async throws -> String {
+        String(decoding: try await run("shell:" + command, authorize: authorize), as: UTF8.self)
+    }
+
     func screencap() async throws -> Data {
         try await run("exec:screencap -p", timeout: .seconds(20), limit: 48 << 20)
     }
@@ -126,11 +130,17 @@ actor TVLink: TVShell {
     }
 
     /// Runs one service, reconnecting once when the kept connection turns out to be dead (the TV slept or restarted).
-    private func run(_ service: String, timeout: Duration = .seconds(15), limit: Int = 4 << 20) async throws -> Data {
+    private func run(_ service: String, timeout: Duration = .seconds(15), limit: Int = 4 << 20,
+                     authorize: TVScreens.Authorization? = nil) async throws -> Data {
         for attempt in 0..<2 {
+            if let authorize { try await authorize() }
             let session = try await connected(promptWait: .seconds(20))
             do {
-                return try await session.run(service, timeout: timeout, limit: limit)
+                return try await session.run(service, timeout: timeout, limit: limit, authorize: authorize)
+            } catch let error as CancellationError {
+                throw error
+            } catch TVError.pairingChanged {
+                throw TVError.pairingChanged
             } catch ADBError.closed where attempt == 0 {
                 Self.log.notice("tv_reconnect")
                 self.session = nil

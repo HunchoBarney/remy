@@ -183,6 +183,10 @@ final class NodeTools {
                 let hands = LivePhoneHands(session: session) { [unowned self] in try await self.cua().callResult($0, arguments: $1) }
                 return await Phone.shared.run(tool, args, hands: hands, settings: PhoneSettings(.standard),
                                               confirm: confirm, claim: { [unowned self] in try self.claim($0) })
+            case "tv_screen":
+                try claimTV()
+                return await TVScreens.run(args, settings: { TVSettings(.standard) }, active: { !self.finished },
+                                           shell: { try await TVLink.shared.screenShell($0, authorize: $1) })
             case _ where TV.names.contains(tool):
                 if !TV.reads.contains(tool) { try claimTV() }
                 let settings = TVSettings(.standard)
@@ -257,6 +261,7 @@ final class NodeTools {
             return args["bundle_id"]?.string.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }?.deletingPathExtension().lastPathComponent
         case "list_apps", "list_windows", "clipboard_read", "clipboard_write": return nil
         case _ where Phone.names.contains(tool): return "iPhone"
+        case "tv_screen": return "TV"
         case _ where TV.names.contains(tool): return "TV"
         case _ where Self.passthrough.contains(tool): return named(workingPID)
         default: return nil
