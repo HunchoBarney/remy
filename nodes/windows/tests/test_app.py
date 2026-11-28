@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
+from conftest import ScriptedSurface, make_toolbox, run
 from devicefakes import FakeProvider
 
 from remy_windows import account, config, devicekey, token, updates
 from remy_windows.devicekey import DeviceKey
+from remy_windows.fake_brain import FakeBrain
+from remy_windows.node import Node
 
 # Signed with the Ed25519 key whose seed is 32 bytes of 0x07, by Node.js's crypto.sign, over exactly what
 # publish-windows.sh signs.
@@ -102,3 +108,42 @@ def test_the_device_name_is_a_first_name_and_pc():
     name = config.device_name()
     assert name.endswith("'s PC") or name == "Windows PC"
     assert len(name) <= 40
+
+
+def test_switching_brains_during_a_proof_never_sends_the_old_credentials(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    old_key, new_key = DeviceKey(FakeProvider()), DeviceKey(FakeProvider())
+    old_token, new_token = token.dev_token(), token.dev_token()
+    calls = []
+
+    def proof(base, bearer, key, _http):
+        calls.append((base, bearer, key))
+        if key is old_key:
+            started.set()
+            assert release.wait(5)
+        return {}
+
+    async def body():
+        old, new = FakeBrain({old_token}), FakeBrain({new_token})
+        old_url, new_url = await old.start(), await new.start()
+        surface = ScriptedSurface()
+        node = Node(old_url, lambda: old_token if node.url == old_url else new_token, make_toolbox(surface),
+                    surface, "Windows PC", "UTC", device_key=old_key)
+        task = asyncio.create_task(node.run_forever())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            node.url, node.device_key = new_url, new_key
+            release.set()
+            await new.wait_connected()
+            assert old.connects == new.refused == 0
+            assert calls[:2] == [(devicekey.http_base(old_url), old_token, old_key),
+                                 (devicekey.http_base(new_url), new_token, new_key)]
+        finally:
+            release.set()
+            node.shutdown()
+            await task
+            await old.stop()
+            await new.stop()
+
+    monkeypatch.setattr(devicekey, "node_headers", proof)
+    run(body())

@@ -34,15 +34,11 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         return 0
     desktop.make_dpi_aware()
 
-    state = {"url": config.PRODUCTION_BRAIN}
     store = token.CredentialStore()
     name = config.device_name()
 
-    def targets() -> tuple[str, str]:
-        return config.credential_targets(state["url"])
-
-    def get_token() -> str:
-        return token.install_token(store, targets=targets())
+    def get_token(url: str | None = None) -> str:
+        return token.install_token(store, targets=config.credential_targets(url or node.url))
 
     exe = autostart.installed_exe()
     home = HomeWindow(build_info.VERSION, autostart.enabled() if exe else None,
@@ -50,26 +46,24 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     loop = asyncio.new_event_loop()
     surface = QtSurface(on_stop=lambda run=None: node.stop_runs(run), on_quit=app.quit,
                         on_reconnect=lambda: node.reconnect_now(), home=home)
-    node = Node(state["url"], get_token, ToolBox(surface), surface, name, time_zone,
-                ssl_context=token.tls_context(), device_key=devicekey.DeviceKey(name=config.key_name(state["url"])))
+    node = Node(config.PRODUCTION_BRAIN, get_token, ToolBox(surface), surface, name, time_zone,
+                ssl_context=token.tls_context(), device_key=devicekey.DeviceKey(name=config.key_name(config.PRODUCTION_BRAIN)))
     stopping = threading.Event()
 
     def restart_connection() -> None:
-        def close() -> None:
-            if node.ws is not None:
-                asyncio.ensure_future(node.ws.close())
-        loop.call_soon_threadsafe(close)
+        if node.ws is not None:
+            asyncio.create_task(node.ws.close())
         node.reconnect_now()
 
     def redeem(code: str) -> None:
         if node.state != "invite_required":
             surface.redeemed(False, "Click Start over before signing in with a new code.")
             return
-        url, key = state["url"], node.device_key
+        url, key = node.url, node.device_key
 
         def work() -> None:
             try:
-                install = get_token()
+                install = get_token(url)
             except token.RegistrationError:
                 surface.redeemed(False, "Remy couldn't register this PC. Check its internet connection and try again.")
                 return
@@ -87,14 +81,27 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
                                       "to sign in again.")
         if answer != QMessageBox.StandardButton.Yes:
             return
-        account.sign_out(store, targets(), node.device_key)
-        restart_connection()
+        def forget() -> None:
+            try:
+                account.sign_out(store, config.credential_targets(node.url), node.device_key)
+            except devicekey.DeviceKeyError as error:
+                surface.notice(str(error))
+            finally:
+                restart_connection()
+
+        loop.call_soon_threadsafe(forget)
 
     def choose_brain(url: str) -> None:
-        state["url"] = node.url = check_brain_url(url)
-        node.device_key = devicekey.DeviceKey(name=config.key_name(url))
-        log.info("brain switched to %s", url)
-        restart_connection()
+        if url not in config.brain_choices().values() or not config.developer_build():
+            return
+
+        def switch() -> None:
+            node.url = check_brain_url(url)
+            node.device_key = devicekey.DeviceKey(name=config.key_name(url))
+            log.info("brain switched to %s", url)
+            restart_connection()
+
+        loop.call_soon_threadsafe(switch)
 
     def toggle_autostart(on: bool) -> None:
         try:

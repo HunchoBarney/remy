@@ -192,6 +192,7 @@ class Node:
     async def _connect_once(self, delay: float) -> tuple[float | None, float]:
         """One connection; returns (seconds to wait before the next, or None to wait for reconnect_now,
         and the next backoff)."""
+        url, key = self.url, self.device_key
         self._set_state("connecting")
         try:
             token = self.token()
@@ -204,10 +205,10 @@ class Node:
             self._fingerprint = fingerprint
             self.surface.set_fingerprint(fingerprint)
         headers = {"Authorization": f"Bearer {token}"}
-        if self.device_key is not None:
+        if key is not None:
             try:
-                headers.update(await asyncio.to_thread(devicekey.node_headers, devicekey.http_base(self.url), token,
-                                                       self.device_key, self.http))
+                headers.update(await asyncio.to_thread(devicekey.node_headers, devicekey.http_base(url), token,
+                                                       key, self.http))
             except devicekey.SignedOut:
                 log.info("brain refused the install token at challenge")
                 self._set_state("revoked")
@@ -219,10 +220,14 @@ class Node:
         kwargs: dict[str, Any] = {"additional_headers": headers,
                                   "open_timeout": 15, "ping_interval": 20, "max_size": 8 * 2**20,
                                   "user_agent_header": USER_AGENT}
-        if urlsplit(self.url).scheme == "wss":
+        if self.url != url:
+            return 0, delay
+        if urlsplit(url).scheme == "wss":
             kwargs["ssl"] = self.ssl_context
         try:
-            async with connect(self.url, **kwargs) as ws:
+            async with connect(url, **kwargs) as ws:
+                if self.url != url:
+                    return 0, delay
                 self.ws = ws
                 await self._send(self.hello())
                 ready = False
@@ -346,9 +351,10 @@ class Node:
                 self.surface.set_can_link(can)
         elif kind == "devices.link":
             self._link_minted(message)
-        elif kind == "error" and message.get("id") in self.link_requests:
-            self.link_requests.discard(message.get("id"))
-            self.surface.link_failed(LINK_ERRORS.get(message.get("error"), LINK_FAILED))
+        elif kind == "error" and isinstance(message.get("id"), str) and message["id"] in self.link_requests:
+            self.link_requests.discard(message["id"])
+            error = message.get("error")
+            self.surface.link_failed(LINK_ERRORS.get(error, LINK_FAILED) if isinstance(error, str) else LINK_FAILED)
         elif kind == "devices.join":
             self._join(message)
         elif kind == "devices.join.cleared" and isinstance(message.get("join"), str):
@@ -377,9 +383,10 @@ class Node:
         self.loop.call_soon_threadsafe(mint)
 
     def _link_minted(self, message: dict[str, Any]) -> None:
-        if message.get("id") not in self.link_requests:
+        request = message.get("id")
+        if not isinstance(request, str) or request not in self.link_requests:
             return
-        self.link_requests.discard(message.get("id"))
+        self.link_requests.discard(request)
         code = message.get("code")
         left = confirm_seconds_left(message.get("expires_at"), time.time(), devicelink.LINK_MAX_S)
         if not isinstance(code, str) or not devicelink.LINK_CODE.fullmatch(code) or left is None:
