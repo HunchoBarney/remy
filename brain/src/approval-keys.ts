@@ -89,13 +89,12 @@ export async function verifyApproval(alg: ApprovalAlg, key: string, signature: s
 }
 
 /**
- * A key's short fingerprint, which the device shows and the endorser or the dashboard shows beside it: `groups` groups of
- * 4 base32 characters from the start of its SHA-256, 20 bits a group.
+ * A key's display fingerprint: the first 80 bits of its SHA-256 as four groups of four RFC 4648 base32 characters.
  */
-export function fingerprint(keySha: string, groups = 2): string {
+export function fingerprint(keySha: string): string {
   const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  const bits = BigInt(`0x${keySha.slice(0, 5 * groups)}`);
-  const chars = Array.from({ length: 4 * groups }, (_, n) => ALPHABET[Number((bits >> BigInt(20 * groups - 5 * (n + 1))) & 31n)]).join("");
+  const bits = BigInt(`0x${keySha.slice(0, 20)}`);
+  const chars = Array.from({ length: 16 }, (_, n) => ALPHABET[Number((bits >> BigInt(75 - 5 * n)) & 31n)]).join("");
   return chars.match(/.{4}/g)!.join("-");
 }
 

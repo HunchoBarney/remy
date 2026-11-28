@@ -132,7 +132,14 @@ test("D-1: a pending key is trusted only by an endorsement its home's trusted ke
   assert.equal(await endorse(mac, macKey, pc, pcKey.keySha, "acct_a", "register"), null, "a nonce for another purpose");
   assert.equal((await endorse(mac, macKey, pc, pcKey.keySha))?.by, mac);
   assert.equal(keys.trusted(pc, "acct_a")?.alg, "rs256");
-  assert.match(fingerprint(pcKey.keySha), /^[A-Z2-7]{4}-[A-Z2-7]{4}$/);
+  assert.match(fingerprint(pcKey.keySha), /^(?:[A-Z2-7]{4}-){3}[A-Z2-7]{4}$/);
+});
+
+test("the approval-key SPKI fingerprint matches the four-group protocol vector", async () => {
+  const key = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1xchbOjZzEiFQDK46clMj2LGcWSlaMWqc3zCSnkl5aECIyRvyshdboxcNVnRRu1ww1cGeoGlIWpeU-YK1Om_aQ";
+  const hash = await sha256(key);
+  assert.equal(hash, "0fbdb3faf4ff434f722d256de1a2fd16f3eb3fca7f72e51105f5b383823b7802");
+  assert.equal(fingerprint(hash), "B663-H6XU-75BU-64RN");
 });
 
 test("a remote yes counts only as the requester's trusted key's signature over this confirm, nonce, both installs, expiry and action", async () => {
@@ -470,4 +477,3 @@ test("APPROVAL_RECOVERY lets a locked home add its first passkey for 30 minutes 
   assert.equal(keys.recovery(false, start + RECOVERY_MS + 2), false);
   assert.equal(keys.recovery(true, start + RECOVERY_MS + 3), true, "turning it off and on again opens a new window");
 });
-

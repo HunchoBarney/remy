@@ -16,8 +16,6 @@ export const LINK_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 export const LINK_CHARS = 6;
 /** How long a code, and the join it starts, stays good. */
 export const LINK_MS = 10 * 60 * 1000;
-/** The device-key fingerprint both screens show is 4 groups of 4 base32 characters: 80 bits of the key's SHA-256. */
-export const FINGERPRINT_GROUPS = 4;
 /** Codes one install may mint in an hour. */
 export const LINKS_PER_HOUR = 10;
 const HOUR = 60 * 60 * 1000;
@@ -86,7 +84,7 @@ export class Links {
     if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
     if (!key || !keySha) return { status: 401, error: "device_key_required" };
     if (registered && key !== registered) return { status: 401, error: "device_proof_invalid" };
-    const shown = fingerprint(keySha, FINGERPRINT_GROUPS);
+    const shown = fingerprint(keySha);
     if (row.claimed_by === install) {
       return row.device_key === key ? { waiting: true, expires: Number(row.expires), fingerprint: shown } : { status: 401, error: "device_proof_invalid" };
     }
@@ -109,7 +107,7 @@ export class Links {
   decide(link: string, by: string, shown: string, allowed: boolean, now = Date.now()): { install: string; home: string; kind?: Kind; name: string } | null {
     const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, kind, name, device_key, key_sha FROM link_codes WHERE code = ?", link).toArray()[0];
     if (!row || row.by_install !== by || row.claimed_by === null || row.decided !== null || Number(row.expires) < now
-      || typeof row.key_sha !== "string" || fingerprint(row.key_sha, FINGERPRINT_GROUPS) !== shown) return null;
+      || typeof row.key_sha !== "string" || fingerprint(row.key_sha) !== shown) return null;
     const home = row.home as string;
     if (this.accounts.home(by) !== home) return null;
     const install = row.claimed_by as string;
@@ -129,6 +127,6 @@ export class Links {
   /** The joins waiting on device `by`'s answer, so a device that was offline when they came in is asked when it connects. */
   asks(by: string, now = Date.now()): JoinAsk[] {
     return this.sql.exec("SELECT code, home, claimed_by, kind, name, key_sha, expires FROM link_codes WHERE by_install = ? AND claimed_by IS NOT NULL AND decided IS NULL AND expires >= ?", by, now).toArray()
-      .map((row) => ({ link: row.code as string, by, home: row.home as string, install: row.claimed_by as string, ...(row.kind ? { kind: row.kind as Kind } : {}), name: row.name as string, fingerprint: fingerprint(row.key_sha as string, FINGERPRINT_GROUPS), expires: Number(row.expires) }));
+      .map((row) => ({ link: row.code as string, by, home: row.home as string, install: row.claimed_by as string, ...(row.kind ? { kind: row.kind as Kind } : {}), name: row.name as string, fingerprint: fingerprint(row.key_sha as string), expires: Number(row.expires) }));
   }
 }
