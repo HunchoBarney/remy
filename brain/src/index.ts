@@ -302,6 +302,11 @@ export class Directory extends DurableObject<Env> {
   private readonly spend = new Spend(this.sql);
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    if (env.APPROVAL_RECOVERY !== "on") this.approvals.recovery(false);
+  }
+
   home(install: string): string | null {
     return this.accounts.home(install);
   }
