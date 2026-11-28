@@ -2,15 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import type { View } from "@/shell"
 import { useClient, useRemyState } from "@/state"
-import { Fleet } from "./fleet"
-import { Stream } from "./stream"
-import { Bento } from "./bento"
+import { Orbit } from "./orbit"
+import { Relay } from "./relay"
 import "./proto.css"
 
 const variants = [
-  { name: "Fleet", render: Fleet },
-  { name: "Stream", render: Stream },
-  { name: "Control Center", render: Bento },
+  { name: "Orbit", render: Orbit },
+  { name: "Relay", render: Relay },
 ]
 
 const initial = () => {

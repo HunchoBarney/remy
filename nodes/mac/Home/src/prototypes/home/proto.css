@@ -95,3 +95,15 @@
   bottom: auto;
   top: 24px;
 }
+
+.orbit-flow {
+  animation: orbit-flow 0.9s linear infinite;
+}
+
+@keyframes orbit-flow {
+  to { stroke-dashoffset: -9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-flow { animation: none; }
+}

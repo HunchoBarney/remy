@@ -1,28 +1,40 @@
-import type { Run } from "@/bridge/types"
-import { clock } from "@/lib/clock"
+import type { Device, Run, TurnAction } from "@/bridge/types"
+import { ago } from "@/lib/format"
 import { useRemyState } from "@/state"
 
-export type DeviceKind = "mac" | "windows" | "ios" | "tv"
-/** What a devices message from the brain would carry (JARA-165's devices list); mocked here until Home receives one. */
-export interface Device { id: string; kind: DeviceKind; name: string; model?: string; here?: boolean; online: boolean | null; seen?: number; now?: string; battery?: number }
+export type { Device }
+export type DeviceKind = NonNullable<Device["kind"]>
+export const kindOf = (d: Device): DeviceKind => d.kind ?? "mac"
 
-const MIN = 60_000
-
-/** null while loading. Offline Home can't vouch for the other devices, so their online state is null. */
-export function useDevices(): Device[] | null {
-  const { loaded, connection, apps, turns, voice, paused } = useRemyState()
-  if (!loaded.node) return null
-  const mac: Device = { id: "mac", kind: "mac", name: "This Mac", model: "MacBook Pro", here: true, online: true, now: paused ? "Paused" : voice.state === "standby" ? "Listening for you" : voice.state === "listening" ? "Listening" : voice.state === "thinking" ? "Thinking" : "Speaking" }
-  const t = clock()
-  const others: Device[] = [
-    { id: "pc", kind: "windows", name: "Karanvir's PC", model: "Windows 11", online: true, now: "PowerPoint" },
-    { id: "iphone", kind: "ios", name: "iPhone", model: "iPhone 17 Pro", online: true, battery: 64, seen: t - 4 * MIN, now: "Used 4 min ago" },
-    { id: "tv", kind: "tv", name: "Living Room TV", model: "Fire TV", online: true, now: "YouTube" },
-  ]
-  if (connection === "offline") return [{ ...mac, online: null, now: "Offline" }, ...others.map((d) => ({ ...d, online: null, now: undefined, battery: undefined }))]
-  if (loaded.apps && !apps.length && !turns.length) return [mac]
-  return [mac, ...others]
+/** Each kind takes the colour of the Remy arm that points at it: TV up (red), PC right (lime), Mac down (blue), iPhone left (pink). */
+export const arms: Record<DeviceKind, { color: string; dir: readonly [number, number] }> = {
+  tv: { color: "#E85262", dir: [0, -1] },
+  windows: { color: "#B8DC36", dir: [1, 0] },
+  mac: { color: "#507EEC", dir: [0, 1] },
+  ios: { color: "#F784AA", dir: [-1, 0] },
 }
 
-/** The runs acting on a device: the brain names it by the device's name or its model. */
-export const runsOn = (runs: Run[], d: Device) => runs.filter((r) => (r.state === "running" || r.state === "waiting") && (r.device === d.name || r.device === d.model || (d.here && !r.device)))
+export const isLive = (r: Run) => r.state === "running" || r.state === "waiting"
+/** Runs and actions name their device by device_id; older ones carry only the label, and one with neither acted here. */
+export const acts = (x: { device_id?: string; device?: string }, d: Device) => (x.device_id ? x.device_id === d.id : x.device ? x.device === d.name : Boolean(d.this))
+
+export interface Seen { d: Device; known: boolean; online: boolean; runs: Run[]; last?: TurnAction & { at: number }; status: string; stuck: boolean }
+
+const here: Device = { id: "this", kind: "mac", name: "This Mac", this: true, online: true }
+
+/** Every device with what it's doing now. null while loading. Offline, Home can vouch only for this Mac. */
+export function useDevices(): Seen[] | null {
+  const { devices, connection, loaded, runs, turns } = useRemyState()
+  const offline = connection === "offline"
+  if (!loaded.node || (!devices && !offline)) return null
+  const live = runs.filter(isLive)
+  const actions = turns.flatMap((t) => (t.actions ?? []).map((a) => ({ ...a, at: t.at })))
+  return (devices ?? [here]).map((d) => {
+    const known = !offline || Boolean(d.this)
+    const online = known && (Boolean(d.this) || d.online === true)
+    const mine = online ? live.filter((r) => acts(r, d)) : []
+    const last = actions.filter((a) => acts(a, d)).pop()
+    const status = !known ? "Can't check" : !online ? (d.seen_at ? "Asleep · " + ago(d.seen_at) : "Asleep") : mine.length > 1 ? mine.length + " things at once" + (mine.some((r) => r.stuck) ? " · 1 stuck" : "") : mine[0] ? (mine[0].stuck ? "Stuck · " + mine[0].app : mine[0].step ?? mine[0].title) : last ? last.summary : "Idle"
+    return { d, known, online, runs: mine, last, status, stuck: mine.some((r) => r.stuck) }
+  })
+}

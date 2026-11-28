@@ -5,7 +5,11 @@ export type RunState = "running" | "waiting" | "done" | "stopped" | "failed"
 export type VoiceState = "standby" | "listening" | "thinking" | "speaking"
 export type Connection = "online" | "connecting" | "offline"
 
-export interface TurnAction { tool?: string; app?: string; summary: string }
+/** device_id: the Device.id the action ran on (proposed to JARA-165; mocked until agreed). */
+export interface TurnAction { tool?: string; app?: string; summary: string; device_id?: string }
+export type DeviceKind = "mac" | "windows" | "ios" | "tv"
+/** A device in this home (JARA-165's devices.list and devices push). id is the install's sha256; seen_at is when an offline device was last connected, left out while it's online. */
+export interface Device { id: string; kind?: DeviceKind; name: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
 export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; actions?: TurnAction[] }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
@@ -25,7 +29,7 @@ export interface Place { city: string; region?: string; country: string; lat: nu
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
-export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[] }
+export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[] }
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
@@ -78,6 +82,7 @@ export type BrainIn =
   | { type: "error"; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
+  | { type: "devices"; id?: string; devices: Device[] }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
   | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[]; failed?: { item: string; error: string }[] }
   | ({ type: "place" } & Place)
@@ -116,6 +121,7 @@ export type BrainOut =
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
+  | { type: "devices.list"; id: string }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[] }

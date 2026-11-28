@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, Device, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -387,8 +387,29 @@ function seed(now: number) {
     if (e.id === "boardprep") e.prep = deck.files!.map((f) => ({ kind: "thread" as const, app: f.app, title: f.name, at: f.modified ?? now, meta: "24 slides" }))
   }
 
-  return { facts, older, turns, agenda, activity, runs, confirms, suggestions, proactive, quick, settings, apps, feed, place, calendars, events, lists, tasks }
+  const devices: Device[] = [
+    { id: MAC, kind: "mac", name: "MacBook Pro", this: true, online: true, linked_at: now - 41 * 86_400_000 },
+    { id: PC, kind: "windows", name: "Karanvir's PC", online: true, linked_at: now - 2 * 86_400_000 },
+    { id: PHONE, kind: "ios", name: "iPhone", online: false, seen_at: now - 4 * MIN, linked_at: now - 9 * 86_400_000 },
+    { id: TV, kind: "tv", name: "Living Room TV", online: true, linked_at: now - 86_400_000 },
+  ]
+  for (const r of runs) r.device_id = r.device === "Karanvir's PC" ? PC : MAC
+  runs.push({ id: "run-tv", title: "Put lo-fi beats on the TV", app: "YouTube", device: "Living Room TV", device_id: TV, label: "TV", slot: 3, step: "Playing Lofi Girl", state: "done", started_at: now - 12 * MIN })
+  for (const t of turns) for (const a of t.actions ?? []) a.device_id = MAC
+  turns.push(
+    { id: "r-306", conversation: "c-live", at: now - 12 * MIN, who: "you", via: "voice", text: "Put some lo-fi on the living room TV" },
+    { id: "r-306:remy", conversation: "c-live", at: now - 12 * MIN + 4000, who: "remy", text: "Lofi Girl is playing on the Living Room TV.", actions: [{ tool: "tv.open", app: "YouTube", summary: "Played Lofi Girl on YouTube", device_id: TV }] },
+    { id: "r-307", conversation: "c-live", at: now - 2 * MIN, who: "you", via: "voice", text: "Export the Q4 deck as a PDF on my PC" },
+    { id: "r-307:remy", conversation: "c-live", at: now - 2 * MIN + 3000, who: "remy", text: "Opening it in PowerPoint on your PC now.", actions: [{ tool: "open_app", app: "PowerPoint", summary: "Opened Q4 Review.pptx", device_id: PC }] },
+  )
+  turns.sort((a, b) => a.at - b.at)
+  return { facts, older, turns, agenda, activity, runs, confirms, suggestions, proactive, quick, settings, devices, apps, feed, place, calendars, events, lists, tasks }
 }
+
+export const MAC = "fad99a98fb3d4c1e9b7a2f60c8d35e17a04b9c2d6e8f1a3b5c7d9e0f2a4b6c8d"
+export const PC = "8f38e5dcd84a0b2c4d6e8f1a3b5c7d9e0f2a4b6c8d0e1f3a5b7c9d1e3f5a7b9c"
+export const PHONE = "3c1d9e7a5b2f4c6d8e0a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3e"
+export const TV = "b7e2c4a6d8f0e1c3a5b7d9f1e3c5a7b9d1f3e5c7a9b1d3f5e7c9a1b3d5f7e9a1"
 
 const frames = ["desk-1", "desk-2", "desk-3"].map((f) => `${import.meta.env.BASE_URL}frames/${f}.jpg`)
 const deskSteps = ["Reading Wirecutter's pick", "Checking prices on Amazon", "Reading r/StandingDesk", "Writing the note"]
@@ -463,7 +484,7 @@ export class MockBrain implements Bridge {
     this.mode = mode
     this.data = seed(clock())
     if (mode === "empty") {
-      this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
+      this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], devices: this.data.devices.filter((x) => x.this), calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
     this.usage = mode === "empty" ? null : planUsage(45)
     this.learning = true
@@ -546,6 +567,9 @@ export class MockBrain implements Bridge {
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "History is unavailable while Remy is offline." }, 500)
         if (!message.before) return this.emit({ type: "history", id: message.id, turns: d.turns, more: d.older.length > 0 }, 380)
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
+      case "devices.list":
+        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Remy can't reach its home to check your devices." }, 400)
+        return this.emit({ type: "devices", id: message.id, devices: d.devices }, 250)
       case "apps.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Connected apps are unavailable while Remy is offline." }, 400)
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 300)
@@ -868,6 +892,11 @@ export class MockBrain implements Bridge {
     }, 7000)
   }
 
+  /** The brain's devices push when a device connects or drops: flips the PC. */
+  togglePC() {
+    this.data.devices = this.data.devices.map((x) => (x.id === PC ? (x.online ? { ...x, online: false, seen_at: clock() } : { ...x, online: true, seen_at: undefined }) : x))
+    this.emit({ type: "devices", devices: this.data.devices }, 0)
+  }
   finishRun() {
     const run = this.data.runs.find((r) => r.id === "run-desk")
     if (!run || run.state !== "running") return

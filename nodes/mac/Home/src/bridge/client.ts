@@ -1,6 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -34,6 +34,8 @@ export interface RemyState {
   tasks: { lists: TaskList[]; tasks: Task[] } | null
   catalog: { query: string; category: string; apps: CatalogApp[]; total: number; next?: string; categories: CatalogCategory[]; loading: boolean } | null
   settings: Settings | null
+  /** The home's devices, from devices.list and every devices push; null until the first answer. */
+  devices: Device[] | null
   /** This home's plan this month; null for a beta tester or the owner, who have no plan. */
   usage: PlanUsage | null
   /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
@@ -77,6 +79,7 @@ const initial: RemyState = {
   mutes: [],
   tasks: null,
   settings: null,
+  devices: null,
   usage: null,
   planEvent: null,
   tv: { found: [], scanning: false, pairing: null },
@@ -120,6 +123,7 @@ export class RemyClient {
     this.firstHistory = this.send({ type: "history.get", limit: 20 })
     this.send({ type: "memory.list" })
     this.send({ type: "apps.list" })
+    this.send({ type: "devices.list" }, "devices")
     this.refreshFeed()
     this.send({ type: "suggestions.get", shape: 2 })
     this.send({ type: "tasks.get" })
@@ -353,6 +357,10 @@ export class RemyClient {
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)
         return this.set({ turns: s.turns.filter((turn) => !list(message.turns, []).includes(turn.id)) })
+      case "devices":
+        if (message.id) this.pending.delete(message.id)
+        this.clearError("devices")
+        return this.set({ devices: list(message.devices, s.devices ?? []) })
       case "apps":
         if (message.id) this.pending.delete(message.id)
         return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: true } })

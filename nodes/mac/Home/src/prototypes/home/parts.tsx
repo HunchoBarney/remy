@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
 import { motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { QRCodeSVG } from "qrcode.react"
-import { Check, Eye, Laptop, MessageSquareText, Monitor, Plus, Smartphone, Square, Tv, type LucideIcon } from "lucide-react"
+import { Check, Laptop, MessageSquareText, Monitor, Plus, Smartphone, Square, Tv, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { DetailCard } from "@/components/detail-card"
@@ -19,21 +19,13 @@ import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
 import type { Run } from "@/bridge/types"
-import { runsOn, useDevices, type Device, type DeviceKind } from "./data"
+import { kindOf, useDevices, type DeviceKind } from "./data"
 
 export const deviceIcon: Record<DeviceKind, LucideIcon> = { mac: Laptop, windows: Monitor, ios: Smartphone, tv: Tv }
 export const addDevice = { kind: "device", id: "add" } as const
 
 export function Dot({ on, className }: { on: boolean | null; className?: string }) {
   return <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", on === null ? "bg-faint/60" : on ? "bg-lime-500 shadow-[0_0_0_2px_color-mix(in_oklab,var(--color-lime)_25%,transparent)]" : "bg-faint", className)} />
-}
-
-export function statusOf(d: Device, runs: Run[]) {
-  if (d.online === null) return "Can't check"
-  if (!d.online) return "Asleep"
-  const on = runsOn(runs, d)
-  if (on.length && !d.here) return on.length === 1 ? (on[0].app ?? "Working") : on.length + " agents"
-  return d.now ?? "Online"
 }
 
 export function RunDots({ runs }: { runs: Run[] }) {
@@ -57,31 +49,6 @@ export function RunLine({ run }: { run: Run }) {
       {run.label && <span className="agent-tag shrink-0 text-meta" style={{ "--c": color } as CSSProperties}>{run.label}</span>}
       <span className={cn("min-w-0 flex-1 truncate", run.stuck ? "text-coral" : "text-muted-foreground")}>{run.stuck ? "Stuck · " + run.app : run.step ? <ShimmerText>{run.step}</ShimmerText> : run.title}</span>
       <RowActions><Button size="icon-xs" variant="ghost" aria-label={"Stop " + (run.label ?? run.title)} className="rounded-full text-faint hover:text-foreground" onClick={() => client.send({ type: "stop", run: run.id }, "run-" + run.id)}><Square className="size-2.5 fill-current" /></Button></RowActions>
-    </div>
-  )
-}
-
-/** Where the device's screen will show (the sibling screens thread). Today: the agent's last frame, or what the TV is playing; otherwise a quiet placeholder. */
-export function ScreenSlot({ d, runs, className, always }: { d: Device; runs: Run[]; className?: string; always?: boolean }) {
-  const Icon = deviceIcon[d.kind]
-  const frame = runsOn(runs, d).find((r) => r.frame)?.frame
-  const tv = d.kind === "tv" && d.online && d.now
-  if (!always && !frame && !tv) {
-    if (d.here || !d.online) return null
-    return (
-      <div className={cn("flex h-7 items-center gap-1.5 rounded-[8px] bg-muted/60 px-2 text-meta text-muted-foreground", className)}>
-        <Eye className="size-3.5 text-faint" /> <span className="flex-1">Live view</span><span className="text-faint">Soon</span>
-      </div>
-    )
-  }
-  return (
-    <div className={cn("relative overflow-hidden rounded-[8px] border bg-muted/60", always ? "aspect-[16/10]" : "h-[92px]", className)}>
-      {frame && d.online ? <img src={frame} alt="" className="size-full object-cover object-top" draggable={false} /> : (
-        <div className={cn("grid size-full place-items-center", tv && "bg-[#0e1118] text-white/80")}>
-          {tv ? <span className="flex items-center gap-1.5 text-small font-medium"><AppLogo src={"https://logos.composio.dev/api/youtube"} name={d.now!} className="size-4 rounded" />{d.now}</span> : <Icon className="size-5 text-faint" strokeWidth={1.5} />}
-        </div>
-      )}
-      {d.online && !d.here && <span className="absolute right-1.5 bottom-1.5 rounded-full bg-black/55 px-1.5 py-px text-[9.5px] font-medium text-white/90 backdrop-blur">Live view soon</span>}
     </div>
   )
 }
@@ -110,7 +77,7 @@ function LinkCode() {
 /** JARA-103's approved "Add a device" panel, mounted as Home's detail card, with JARA-128's TV setup inside it. */
 export function AddDeviceCard({ open, container }: { open: boolean; container: HTMLElement | null }) {
   const devices = useDevicesForCard()
-  const has = (k: DeviceKind) => devices.some((d) => d.kind === k)
+  const has = (k: DeviceKind) => devices.some((d) => kindOf(d) === k)
   const [pick, setPick] = useState<DeviceKind>(() => (["ios", "tv"] as const).find((k) => !has(k)) ?? "windows")
   return (
     <DetailCard open={open} onOpenChange={(o) => !o && openDetail(null)} container={container} layoutId={morphId(addDevice)} title="Add a device">
@@ -145,7 +112,7 @@ export function AddDeviceCard({ open, container }: { open: boolean; container: H
   )
 }
 
-function useDevicesForCard() { return useDevices() ?? [] }
+function useDevicesForCard() { return (useDevices() ?? []).map((s) => s.d) }
 
 /** The plan this month as one number and a bar, from JARA-153's usage: amber from 80%, coral when used up. Hidden without a plan. */
 export function PlanMeter({ compact, className }: { compact?: boolean; className?: string }) {
@@ -265,7 +232,6 @@ export function Card({ title, action, children, className, style }: { title?: st
   )
 }
 
-export { runsOn }
 export const countLabel = (n: number) => <NumberFlow value={n} />
 
 /** The plan tile only when there's a plan to show. */

@@ -11,6 +11,7 @@ import { RemyMark } from "@/components/remy-mark"
 import { StatusLine, StatusMark } from "@/components/status-line"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { HomeProto } from "@/prototypes/home"
+import { useDither } from "@/prototypes/home/chrome"
 import { CalendarView } from "@/views/calendar"
 import { Tasks } from "@/views/tasks"
 import { Inbox as InboxView } from "@/views/inbox"
@@ -165,6 +166,7 @@ export function Shell({ native }: { native: boolean }) {
   const { learning, connection, loaded, link, quick } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
+  const dither = useDither()
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [palette, setPalette] = useState(false)
   const [feedback, setFeedback] = useState(false)
@@ -210,7 +212,7 @@ export function Shell({ native }: { native: boolean }) {
 
   return (
     <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
-      {view === "home" && <HomeDither />}
+      {view === "home" && dither && <HomeDither />}
       <Sidebar view={view} go={setView} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
