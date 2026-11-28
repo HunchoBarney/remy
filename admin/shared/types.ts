@@ -6,6 +6,18 @@ export interface Session {
   email: string;
   csrf: string;
   demo: boolean;
+  reservationsAvailable: boolean;
+}
+
+export interface ReservationDay {
+  day: string;
+  signups: number;
+  yes: number;
+  maybe: number;
+  no: number;
+  medianFairPrice: number | null;
+  reserved: number;
+  plans: { remy: number; pro: number; max: number };
 }
 
 export interface Day {

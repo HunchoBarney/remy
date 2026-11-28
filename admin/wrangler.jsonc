@@ -15,6 +15,7 @@
   "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "AdminStore" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AdminStore"] }],
   "services": [{ "binding": "BRAIN", "service": "remy-brain", "entrypoint": "BrainAdmin" }],
+  // Add RESERVATIONS_DB only to the real Worker once the site's D1 database is ready (see README.md).
   "vars": {
     // Set at deploy, not here: the repository is public.
     "OWNER_EMAIL": "",
@@ -22,7 +23,7 @@
     "ACCESS_AUD": ""
   },
   "env": {
-    // The fake-data preview: no brain binding, no secrets, no sign-in.
+    // The fake-data preview: no live data bindings, no secrets, no sign-in.
     "preview": {
       "name": "remy-admin-preview",
       "workers_dev": true,
@@ -34,6 +35,7 @@
         { "tag": "v2", "deleted_classes": ["AuditLog"], "new_sqlite_classes": ["AdminStore"] }
       ],
       "services": [],
+      "d1_databases": [],
       "vars": { "DEMO": "1" }
     }
   }

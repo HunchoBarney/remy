@@ -12,6 +12,7 @@ import { InboxView } from "./views/inbox.tsx";
 import { InvitesView } from "./views/invites.tsx";
 import { OverviewView } from "./views/overview.tsx";
 import { PeopleView } from "./views/people.tsx";
+import { ReservationsCard } from "./views/reservations.tsx";
 
 const TABS = [
   ["overview", "Overview", OverviewView],
@@ -56,6 +57,7 @@ export function App() {
         </header>
         {TABS.map(([id, , View]) => (
           <Tabs.Content key={id} value={id} className="pt-2 outline-none">
+            {id === "overview" && session?.reservationsAvailable && <ReservationsCard className="mb-3" />}
             <View />
           </Tabs.Content>
         ))}

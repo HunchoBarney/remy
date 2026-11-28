@@ -2,6 +2,7 @@ import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simp
 import type { AuditOutcome, DeviceKind, Plan } from "../shared/types.ts";
 import { attention, inboxWithMarks } from "./insights.ts";
 import { bodyHash, passkeyOptions, passkeyVerify, site, STEP_UP_ACTIONS } from "./passkey.ts";
+import { reservationCsv, reservationSummary } from "./reservations.ts";
 import { csrfRefusal, csrfToken, type Identity, SECURITY_HEADERS } from "./security.ts";
 import { ACCOUNT_ID, type Assertion, MAX_EXTRA_CENTS, NAME_CHARS, SHORT_INSTALL, type Source, SourceError } from "./source.ts";
 import type { Store } from "./store.ts";
@@ -13,6 +14,7 @@ export interface Deps {
   store: Store;
   assets(request: Request): Promise<Response>;
   demo: boolean;
+  reservationsDb?: D1Database;
   /** PASSKEY_ENROLL: the one-time secret a passkey registration needs; none means no passkey can be registered. */
   enroll?: string;
 }
@@ -288,6 +290,24 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
   if (!who) return api ? refuse(403, "forbidden") : withHeaders(new Response("Forbidden\n", { status: 403 }));
   if (!api) return request.method === "GET" || request.method === "HEAD" ? withHeaders(await deps.assets(request)) : refuse(405, "method_not_allowed");
 
+  if (pathname === "/api/reservations.csv") {
+    if (deps.demo) return refuse(404, "not_found");
+    if (request.method !== "POST") {
+      const reply = refuse(405, "method_not_allowed");
+      reply.headers.set("allow", "POST");
+      return reply;
+    }
+    const refused = await csrfRefusal(request, deps.csrfSecret, who.session);
+    if (refused) return refuse(403, refused);
+    if (!(await body(request))) return refuse(400, "invalid");
+    if (!deps.reservationsDb) return refuse(503, "reservations_unavailable");
+    try {
+      return withHeaders(await reservationCsv(deps.reservationsDb));
+    } catch {
+      return refuse(503, "reservations_unavailable");
+    }
+  }
+
   if (request.method === "POST") {
     const found = action(pathname, request, who, deps);
     if (!found) return refuse(404, "not_found");
@@ -336,7 +356,16 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
   try {
     switch (pathname) {
       case "/api/session":
-        return json({ email: who.email, csrf: await csrfToken(deps.csrfSecret, who.session), demo: deps.demo });
+        return json({ email: who.email, csrf: await csrfToken(deps.csrfSecret, who.session), demo: deps.demo, reservationsAvailable: !deps.demo && !!deps.reservationsDb });
+      case "/api/reservations/summary": {
+        if (deps.demo) return refuse(404, "not_found");
+        if (!deps.reservationsDb) return refuse(503, "reservations_unavailable");
+        try {
+          return json({ days: await reservationSummary(deps.reservationsDb) });
+        } catch {
+          return refuse(503, "reservations_unavailable");
+        }
+      }
       case "/api/overview":
         return json(await deps.source.overview());
       case "/api/people":
