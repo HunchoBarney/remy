@@ -74,6 +74,15 @@ struct TVPairingTests {
         #expect(typed.withLock { $0 } == "3A9F1C")
     }
 
+    @Test func eachBrandsStepsMatchWhatHomeShows() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../Resources/TVGuide/steps.json").standardized
+        let home = try JSONDecoder().decode([String: [String: [String]]].self, from: Data(contentsOf: file))
+        #expect(home == TVPairing.guide)
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
+        #expect(pairing.steps(living, "needsDebugging").count == 3 && pairing.steps(living, "needs_debugging").first?.contains("**Settings › My Fire TV › About**") == true)
+        #expect(pairing.steps(TVFound(name: "Den Roku", host: "192.168.1.60", brand: .roku), "waitingForAllow").isEmpty)
+    }
+
     @Test func cancelStopsWaitingOnTheTV() async {
         let tv = living
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in .refused }, pair: { _, _, _ in }, every: .milliseconds(10))

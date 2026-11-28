@@ -1,16 +1,16 @@
 import Foundation
 import Observation
 
-/// The kinds of TV Remy can set up. Fire TV works today; the rest follow (KAR-287).
-enum TVBrand: String, Sendable {
-    case fireTV = "fire_tv", roku, googleTV = "google_tv", samsung, lg, appleTV = "apple_tv"
-}
-
 /// A TV found on the Wi-Fi: the name it shows, its address, its kind and its Bonjour name.
 struct TVFound: Identifiable, Hashable, Sendable {
+    /// The kinds of TV Remy can set up. Fire TV works today; the rest follow (KAR-287).
+    enum Brand: String, Sendable {
+        case fireTV = "fire_tv", roku, googleTV = "google_tv", samsung, lg, appleTV = "apple_tv"
+    }
+
     let name: String
     let host: String
-    var brand: TVBrand = .fireTV
+    var brand: Brand = .fireTV
     var service: String? = nil
     var id: String { host }
 }
@@ -229,7 +229,7 @@ extension TVPairing {
     static func homeMessage(_ state: State) -> [String: Any]? {
         let shown = { (tv: TVFound) -> [String: Any] in ["name": tv.name, "host": tv.host, "brand": tv.brand.rawValue] }
         let pairing = { (tv: TVFound?, step: String) -> [String: Any] in
-            ["type": "tv.pairing", "host": tv?.host ?? "", "brand": (tv?.brand ?? .fireTV).rawValue, "state": step]
+            ["type": "tv.pairing", "host": tv?.host ?? "", "brand": (tv?.brand ?? TVFound.Brand.fireTV).rawValue, "state": step]
         }
         switch state {
         case .idle: return nil
@@ -242,5 +242,31 @@ extension TVPairing {
         case .connected(let tv): return pairing(tv, "connected")
         case .failed(let tv, let message): return pairing(tv, "failed").merging(["message": message]) { $1 }
         }
+    }
+}
+
+/// The one-time steps on the TV, per brand and state, with **bold** around what's on its screen.
+extension TVPairing {
+    /// The same text is in Resources/TVGuide/steps.json, which Home reads; a test keeps the two equal.
+    static let guide: [String: [String: [String]]] = [
+        "fire_tv": [
+            "needs_debugging": [
+                "On the TV, open **Settings › My Fire TV › About**.",
+                "Select the **TV's name** 7 times.",
+                "Go back, open **Developer options**, and turn **ADB debugging** **On**.",
+            ],
+            "waiting_for_allow": ["On the TV, tick **Always allow from this computer**, then choose **OK**."],
+        ],
+        "google_tv": ["needs_code": ["Enter the **code shown on the TV**."]],
+        "samsung": ["waiting_for_allow": ["On the TV, choose **Allow**."]],
+        "lg": ["waiting_for_allow": ["On the TV, choose **Yes** to let Remy connect."]],
+        "apple_tv": ["needs_code": ["Enter the **PIN shown on the TV**."]],
+        "roku": [:],
+    ]
+
+    /// The steps for `tv` in `state`: "needsDebugging", "needsCode" or "waitingForAllow" (or their snake_case).
+    func steps(_ tv: TVFound, _ state: String) -> [String] {
+        let key = state.replacing(#/[A-Z]/#) { "_" + $0.output.lowercased() }
+        return Self.guide[tv.brand.rawValue]?[key] ?? []
     }
 }
