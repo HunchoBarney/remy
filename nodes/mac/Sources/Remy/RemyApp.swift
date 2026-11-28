@@ -69,6 +69,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
             if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
             if up { self?.place.report { message in self?.brain.forward(message) {} } }
+            if up { self?.relinkIfNeeded() }
         }
         brain.onRefused = { [weak self] in self?.signInAgain() }
         brain.onHome = { [weak self] message in
@@ -181,12 +182,29 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
     }
 
+    /// A keyless install moves onto a token its device key signed in (`Relink`), then reconnects with it.
+    private func relinkIfNeeded() {
+        Task {
+            guard await Relink.runIfNeeded(code: { [weak self] in await self?.brain.relinkCode() }) else { return }
+            brain.stop()
+            brain.start()
+        }
+    }
+
     /// The brain stopped taking this Mac (its account was signed in on
-    /// another Mac): stop retrying and show the sign-in step again.
+    /// another Mac): stop retrying and show the sign-in step again. A token
+    /// another device re-linked away reads as moved, which only the Remy team can sort out.
     private func signInAgain() {
         guard !askedToSignIn else { return }
         Task {
-            guard await Account.status() == .signedOut, !askedToSignIn else { return }
+            let status = await Account.status()
+            if status == .moved, !askedToSignIn {
+                askedToSignIn = true
+                brain.stop()
+                show(.error("Your sign-in moved to another device. Contact the Remy team."))
+                return
+            }
+            guard status == .signedOut, !askedToSignIn else { return }
             askedToSignIn = true
             onboarding.finish()
             brain.stop()

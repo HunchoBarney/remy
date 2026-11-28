@@ -21,6 +21,13 @@ enum Services {
     }
 
     private static func register() async throws -> String {
+        let token = try await mintToken()
+        Keychain.write("install-token", token)
+        return token
+    }
+
+    /// A new jarvis-keys install token, not yet this Mac's: a re-link (`Relink`) signs it in before it takes over.
+    static func mintToken() async throws -> String {
         var request = URLRequest(url: keys.appending(path: "v1/installs"), timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -30,7 +37,6 @@ enum Services {
               let token = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["token"] as? String else {
             throw VoiceError("Remy's voice service didn't register this Mac.")
         }
-        Keychain.write("install-token", token)
         return token
     }
 

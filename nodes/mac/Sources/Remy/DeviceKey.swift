@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 
 /// This install's device key (KAR-286, docs/node-protocol.md § Device keys): a P-256 key the Secure Enclave holds and
 /// won't export. The Mac proves it on /v1/node and on redeem by signing a one-time brain challenge, so once the brain
@@ -18,6 +19,11 @@ enum DeviceKey {
     /// Throws when the Secure Enclave can't be used or the brain gives no challenge; redeem without them then.
     static func redeemHeaders() async throws -> [String: String] {
         try await headers("redeem", token: Services.installToken())
+    }
+
+    /// Redeem headers for `token` when it isn't this Mac's install token yet (a re-link's new token).
+    static func redeemHeaders(token: String) async throws -> [String: String] {
+        try await headers("redeem", token: token)
     }
 
     /// Headers for the /v1/node upgrade with `token`, the install token the socket carries.
@@ -61,7 +67,8 @@ enum DeviceKey {
             cached = key
             return key
         }
-        let key = try SecureEnclave.P256.Signing.PrivateKey()
+        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil) else { throw Unavailable() }
+        let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
         guard Keychain.write(account, key.dataRepresentation.base64EncodedString()) else { throw Unavailable() }
         cached = key
         return key
