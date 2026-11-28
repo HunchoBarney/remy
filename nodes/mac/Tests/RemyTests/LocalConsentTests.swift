@@ -211,6 +211,21 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertNil(NodeTools.selectorLabel("click", ["name": .string("Next")]), "but never names a press harmless")
     }
 
+    /// A key sent to an element_token lands in that field, whatever has focus, so the token's own read decides.
+    func testReturnSentToAFieldByTokenAsksBesideItsPlaceOrder() {
+        let tools = NodeTools(consent: LocalConsent())
+        let at = { (x: Double, y: Double) -> JSONValue in .object(["x": .number(x), "y": .number(y), "w": .number(120), "h": .number(24)]) }
+        tools.remember(.object(["snapshot_id": .string("k1"), "elements": .array([
+            .object(["element_token": .string("k1:1"), "title": .string("Card number"), "frame": at(100, 300)]),
+            .object(["element_token": .string("k1:2"), "title": .string("Place order"), "frame": at(100, 380)]),
+            .object(["element_token": .string("k1:3"), "title": .string("Search"), "frame": at(900, 20)]),
+        ])]), pid: 999_992, window: 31)
+        let key = { (token: String, key: String) -> [String: JSONValue] in ["key": .string(key), "element_token": .string(token), "window_id": .number(31)] }
+        XCTAssertEqual(tools.formSubmit("press_key", key("k1:1", "return"), pid: 999_992), "Place order")
+        XCTAssertNil(tools.formSubmit("press_key", key("k1:3", "return"), pid: 999_992), "a search box far from it")
+        XCTAssertNil(tools.formSubmit("press_key", key("k1:1", "space"), pid: 999_992), "Space in a named field types a space")
+    }
+
     private final class Box {
         let role: String, label: String?
         var children: [Box] = []

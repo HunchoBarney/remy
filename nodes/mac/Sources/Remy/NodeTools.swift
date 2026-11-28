@@ -282,7 +282,8 @@ final class NodeTools {
         }
         let typed = CuaPolicy.typingTools.contains(tool) ? (args["text"] ?? args["value"])?.string ?? "" : ""
         guard typed.contains(where: \.isNewline) else { return nil }
-        return check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null], label: label, pid: pid, approval: approval)
+        return check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null, "element_token": args["element_token"] ?? .null],
+                     label: label, pid: pid, approval: approval)
     }
 
     /// Asks before a step only the person can approve, such as a send or a
@@ -804,10 +805,15 @@ final class NodeTools {
     /// anything", an unlabelled box) submits its form, and Space or Return on an unlabelled button presses it.
     func formSubmit(_ tool: String, _ args: [String: JSONValue], pid: Int32?) -> String? {
         let keys = CuaPolicy.keyNames(args)
-        guard ["press_key", "hotkey"].contains(tool), !keys.isEmpty, keys.isSubset(of: ["return", "enter", "kp_enter", "space", "shift"]),
-              let element = focused(in: pid) else { return nil }
+        guard ["press_key", "hotkey"].contains(tool), !keys.isEmpty, keys.isSubset(of: ["return", "enter", "kp_enter", "space", "shift"]) else { return nil }
+        let returns = !keys.isDisjoint(with: ["return", "enter", "kp_enter"])
+        if let token = args["element_token"]?.string {
+            guard returns || labels[token] == nil else { return nil }
+            return readConsequence(pid: pid, window: args["window_id"]?.integer, around: token)
+        }
+        guard let element = focused(in: pid) else { return nil }
         let button = Self.pressable.contains(Self.attribute(element, kAXRoleAttribute) ?? "")
-        guard !keys.isDisjoint(with: ["return", "enter", "kp_enter"]) || button else { return nil }
+        guard returns || button else { return nil }
         return Self.nearby(element)
     }
 
