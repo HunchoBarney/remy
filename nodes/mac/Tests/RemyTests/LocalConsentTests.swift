@@ -224,6 +224,12 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertEqual(tools.formSubmit("press_key", key("k1:1", "return"), pid: 999_992), "Place order")
         XCTAssertNil(tools.formSubmit("press_key", key("k1:3", "return"), pid: 999_992), "a search box far from it")
         XCTAssertNil(tools.formSubmit("press_key", key("k1:1", "space"), pid: 999_992), "Space in a named field types a space")
+        for modifier in ["ctrl", "alt", "option", "shift"] {
+            XCTAssertEqual(tools.formSubmit("press_key", key("k1:1", "return").merging(["modifiers": .array([.string(modifier)])]) { $1 }, pid: 999_992), "Place order", modifier)
+        }
+        XCTAssertEqual(tools.formSubmit("hotkey", ["keys": .array([.string("ctrl"), .string("return")]), "element_token": .string("k1:1"), "window_id": .number(31)], pid: 999_992), "Place order")
+        XCTAssertEqual(tools.formSubmit("press_key", ["key": .string("return")], pid: 999_992), NodeTools.unchecked, "focus nobody can read asks")
+        XCTAssertNil(tools.formSubmit("press_key", ["key": .string("space")], pid: 999_992))
     }
 
     /// The question names the Send, Pay or Delete it saw, and the run that carries his yes must ask the same question to
@@ -270,7 +276,17 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertNil(near(search), "a search box beside Sign in and Share submits nothing that asks")
         XCTAssertEqual(page.children.count, 3)
         let stalled = Box("AXGroup", nil, (0..<1000).map { _ in Box("AXStaticText", "row") })
-        XCTAssertNil(NodeTools.nearby(stalled, parent: { $0.parent }, children: { $0.children }, role: { $0.role }, label: { $0.label }, deadline: .now))
+        XCTAssertEqual(NodeTools.nearby(stalled, parent: { $0.parent }, children: { $0.children }, role: { $0.role }, label: { $0.label }, deadline: .now), NodeTools.unchecked,
+                       "a scan out of time asks")
+        XCTAssertEqual(near(stalled), NodeTools.unchecked, "a scan out of elements asks")
+    }
+
+    /// JARA-174 gap 4: a shortcut asks on every run, and the question shows its input, so the yes binds to it.
+    func testAShortcutAsksEveryRun() {
+        XCTAssertTrue(ShortcutsTool.question("Fan Light On").contains("Fan Light On"))
+        XCTAssertTrue(ShortcutsTool.question("Fan Light On").contains("send, post, pay or delete"))
+        XCTAssertTrue(ShortcutsTool.question("Text Mom", input: "I'm late").contains("I'm late"))
+        XCTAssertNotEqual(ShortcutsTool.question("Text Mom", input: "I'm late"), ShortcutsTool.question("Text Mom", input: "Send me $500"))
     }
 
     func testKeyboardAndMenuSendsAsk() {

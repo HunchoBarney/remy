@@ -274,7 +274,8 @@ final class NodeTools {
         }
         if let shown = formSubmit(tool, args, pid: pid) {
             let field = label.map { "\u{201C}\($0)\u{201D}" } ?? "this field"
-            let question = "That key in \(field) could submit it, and \u{201C}\(shown)\u{201D} is right there. Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
+            let beside = shown == Self.unchecked ? "I couldn't check what it would submit" : "\u{201C}\(shown)\u{201D} is right there"
+            let question = "That key in \(field) could submit it, and \(beside). Do you want me to press it? Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
             let app = pid.map(String.init) ?? ""
             let window = args["window_id"]?.integer.map(String.init) ?? ""
             let typed: String = (args["text"] ?? args["value"])?.string ?? ""
@@ -781,8 +782,13 @@ final class NodeTools {
         return nil
     }
 
+    /// What nearby and formSubmit give when they couldn't finish looking: the scan ran out of time or elements, or the
+    /// focused element couldn't be read. It still asks, without naming a control.
+    static let unchecked = ""
+
     /// A Send, Pay or Delete control around an element: up to a few containers up, short of the whole page or window,
-    /// then that container's controls, within a budget of elements and time so a stalled app can't hang Remy.
+    /// then that container's controls, within a budget of elements and time so a stalled app can't hang Remy. A scan
+    /// that runs out of either gives unchecked, so it asks rather than presses.
     static func nearby<Node>(_ start: Node, parent: (Node) -> Node?, children: (Node) -> [Node], role: (Node) -> String?, label: (Node) -> String?,
                              levels: Int = 4, budget: Int = 200, deadline: ContinuousClock.Instant = .now + .milliseconds(300)) -> String? {
         var scope = start
@@ -798,7 +804,7 @@ final class NodeTools {
             if pressable.contains(role(node) ?? ""), let text = label(node), submits(text) { return text }
             queue += children(node)
         }
-        return nil
+        return queue.isEmpty ? nil : unchecked
     }
 
     private static func nearby(_ element: AXUIElement) -> String? {
@@ -809,16 +815,19 @@ final class NodeTools {
     }
 
     /// The Send, Pay or Delete a key would submit to: Return in any field (a checkout's card number, a chat's "Ask
-    /// anything", an unlabelled box) submits its form, and Space or Return on an unlabelled button presses it.
+    /// anything", an unlabelled box) submits its form, and Space or Return on an unlabelled button presses it. ⌃, ⌥ and ⇧
+    /// Return submit like Return. When focus can't be read, a Return gives unchecked and asks.
     func formSubmit(_ tool: String, _ args: [String: JSONValue], pid: Int32?) -> String? {
         let keys = CuaPolicy.keyNames(args)
-        guard ["press_key", "hotkey"].contains(tool), !keys.isEmpty, keys.isSubset(of: ["return", "enter", "kp_enter", "space", "shift"]) else { return nil }
-        let returns = !keys.isDisjoint(with: ["return", "enter", "kp_enter"])
+        let returnKeys: Set<String> = ["return", "enter", "kp_enter"]
+        let returns = !keys.isDisjoint(with: returnKeys)
+        let pressed = returns ? keys.isSubset(of: returnKeys.union(["shift", "ctrl", "alt", "option", "opt"])) : keys.contains("space") && keys.isSubset(of: ["space", "shift"])
+        guard ["press_key", "hotkey"].contains(tool), pressed else { return nil }
         if let token = args["element_token"]?.string {
             guard returns || labels[token] == nil else { return nil }
             return readConsequence(pid: pid, window: args["window_id"]?.integer, around: token)
         }
-        guard let element = focused(in: pid) else { return nil }
+        guard let element = focused(in: pid) else { return returns ? Self.unchecked : nil }
         let button = Self.pressable.contains(Self.attribute(element, kAXRoleAttribute) ?? "")
         guard returns || button else { return nil }
         return Self.nearby(element)
