@@ -7,6 +7,7 @@ import { admin, api, type ApiDeps, CRASH_BYTES } from "../src/api.ts";
 import { type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INVITE_REQUIRED, OWNER, route, sha256 } from "../src/homes.ts";
 import { Inbox, redact } from "../src/inbox.ts";
 import { isPlan, type Plan } from "../src/plans.ts";
+import { rpcStub } from "./rpc.ts";
 import { memorySql } from "./sqlite.ts";
 
 const install = (n: number) => `jv1_${String(n).repeat(43).slice(0, 43)}`;
@@ -32,7 +33,7 @@ function keysAdmin() {
     const { account, trialEndsAt } = members.get(key) ?? {};
     return { ok: true, installID: key.slice(0, 8), ...found, plan: plans.get(key) ?? null, trialEndsAt: trialEndsAt ?? null, ...(account ? { account } : {}) };
   };
-  const admin: InstallAdmin = {
+  const admin: InstallAdmin = rpcStub<InstallAdmin>({
     async setTier(install, tier, plan, options) {
       if (down) throw new Error("unreachable");
       const key = await hash(install);
@@ -65,7 +66,7 @@ function keysAdmin() {
       if (down) throw new Error("unreachable");
       return state(await hash(install));
     },
-  };
+  });
   return { admin, installs, plans, members, topups, calls, outage: (on: boolean) => { down = on; } };
 }
 
@@ -287,7 +288,8 @@ test("KAR-296: an Add more this month is binding-only, applies once per id, and 
     return reply ? { ok: false, error: reply } : real(ref, id, month);
   };
   const errors = console.error;
-  console.error = () => {};
+  const logged: string[] = [];
+  console.error = (line: string) => { logged.push(line); };
   try {
     keys.calls.length = 0;
     assert.deepEqual((await call("POST", path, ADMIN, { id: "buy-2" })).body, { id: "buy-2", month: "2026-12", usage: { topups: 2 }, installs: 1, failed: 1 });
@@ -295,8 +297,10 @@ test("KAR-296: an Add more this month is binding-only, applies once per id, and 
     replies = ["wrong_month"];
     assert.deepEqual((await call("POST", path, ADMIN, { id: "buy-3" })).body, { id: "buy-3", month: "2026-12", usage: { topups: 3 }, installs: 0, failed: 1 });
     assert.equal(keys.calls.length, 1, "no fallback past wrong_month");
-    keys.admin.addTopup = undefined;
-    assert.deepEqual(await call("POST", path, ADMIN, {}).then((reply) => [reply.status, reply.body?.usage, reply.body?.installs, reply.body?.failed]), [200, { topups: 4 }, 0, 1]);
+    delete (keys.admin as Partial<InstallAdmin>).addTopup;
+    keys.calls.length = 0;
+    assert.deepEqual(await call("POST", path, ADMIN, {}).then((reply) => [reply.status, reply.body?.usage, reply.body?.installs, reply.body?.failed]), [200, { topups: 4 }, 0, 1], "a jarvis-keys without addTopup is a failure, not a crash");
+    assert.deepEqual(JSON.parse(logged.at(-1)!), { event: "topup_sync_failed", errors: ["no_add_topup"] }, "and isn't tried on every install");
   } finally {
     console.error = errors;
   }

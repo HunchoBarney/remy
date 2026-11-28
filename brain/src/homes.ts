@@ -48,9 +48,10 @@ export interface InstallAdmin {
   /**
    * Adds one "Add more this month" top-up's Live minutes (jarvis-keys' own config) for `month`, the current UTC month
    * as "YYYY-MM"; on an install linked to an account it counts once per account and `purchaseId`, so one install of
-   * the account is enough. Not deployed everywhere yet (JARA-121).
+   * the account is enough. Call it on the stub itself: a service-binding stub answers every property, so reading the
+   * method off it (`.bind`, `?.`) calls jarvis-keys instead, and a jarvis-keys without it throws "does not implement".
    */
-  addTopup?(install: InstallRef, purchaseId: string, month: string): Promise<TopupState>;
+  addTopup(install: InstallRef, purchaseId: string, month: string): Promise<TopupState>;
   revoke(install: InstallRef): Promise<InstallState>;
   getInstall(install: InstallRef): Promise<InstallState>;
 }

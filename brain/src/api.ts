@@ -439,18 +439,23 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const added = deps.topup(topup[1], id);
     if (added === "not_found") return error(404, "not_found");
     if (added === "no_plan") return error(409, "no_plan");
-    const addTopup = deps.admission?.addTopup?.bind(deps.admission);
-    const errors: string[] = [];
+    const admission = deps.admission;
+    const errors: string[] = admission ? [] : ["no_keys_admin"];
     let applied = 0;
-    if (installs.length && !addTopup) errors.push("no_add_topup");
-    for (const tokenHash of addTopup ? installs : []) {
-      const code = await addTopup!({ tokenHash }, id, added.month).then((state) => (state.ok ? undefined : state.error), () => "unreachable");
+    for (const tokenHash of admission ? installs : []) {
+      let code: string | undefined;
+      try {
+        const state = await admission!.addTopup({ tokenHash }, id, added.month);
+        code = state.ok ? undefined : state.error;
+      } catch (error) {
+        code = /does not implement the method/.test(String((error as Error | undefined)?.message)) ? "no_add_topup" : "unreachable";
+      }
       if (!code) {
         applied = 1;
         break;
       }
       errors.push(code);
-      if (code === "wrong_month" || code === "topup_limit") break;
+      if (code === "wrong_month" || code === "topup_limit" || code === "no_add_topup") break;
     }
     if (errors.length) console.error(JSON.stringify({ event: "topup_sync_failed", errors }));
     deps.usageChanged?.(topup[1]);
