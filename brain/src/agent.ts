@@ -217,6 +217,10 @@ export class Turn {
    */
   private async callOn(node: NodeLink, tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
     const where = `${step} on the ${node.label ?? node.device}`;
+    if (gated(tool, args)) {
+      this.actions.push(`${where}: refused, it needs a yes there`);
+      return { ok: false, error: `A step on the ${node.label ?? node.device} that needs his yes can't be approved from another device yet, so it didn't go ahead. Tell him to do it on the ${node.label ?? node.device} itself.` };
+    }
     node.status({ state: "acting", device: node.device, step: where });
     const started = Date.now();
     const result = await node.call(tool, Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key))));
