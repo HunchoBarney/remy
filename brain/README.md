@@ -58,7 +58,7 @@ Each model call holds 5¢ of a tester's day when it's let through, and its reply
 
 ### Stripe test billing
 
-KAR-334 runs only on an isolated staging brain (`ENVIRONMENT=staging`, `BILLING_TEST=on`). Point both `KEYS_ADMIN` (the `InstallAdmin` entrypoint) and `KEYS_URL` at the dedicated `jarvis-keys-billing-test` Worker, not production or the installer QA Worker. Leave the flags unset in production. Stripe secrets and the four Price IDs live with jarvis-keys, never in the brain.
+KAR-334 runs only on an isolated staging brain (`ENVIRONMENT=staging`, `BILLING_TEST=on`). Point `KEYS_ADMIN` (the `InstallAdmin` entrypoint), `KEYS` (the public entrypoint service binding), and `KEYS_URL` at the dedicated `jarvis-keys-billing-test` Worker, not production or the installer QA Worker. If `KEYS` is set it takes precedence over `KEYS_URL` for usage and model requests. Use a staging `KEYS_TOKEN` and configure the staging Mac build to use the same staging gateway. Leave the flags unset in production. Stripe secrets and the four Price IDs live with jarvis-keys, never in the brain.
 
 Jarvis-keys owns the Stripe customer, subscription, and paid/trial grant for each immutable brain account. In staging, sign-in links the install with `linkInstall` rather than writing a tier, and manual plan edits return `billing_managed`. The brain reads the revisioned state through the private binding and ignores older revisions. A past-due account uses the existing light model and can't start big jobs during the gateway's grace period. Scheduled cancellation retains access through the paid or trial period; expiry returns to the free allowance without starting a new trial.
 
