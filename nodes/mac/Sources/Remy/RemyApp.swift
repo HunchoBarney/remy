@@ -88,6 +88,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
         voice.onRequest = { [weak self] id, text, aside in self?.request(id: id, text: text, aside: aside) }
+        voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
         voice.onLevel = { [weak self] level in
@@ -281,12 +282,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// A short command (scroll, Back, sleep) runs here at once; anything else
-    /// goes to the brain. A request can arrive twice when its transcript
-    /// trailed the delegation; the second, fuller text wins.
+    /// A short command (scroll, Back, sleep, open an app) runs here at once;
+    /// anything else goes to the brain. A request can arrive twice when its
+    /// transcript trailed the delegation; the second, fuller text wins.
     private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "") {
         home.requested(id: id, text: text)
-        guard let command = LaneCommand.match(text, scrolling: tools.scrolling) else {
+        guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
@@ -295,10 +296,34 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }
         local.insert(id)
-        Task { await runLane(command, id: id, text: text) }
+        Task {
+            let (result, said) = await runLane(command, id: id, text: text)
+            if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
+            if command == .sleep {
+                try? await Task.sleep(for: .seconds(3))
+                voice.sleep()
+            }
+        }
     }
 
-    private func runLane(_ command: LaneCommand, id: String, text: String) async {
+    /// Words the Mac heard after "Hey Remy" with no session open: one exact
+    /// command runs here and nothing is said, since he sees it happen. True
+    /// when it worked; nil (not one) or false opens Live on the same breath.
+    private func runOnMac(id: String, text: String) async -> Bool? {
+        guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
+        home.requested(id: id, text: text)
+        local.insert(id)
+        return await runLane(command, id: id, text: text).result.ok
+    }
+
+    /// The one app on this Mac a spoken name means, else nil.
+    private func appNamed(_ said: String) -> String? {
+        guard case .one(let found) = AppNames.match(said, among: AppNames.running.compactMap(\.localizedName) + AppNames.installed) else { return nil }
+        return found
+    }
+
+    /// Runs one lane command and returns its result with the words for it.
+    private func runLane(_ command: LaneCommand, id: String, text: String) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
         var result: NodeResult
         do {
@@ -316,6 +341,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .media(let key): result = await tools.media(key)
             case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
             case .desktop(let to): result = await Desktops.go(to: to)
+            case .open(let name): result = await tools.run("open_app", ["name": .string(name)])
+            case .window(let action, let app): result = await tools.run("window", ["action": .string(action), "app": .string(app)])
+            case .timer(let seconds): result = await tools.run("set_timer", ["seconds": .number(Double(seconds))])
             }
         } catch {
             result = .failed(error.localizedDescription)
@@ -325,13 +353,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
         let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
-        if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
         home.replied(id: id, text: said, state: result.ok ? "done" : "error")
         await tools.endRun()
-        if command == .sleep {
-            try? await Task.sleep(for: .seconds(3))
-            voice.sleep()
-        }
+        return (result, said)
     }
 
     /// The buddy's Approve and Decline, and Home's Allow and Not now, answer

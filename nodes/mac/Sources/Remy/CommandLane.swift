@@ -1,9 +1,11 @@
 import Foundation
 
 /// The short spoken commands Remy runs on the Mac at once, without the
-/// brain: scrolling, Back and going to sleep, as Voice Control and Talon do.
-/// Only a whole utterance that is exactly one of these counts, so "scroll
-/// down to the prices" still goes to the brain.
+/// brain: scrolling, Back, going to sleep, media, volume, desktops, opening
+/// or switching to an app, minimizing, hiding or closing one, and timers, as
+/// Voice Control and Talon do. Only a whole utterance that is exactly one of
+/// these counts, so "scroll down to the prices" still goes to the brain, and
+/// an app counts only when `app` names exactly one on this Mac.
 enum LaneCommand: Equatable {
     case scroll(direction: String, amount: String)
     case keepScrolling(direction: String)
@@ -13,55 +15,159 @@ enum LaneCommand: Equatable {
     case media(String)
     case system(String)
     case desktop(String)
+    case open(String)
+    case window(action: String, app: String)
+    case timer(seconds: Int)
 
-    static func match(_ said: String, scrolling: Bool) -> LaneCommand? {
+    /// The words these commands open with, for the Mac's transcriber.
+    static let openers = openVerbs + windowVerbs.map(\.0) + ["scroll", "set a timer", "pause", "play", "skip", "volume", "mute", "desktop"]
+
+    /// Every whole phrase that is one command, and those that are one only while a scroll runs.
+    private static let phrases: [String: LaneCommand] = table([
+        (["scroll down", "scroll down more", "down", "scroll more", "more", "next page", "page down"], .scroll(direction: "down", amount: "screen")),
+        (["scroll up", "up", "page up", "previous page"], .scroll(direction: "up", amount: "screen")),
+        (["scroll down a bit", "scroll down a little", "scroll down a bit more", "scroll down a little more", "a bit more", "a little more"],
+         .scroll(direction: "down", amount: "bit")),
+        (["scroll up a bit", "scroll up a little", "scroll up a bit more", "scroll up a little more", "a little up", "a bit up"],
+         .scroll(direction: "up", amount: "bit")),
+        (["scroll to the top", "scroll to top", "go to the top", "go to top", "top of the page", "back to the top", "go back to the top", "scroll back to the top"],
+         .scroll(direction: "up", amount: "top")),
+        (["scroll to the bottom", "scroll to bottom", "go to the bottom", "go to bottom", "bottom of the page"], .scroll(direction: "down", amount: "bottom")),
+        (["keep scrolling", "keep scrolling down", "start scrolling", "start scrolling down", "keep going"], .keepScrolling(direction: "down")),
+        (["keep scrolling up", "start scrolling up"], .keepScrolling(direction: "up")),
+        (["stop scrolling", "that's enough", "thats enough"], .stopScrolling),
+        (["go back", "back", "previous page please"], .back),
+        (["go to sleep", "stop listening", "goodnight", "good night", "that's all", "thats all"], .sleep),
+        (["pause", "pause the music", "pause music", "pause it"], .media("pause")),
+        (["play", "resume", "play the music", "play music", "resume the music", "resume music"], .media("play")),
+        (["next song", "next track", "skip", "skip this song", "skip song", "skip it"], .media("next")),
+        (["previous song", "previous track", "last song", "go back a song"], .media("previous")),
+        (["volume up", "louder", "turn it up", "turn the volume up", "turn up the volume"], .system("volume_up")),
+        (["volume down", "quieter", "softer", "turn it down", "turn the volume down", "turn down the volume"], .system("volume_down")),
+        (["mute", "mute it", "mute the sound"], .system("mute")),
+        (["unmute", "unmute it", "unmute the sound"], .system("unmute")),
+        (["next desktop", "next space", "desktop right"], .desktop("next")),
+        (["previous desktop", "previous space", "last desktop", "desktop left"], .desktop("previous")),
+    ])
+    private static let whileScrolling: [String: LaneCommand] = table([
+        (["faster", "scroll faster", "speed up", "go faster"], .faster),
+        (["slower", "scroll slower", "slow down", "go slower"], .slower),
+        (["stop", "stop it", "hold on", "wait"], .stopScrolling),
+    ])
+
+    private static func table(_ rows: [([String], LaneCommand)]) -> [String: LaneCommand] {
+        Dictionary(rows.flatMap { said, command in said.map { ($0, command) } }) { first, _ in first }
+    }
+
+    private static let openVerbs = ["open up", "open", "launch", "reopen", "bring up", "pull up", "switch to", "go back to", "go to"]
+    private static let windowVerbs = [("minimize", "minimize"), ("minimise", "minimize"), ("hide", "hide_app"), ("close", "close")]
+
+    /// How each command can begin, "*" for an app name or a number.
+    private static let beginnings: [[String]] = (Array(phrases.keys) + Array(whileScrolling.keys)
+        + openVerbs.map { $0 + " *" } + windowVerbs.map { $0.0 + " *" }
+        + ["make *", "set *", "start *", "timer for", "desktop *", "go desktop", "switch desktop"])
+        .map { $0.split(separator: " ").map(String.init) }
+
+    /// Words at the start of a request that aren't the command yet: "can you", "hey".
+    private static let leadIns: Set<String> = ["hey", "remy", "please", "can", "could", "you", "now", "just", "okay", "ok",
+                                               "alright", "all", "right", "so", "mm", "hmm", "uh", "um"]
+
+    /// Whether the words heard so far could still begin one of these
+    /// commands. False as soon as the first word or two can't, so the
+    /// request goes to Live while it's still being said.
+    static func couldBegin(_ heard: String) -> Bool {
+        var words = normalized(heard).split(separator: " ").map(String.init)
+        while let first = words.first, leadIns.contains(first) { words.removeFirst() }
+        let count = min(words.count, 2)
+        guard count > 0 else { return true }
+        return beginnings.contains { begins in
+            begins.count >= count && zip(begins, words.prefix(count)).allSatisfy { $0 == "*" || $0 == $1 }
+        }
+    }
+
+    /// Lowercase words only, with the wake name and fillers gone.
+    private static func normalized(_ said: String) -> String {
         var text = " " + said.lowercased().replacingOccurrences(of: "[^a-z0-9' ]", with: " ", options: .regularExpression)
             .split(separator: " ").joined(separator: " ") + " "
         for filler in [" hey remy ", " remy ", " please ", " can you ", " could you ", " now ", " just ",
-                       " okay ", " ok ", " alright ", " all right ", " so ", " mm ", " hmm ", " uh ", " um "] {
+                       " okay ", " ok ", " alright ", " all right ", " so ", " mm ", " hmm ", " uh ", " um ", " for me "] {
             while text.contains(filler) { text = text.replacingOccurrences(of: filler, with: " ") }
         }
+        return text.split(separator: " ").joined(separator: " ")
+    }
+
+    /// `app`: the one app on this Mac a spoken name means, or nil.
+    static func match(_ said: String, scrolling: Bool, app: (String) -> String? = { _ in nil }) -> LaneCommand? {
+        var text = " " + normalized(said) + " "
         for (said, meant) in [(" a little bit ", " a little "), (" some more ", " more "),
                               (" all the way to the top ", " to the top "), (" all the way up ", " to the top "),
                               (" all the way to the bottom ", " to the bottom "), (" all the way down ", " to the bottom ")] {
             text = text.replacingOccurrences(of: said, with: meant)
         }
         let words = text.split(separator: " ").joined(separator: " ")
-        switch words {
-        case "scroll down", "scroll down more", "down", "scroll more", "more", "next page", "page down": return .scroll(direction: "down", amount: "screen")
-        case "scroll up", "up", "page up", "previous page": return .scroll(direction: "up", amount: "screen")
-        case "scroll down a bit", "scroll down a little", "scroll down a bit more", "scroll down a little more", "a bit more", "a little more":
-            return .scroll(direction: "down", amount: "bit")
-        case "scroll up a bit", "scroll up a little", "scroll up a bit more", "scroll up a little more", "a little up", "a bit up":
-            return .scroll(direction: "up", amount: "bit")
-        case "scroll to the top", "scroll to top", "go to the top", "go to top", "top of the page", "back to the top", "go back to the top", "scroll back to the top":
-            return .scroll(direction: "up", amount: "top")
-        case "scroll to the bottom", "scroll to bottom", "go to the bottom", "go to bottom", "bottom of the page": return .scroll(direction: "down", amount: "bottom")
-        case "keep scrolling", "keep scrolling down", "start scrolling", "start scrolling down", "keep going": return .keepScrolling(direction: "down")
-        case "keep scrolling up", "start scrolling up": return .keepScrolling(direction: "up")
-        case "faster", "scroll faster", "speed up", "go faster": return scrolling ? .faster : nil
-        case "slower", "scroll slower", "slow down", "go slower": return scrolling ? .slower : nil
-        case "stop scrolling", "that's enough", "thats enough": return .stopScrolling
-        case "stop", "stop it", "hold on", "wait": return scrolling ? .stopScrolling : nil
-        case "go back", "back", "previous page please": return .back
-        case "go to sleep", "stop listening", "goodnight", "good night", "that's all", "thats all": return .sleep
-        case "pause", "pause the music", "pause music", "pause it": return .media("pause")
-        case "play", "resume", "play the music", "play music", "resume the music", "resume music": return .media("play")
-        case "next song", "next track", "skip", "skip this song", "skip song", "skip it": return .media("next")
-        case "previous song", "previous track", "last song", "go back a song": return .media("previous")
-        case "volume up", "louder", "turn it up", "turn the volume up", "turn up the volume": return .system("volume_up")
-        case "volume down", "quieter", "softer", "turn it down", "turn the volume down", "turn down the volume": return .system("volume_down")
-        case "mute", "mute it", "mute the sound": return .system("mute")
-        case "unmute", "unmute it", "unmute the sound": return .system("unmute")
-        case "next desktop", "next space", "desktop right": return .desktop("next")
-        case "previous desktop", "previous space", "last desktop", "desktop left": return .desktop("previous")
-        default: break
-        }
-        let numbers = ["one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"]
+        if let command = phrases[words] ?? (scrolling ? whileScrolling[words] : nil) { return command }
         let parts = words.split(separator: " ").map(String.init)
+        if let number = desktop(parts) { return .desktop(number) }
+        if let seconds = timer(parts) { return .timer(seconds: seconds) }
+        return appCommand(parts, app: app)
+    }
+
+    private static let numbers = ["one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+                                  "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty five": 45, "sixty": 60, "ninety": 90]
+
+    /// "desktop 2", "go to desktop one".
+    private static func desktop(_ parts: [String]) -> String? {
         guard parts.count >= 2, parts[parts.count - 2] == "desktop",
               ["", "go", "switch", "go to", "switch to"].contains(parts.dropLast(2).joined(separator: " ")),
-              let number = numbers[parts[parts.count - 1]] ?? Int(parts[parts.count - 1]).map(String.init) else { return nil }
-        return .desktop(number)
+              let number = Int(parts[parts.count - 1]) ?? numbers[parts[parts.count - 1]] else { return nil }
+        return String(number)
+    }
+
+    /// "set a timer for 1 minute", "timer for ten seconds", "a 5 minute timer".
+    private static func timer(_ parts: [String]) -> Int? {
+        var rest = ArraySlice(parts)
+        if let first = rest.first, ["set", "start"].contains(first) { rest = rest.dropFirst() }
+        if rest.starts(with: ["timer", "for"]) || rest.starts(with: ["a", "timer", "for"]) {
+            return length(Array(rest.drop(while: { $0 != "for" }).dropFirst()))
+        }
+        guard rest.last == "timer" else { return nil }
+        rest = rest.dropLast()
+        if let first = rest.first, ["a", "an"].contains(first) { rest = rest.dropFirst() }
+        return length(Array(rest))
+    }
+
+    private static func length(_ parts: [String]) -> Int? {
+        let units = ["second": 1, "seconds": 1, "minute": 60, "minutes": 60, "min": 60, "mins": 60, "hour": 3600, "hours": 3600]
+        guard parts.count >= 2, let unit = units[parts[parts.count - 1]] else { return nil }
+        let said = parts.dropLast().joined(separator: " ")
+        guard let count = Int(said) ?? numbers[said] ?? (["a", "an"].contains(said) ? 1 : nil), count > 0,
+              count * unit <= 86_400 else { return nil }
+        return count * unit
+    }
+
+    /// "open Messages", "switch to Safari", "go back to Capy", "minimize
+    /// Spotify", "hide Mail", "close Safari", "make Safari full screen".
+    private static func appCommand(_ parts: [String], app: (String) -> String?) -> LaneCommand? {
+        let phrase = parts.joined(separator: " ")
+        func named(_ said: Substring) -> String? {
+            var name = said.split(separator: " ").map(String.init)
+            if let first = name.first, ["my", "the"].contains(first) { name.removeFirst() }
+            if name.last == "window" || name.last == "app" { name.removeLast() }
+            let spoken = name.joined(separator: " ")
+            guard !spoken.isEmpty, !["it", "this", "that", "them", "everything", "all"].contains(spoken) else { return nil }
+            return app(spoken)
+        }
+        for verb in openVerbs where phrase.hasPrefix(verb + " ") {
+            let said = phrase.dropFirst(verb.count + 1)
+            if ["browser", "my browser", "the browser", "web browser"].contains(said) { return .open("browser") }
+            return named(said).map(LaneCommand.open)
+        }
+        for (verb, action) in windowVerbs where phrase.hasPrefix(verb + " ") {
+            return named(phrase.dropFirst(verb.count + 1)).map { .window(action: action, app: $0) }
+        }
+        if phrase.hasPrefix("make "), phrase.hasSuffix(" full screen") {
+            return named(phrase.dropFirst(5).dropLast(12)).map { .window(action: "full_screen", app: $0) }
+        }
+        return nil
     }
 }
