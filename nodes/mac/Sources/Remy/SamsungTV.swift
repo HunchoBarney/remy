@@ -219,6 +219,8 @@ enum SamsungTV {
             try active()
             if submit, let ask = confirm("The Samsung TV doesn’t show me what submitting will do. Type the text and submit it?",
                                         "submit|\(SHA256.hash(data: Data(text.utf8)))") { return ask }
+            try await tv.beginText()
+            try active()
             try await tv.text(text)
             if submit {
                 try active()

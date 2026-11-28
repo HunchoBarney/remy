@@ -88,6 +88,13 @@ struct TizenRemote {
         }
     }
 
+    func beginText() async throws {
+        guard keyboard else { throw TizenError.noKeyboard }
+        try await send(method: "ms.channel.emit", params: [
+            "event": .string("custom.remote.textReceived"), "to": .string("broadcast"),
+        ])
+    }
+
     func text(_ text: String) async throws {
         guard keyboard else { throw TizenError.noKeyboard }
         try await control(["Cmd": .string(Data(text.utf8).base64EncodedString()), "DataOfCmd": .string("base64"),
@@ -134,8 +141,10 @@ struct TizenRemote {
             keyboard = false
             throw TizenError.rejected
         }
-        if message.event == "ms.remote.imeStart" { keyboard = true }
-        if message.event == "ms.remote.imeEnd" { keyboard = false }
+        if allowed {
+            if message.event == "ms.remote.imeStart" { keyboard = true }
+            if message.event == "ms.remote.imeEnd" { keyboard = false }
+        }
         return message
     }
 

@@ -94,16 +94,20 @@ struct TizenTests {
         let submitted = try await SamsungTV.command("tv_type", args, tv: &remote, active: {}) { _, _ in nil }
         #expect(submitted.text?.contains("can’t confirm") == true)
         let sent = await link.sent
-        try #require(sent.count == 2)
-        #expect(sent[0]["params"]?["Cmd"]?.string == "Y2Fmw6k=")
-        #expect(sent[0]["params"]?["DataOfCmd"]?.string == "base64")
-        #expect(sent[0]["params"]?["TypeOfRemote"]?.string == "SendInputString")
-        #expect(sent[1]["params"]?["TypeOfRemote"]?.string == "SendInputEnd")
-        var noField = TizenRemote(link: FakeTizen([Self.connected]))
+        try #require(sent.count == 3)
+        #expect(sent[0]["method"]?.string == "ms.channel.emit")
+        #expect(sent[0]["params"]?["event"]?.string == "custom.remote.textReceived")
+        #expect(sent[0]["params"]?["to"]?.string == "broadcast")
+        #expect(sent[0]["params"]?["data"] == nil)
+        #expect(sent[1]["params"]?["Cmd"]?.string == "Y2Fmw6k=")
+        #expect(sent[1]["params"]?["DataOfCmd"]?.string == "base64")
+        #expect(sent[1]["params"]?["TypeOfRemote"]?.string == "SendInputString")
+        #expect(sent[2]["params"]?["TypeOfRemote"]?.string == "SendInputEnd")
+        var noField = TizenRemote(link: FakeTizen([#"{"event":"ms.remote.imeStart"}"#, Self.connected]))
         _ = try await noField.authorize(token: "00000000")
         do {
             try await noField.prepareText()
-            Issue.record("Text was accepted without evidence of a focused field")
+            Issue.record("Text was accepted on the strength of a pre-authorization event")
         } catch {
             #expect((error as? TizenError) == .noKeyboard)
         }
@@ -118,8 +122,9 @@ struct TizenTests {
             return .failed("Unexpected approval")
         }
         let sent = await link.sent
-        try #require(sent.count == 1)
-        #expect(sent[0]["params"]?["TypeOfRemote"]?.string == "SendInputString")
+        try #require(sent.count == 2)
+        #expect(sent[0]["params"]?["event"]?.string == "custom.remote.textReceived")
+        #expect(sent[1]["params"]?["TypeOfRemote"]?.string == "SendInputString")
     }
 
     @Test func selectRequiresApprovalAndAppLaunchDoesNotClaimSuccess() async throws {
