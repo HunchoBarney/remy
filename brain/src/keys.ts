@@ -88,8 +88,21 @@ export interface Budget {
 
 const untilMidnightUTC = (now: number) => Math.ceil((86_400_000 - (now % 86_400_000)) / 1000);
 
-/** A request's model calls: how many, their total time, and how many ran on the faster tier. */
-export interface ModelStats { calls: number; ms: number; tiered: number }
+/** One model call's tokens, from the reply's `usage`: cached and cache_write are parts of input. */
+export interface CallTokens { input: number; cached: number; cache_write: number; output: number }
+
+export function callTokens(reply: unknown): CallTokens {
+  const usage = (reply as { usage?: { input_tokens?: unknown; output_tokens?: unknown; input_tokens_details?: { cached_tokens?: unknown; cache_write_tokens?: unknown } } } | null)?.usage;
+  const count = (value: unknown) => (typeof value === "number" && value > 0 ? value : 0);
+  const input = count(usage?.input_tokens);
+  return {
+    input, cached: Math.min(count(usage?.input_tokens_details?.cached_tokens), input),
+    cache_write: Math.min(count(usage?.input_tokens_details?.cache_write_tokens), input), output: count(usage?.output_tokens),
+  };
+}
+
+/** A request's model calls: how many, their total time, how many ran on the faster tier, and each answered call's tokens and time. */
+export interface ModelStats { calls: number; ms: number; tiered: number; usage: (CallTokens & { ms: number; tier?: string })[] }
 
 const TOOL_OUTPUTS = new Set(["computer_call_output", "function_call_output"]);
 
@@ -124,8 +137,11 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       const reply = await send(new Request(input as RequestInfo, { ...init, body }));
       const wait = Number(reply.headers.get("retry-after")) || 2;
       if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
-        if (stats) stats.ms += Date.now() - started;
-        if (budget && reply.ok) budget.charge(replyCents(model, await reply.clone().json().catch(() => null)));
+        const ms = Date.now() - started;
+        if (stats) stats.ms += ms;
+        const json = reply.ok && (budget || stats) ? (await reply.clone().json().catch(() => null)) as { service_tier?: string } | null : null;
+        if (budget && reply.ok) budget.charge(replyCents(model, json));
+        if (stats && json) stats.usage.push({ ...callTokens(json), ms, ...(json.service_tier && json.service_tier !== "default" ? { tier: json.service_tier } : {}) });
         return reply;
       }
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
