@@ -388,9 +388,11 @@ export class Directory extends DurableObject<Env> {
         if (!this.accounts.list().some((row) => row.id === account)) return "not_found";
         if (!this.spend.plan(account)) return "no_plan";
         const { month } = this.spend.topup(account, id);
-        const usage = this.spend.planUsage(account)!;
-        this.ctx.waitUntil(this.env.HOME.get(this.env.HOME.idFromName(account)).usageChanged(usage).catch(() => {}));
-        return { month, usage };
+        return { month, usage: this.spend.planUsage(account)! };
+      },
+      usageChanged: (account) => {
+        const usage = this.spend.planUsage(account);
+        if (usage) this.ctx.waitUntil(this.env.HOME.get(this.env.HOME.idFromName(account)).usageChanged(usage).catch(() => {}));
       },
       requests: {
         stats: this.requests,

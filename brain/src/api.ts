@@ -32,10 +32,12 @@ export interface ApiDeps {
   /** When an account's trial ends (epoch ms), which its installs carry at jarvis-keys with the trial; null when it isn't on one. */
   trialEndsOf?(id: string): number | null;
   /**
-   * Records one "Add more this month" for an account under the idempotency key `id` (src/spend.ts topup), and has
-   * its Home push its new usage; why not when there's no such account or it's on no plan.
+   * Records one "Add more this month" for an account under the idempotency key `id` (src/spend.ts topup); why not
+   * when there's no such account or it's on no plan.
    */
   topup?(account: string, id: string): { month: string; usage: unknown } | "not_found" | "no_plan";
+  /** Has an account's Home push its usage to its windows, once a top-up has reached jarvis-keys. */
+  usageChanged?(account: string): void;
   /** The request log for the dashboard (src/requests.ts): the rollup here, each home's own rows on demand, and spend per day. */
   requests?: {
     stats: RequestStats;
@@ -399,10 +401,10 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (body instanceof Response) return body;
     if (body.id !== undefined && (typeof body.id !== "string" || !TOPUP_ID.test(body.id))) return error(400, "invalid");
     const id = typeof body.id === "string" ? body.id : crypto.randomUUID();
+    const installs = deps.accounts.installs(topup[1]).map((row) => row.install);
     const added = deps.topup(topup[1], id);
     if (added === "not_found") return error(404, "not_found");
     if (added === "no_plan") return error(409, "no_plan");
-    const installs = deps.accounts.installs(topup[1]).map((row) => row.install);
     const addTopup = deps.admission?.addTopup?.bind(deps.admission);
     const errors: string[] = [];
     let applied = 0;
@@ -417,6 +419,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
       if (code === "wrong_month" || code === "topup_limit") break;
     }
     if (errors.length) console.error(JSON.stringify({ event: "topup_sync_failed", errors }));
+    deps.usageChanged?.(topup[1]);
     return json({ id, month: added.month, usage: added.usage, installs: applied, failed: errors.length });
   }
   if (method === "GET" && pathname === "/admin/installs") {

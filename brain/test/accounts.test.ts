@@ -255,6 +255,8 @@ test("KAR-296: an Add more this month is binding-only, applies once per id, and 
     given.set(account, ids.add(id));
     return { month: "2026-12", usage: { topups: ids.size } };
   };
+  const pushed: number[] = [];
+  deps.usageChanged = () => void pushed.push(keys.calls.length);
   const sam = await invite();
   await call("POST", "/v1/account/redeem", install(1), { code: sam.code });
   deps.accounts.bind(await sha256(install(2)), sam.account.id);
@@ -270,6 +272,7 @@ test("KAR-296: an Add more this month is binding-only, applies once per id, and 
   assert.deepEqual(await call("POST", path, ADMIN, { id: "buy-1" }), { status: 200, body: added });
   assert.deepEqual(await call("POST", path, ADMIN, { id: "buy-1" }), { status: 200, body: added }, "the same id never applies twice");
   assert.equal(keys.calls.length, 2, "one install each time");
+  assert.deepEqual(pushed, [1, 2], "the Home hears usage only after jarvis-keys has the top-up");
   assert.equal(keys.topups.get(sam.account.id)?.size, 1);
 
   const real = keys.admin.addTopup!;
