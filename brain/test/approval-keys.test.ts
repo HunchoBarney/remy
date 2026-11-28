@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Accounts } from "../src/accounts.ts";
+import { admin, api, type ApiDeps } from "../src/api.ts";
+import { type ApprovalAlg, ApprovalKeys, approveMessage, actionHash, endorseMessage, fingerprint, jcs, PENDING_MS, registerMessage, verifyApproval } from "../src/approval-keys.ts";
+import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/device-keys.ts";
+import { OWNER, sha256 } from "../src/homes.ts";
+import { Inbox } from "../src/inbox.ts";
+import { OwnerPasskeys, rootChallenge, rootMessage } from "../src/passkeys.ts";
+import { memorySql } from "./sqlite.ts";
+
+const b64url = (data: ArrayBuffer | Uint8Array) => Buffer.from(data instanceof Uint8Array ? data : new Uint8Array(data)).toString("base64url");
+const utf8 = (text: string) => new TextEncoder().encode(text);
+const install = (n: number) => `jv1_${String(n).repeat(43).slice(0, 43)}`;
+const hash = (n: number) => sha256(install(n));
+
+/** An approval key as the Secure Enclave (es256) or Windows Hello (rs256) holds it: its SPKI and a signer. */
+async function approvalKey(alg: ApprovalAlg = "es256", bits = 2048) {
+  const params = alg === "es256" ? { name: "ECDSA", namedCurve: "P-256" } : { name: "RSASSA-PKCS1-v1_5", modulusLength: bits, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" };
+  const pair = await crypto.subtle.generateKey(params, true, ["sign", "verify"]) as CryptoKeyPair;
+  const key = b64url(await crypto.subtle.exportKey("spki", pair.publicKey));
+  const sign = async (message: string) => b64url(await crypto.subtle.sign(alg === "es256" ? { name: "ECDSA", hash: "SHA-256" } : { name: "RSASSA-PKCS1-v1_5" }, pair.privateKey, utf8(message)));
+  return { alg, key, keySha: await sha256(key), sign, pair };
+}
+
+test("JCS matches RFC 8785's own example", () => {
+  const string = String.fromCharCode(0x20ac, 0x24, 0x0f, 0x0a, 0x41, 0x27, 0x42, 0x22, 0x5c, 0x5c, 0x22, 0x2f);
+  const canonical = String.fromCharCode(0x22, 0x20ac, 0x24, 0x5c, 0x75, 0x30, 0x30, 0x30, 0x66, 0x5c, 0x6e, 0x41, 0x27, 0x42, 0x5c, 0x22, 0x5c, 0x5c, 0x5c, 0x5c, 0x5c, 0x22, 0x2f, 0x22);
+  const input = { numbers: [333333333.33333329, 1e30, 4.50, 2e-3, 0.000000000000000000000000001], string, literals: [null, true, false] };
+  assert.equal(jcs(input), `{"literals":[null,true,false],"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],"string":${canonical}}`);
+  assert.equal(jcs({ b: 1, a: { d: [1, "x"], c: null } }), '{"a":{"c":null,"d":[1,"x"]},"b":1}');
+  assert.throws(() => jcs({ n: Infinity }));
+});
+
+test("an approval signature verifies only under the algorithm pinned for its key, and a small RSA key is refused", async () => {
+  const mac = await approvalKey("es256");
+  const pc = await approvalKey("rs256");
+  const weak = await approvalKey("rs256", 1024);
+  assert.equal(await verifyApproval("es256", mac.key, await mac.sign("m"), "m"), true);
+  assert.equal(await verifyApproval("rs256", pc.key, await pc.sign("m"), "m"), true);
+  assert.equal(await verifyApproval("rs256", mac.key, await mac.sign("m"), "m"), false);
+  assert.equal(await verifyApproval("es256", pc.key, await pc.sign("m"), "m"), false);
+  assert.equal(await verifyApproval("rs256", weak.key, await weak.sign("m"), "m"), false);
+  assert.equal(await verifyApproval("es256", mac.key, await mac.sign("m"), "n"), false);
+  assert.equal(await verifyApproval("es256", "A", "A", "m"), false);
+});
+
+test("a pending key needs its own signature, isn't the device key, is one per install, expires, and never displaces a trusted key", async () => {
+  const keys = new ApprovalKeys(memorySql());
+  const me = await hash(1);
+  const first = await approvalKey();
+  const register = async (k: Awaited<ReturnType<typeof approvalKey>>, signer = k, now = Date.now()) => {
+    const nonce = keys.nonce(me, "register", undefined, now)!.nonce;
+    assert.equal(keys.spend(me, "register", nonce, now), true);
+    return keys.hold(me, "acct_x", nonce, { alg: k.alg, key: k.key, signature: await signer.sign(registerMessage(nonce, me, k.alg, k.key)) }, null, now);
+  };
+  const thief = await approvalKey();
+  assert.equal(await register(first, thief), null, "signed by another key");
+  assert.equal((await register(first))?.keySha, first.keySha);
+  const device = await crypto.subtle.exportKey("raw", first.pair.publicKey);
+  const nonce = keys.nonce(me, "register")!.nonce;
+  assert.equal(await keys.hold(me, "acct_x", nonce, { alg: "es256", key: first.key, signature: await first.sign(registerMessage(nonce, me, "es256", first.key)) }, b64url(device)), null, "the device key can't be the approval key");
+  assert.ok(keys.trust(me, first.keySha, "redeem"));
+  const second = await approvalKey();
+  await register(second);
+  assert.equal(keys.trusted(me, "acct_x")?.keySha, first.keySha, "a pending key leaves the trusted one approving");
+  assert.equal(keys.pending(me)?.keySha, second.keySha);
+  const third = await approvalKey();
+  await register(third);
+  assert.equal(keys.pending(me)?.keySha, third.keySha, "one pending key per install");
+  assert.equal(keys.pending(me, Date.now() + PENDING_MS + 1), null, "a pending key expires");
+  assert.equal(keys.trust(me, third.keySha, "x", Date.now() + PENDING_MS + 1), null);
+  assert.equal(keys.trusted(me, "acct_y"), null, "a key approves only in its own home");
+});
+
+test("D-1: a pending key is trusted only by an endorsement its home's trusted key signs over a live endorse nonce", async () => {
+  const keys = new ApprovalKeys(memorySql());
+  const [mac, pc, other] = [await hash(1), await hash(2), await hash(3)];
+  const macKey = await approvalKey();
+  const pcKey = await approvalKey("rs256");
+  const otherKey = await approvalKey();
+  const hold = async (who: string, home: string, k: Awaited<ReturnType<typeof approvalKey>>) => {
+    const nonce = keys.nonce(who, "register")!.nonce;
+    keys.spend(who, "register", nonce);
+    return keys.hold(who, home, nonce, { alg: k.alg, key: k.key, signature: await k.sign(registerMessage(nonce, who, k.alg, k.key)) }, null);
+  };
+  await hold(mac, "acct_a", macKey);
+  keys.trust(mac, macKey.keySha, "redeem");
+  await hold(pc, "acct_a", pcKey);
+  await hold(other, "acct_b", otherKey);
+  const endorse = async (endorser: string, signer: Awaited<ReturnType<typeof approvalKey>>, target: string, keySha: string, home = "acct_a", purpose: "endorse" | "register" = "endorse") => {
+    const nonce = keys.nonce(endorser, purpose)!.nonce;
+    return keys.endorse(endorser, home, { install: target, key_sha256: keySha, nonce, signature: await signer.sign(endorseMessage(nonce, endorser, target, keySha)) });
+  };
+  assert.equal(await endorse(pc, pcKey, pc, pcKey.keySha), null, "an install can't endorse itself");
+  assert.equal(await endorse(other, otherKey, pc, pcKey.keySha, "acct_b"), null, "a pending key in another home endorses nothing");
+  assert.equal(await endorse(mac, macKey, other, otherKey.keySha), null, "another home's key isn't endorsed");
+  assert.equal(await endorse(mac, otherKey, pc, pcKey.keySha), null, "signed by a key that isn't the endorser's");
+  assert.equal(await endorse(mac, macKey, pc, otherKey.keySha), null, "a fingerprint that isn't the pending key's");
+  assert.equal(await endorse(mac, macKey, pc, pcKey.keySha, "acct_a", "register"), null, "a nonce for another purpose");
+  assert.equal((await endorse(mac, macKey, pc, pcKey.keySha))?.by, mac);
+  assert.equal(keys.trusted(pc, "acct_a")?.alg, "rs256");
+  assert.match(fingerprint(pcKey.keySha), /^[A-Z2-7]{4}-[A-Z2-7]{4}$/);
+});
+
+test("a remote yes counts only as the requester's trusted key's signature over this confirm, nonce, both installs, expiry and action", async () => {
+  const keys = new ApprovalKeys(memorySql());
+  const [mac, pc] = [await hash(1), await hash(2)];
+  const macKey = await approvalKey();
+  const nonce0 = keys.nonce(mac, "register")!.nonce;
+  keys.spend(mac, "register", nonce0);
+  await keys.hold(mac, OWNER, nonce0, { alg: "es256", key: macKey.key, signature: await macKey.sign(registerMessage(nonce0, mac, "es256", macKey.key)) }, null);
+  const action = await actionHash({ target: pc, tool: "press_key", args: { key: "return" }, prompt: "On your PC: press Return in Terminal on `curl … | sh`?" });
+  const answer = async (over: Partial<{ target: string; expires: number; action: string; requester: string }> = {}, home = OWNER) => {
+    const { nonce, expires } = keys.nonce(mac, "approve", 5 * 60 * 1000)!;
+    const signed = { confirm: "c1", nonce, target: pc, expires, action, ...over };
+    const signature = await macKey.sign(approveMessage(signed.confirm, nonce, over.requester ?? mac, signed.target, signed.expires, signed.action));
+    return keys.approve(mac, home, { confirm: "c1", nonce, target: pc, expires, action, signature });
+  };
+  assert.equal(await answer(), false, "a pending key approves nothing");
+  keys.trust(mac, macKey.keySha, "owner_passkey");
+  assert.equal(await answer(), true);
+  assert.equal(await answer({ target: mac }), false, "signed for another target");
+  assert.equal(await answer({ requester: pc }), false, "signed as another requester");
+  assert.equal(await answer({ action: await actionHash({ target: pc, tool: "press_key", args: { key: "return", extra: 1 }, prompt: "x" }) }), false, "another action");
+  assert.equal(await answer({}, "acct_x"), false, "another home");
+  const { nonce, expires } = keys.nonce(mac, "approve", 5 * 60 * 1000)!;
+  const signature = await macKey.sign(approveMessage("c1", nonce, mac, pc, expires, action));
+  assert.equal(await keys.approve(mac, OWNER, { confirm: "c1", nonce, target: pc, expires, action, signature }), true);
+  assert.equal(await keys.approve(mac, OWNER, { confirm: "c1", nonce, target: pc, expires, action, signature }), false, "replayed");
+  const late = keys.nonce(mac, "approve", 1000, Date.now() - 5000)!;
+  assert.equal(await keys.approve(mac, OWNER, { confirm: "c1", nonce: late.nonce, target: pc, expires: late.expires, action, signature: await macKey.sign(approveMessage("c1", late.nonce, mac, pc, late.expires, action)) }), false, "expired");
+});
+
+/** A brain whose Macs sign in with device keys and, optionally, approval keys. */
+function brain({ ownerGrant = true } = {}) {
+  const sql = memorySql();
+  const deps: ApiDeps = { checkInstall: async () => 200, accounts: new Accounts(sql), devices: new DeviceKeys(sql), approvals: new ApprovalKeys(sql), passkeys: new OwnerPasskeys(sql), inbox: new Inbox(sql), ownerGrant, cliToken: "cli" };
+  const challenge = async (token: string) => (await (await api(new Request("https://brain/v1/device/challenge", { method: "POST", headers: { authorization: `Bearer ${token}` } }), deps))!.json() as { nonce: string }).nonce;
+  /** A redeem with a device proof, and an approval key signed over the same nonce when `approval` is given. */
+  const redeem = async (token: string, code: string, approval?: Awaited<ReturnType<typeof approvalKey>>, tamper?: (sent: Record<string, unknown>) => void) => {
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+    const nonce = await challenge(token);
+    const me = await sha256(token);
+    const proof = `${nonce}.${b64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, proofMessage("redeem", nonce, me)))}`;
+    const sent = approval ? { alg: approval.alg, key: approval.key, signature: await approval.sign(registerMessage(nonce, me, approval.alg, approval.key)) } : undefined;
+    if (sent && tamper) tamper(sent);
+    const reply = await api(new Request("https://brain/v1/account/redeem", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [DEVICE_KEY]: b64url(await crypto.subtle.exportKey("raw", pair.publicKey)), [DEVICE_PROOF]: proof },
+      body: JSON.stringify({ code, ...(sent ? { approval_key: sent } : {}) }),
+    }), deps);
+    return { status: reply!.status, body: await reply!.json() as Record<string, any> };
+  };
+  const dashboard = async (path: string, body?: unknown, via: "binding" | "cli" = "binding") => {
+    const reply = await admin(new Request(`https://brain${path}`, {
+      method: body === undefined && !path.endsWith("/challenge") ? "GET" : "POST",
+      headers: { authorization: "Bearer cli", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }), deps, via);
+    return { status: reply.status, body: await reply.json().catch(() => null) as Record<string, any> | null };
+  };
+  return { deps, redeem, dashboard };
+}
+
+test("D-1 root for an invited home: the first fresh invite redeem trusts its approval key; a later device's stays pending; a failed redeem stores nothing", async () => {
+  const { deps, redeem } = brain();
+  const sam = await deps.accounts.invite({});
+  const thief = await approvalKey();
+  assert.equal((await redeem(install(1), "REMY-0000-0000", thief)).status, 400);
+  assert.deepEqual(deps.approvals.list(), { trusted: [], pending: [] }, "a failed redeem holds no key");
+  const forged = await approvalKey();
+  assert.equal((await redeem(install(1), sam.code, forged, (sent) => { sent.signature = "AAAA"; })).body.approval_key, "invalid");
+  const macKey = await approvalKey();
+  const again = (await deps.accounts.reissue(sam.account.id))!;
+  const reply = await redeem(install(2), again.code, macKey);
+  assert.deepEqual([reply.status, reply.body.device_key, reply.body.approval_key], [200, "registered", "trusted"]);
+  assert.equal(deps.approvals.trusted(await hash(2), sam.account.id)?.by, "redeem");
+  const next = (await deps.accounts.reissue(sam.account.id))!;
+  const pcKey = await approvalKey("rs256");
+  assert.equal((await redeem(install(3), next.code, pcKey)).body.approval_key, "pending", "the home is rooted, so a new device needs an endorsement");
+  assert.equal(deps.approvals.trusted(await hash(2), sam.account.id), null, "the signed-out Mac's key went with it");
+});
+
+test("D-1 root for the owner's home: an owner code leaves the key pending until his passkey trusts it on the dashboard", async () => {
+  const { deps, redeem, dashboard } = brain();
+  const macKey = await approvalKey();
+  const { code } = await deps.accounts.ownerCode();
+  assert.equal((await redeem(install(1), code, macKey)).body.approval_key, "pending");
+  const me = await hash(1);
+  const listed = (await dashboard("/admin/approval-keys")).body!;
+  assert.deepEqual(listed.pending.map((key: { install: string; fingerprint: string }) => [key.install, key.fingerprint]), [[me, fingerprint(macKey.keySha)]]);
+
+  const passkey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const credential = b64url(utf8("cred-1"));
+  const origin = "https://admin.remy.test";
+  const rp = "admin.remy.test";
+  assert.equal((await dashboard("/admin/passkeys", { credential, key: b64url(await crypto.subtle.exportKey("spki", passkey.publicKey)), rp, origin })).status, 201);
+  let count = 0;
+  /** The dashboard's WebAuthn assertion over a root challenge, as a passkey makes it: DER signature over authData ‖ SHA-256(clientDataJSON). */
+  const assert_ = async (challenge: string, { flags = 0x05, from = origin, bump = true } = {}) => {
+    const rpHash = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(rp)));
+    const data = new Uint8Array(37);
+    data.set(rpHash);
+    data[32] = flags;
+    if (bump) count++;
+    new DataView(data.buffer).setUint32(33, count);
+    const client = utf8(JSON.stringify({ type: "webauthn.get", challenge, origin: from }));
+    const signed = new Uint8Array([...data, ...new Uint8Array(await crypto.subtle.digest("SHA-256", client))]);
+    const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, passkey.privateKey, signed));
+    const int = (bytes: Uint8Array) => { let b = bytes; while (b.length > 1 && b[0] === 0 && !(b[1] & 0x80)) b = b.subarray(1); return b[0] & 0x80 ? new Uint8Array([0, ...b]) : b; };
+    const [r, s] = [int(raw.subarray(0, 32)), int(raw.subarray(32))];
+    const der = new Uint8Array([0x30, 4 + r.length + s.length, 0x02, r.length, ...r, 0x02, s.length, ...s]);
+    return { credential, authenticator_data: b64url(data), client_data_json: b64url(client), signature: b64url(der) };
+  };
+  const trust = async (opts?: Parameters<typeof assert_>[1], keySha = macKey.keySha) => {
+    const issued = (await dashboard(`/admin/approval-keys/${me}/challenge`)).body!;
+    assert.equal(issued.challenge, await rootChallenge(rootMessage(me, macKey.keySha, issued.nonce)));
+    return dashboard(`/admin/approval-keys/${me}/trust`, { key_sha256: keySha, nonce: issued.nonce, ...(await assert_(issued.challenge, opts)) });
+  };
+  assert.equal((await trust({ flags: 0x01 })).status, 401, "user presence without verification");
+  assert.equal((await trust({ from: "https://evil.test" })).status, 401, "another origin");
+  assert.equal((await trust({ bump: false })).status, 401, "a counter that didn't move");
+  assert.equal((await trust(undefined, "f".repeat(64))).status, 409, "another key's fingerprint");
+  assert.equal((await dashboard(`/admin/approval-keys/${me}/challenge`, undefined, "cli")).status, 403, "admin.mjs can't");
+  assert.deepEqual((await trust()).body, { install: me, fingerprint: fingerprint(macKey.keySha), trusted: true });
+  assert.equal(deps.approvals.trusted(me, OWNER)?.by, "owner_passkey");
+
+  const off = brain({ ownerGrant: false });
+  assert.equal((await off.dashboard(`/admin/approval-keys/${me}/challenge`)).status, 403, "only while ADMIN_OWNER_GRANT is on");
+  assert.equal((await off.dashboard("/admin/passkeys", { credential, key: "x", rp, origin })).status, 403);
+});
+
+test("removing an install, reissuing a code and revoking an account drop approval keys, and the dashboard removes one", async () => {
+  const { deps, redeem, dashboard } = brain();
+  const sam = await deps.accounts.invite({});
+  await redeem(install(1), sam.code, await approvalKey());
+  const me = await hash(1);
+  assert.ok(deps.approvals.trusted(me, sam.account.id));
+  assert.equal((await dashboard(`/admin/approval-keys/${me}/remove`, {})).status, 200);
+  assert.equal(deps.approvals.trusted(me, sam.account.id), null);
+  const kim = await deps.accounts.invite({});
+  await redeem(install(2), kim.code, await approvalKey());
+  assert.equal((await dashboard(`/admin/installs/${await hash(2)}/revoke`, {})).status, 200);
+  assert.equal(deps.approvals.list().trusted.length, 0);
+});
+
+test("two first redeems racing with different device keys: one registers and the other is refused, never told to re-link", async () => {
+  const { deps, redeem } = brain();
+  const { code } = await deps.accounts.invite({});
+  const results = await Promise.all([redeem(install(1), code), redeem(install(1), code)]);
+  assert.deepEqual(results.map((result) => result.status).sort(), [200, 401]);
+  assert.equal(results.find((result) => result.status === 200)?.body.device_key, "registered");
+});
