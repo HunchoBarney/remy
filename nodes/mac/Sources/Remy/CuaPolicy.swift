@@ -153,6 +153,7 @@ enum CuaPolicy {
         if command, Set(keys).isSuperset(of: ["shift", "d"]) { return (.send, "\u{2318}\u{21E7}D", "send") }
         if command, !Set(keys).isDisjoint(with: ["delete", "backspace", "forward_delete", "forwarddelete"]) { return (.delete, "\u{2318}Delete", "delete") }
         let returns: Set<String> = ["return", "enter", "kp_enter"]
+        if !keys.isEmpty, keys.isSubset(of: returns.union(["space"])), let consequence = Consequence.of(control: label) { return (consequence, label, label) }
         guard keys.contains(where: returns.contains) else { return nil }
         let modifiers = keys.subtracting(returns)
         let field = " " + normalize(label.lowercased()) + " "

@@ -1,14 +1,13 @@
 import Foundation
 
 /// The person's own shortcuts, run by name through /usr/bin/shortcuts in
-/// the background, from any folder. A shortcut can send or delete, so one
-/// Remy hasn't run before asks the person first; after a yes it runs
-/// without asking. Shortcuts run by identifier, so the one asked about is
+/// the background, from any folder. A shortcut can send, post, pay or
+/// delete, and its actions can change after a yes, so every run asks the
+/// person first. Shortcuts run by identifier, so the one asked about is
 /// the one that runs.
 enum ShortcutsTool {
     static let names: Set<String> = ["list_shortcuts", "run_shortcut"]
     private static let binary = "/usr/bin/shortcuts"
-    private static let ranKey = "shortcutsRunByRemy"
 
     @MainActor
     static func run(_ tool: String, _ args: [String: JSONValue], confirm: (String) -> NodeResult?) async -> NodeResult {
@@ -24,8 +23,7 @@ enum ShortcutsTool {
         let matches = shortcuts.filter { $0.name.compare(asked, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
         guard let shortcut = matches.first else { return .failed("There's no shortcut called “\(asked)”.") }
         guard matches.count == 1 else { return .failed("\(matches.count) shortcuts are called “\(shortcut.name)”; rename one in Shortcuts so I run the right one.") }
-        var ran = Set(UserDefaults.standard.stringArray(forKey: ranKey) ?? [])
-        if !ran.contains(shortcut.id), let stop = confirm("Run your shortcut “\(shortcut.name)”? I haven't run it before.") { return stop }
+        if let stop = confirm(question(shortcut.name, input: args["input"]?.string ?? "")) { return stop }
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("remy-shortcut-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
@@ -38,10 +36,13 @@ enum ShortcutsTool {
         }
         let result = await exec(arguments, timeout: .seconds(25))
         guard result.ok else { return .failed("“\(shortcut.name)” failed: \(result.error).") }
-        ran.insert(shortcut.id)
-        UserDefaults.standard.set(Array(ran), forKey: ranKey)
         let said = (try? String(contentsOf: output, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return NodeResult(text: said.isEmpty ? "Ran “\(shortcut.name)”." : "Ran “\(shortcut.name)”. It output: \(said.prefix(2000))")
+    }
+
+    static func question(_ name: String, input: String = "") -> String {
+        let given = input.isEmpty ? "" : " with \u{201C}\(input.prefix(300))\u{201D}"
+        return "Run your shortcut \u{201C}\(name)\u{201D}\(given)? It does whatever its actions do, which can send, post, pay or delete. Say \u{201C}yes\u{201D}, or \u{201C}not yet\u{201D}."
     }
 
     /// Lines like `Name (UUID)` as name and identifier.
