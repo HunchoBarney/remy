@@ -110,4 +110,5 @@ test("the brain client sends the admin token, keeps hashes to a 12-character pre
   await source.revokeInstall("acct_" + "1".repeat(20), "a1b2c3d4e5f6");
   assert.ok(calls.includes(`POST /admin/installs/${full}/revoke Bearer tok`));
   await assert.rejects(source.ownerCode(), { code: "not_on_brain_yet" });
+  await assert.rejects(source.revoke("acct_" + "1".repeat(20)), { status: 502, code: "not_deleted" });
 });
