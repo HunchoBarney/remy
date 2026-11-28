@@ -27,6 +27,8 @@ final class LocalConsent {
         var yes: (run: String, at: ContinuousClock.Instant)?
     }
     private var open: [String: Ask] = [:]
+    /// What the person said or typed for each recent request, by its id: the only words that can name a command (CodeSurfaces).
+    private var words: [(run: String, text: String)] = []
     /// A clock that never goes back, whatever the Mac's date is set to.
     var now: () -> ContinuousClock.Instant = { .now }
 
@@ -44,6 +46,7 @@ final class LocalConsent {
     /// request, and drops every question. A fuller transcript of the same
     /// request replaces the first one's answer.
     func heard(_ text: String, run: String) {
+        words = (words.filter { $0.run != run } + [(run, text)]).suffix(16)
         guard Self.isYes(text) else { return clear() }
         approve(run: run)
     }
@@ -59,6 +62,9 @@ final class LocalConsent {
         open[token] = nil
         return true
     }
+
+    /// The person's own words for request `run`, when this Mac heard or saw them.
+    func said(_ run: String?) -> String? { words.last { $0.run == run }?.text }
 
     /// The person said no, or the question expired: nothing asked so far can be approved.
     func clear() { open.removeAll() }
