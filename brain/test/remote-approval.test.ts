@@ -92,6 +92,19 @@ test("an ordinary remote yes is bound to the action the brain holds: changed arg
   assert.equal(await remoteYes(keys, { ...held, ...fields, args: { n: Infinity } }, undefined, false), "refused", "args JCS can't hash");
 });
 
+test("opaque browser input needs step-up; a send in known webmail does not", () => {
+  const action = step({ tool: "computer", said: "other", prompt: "Press Continue?", app: "chrome.exe" });
+  assert.equal(pays(action), true, "the address bar wasn't readable");
+  assert.equal(pays({ ...action, app: "com.apple.Safari", host: "example.test" }), true);
+  assert.equal(pays({ ...action, app: "", host: "example.test" }), true);
+  assert.equal(pays({ ...action, host: "mail.google.com" }), true, "the control is opaque even on webmail");
+  const send = { ...action, said: "send", prompt: "Send the message to Sam?" };
+  assert.equal(pays({ ...send, app: "mail.exe" }), false);
+  assert.equal(pays({ ...send, host: "mail.google.com" }), false);
+  assert.equal(pays({ ...send, host: "mail.google.com.example.test" }), true);
+  assert.equal(pays({ ...send, host: "mail.google.com", prompt: "Send payment?" }), true);
+});
+
 test("A-3: a pay-tier yes is the requester's approval key over the brain's own confirm, nonce, installs, expiry and action, once", async () => {
   const { keys, sign } = await trustedRequester();
   const held = step({ tool: "AMAZON_PLACE_ORDER", args: { cart: "c-9" }, prompt: "Place the order for $42 on your PC?" });
