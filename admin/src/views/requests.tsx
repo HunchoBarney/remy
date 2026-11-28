@@ -19,7 +19,7 @@ export function RequestsView() {
   const show = filter.outcome ?? "problems";
   const query = new URLSearchParams(Object.entries({ ...filter, outcome: show === "all" ? undefined : show }).filter((entry): entry is [string, string] => !!entry[1])).toString();
   const { data, error, reload } = useResource<{ requests: RequestRow[] | null }>(`/api/requests?${query}`);
-  const [open, setOpen] = useState<string>();
+  const [open, setOpen] = useState<{ id: string; home: string }>();
   const set = (changes: Record<string, string | undefined>) => go("requests", { ...filter, outcome: show, ...changes });
   const person = data?.requests?.find((row) => row.home === filter.home)?.person;
 
@@ -53,7 +53,7 @@ export function RequestsView() {
               {data.requests.map((row) => {
                 const [label, tone] = OUTCOME[row.outcome];
                 return (
-                  <tr key={row.id} tabIndex={0} onClick={() => setOpen(row.id)} onKeyDown={(event) => (event.key === "Enter" || event.key === " ") && (event.preventDefault(), setOpen(row.id))}
+                  <tr key={row.id} tabIndex={0} onClick={() => setOpen({ id: row.id, home: row.home })} onKeyDown={(event) => (event.key === "Enter" || event.key === " ") && (event.preventDefault(), setOpen({ id: row.id, home: row.home }))}
                     className="cursor-default border-b border-line transition-colors duration-100 last:border-0 hover:bg-sunk/70 focus-visible:bg-sunk">
                     <td className="py-2.5 pl-5 text-muted" title={time(row.at)}>{ago(row.at)}</td>
                     <td>{row.person}</td>
@@ -70,14 +70,14 @@ export function RequestsView() {
           {!data.requests.length && <Empty>Nothing here</Empty>}
         </div>
       )}
-      {open && <RequestCard key={open} id={open} onClose={() => setOpen(undefined)} />}
+      {open && <RequestCard key={`${open.home} ${open.id}`} id={open.id} home={open.home} onClose={() => setOpen(undefined)} />}
     </Card>
   );
 }
 
 /** One request: its steps with their timings, where it failed and why, and its words only if the tester attached it to feedback. */
-export function RequestCard({ id, onClose }: { id: string; onClose: () => void }) {
-  const { data, error, reload } = useResource<RequestDetail>(`/api/requests/${encodeURIComponent(id)}`);
+export function RequestCard({ id, home, onClose }: { id: string; home?: string; onClose: () => void }) {
+  const { data, error, reload } = useResource<RequestDetail>(`/api/requests/${encodeURIComponent(id)}${home ? `?home=${encodeURIComponent(home)}` : ""}`);
   const [open, setOpen] = useState(true);
   const close = (next: boolean) => (setOpen(next), !next && setTimeout(onClose, 150));
   const longest = Math.max(1, ...(data?.stepList ?? []).map((step) => step.ms));

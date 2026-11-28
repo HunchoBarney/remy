@@ -52,8 +52,8 @@ export const keysFetch = (env: KeysEnv) => (request: Request) => (env.KEYS ? env
 /** What Remy says when jarvis-keys refused a call for a limit, a burst of requests or a revoked install; undefined for any other failure. */
 export function limitReply(error: unknown): string | undefined {
   switch ((error as { code?: unknown } | null)?.code) {
-    case "daily_limit": return "I've reached today's usage limit for this Mac, so I can't do that until it resets.";
-    case "monthly_limit": return "I've reached this month's usage limit for this Mac, so I can't do that until next month.";
+    case "daily_limit": return "You've reached today's limit. It resets at midnight UTC.";
+    case "monthly_limit": return "I've paused tasks until your plan renews. You can upgrade in Settings to keep going.";
     case "service_daily_limit": return "Remy's service has reached its limit for today, so I can't do that right now.";
     case "revoked": return "This Mac's access to Remy has been turned off.";
     case "rate_limited": return "Too many requests at once. Try again in a moment.";

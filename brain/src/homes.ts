@@ -1,3 +1,5 @@
+import type { Plan } from "./plans.ts";
+
 /**
  * Which home a node connection belongs to. A Mac proves itself with its
  * jarvis-keys install token, which the brain checks with jarvis-keys and
@@ -22,13 +24,15 @@ export const INVITE_REQUIRED = "invite_required";
 export type InstallTier = "developer" | "member" | "none";
 /** An install as jarvis-keys' InstallAdmin takes it: its raw token, or its token's SHA-256 in lowercase hex, which is all the brain keeps. */
 export type InstallRef = string | { tokenHash: string };
+/** jarvis-keys' plan for a `member` install, which sets its Live minutes; null is a member on no plan (a free beta tester) and every other tier. */
 export type InstallState =
-  | { ok: true; installID: string; tier: string | null; revoked: boolean }
-  | { ok: false; error: "unknown_install" | "unknown_tier" };
+  | { ok: true; installID: string; tier: string | null; plan: Plan | null; revoked: boolean }
+  | { ok: false; error: "unknown_install" | "unknown_tier" | "unknown_plan" };
 
 /** jarvis-keys' InstallAdmin entrypoint, reached only over the KEYS_ADMIN service binding. Each call is idempotent; a throw is a transport failure to retry. */
 export interface InstallAdmin {
-  setTier(install: InstallRef, tier: InstallTier): Promise<InstallState>;
+  /** A plan is only for `member`; leaving it out puts the install on no plan, so each member call passes its account's current one. */
+  setTier(install: InstallRef, tier: InstallTier, plan?: Plan): Promise<InstallState>;
   revoke(install: InstallRef): Promise<InstallState>;
   getInstall(install: InstallRef): Promise<InstallState>;
 }
