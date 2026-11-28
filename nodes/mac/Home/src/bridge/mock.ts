@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, Device, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, Device, DeviceState, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -411,6 +411,8 @@ export const PC = "8f38e5dcd84a0b2c4d6e8f1a3b5c7d9e0f2a4b6c8d0e1f3a5b7c9d1e3f5a7
 export const PHONE = "3c1d9e7a5b2f4c6d8e0a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3e"
 export const TV = "b7e2c4a6d8f0e1c3a5b7d9f1e3c5a7b9d1f3e5c7a9b1d3f5e7c9a1b3d5f7e9a1"
 
+const tracks = ["Deep Focus", "Brain Food", "Peaceful Piano", "Lo-Fi Beats"]
+
 const frames = ["desk-1", "desk-2", "desk-3"].map((f) => `${import.meta.env.BASE_URL}frames/${f}.jpg`)
 const deskSteps = ["Reading Wirecutter's pick", "Checking prices on Amazon", "Reading r/StandingDesk", "Writing the note"]
 
@@ -532,7 +534,7 @@ export class MockBrain implements Bridge {
       this.pendingBoot.push(message)
       return
     }
-    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "feedback.send", "tv.settings", "tv.forget"]
+    const writes = ["device.control", "reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "feedback.send", "tv.settings", "tv.forget"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
       const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
@@ -569,7 +571,21 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
       case "devices.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Remy can't reach its home to check your devices." }, 400)
+        this.emit({ type: "device.state", states: Object.values(this.states) }, 250)
         return this.emit({ type: "devices", id: message.id, devices: d.devices }, 250)
+      case "device.control": {
+        const cur = this.states[message.device_id] ?? { device_id: message.device_id }
+        const a = message.action
+        const next: DeviceState = { ...cur }
+        if ((a === "play" || a === "pause") && cur.playing) next.playing = { ...cur.playing, paused: a === "pause" }
+        if (a === "volume") next.volume = Math.max(0, Math.min(100, message.level ?? cur.volume ?? 30)), next.muted = false
+        if (a === "mute" || a === "unmute") next.muted = a === "mute"
+        if (a === "power") next.power = !(cur.power ?? true)
+        if ((a === "next" || a === "previous") && cur.playing) next.playing = { ...cur.playing, title: tracks[(tracks.indexOf(cur.playing.title) + (a === "next" ? 1 : tracks.length - 1)) % tracks.length] ?? cur.playing.title, paused: false }
+        this.states = { ...this.states, [message.device_id]: next }
+        this.emit({ type: "ok", id: message.id }, 120)
+        return this.emit({ type: "device.state", states: [next] }, 120)
+      }
       case "apps.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Connected apps are unavailable while Remy is offline." }, 400)
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 300)
@@ -892,6 +908,10 @@ export class MockBrain implements Bridge {
     }, 7000)
   }
 
+  states: Record<string, DeviceState> = {
+    [TV]: { device_id: TV, playing: { app: "YouTube", title: "lofi hip hop radio – beats to relax/study to", art: import.meta.env.BASE_URL + "art/lofi.svg" }, volume: 18, power: true },
+    [MAC]: { device_id: MAC, playing: { app: "Spotify", title: "Deep Focus", paused: true }, volume: 42 },
+  }
   /** The brain's devices push when a device connects or drops: flips the PC. */
   togglePC() {
     this.data.devices = this.data.devices.map((x) => (x.id === PC ? (x.online ? { ...x, online: false, seen_at: clock() } : { ...x, online: true, seen_at: undefined }) : x))

@@ -8,6 +8,9 @@ export type Connection = "online" | "connecting" | "offline"
 /** device_id: the Device.id the action ran on (proposed to JARA-165; mocked until agreed). */
 export interface TurnAction { tool?: string; app?: string; summary: string; device_id?: string }
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"
+/** Proposed (JARA-177, not in the brain yet): what a device is playing and its volume, from the TV tool's status and the Mac's media now_playing. */
+export interface DeviceState { device_id: string; playing?: { app: string; title: string; art?: string; paused?: boolean }; volume?: number; muted?: boolean; power?: boolean }
+export type DeviceAction = "play" | "pause" | "next" | "previous" | "volume" | "mute" | "unmute" | "power"
 /** A device in this home (JARA-165's devices.list and devices push). id is the install's sha256; seen_at is when an offline device was last connected, left out while it's online. */
 export interface Device { id: string; kind?: DeviceKind; name: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
 export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; actions?: TurnAction[] }
@@ -83,6 +86,7 @@ export type BrainIn =
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
   | { type: "devices"; id?: string; devices: Device[] }
+  | { type: "device.state"; states: DeviceState[] }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
   | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[]; failed?: { item: string; error: string }[] }
   | ({ type: "place" } & Place)
@@ -122,6 +126,7 @@ export type BrainOut =
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
   | { type: "devices.list"; id: string }
+  | { type: "device.control"; id: string; device_id: string; action: DeviceAction; level?: number }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[] }

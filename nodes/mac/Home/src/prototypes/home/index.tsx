@@ -2,13 +2,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import type { View } from "@/shell"
 import { useClient, useRemyState } from "@/state"
-import { Orbit } from "./orbit"
-import { Relay } from "./relay"
+import { Home } from "@/views/home"
+import { Calm } from "./calm"
+import { Together } from "./together"
 import "./proto.css"
 
 const variants = [
-  { name: "Orbit", render: Orbit },
-  { name: "Relay", render: Relay },
+  { name: "OG", render: Home },
+  { name: "Calm", render: Calm },
+  { name: "Together", render: Together },
 ]
 
 const initial = () => {
@@ -18,7 +20,7 @@ const initial = () => {
 let chosen = initial()
 
 /** The prototype picker (skills/prototype PICKER.md, verbatim): numbers or arrows switch, ?v= keeps the pick. Toasts own bottom-centre, so it sits on top. */
-function Picker({ current, set }: { current: number; set: (i: number) => void }) {
+function Picker({ current, set, before, setBefore }: { current: number; set: (i: number) => void; before: boolean; setBefore: (on: boolean) => void }) {
   const nav = useRef<HTMLElement>(null)
   const items = useRef<(HTMLButtonElement | null)[]>([])
   const [ready, setReady] = useState(false)
@@ -36,19 +38,22 @@ function Picker({ current, set }: { current: number; set: (i: number) => void })
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return
       if (document.querySelector("[role=dialog]")) return
       const n = parseInt(e.key, 10)
-      if (n >= 1 && n <= variants.length) set(n - 1)
+      if (e.key === "b" || e.key === "B") setBefore(!before)
+      else if (n >= 1 && n <= variants.length) set(n - 1)
       else if (e.key === "ArrowRight") set((current + 1) % variants.length)
       else if (e.key === "ArrowLeft") set((current - 1 + variants.length) % variants.length)
     }
     document.addEventListener("keydown", onKey)
     return () => document.removeEventListener("keydown", onKey)
-  }, [current, set])
+  }, [current, set, before, setBefore])
   return createPortal(
     <nav ref={nav} className="proto-picker" data-position="top" data-ready={ready || undefined} aria-label="Prototype variants">
       <span className="proto-picker-highlight" aria-hidden style={{ width: box.w, transform: "translateX(" + box.x + "px)" }} />
       {variants.map((v, i) => (
         <button key={v.name} ref={(el) => { items.current[i] = el }} className="proto-picker-item" data-active={i === current || undefined} aria-current={i === current ? "true" : undefined} onClick={() => set(i)}>{v.name}</button>
       ))}
+      <span className="proto-picker-divider" aria-hidden />
+      <button className="proto-picker-item" aria-pressed={before} data-active={before || undefined} title="Show the OG (B)" onClick={() => setBefore(!before)}>{before ? "Showing OG" : "Before"}</button>
     </nav>,
     document.body
   )
@@ -66,11 +71,12 @@ export function HomeProto({ go }: { go: (view: View) => void }) {
     url.searchParams.set("v", String(i + 1))
     history.replaceState(null, "", url)
   }
-  const Variant = variants[current].render
+  const [before, setBefore] = useState(false)
+  const Variant = before ? Home : variants[current].render
   return (
     <>
-      <Variant key={current} go={go} />
-      <Picker current={current} set={set} />
+      <Variant key={before ? "og" : current} go={go} />
+      <Picker current={current} set={set} before={before} setBefore={setBefore} />
     </>
   )
 }

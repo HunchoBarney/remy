@@ -1,6 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
+import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, Tv, TvBrand, TvPairState, VoiceState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 
@@ -36,6 +36,8 @@ export interface RemyState {
   settings: Settings | null
   /** The home's devices, from devices.list and every devices push; null until the first answer. */
   devices: Device[] | null
+  /** Proposed: what each device is playing and its volume, by Device.id. */
+  deviceStates: Record<string, DeviceState>
   /** This home's plan this month; null for a beta tester or the owner, who have no plan. */
   usage: PlanUsage | null
   /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
@@ -80,6 +82,7 @@ const initial: RemyState = {
   tasks: null,
   settings: null,
   devices: null,
+  deviceStates: {},
   usage: null,
   planEvent: null,
   tv: { found: [], scanning: false, pairing: null },
@@ -357,6 +360,8 @@ export class RemyClient {
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)
         return this.set({ turns: s.turns.filter((turn) => !list(message.turns, []).includes(turn.id)) })
+      case "device.state":
+        return this.set({ deviceStates: { ...s.deviceStates, ...Object.fromEntries(message.states.map((x) => [x.device_id, x])) } })
       case "devices":
         if (message.id) this.pending.delete(message.id)
         this.clearError("devices")
