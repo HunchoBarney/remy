@@ -251,7 +251,7 @@ function directory(spend = new Spend(memorySql()), caps: Caps = DEFAULT_CAPS) {
     idFromName: (name: string) => name,
     get: () => ({
       spendCheck: async (home: string, hold?: number) => spend.check(home, caps, hold),
-      spendCharge: async (home: string, cents: number) => spend.charge(home, cents),
+      spendCharge: async (home: string, cents: number, hold = 0, heldAt = Date.now()) => spend.settle(home, cents, hold, heldAt),
       callsTake: async (home: string, service: Service, count: number) => spend.take(home, service, count, caps),
     }),
   };
@@ -1929,4 +1929,59 @@ test("JARA-139-12: a model call let through settles its hold exactly once: its c
   refuse = "beta_daily_limit";
   await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
   assert.equal(charged.length, 2);
+});
+
+test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({})) as typeof fetch;
+  try {
+    const shared = directory();
+    const tester = "acct_" + "3".repeat(20);
+    const { instance } = home({ DIRECTORY: shared });
+    const send = (instance as any).metered("composio", tester) as typeof fetch;
+    await Promise.all(Array.from({ length: 25 }, () => send("https://backend.composio.dev/api/v3.1/x", { method: "POST" })));
+    assert.equal(shared.spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls?.composio, 30);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("JARA-139-07: a calendar read refused by the meter tells the window why instead of showing an empty calendar", async () => {
+  const original = globalThis.fetch;
+  let listed = false;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "googlecalendar", name: "Google Calendar", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      if (String(init?.body).includes("GOOGLECALENDAR_LIST_CALENDARS")) listed = true;
+      return Response.json({ result_type: "completed", data: { data: { items: [{ id: "primary", summary: "Me", primary: true, accessRole: "owner" }] }, successful: true } });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const DIRECTORY = { idFromName: (name: string) => name, get: () => ({
+      callsTake: async () => (listed ? { granted: 0, refused: "beta_daily_limit" } : { granted: 1 }),
+    }) };
+    const tester = "acct_" + "2".repeat(20);
+    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", DIRECTORY });
+    ws.serializeAttachment({ home: tester });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    await say({ type: "calendar.get", id: "c1", from: Date.UTC(2027, 0, 1), to: Date.UTC(2027, 0, 2) });
+    assert.ok(listed);
+    assert.deepEqual(sent.filter((message) => message.id === "c1"), [{ type: "error", id: "c1", error: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC." }]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("JARA-139-12: a model call over midnight UTC gives its hold back to the day it was taken", () => {
+  const spend = new Spend(memorySql());
+  const tester = "acct_" + "1".repeat(20);
+  const heldAt = Date.UTC(2027, 0, 1, 23, 59);
+  const now = Date.UTC(2027, 0, 2, 0, 1);
+  assert.equal(spend.check(tester, DEFAULT_CAPS, 5, heldAt), undefined);
+  spend.settle(tester, 1, 5, heldAt, now);
+  assert.equal(spend.usage(DEFAULT_CAPS, heldAt).homes.find((row) => row.home === tester)?.cents ?? 0, 0);
+  assert.equal(spend.usage(DEFAULT_CAPS, now).homes.find((row) => row.home === tester)?.cents, 1);
 });

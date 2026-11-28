@@ -231,9 +231,9 @@ export class Directory extends DurableObject<Env> {
     return this.spend.check(home, caps(this.env), hold);
   }
 
-  /** Adds what one model call cost to a home's day, less what its check held. */
-  spendCharge(home: string, cents: number): void {
-    this.spend.charge(home, cents);
+  /** Adds what one model call cost to a home's day, and gives back the `hold` its check took at `heldAt`. */
+  spendCharge(home: string, cents: number, hold = 0, heldAt = Date.now()): void {
+    this.spend.settle(home, cents, hold, heldAt);
   }
 
   /** Takes up to `count` of a home's calls to a paid service for today (src/spend.ts). */
@@ -299,6 +299,8 @@ export class Home extends DurableObject<Env> {
   private inboxScan?: { at: number; scan: Scan };
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
   private allowances = new Map<Service, { day: string; left: number }>();
+  /** The Directory take in flight for each service, which calls that find the allowance empty wait on together. */
+  private refills = new Map<Service, Promise<CallRefusal | undefined>>();
   /** The rate buckets for window messages and requests (`allow`). */
   private buckets = new Map<keyof typeof RATES, { tokens: number; at: number }>();
 
@@ -379,8 +381,8 @@ export class Home extends DurableObject<Env> {
     const hold = home === OWNER ? 0 : HOLD_CENTS;
     return {
       check: async () => (home === OWNER ? undefined : (await directory.spendCheck(home, hold)) as SpendRefusal | undefined),
-      charge: (cents) => {
-        if (cents !== hold) this.ctx.waitUntil(directory.spendCharge(home, cents - hold));
+      charge: (cents, checkedAt) => {
+        if (cents || hold) this.ctx.waitUntil(directory.spendCharge(home, cents, hold, checkedAt));
       },
     };
   }
@@ -393,20 +395,28 @@ export class Home extends DurableObject<Env> {
   private metered(service: Service, home: string): typeof fetch {
     return async (input, init) => {
       if (init?.method === "DELETE") return fetch(input, init);
-      const day = new Date().toISOString().slice(0, 10);
-      let held = this.allowances.get(service);
-      if (!held || held.day !== day || held.left <= 0) {
-        const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
-        const { granted, refused } = await directory.callsTake(home, service, CALL_BLOCK);
-        held = { day, left: granted };
-        this.allowances.set(service, held);
-        if (!granted) {
+      for (;;) {
+        const day = new Date().toISOString().slice(0, 10);
+        const held = this.allowances.get(service);
+        if (held?.day === day && held.left > 0) {
+          held.left--;
+          return fetch(input, init);
+        }
+        let refill = this.refills.get(service);
+        if (!refill) {
+          const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+          refill = directory.callsTake(home, service, CALL_BLOCK).then(({ granted, refused }) => {
+            this.allowances.set(service, { day, left: granted });
+            return refused as CallRefusal | undefined;
+          }).finally(() => this.refills.delete(service));
+          this.refills.set(service, refill);
+        }
+        const refused = await refill;
+        if (refused && !this.allowances.get(service)?.left) {
           console.error(JSON.stringify({ event: "calls_refused", service, reason: refused }));
           throw new Refusal(refused === "beta_service_limit" ? CALLS_REFUSED.service : CALLS_REFUSED.home);
         }
       }
-      held.left--;
-      return fetch(input, init);
     };
   }
 

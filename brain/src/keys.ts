@@ -86,7 +86,7 @@ export function replyCents(model: string, reply: unknown, now = Date.now()): num
  */
 export interface Budget {
   check(): Promise<string | undefined>;
-  charge(cents: number): void;
+  charge(cents: number, checkedAt: number): void;
 }
 
 const untilMidnightUTC = (now: number) => Math.ceil((86_400_000 - (now % 86_400_000)) / 1000);
@@ -100,6 +100,7 @@ const TOOL_OUTPUTS = new Set(["computer_call_output", "function_call_output"]);
 export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget): OpenAI {
   const send = keysFetch(env);
   const shaped: typeof fetch = async (input, init) => {
+    const checkedAt = Date.now();
     const refused = await budget?.check();
     if (refused) {
       return Response.json({ error: { code: refused, message: limitReply({ code: refused }) } },
@@ -136,7 +137,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       }
     } finally {
-      budget?.charge(cost);
+      budget?.charge(cost, checkedAt);
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });

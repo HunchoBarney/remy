@@ -88,6 +88,13 @@ export class Spend {
     return { granted };
   }
 
+  /** Charges a model call's cost to today and gives its hold back to the day it was taken, so a call over midnight UTC leaves neither day wrong. */
+  settle(home: string, cents: number, hold: number, heldAt: number, now = Date.now()): void {
+    if (utcDay(heldAt) === utcDay(now)) return this.charge(home, cents - hold, now);
+    this.charge(home, cents, now);
+    this.charge(home, -hold, heldAt);
+  }
+
   /** Adds what one call cost to the home's day; a negative amount gives back what a hold took beyond it. */
   charge(home: string, cents: number, now = Date.now()): void {
     if (!Number.isFinite(cents) || cents === 0) return;
