@@ -50,6 +50,8 @@ interface Env extends KeysEnv, BrainEnv {
   SIMPLE_EFFORT?: string;
   /** The owner's admin command's bearer token (scripts/admin.mjs); without it there are no admin routes. */
   ADMIN_TOKEN?: string;
+  /** "on" lets the admin command re-issue an account's code; off until admin calls leave the public URL (KAR-269). */
+  ADMIN_REISSUE?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
   GAZE?: string;
   /** The beta's daily allowances in cents (src/spend.ts): each tester's home, and every tester's home together. */
@@ -228,6 +230,7 @@ export class Directory extends DurableObject<Env> {
       accounts: this.accounts,
       inbox: this.inbox,
       adminToken: this.env.ADMIN_TOKEN,
+      reissue: this.env.ADMIN_REISSUE === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),

@@ -9,6 +9,11 @@ const TRIES_PER_HOUR = 10;
 const ALL_TRIES_PER_HOUR = 100;
 /** redeem_tries' row for every install together. */
 const ALL = "*";
+/**
+ * code_install for a code from before single-use codes whose account no Mac held when they came in: spent, so the
+ * owner re-issues it. It is the column's default, so the column and the spent codes arrive in one statement.
+ */
+const LEGACY = "legacy";
 const HOUR = 60 * 60 * 1000;
 /** How long an owner code from the admin command stays good. */
 export const OWNER_CODE_MS = 15 * 60 * 1000;
@@ -46,9 +51,8 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS redeem_tries (install TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (install, hour))");
     sql.exec("CREATE TABLE IF NOT EXISTS owner_codes (code TEXT PRIMARY KEY, expires INTEGER NOT NULL, install TEXT)");
     try {
-      sql.exec("ALTER TABLE accounts ADD COLUMN code_install TEXT");
-      sql.exec(`UPDATE accounts SET code_install = COALESCE((SELECT install FROM homes WHERE home = accounts.id),
-        (SELECT MIN(install) FROM sign_ins WHERE account = accounts.id))`);
+      sql.exec(`ALTER TABLE accounts ADD COLUMN code_install TEXT DEFAULT '${LEGACY}'`);
+      sql.exec("UPDATE accounts SET code_install = (SELECT install FROM homes WHERE home = accounts.id) WHERE EXISTS (SELECT 1 FROM homes WHERE home = accounts.id)");
     } catch (error) {
       if (!/duplicate column/i.test(String(error))) throw error;
     }
@@ -103,7 +107,7 @@ export class Accounts {
     const plain = newCode();
     const id = `acct_${[...random(10)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
     const name = input.name?.trim() || undefined;
-    this.sql.exec("INSERT INTO accounts (id, name, code, uses, at) VALUES (?, ?, ?, 1, ?)", id, name ?? null, await sha256(plain), now);
+    this.sql.exec("INSERT INTO accounts (id, name, code, uses, at, code_install) VALUES (?, ?, ?, 1, ?, NULL)", id, name ?? null, await sha256(plain), now);
     return { code: shown(plain), account: { id, ...(name ? { name } : {}) } };
   }
 
@@ -129,7 +133,7 @@ export class Accounts {
     const hash = plain ? await sha256(plain) : undefined;
     const hour = Math.floor(now / HOUR);
     const tries = (key: string) => Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", key, hour).toArray()[0]?.count ?? 0);
-    if (tries(install) >= TRIES_PER_HOUR || tries(ALL) >= ALL_TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
+    if (tries(install) >= TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
     const owner = hash ? this.sql.exec("SELECT expires, install FROM owner_codes WHERE code = ?", hash).toArray()[0] : undefined;
     if (owner) {
       const bound = this.home(install);
@@ -142,6 +146,7 @@ export class Accounts {
     }
     const row = hash ? this.sql.exec("SELECT id, name, revoked_at, code_install FROM accounts WHERE code = ?", hash).toArray()[0] : undefined;
     if (!row) {
+      if (tries(ALL) >= ALL_TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
       this.sql.exec("DELETE FROM redeem_tries WHERE hour < ?", hour);
       for (const key of [install, ALL]) {
         this.sql.exec("INSERT INTO redeem_tries (install, hour, count) VALUES (?, ?, 1) ON CONFLICT (install, hour) DO UPDATE SET count = count + 1", key, hour);

@@ -52,6 +52,7 @@ function brain(statuses: Record<string, number> = {}) {
     accounts: new Accounts(sql),
     inbox: new Inbox(sql),
     adminToken: ADMIN,
+    reissue: true,
     signOut: async (home) => { signedOut.push(home); },
     wipe: async (home) => { wiped.push(home); },
     admission: keys.admin,
@@ -118,7 +119,7 @@ test("KAR-243: a reissued code can't pull a Mac out of another home, and a revok
   const again = await reissue(sam.account.id);
   for (const mac of [2, 3]) assert.deepEqual(await call("POST", "/v1/account/redeem", install(mac), { code: again }), { status: 409, body: { error: "already_bound" } });
   assert.deepEqual(await connect(install(2)), { home: kim.account.id, install: install(2) });
-  assert.deepEqual(await connect(install(1)), { home: sam.account.id, install: install(1) });
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
   assert.equal((await call("POST", "/v1/account/redeem", install(4), { code: again })).status, 200);
   await call("POST", `/admin/accounts/${kim.account.id}/revoke`, ADMIN);
   assert.equal((await call("POST", `/admin/accounts/${kim.account.id}/code`, ADMIN)).status, 404);
@@ -161,16 +162,21 @@ test("wrong codes are refused, and an install that keeps guessing is held off fo
   assert.equal((await call("POST", "/v1/account/redeem", install(2), { code })).status, 200);
 });
 
-test("JARA-147-05: installs are free, so 100 wrong codes an hour across every install hold off everyone until the next hour", async () => {
+test("JARA-147-05/21: installs are free, so past 100 wrong codes an hour across every install a guess gets 429, while a code that works still signs in", async () => {
   const accounts = new Accounts(memorySql());
   const { code } = await accounts.invite({});
+  const owner = await accounts.ownerCode();
   const hour = 60 * 60 * 1000;
-  const now = 5 * hour;
+  const now = Date.now();
   for (let n = 0; n < 10; n++) {
     for (let guess = 0; guess < 10; guess++) assert.deepEqual(await accounts.redeem(`guesser-${n}`, "REMY-ZZZZ-ZZZZ", now), { status: 400, error: "invalid" });
   }
-  assert.deepEqual(await accounts.redeem("tester", code, now + 1), { status: 429, error: "rate_limited" });
-  assert.equal("account" in await accounts.redeem("tester", code, now + hour), true);
+  assert.deepEqual(await accounts.redeem("guesser-new", "REMY-ZZZZ-ZZZY", now + 1), { status: 429, error: "rate_limited" });
+  assert.equal("account" in await accounts.redeem("tester", code, now + 1), true);
+  assert.deepEqual(await accounts.redeem("guesser-new", code, now + 1), { status: 410, error: "used_up" });
+  assert.deepEqual(await accounts.redeem("mine", owner.code, now + 1), { account: { id: OWNER } });
+  assert.deepEqual(await accounts.redeem("guesser-0", code, now + 1), { status: 429, error: "rate_limited" });
+  assert.deepEqual(await accounts.redeem("guesser-new", "REMY-ZZZZ-ZZZY", now + hour), { status: 400, error: "invalid" });
 });
 
 test("KAR-243: an account from before single-use codes keeps its Mac, and the installs it signed out can't use the old code", async () => {
@@ -181,6 +187,8 @@ test("KAR-243: an account from before single-use codes keeps its Mac, and the in
   sql.exec("INSERT INTO accounts (id, name, code, uses, at) VALUES ('acct_old', NULL, ?, 5, 1)", await sha256(normalizeCode(plain)!));
   for (const mac of ["mac-a", "mac-b"]) sql.exec("INSERT INTO sign_ins (account, install) VALUES ('acct_old', ?)", mac);
   sql.exec("INSERT INTO homes (install, home, at) VALUES ('mac-b', 'acct_old', 1)");
+  sql.exec("INSERT INTO accounts (id, name, code, uses, at) VALUES ('acct_gone', NULL, ?, 5, 2)", await sha256(normalizeCode("WXYZ6789")!));
+  sql.exec("INSERT INTO sign_ins (account, install) VALUES ('acct_gone', 'mac-d')");
   assert.equal(before.home("mac-b"), "acct_old");
   const accounts = new Accounts(sql);
   new Accounts(sql);
@@ -188,6 +196,29 @@ test("KAR-243: an account from before single-use codes keeps its Mac, and the in
   assert.deepEqual(await accounts.redeem("mac-a", plain), { status: 410, error: "used_up" });
   assert.deepEqual(await accounts.redeem("mac-c", plain), { status: 410, error: "used_up" });
   assert.equal(accounts.home("mac-b"), "acct_old");
+  assert.deepEqual(await accounts.redeem("mac-d", "WXYZ6789"), { status: 410, error: "used_up" });
+  assert.deepEqual(accounts.list().map((row) => [row.id, row.used, row.signedIn]), [["acct_gone", 1, false], ["acct_old", 1, true]]);
+  const fresh = await accounts.invite({});
+  assert.equal("account" in await accounts.redeem("mac-e", fresh.code), true);
+});
+
+test("JARA-147-22: a reissue signs out the Mac holding the account, and stays off unless the brain turns it on", async () => {
+  const { deps, call, invite, connect, tier, keys, signedOut } = brain();
+  const { code, account } = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  keys.outage(true);
+  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/code`, ADMIN), { status: 502, body: { error: "keys_unavailable" } });
+  keys.outage(false);
+  assert.deepEqual(await connect(install(1)), { home: account.id, install: install(1) });
+  assert.equal((await call("POST", "/v1/account/redeem", install(1), { code })).status, 200);
+  const issued = await call("POST", `/admin/accounts/${account.id}/code`, ADMIN);
+  assert.deepEqual([issued.status, issued.body?.signedOut], [201, 1]);
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.deepEqual(await tier(install(1)), { tier: "none", revoked: false });
+  assert.deepEqual(signedOut, [account.id]);
+  assert.deepEqual((await call("POST", `/admin/accounts/${account.id}/code`, ADMIN)).body?.signedOut, 0);
+  deps.reissue = false;
+  assert.deepEqual(await call("POST", `/admin/accounts/${account.id}/code`, ADMIN), { status: 403, body: { error: "reissue_off" } });
 });
 
 test("revoking an account signs out its Macs and turns its code off", async () => {
@@ -488,9 +519,10 @@ test("revoking an account leaves alone a Mac that once signed in to it and now b
 });
 
 test("a sign-in takes the account's grant from every Mac it once had and no home holds now, so a failed demotion is retried by the next one", async () => {
-  const { call, invite, tier, keys, reissue } = brain();
+  const { call, invite, tier, keys, reissue, deps } = brain();
   const { code, account } = await invite();
   await call("POST", "/v1/account/redeem", install(1), { code });
+  deps.accounts.unbind(await sha256(install(1)));
   keys.admin.setTier = (() => { const real = keys.admin.setTier; let n = 0; return async (install: InstallRef, wanted: InstallTier) => (wanted === "none" && n++ === 0 ? { ok: false, error: "unknown_install" } as InstallState : real(install, wanted)); })();
   await call("POST", "/v1/account/redeem", install(2), { code: await reissue(account.id) });
   assert.deepEqual(await tier(install(1)), { tier: "member", revoked: false });

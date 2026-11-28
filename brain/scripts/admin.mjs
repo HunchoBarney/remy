@@ -5,7 +5,8 @@
 //   REMY_ADMIN_TOKEN=$(security find-generic-password -s remy-admin-token -w) node scripts/admin.mjs feedback
 //
 //   invite [name]              a new account and its invite code (shown once), good on the first Mac that redeems it
-//   reissue <account id>       a new code for that account (shown once): the old one stops working, its home and data stay
+//   reissue <account id>       a new code for that account (shown once): the old one stops working and the Mac holding the
+//                              account is signed out; its home and data stay. Off unless the brain has ADMIN_REISSUE=on
 //   accounts                   every account, its installs, whether a Mac is signed in and whether it's revoked
 //   usage                      today's spend (UTC): every tester together against the beta's cap, the owner, each home
 //   revoke <account id>        turn a code off, revoke its Macs at jarvis-keys and delete its apps, memory and history
@@ -61,8 +62,8 @@ switch (command) {
     break;
   }
   case "reissue": {
-    const { code, account } = await call("POST", `/admin/accounts/${encodeURIComponent(rest[0] ?? "")}/code`);
-    console.log(`${code}  (${account.id}${account.name ? `, ${account.name}` : ""}, one Mac; the old code no longer works)`);
+    const { code, account, signedOut } = await call("POST", `/admin/accounts/${encodeURIComponent(rest[0] ?? "")}/code`);
+    console.log(`${code}  (${account.id}${account.name ? `, ${safe(account.name)}` : ""}, one Mac; the old code no longer works${signedOut ? " and its Mac is signed out" : ""})`);
     break;
   }
   case "accounts":

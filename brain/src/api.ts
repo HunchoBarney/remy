@@ -19,6 +19,11 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Signs out a removed account's home and deletes its apps, memory and storage. */
   wipe?(home: string): Promise<void>;
+  /**
+   * Whether the owner may re-issue an account's code (ADMIN_REISSUE = "on"). A reissue hands the account's home to
+   * whoever redeems the new code, so it stays off until admin calls leave the public URL (KAR-269).
+   */
+  reissue?: boolean;
   /** jarvis-keys' InstallAdmin, which admits installs; without it (local runs) nothing is admitted there. */
   admission?: InstallAdmin;
 }
@@ -168,8 +173,15 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
   const reissue = /^\/admin\/accounts\/([^/]+)\/code$/.exec(pathname);
   if (method === "POST" && reissue) {
+    if (!deps.reissue) return error(403, "reissue_off");
+    const holders = deps.accounts.installs(reissue[1]).map((row) => row.install);
+    const demoted = await Promise.all(holders.map((tokenHash) => setTier(deps.admission, { tokenHash }, "none")));
+    if (demoted.includes(false)) return error(502, "keys_unavailable");
     const issued = await deps.accounts.reissue(reissue[1]);
-    return issued ? json(issued, 201) : error(404, "not_found");
+    if (!issued) return error(404, "not_found");
+    for (const install of holders) deps.accounts.unbind(install);
+    if (holders.length) await deps.signOut?.(issued.account.id);
+    return json({ ...issued, signedOut: holders.length }, 201);
   }
   if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
