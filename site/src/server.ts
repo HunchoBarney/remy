@@ -1,7 +1,7 @@
 import handler, { createServerEntry } from "@tanstack/react-start/server-entry";
 import { contentSecurityPolicy, securityHeaders } from "@/lib/security-headers";
 import { getBillingBrain, type StagingBillingEnv } from "@/lib/staging-billing";
-import { env } from "cloudflare:workers";
+import { env as billingEnv } from "cloudflare:workers";
 
 declare module "@tanstack/react-start" {
   interface Register {
@@ -25,7 +25,7 @@ export default createServerEntry({
         headers.set(name, value);
       }
     }
-    if (getBillingBrain(env as Env & StagingBillingEnv)) {
+    if (getBillingBrain(billingEnv as Env & StagingBillingEnv)) {
       headers.set("X-Robots-Tag", "noindex, nofollow");
     }
     if (headers.get("content-type")?.startsWith("text/html")) {
