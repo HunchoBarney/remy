@@ -976,6 +976,14 @@ export class Home extends DurableObject<Env> {
   private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    const invites = (event: Record<string, unknown>) => [event.attendees, event.guests].some((list) => Array.isArray(list) && list.length > 0);
+    const acts = message.type === "feed.send" || message.type === "event.rsvp" || (message.type === "feed.act" && message.action === "done")
+      || (message.type === "run.review" && message.keep === false)
+      || ((message.type === "calendar.create" || message.type === "calendar.update") && invites(message.event ?? {}));
+    if (acts && !this.mayApprove(ws)) {
+      console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
+      return send({ type: "error", id: message.id, error: "device_key_required" });
+    }
     switch (message.type) {
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });

@@ -674,6 +674,42 @@ test("feed.send sends exactly the person's words in each item's own thread, push
   }
 });
 
+test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device key sends, RSVPs, invites, archives and undoes nothing from the window", async () => {
+  const executed: any[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+    if (path.endsWith("/execute")) {
+      executed.push(body.tool_slug);
+      return Response.json({ result_type: "completed", data: DATA[body.tool_slug] ?? {} });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", DEVICE_KEYS: "approvals" });
+    await say({ type: "feed.get", id: "f1" });
+    executed.length = 0;
+    const refused = [
+      { type: "feed.send", id: "s1", replies: [{ item: "gmail:m1", text: "On my way" }] },
+      { type: "feed.act", id: "s2", item: "gmail:m1", action: "done" },
+      { type: "event.rsvp", id: "s3", event: "e1", answer: "yes" },
+      { type: "calendar.create", id: "s4", event: { title: "Dinner", attendees: [{ email: "sam@example.com" }] } },
+      { type: "run.review", id: "s5", run: "r1", keep: false },
+    ];
+    for (const message of refused) await say(message);
+    assert.deepEqual(executed, [], "no app was called");
+    assert.deepEqual(sent.filter((message) => message.type === "error").map((message) => [message.id, message.error]), refused.map((message) => [message.id, "device_key_required"]));
+    ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
+    await say({ type: "feed.send", id: "s6", replies: [{ item: "gmail:m1", text: "On my way" }] });
+    assert.ok(executed.includes("GMAIL_REPLY_TO_THREAD"), "a keyed socket still sends");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("feed.send sends one reply once however fast Send is tapped, and a send the app calls unsuccessful is failed, not hidden", async () => {
   const executed: any[] = [];
   const ts = String((NOW - 2 * HOUR) / 1000);
