@@ -139,7 +139,7 @@ struct LiveSessionConfig: Sendable, Equatable {
     var input: [LiveInputMessage] = []
     var voice = "marin"
     /// `idle_timeout_s`, 5–60: talking turns into Standby after this.
-    var idleTimeoutS = 8
+    var idleTimeoutS = 5
     /// `vad_threshold`, 0–1, for waking from Standby. Nil keeps OpenAI's 0.5.
     var vadThreshold: Double?
 

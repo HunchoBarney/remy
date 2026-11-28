@@ -89,6 +89,10 @@ export interface Feedback {
   read?: boolean;
   day: string;
   text: string;
+  /** Who sent it. Shown only on this dashboard. */
+  person?: string;
+  /** The sender's home, which scopes the requests it attached. */
+  home?: string;
   version?: string;
   build?: string;
   os?: string;

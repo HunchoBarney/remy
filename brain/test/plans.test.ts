@@ -7,7 +7,7 @@ import { TASK_APPS, Tasks } from "../src/tasks.ts";
 import { planTools } from "../src/tools/plans.ts";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
@@ -510,7 +510,7 @@ test("an RSVP tap answers the invite in Google Calendar or Outlook as the person
   await withFetch(fake.send, async () => {
     const { sent, say, sql } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "eyes", "eyes.buttons"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "eyes", "eyes.buttons"] });
     await say({ type: "event.rsvp", id: "v0", event: "googlecalendar:e1", answer: "yes" });
     assert.deepEqual(sent.pop(), { type: "error", id: "v0", error: "Refresh the calendar first." });
     await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + DAY });

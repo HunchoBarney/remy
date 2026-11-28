@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import type { Session } from "../../shared/types.ts";
 
 let session: Promise<Session> | undefined;
@@ -54,6 +55,7 @@ async function send<T>(path: string, body: unknown): Promise<T> {
     });
   let reply = await send(false);
   if (reply.status === 403 && (await reply.clone().json().catch(() => ({}))).error === "csrf") reply = await send(true);
+  if (reply.headers.get("x-audit") === "incomplete") toast.warning("Done, but its audit entry is incomplete");
   return read<T>(reply);
 }
 
@@ -85,7 +87,7 @@ const MESSAGES: Record<string, string> = {
   cancelled: "Cancelled",
   passkey: "Touch ID didn't verify",
   enroll_required: "Enter the setup code",
-  reissue_off: "New codes are off until the brain's admin is private",
+  owner_grant_off: "Off: turn on ADMIN_OWNER_GRANT with wrangler",
   allowance_max: "That's past today's most",
   audit_unavailable: "Audit log unavailable, nothing was done",
   revoked: "Already revoked",

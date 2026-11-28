@@ -9,6 +9,7 @@ import { AppLogo } from "@/components/app-logo"
 import { Switch } from "@/components/ui/switch"
 import { AppBrowser } from "@/components/app-browser"
 import { PlacePicker } from "@/components/place-picker"
+import { FeedbackDialog } from "@/components/feedback"
 import type { SuggestionKind } from "@/bridge/types"
 import { InlineError } from "@/components/inline-error"
 import { morphId, openDetail } from "@/lib/detail"
@@ -44,6 +45,7 @@ export function SettingsView() {
   const { settings, errors, apps, proactive, place, mutes } = useRemyState()
   useEffect(() => { client.send({ type: "feed.mutes" }) }, [client])
   const [adding, setAdding] = useState(false)
+  const [feedback, setFeedback] = useState(false)
   if (!settings) return <div className="mx-auto max-w-[620px] space-y-3 px-8 pt-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 rounded-[14px]" />)}</div>
   const minutes = settings.liveMinutes
   return (
@@ -171,6 +173,13 @@ export function SettingsView() {
           </Row>
         ))}
       </Group>
+
+      <Group title="Help">
+        <Row label="Send feedback">
+          <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => setFeedback(true)}>Send…</Button>
+        </Row>
+      </Group>
+      <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
       {minutes && minutes.total > 0 && (
         <Group title="Plan">

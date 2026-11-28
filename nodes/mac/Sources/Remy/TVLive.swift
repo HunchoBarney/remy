@@ -195,7 +195,11 @@ actor TVLink: TVShell {
             throw TVError.notTheTV(host)
         }
         do {
+<<<<<<< HEAD
             return (try await ADBSession.connect(transport, key: try adbKey(), name: "remy@" + (Host.current().localizedName ?? "mac"), promptWait: promptWait, offered: prompted), mac)
+=======
+            return (try await ADBSession.connect(transport, key: try adbKey(), name: "remy@" + (Host.current().localizedName ?? "mac"), promptWait: promptWait), mac)
+>>>>>>> origin/main
         } catch {
             throw TVError(error, host: host)
         }

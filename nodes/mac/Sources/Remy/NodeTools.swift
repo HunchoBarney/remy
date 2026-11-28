@@ -4,13 +4,14 @@ import Foundation
 import os
 
 /// One tool call's answer to the brain. `consent` is the question to ask
-/// before a consequential step; the brain sends the same text back as
-/// `approved` once the person says yes.
+/// before a consequential step, and `consentToken` its key, which the brain
+/// sends back as `approval` once the person answers (LocalConsent).
 struct NodeResult: Sendable {
     var ok = true
     var text: String?
     var image: String?
     var consent: String?
+    var consentToken: String?
     var error: String?
     /// The app another run is working in, and that run, when this call didn't start because of it.
     var busy: (app: String, run: String)?
@@ -24,6 +25,7 @@ struct NodeResult: Sendable {
         if let text { out["text"] = text }
         if let image { out["image"] = image }
         if let consent { out["consent"] = consent }
+        if let consentToken { out["consent_token"] = consentToken }
         if let error { out["error"] = error }
         if let busy { out["busy"] = ["app": busy.app, "run": busy.run] }
         if let effect { out["effect"] = effect }
@@ -52,8 +54,14 @@ final class NodeTools {
     /// The run is over: a call still in flight can't open a new session or claim a window for it.
     private var finished = false
 
-    init(run: AgentRun? = nil) {
+    /// The questions this Mac asked and the yes it saw; tests pass their own.
+    let consent: LocalConsent
+    /// This run stopped on a question to the person, so the run that carries his yes takes its window reads (`handOff`).
+    private(set) var asked = false
+
+    init(run: AgentRun? = nil, consent: LocalConsent = .shared) {
         self.run = run
+        self.consent = consent
         if let run { session = run.session }
     }
     /// The long edge of the screenshots the brain sees: small enough to keep a
@@ -82,11 +90,6 @@ final class NodeTools {
     private static var gazeReads: [(state: JSONValue, pid: Int, window: Int)] = []
     /// Whether the agent cursor shows in the current cua-driver session.
     private var cursorShown: (session: String, connection: ObjectIdentifier, shown: Bool)?
-    /// The consent questions this node asked that haven't been approved yet.
-    /// An approval counts once, and only for a question asked here. Shared
-    /// by every run's tools: a yes comes back in the brain's next run.
-    private static var asked: Set<String> = []
-
     // MARK: cua-driver
 
     func cua() async throws -> CuaConnection {
@@ -128,10 +131,13 @@ final class NodeTools {
         var args = args
         let agent = (args.removeValue(forKey: "agent")?.bool ?? false) || run != nil
         args.removeValue(forKey: "private")
+        args.removeValue(forKey: "approved")
+        let approval = args.removeValue(forKey: "approval")?.string
+        let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval) }
         if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
         do {
             switch tool {
-            case "computer": return try await computer(args["action"] ?? .null, approved: args["approved"]?.string)
+            case "computer": return try await computer(args["action"] ?? .null, approval: approval)
             case "open_app": return try await openApp(args["name"]?.string ?? "", background: args["background"]?.bool ?? false)
             case "open_url":
                 return try await openURL(args["url"]?.string ?? "", app: args["app"]?.string, background: args["background"]?.bool ?? false, newTab: args["new_tab"]?.bool ?? false)
@@ -151,30 +157,28 @@ final class NodeTools {
             case "mission_control": return args["open"]?.bool == false ? await MissionControl.closeReport() : await MissionControl.open()
             case "window":
                 if run != nil, case .success(let app) = Windows.application(named: args["app"]?.string) { try claim(app.processIdentifier) }
-                return Windows.run(args) { confirm($0, approved: args["approved"]?.string) }
-            case "system": return SystemControls.run(args) { confirm($0, approved: args["approved"]?.string) }
-            case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
-            case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
+                return Windows.run(args, confirm: confirm)
+            case "system": return SystemControls.run(args, confirm: confirm)
+            case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args, confirm: confirm)
+            case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args, confirm: confirm)
             case _ where RemindersTool.names.contains(tool): return await RemindersTool.run(tool, args, integrations)
             case _ where TimersTool.names.contains(tool): return await TimersTool.run(tool, args)
-            case _ where SystemToggles.names.contains(tool): return await SystemToggles.run(tool, args) { confirm($0, approved: args["approved"]?.string) }
-            case _ where MailTool.names.contains(tool): return await MailTool.run(tool, args, integrations) { confirm($0, approved: args["approved"]?.string) }
+            case _ where SystemToggles.names.contains(tool): return await SystemToggles.run(tool, args, confirm: confirm)
+            case _ where MailTool.names.contains(tool): return await MailTool.run(tool, args, integrations, confirm: confirm)
             case _ where MessagesTool.names.contains(tool):
-                return await MessagesTool.run(tool, args, confirm: { confirm($0, approved: args["approved"]?.string) },
+                return await MessagesTool.run(tool, args, confirm: confirm,
                                               script: { await AppIntegrations.runAppleScriptOutcome($0, arguments: $1) }) { pid, window in
                     try claim(pid)
                     _ = try await cuaCall("press_key", ["pid": .number(Double(pid)), "window_id": .number(Double(window)), "key": .string("return"), "session": .string(session)])
                 }
             case _ where Phone.names.contains(tool):
-                let approved = args["approved"]?.string
                 let hands = LivePhoneHands(session: session) { [unowned self] in try await self.cua().callResult($0, arguments: $1) }
                 return await Phone.shared.run(tool, args, hands: hands, settings: PhoneSettings(.standard),
-                                              confirm: { [unowned self] in self.confirm($0, approved: approved) }, claim: { [unowned self] in try self.claim($0) })
+                                              confirm: confirm, claim: { [unowned self] in try self.claim($0) })
             case _ where TV.names.contains(tool):
                 if !TV.reads.contains(tool) { try claimTV() }
-                let approved = args["approved"]?.string
-                return await TV.run(tool, args, tv: TVLink.shared, settings: TVSettings(.standard)) { [unowned self] in self.confirm($0, approved: approved) }
-            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args)
+                return await TV.run(tool, args, tv: TVLink.shared, settings: TVSettings(.standard), confirm: confirm)
+            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval)
             default: return .failed("This Mac has no tool called \(tool).")
             }
         } catch let taken as AppTaken {
@@ -231,32 +235,45 @@ final class NodeTools {
 
     // MARK: consent
 
-    /// The deny list and the consequential-press check for one step.
-    /// `approved` is the question the person said yes to; it lets exactly that
-    /// step through once. An unlabeled press goes ahead: screenshots name
-    /// what the model clicks, and asking about every unnamed pixel made the
-    /// old app unusable.
-    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, approved: String?) -> NodeResult? {
-        let args = args.filter { $0.key != "approved" }
+    /// The deny list and the consequential-press check for one step, in the
+    /// app with `pid`. `approval` releases exactly that step once, after the
+    /// person's own yes on this Mac (LocalConsent). An unlabeled press goes
+    /// ahead: screenshots name what the model clicks, and asking about every
+    /// unnamed pixel made the old app unusable. Typing that holds a newline
+    /// presses Return, so it's checked as Return too.
+    private func check(_ tool: String, _ args: [String: JSONValue], label: String?, pid: Int32?, approval: String?) -> NodeResult? {
         switch CuaPolicy.decide(tool: tool, args: args, elementText: label, standingGrant: true) {
-        case .allow, .needsConfirm: return nil
         case .deny(let why): return .failed(why)
-        case .askFirst(.unnamed): return nil
-        case .askFirst(let consequence):
-            let question = consequence.question(target: label ?? "")
-            if approved == question, Self.asked.remove(question) != nil { return nil }
-            Self.asked.insert(question)
-            return NodeResult(ok: false, consent: question)
+        case .askFirst(let consequence) where consequence != .unnamed:
+            let window = args["window_id"]?.integer.map(String.init) ?? ""
+            let typed = (args["text"] ?? args["value"])?.string ?? ""
+            return confirm(consequence.question(target: label ?? ""), step: [tool, pid.map(String.init) ?? "", window, label ?? "", typed].joined(separator: "|"),
+                           approval: approval)
+        case .allow, .needsConfirm, .askFirst: break
         }
+        let typed = CuaPolicy.typingTools.contains(tool) ? (args["text"] ?? args["value"])?.string ?? "" : ""
+        guard typed.contains(where: \.isNewline) else { return nil }
+        return check("press_key", ["key": .string("return"), "text": .string(typed), "window_id": args["window_id"] ?? .null], label: label, pid: pid, approval: approval)
     }
 
     /// Asks before a step only the person can approve, such as a send or a
-    /// delete: the first call returns the question, and the same call with
-    /// that question as `approved` goes ahead, once.
-    func confirm(_ question: String, approved: String?) -> NodeResult? {
-        if approved == question, Self.asked.remove(question) != nil { return nil }
-        Self.asked.insert(question)
-        return NodeResult(ok: false, consent: question)
+    /// delete: the first call returns the question and its token, and the
+    /// same step with that token as `approval` goes ahead once, after the
+    /// person's own yes on this Mac for this run.
+    func confirm(_ question: String, step: String, approval: String?) -> NodeResult? {
+        if consent.approves(approval, question: question, step: step, run: run?.id) { return nil }
+        asked = true
+        return NodeResult(ok: false, consent: question, consentToken: consent.ask(question, step: step, by: run?.id))
+    }
+
+    /// The person's yes to this run's question starts a new run, which replays the step it asked about. It can press
+    /// that step's element token and see the same label and app only with this run's window reads, so it takes them.
+    func handOff(to next: NodeTools) {
+        next.snapshots.formUnion(snapshots)
+        next.snapshotApps.merge(snapshotApps) { mine, _ in mine }
+        next.labels.merge(labels) { mine, _ in mine }
+        next.fields.merge(fields) { mine, _ in mine }
+        next.workingPID = next.workingPID ?? workingPID
     }
 
     /// Claims the app with `pid` for this run, so no other run acts in it; throws when another run holds it. The Mac's own tools claim nothing.
@@ -282,6 +299,28 @@ final class NodeTools {
             if pids.isEmpty, target["window"]?.string != nil, target["app"] == nil, target["element_token"] == nil { throw WindowWithoutApp() }
             for pid in pids { try claim(pid) }
         }
+    }
+
+    /// Typing and keys land in the focused element, so they're checked against what the app says has focus, never a name the model gave.
+    static let focusTools: Set<String> = CuaPolicy.typingTools.union(["press_key", "hotkey"])
+
+    /// A key or typing call with `x`/`y` clicks there to focus first, so the field the check reads isn't the one that
+    /// gets the key: a Return, Enter, ⌘ chord or newline sent that way is refused unless an element_token names the field.
+    static func pixelFocusRefusal(_ tool: String, _ args: [String: JSONValue]) -> NodeResult? {
+        guard focusTools.contains(tool), args["element_token"] == nil, args["x"] != nil || args["y"] != nil else { return nil }
+        let typed = (args["text"] ?? args["value"])?.string ?? ""
+        guard typed.contains(where: \.isNewline) || !CuaPolicy.keyNames(args).isDisjoint(with: ["return", "enter", "kp_enter", "cmd"]) else { return nil }
+        return .failed("That clicks to focus first, so I can't check where the key lands. Click the field in its own call, then send the key, or give it the field's element_token.")
+    }
+
+    static let ownWindowRefusal = "Refused: Remy never reads or presses its own windows. Its questions are for the person to answer."
+
+    /// Whether a call acts in or reads Remy's own windows (the Buddy's Approve, Home's composer), through its own target or
+    /// its `wait_for`, `expect` and `observe` checks: a run that could press them could answer its own question.
+    func touchesRemy(_ args: [String: JSONValue]) -> Bool {
+        let own = ProcessInfo.processInfo.processIdentifier
+        let checks = [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
+        return checks.contains { apps(of: $0).contains(own) } || apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
     }
 
     /// The apps a call acts in: its pid, its element token's app, its window's owner, or every running app its `app` names
@@ -324,7 +363,7 @@ final class NodeTools {
         return windows.first { $0.pid == pid } ?? windows.first
     }
 
-    private func computer(_ action: JSONValue, approved: String?) async throws -> NodeResult {
+    private func computer(_ action: JSONValue, approval: String?) async throws -> NodeResult {
         let kind = action["type"]?.string ?? ""
         let x = action["x"]?.double ?? 0, y = action["y"]?.double ?? 0
         if kind == "screenshot" {
@@ -368,7 +407,7 @@ final class NodeTools {
         case "click", "double_click":
             let label = elementLabel(atPixel: x, y)
             let tool = kind == "double_click" ? "double_click" : "click"
-            if let stop = check(tool, [:], label: label, approved: approved) { return stop }
+            if let stop = check(tool, ["window_id": .number(Double(shot.windowID))], label: label, pid: shot.pid, approval: approval) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
@@ -376,10 +415,8 @@ final class NodeTools {
         case "type":
             let text = action["text"]?.string ?? ""
             if focusedIsSecure(in: shot.pid) { return .failed("Refused: I never type passwords.") }
-            if let stop = check("type_text", ["text": .string(text)], label: focusedLabel(in: shot.pid), approved: approved) { return stop }
-            if text.contains("\n"), let stop = check("press_key", ["key": .string("return")], label: focusedLabel(in: shot.pid), approved: approved) {
-                return stop
-            }
+            if let stop = check("type_text", ["text": .string(text), "window_id": .number(Double(shot.windowID))], label: focusedLabel(in: shot.pid),
+                                pid: shot.pid, approval: approval) { return stop }
             for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index > 0 { _ = try await cuaCall("press_key", window.merging(["key": .string("return")]) { $1 }) }
                 if !line.isEmpty { _ = try await cuaCall("type_text", window.merging(["text": .string(String(line))]) { $1 }) }
@@ -387,8 +424,8 @@ final class NodeTools {
             return NodeResult(text: "Typed \(text.count) characters.")
         case "keypress":
             let keys = (action["keys"]?.array ?? []).compactMap(\.string).map(Self.keyName)
-            if let stop = check(keys.count > 1 ? "hotkey" : "press_key", ["keys": .array(keys.map { .string($0) })],
-                                label: focusedLabel(in: shot.pid), approved: approved) { return stop }
+            if let stop = check(keys.count > 1 ? "hotkey" : "press_key", ["keys": .array(keys.map { .string($0) }), "window_id": .number(Double(shot.windowID))],
+                                label: focusedLabel(in: shot.pid), pid: shot.pid, approval: approval) { return stop }
             let modifierNames: Set<String> = ["cmd", "shift", "option", "ctrl", "fn"]
             guard let key = keys.last(where: { !modifierNames.contains($0) }) else { return .failed("No key to press.") }
             let modifiers = keys.filter(modifierNames.contains)
@@ -411,7 +448,7 @@ final class NodeTools {
                 return nil
             }
             guard let from = path.first, let to = path.last, path.count >= 2 else { return .failed("A drag needs two points.") }
-            if let stop = check("drag", [:], label: elementLabel(atPixel: from.0, from.1), approved: approved) { return stop }
+            if let stop = check("drag", ["window_id": .number(Double(shot.windowID))], label: elementLabel(atPixel: from.0, from.1), pid: shot.pid, approval: approval) { return stop }
             return try await cuaCall("drag", window.merging([
                 "from_x": .number(from.0), "from_y": .number(from.1), "to_x": .number(to.0), "to_y": .number(to.1)]) { $1 })
         default:
@@ -640,9 +677,8 @@ final class NodeTools {
 
     // MARK: cua-driver passthrough
 
-    private func passthrough(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
-        let approved = args["approved"]?.string
-        var args = Self.inBackground(args.filter { $0.key != "approved" })
+    private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
+        var args = Self.inBackground(args)
         adoptGazeRead(args)
         if let system = await systemKeys(tool, args) { return system }
         args["session"] = .string(session)
@@ -653,28 +689,37 @@ final class NodeTools {
                 guard let (name, stepArgs) = Self.batchStep(step) else {
                     return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
                 }
-                try claimTargets(stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 })
+                let targets = stepArgs.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
+                try claimTargets(targets)
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
                 if let foreign = foreignToken(stepArgs) { return foreign }
                 let pid = (stepArgs["pid"]?.integer ?? args["pid"]?.integer).map { Int32($0) } ?? workingPID
-                let label = stepArgs["element_token"]?.string.flatMap { labels[$0] } ?? stepArgs["name"]?.string ?? stepArgs["label"]?.string
-                if CuaPolicy.typingTools.contains(name) {
-                    if focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
-                    if acted && label == nil {
-                        return .failed("An earlier step may move focus, so I can't check where this typing lands. Name its field, or type in its own call.")
-                    }
+                if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
+                if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
+                let label = stepArgs["element_token"]?.string.flatMap { labels[$0] }
+                    ?? (Self.focusTools.contains(name) ? focusedLabel(in: pid) : stepArgs["name"]?.string ?? stepArgs["label"]?.string)
+                if CuaPolicy.typingTools.contains(name), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
+                let keys = CuaPolicy.keyNames(stepArgs)
+                let sends = CuaPolicy.typingTools.contains(name) || !keys.isDisjoint(with: ["return", "enter", "kp_enter", "cmd"])
+                if Self.focusTools.contains(name), sends, acted, stepArgs["element_token"] == nil {
+                    return .failed("An earlier step may move focus, so I can't check where this lands. Give it the field's element_token, or run it in its own call.")
                 }
                 acted = true
-                guard let stop = check(name, stepArgs, label: label, approved: approved) else { continue }
+                guard let stop = check(name, stepArgs, label: label, pid: pid, approval: approval) else { continue }
                 guard stop.consent != nil else { return stop }
                 questions.append(stop)
             }
-            if questions.count > 1 { return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.") }
+            if questions.count > 1 {
+                questions.forEach { consent.drop($0.consentToken) }
+                return .failed("That batch has more than one press I'd ask about first. Run those steps one at a time.")
+            }
             if let question = questions.first { return question }
         }
         if let stop = Self.takesThePointer(args) { return stop }
         if let foreign = foreignToken(args) { return foreign }
+        if !["list_apps", "list_windows", "clipboard_read", "clipboard_write"].contains(tool), touchesRemy(args) { return .failed(Self.ownWindowRefusal) }
+        if let stop = Self.pixelFocusRefusal(tool, args) { return stop }
         if !CuaPolicy.observationTools.contains(tool) { try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args) }
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
@@ -683,8 +728,9 @@ final class NodeTools {
         if CuaPolicy.typingTools.contains(tool), focusedIsSecure(in: pid) { return .failed("Refused: I never type passwords.") }
         if tool != "get_window_state" && !CuaPolicy.observationTools.contains(tool) {
             let token = args["element_token"]?.string
-            let label = token.flatMap { labels[$0] } ?? (CuaPolicy.typingTools.contains(tool) ? focusedLabel(in: pid) : nil)
-            if let stop = check(tool, args, label: label, approved: approved) { return stop }
+            let label = token.flatMap { labels[$0] } ?? (tool == "invoke_menu" ? args["path"]?.array?.last?.string : nil)
+                ?? (Self.focusTools.contains(tool) ? focusedLabel(in: pid) : nil)
+            if let stop = check(tool, args, label: label, pid: pid, approval: approval) { return stop }
         }
         if let pid = args["pid"]?.integer { workingPID = Int32(pid) }
         if tool == "get_window_state" && !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
@@ -1023,7 +1069,7 @@ final class NodeTools {
               ["http", "https", "x-apple.systempreferences"].contains(scheme) else {
             return .failed("Only web addresses and Settings pages open this way.")
         }
-        if let stop = check("browser_navigate", ["url": .string(url)], label: app, approved: nil) { return stop }
+        if let stop = check("browser_navigate", ["url": .string(url)], label: app, pid: nil, approval: nil) { return stop }
         if !background, MissionControl.isOpen, !(await MissionControl.close()) {
             return .failed("Mission Control is open over the screen and didn't close, so the page can't come forward.")
         }

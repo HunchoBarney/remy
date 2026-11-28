@@ -39,6 +39,8 @@ export interface RemyState {
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
+  /** When each target's latest write was answered with ok. */
+  sent: Record<string, number>
 }
 
 const initial: RemyState = {
@@ -74,6 +76,7 @@ const initial: RemyState = {
   tv: { found: [], scanning: false, pairing: null },
   features: [],
   errors: {},
+  sent: {},
 }
 
 let seq = 0
@@ -348,9 +351,12 @@ export class RemyClient {
         cacheWeather(weather)
         return this.set({ weather })
       }
-      case "ok":
+      case "ok": {
+        const target = this.pending.get(message.id)
         this.pending.delete(message.id)
+        if (target) this.set({ sent: { ...s.sent, [target]: Date.now() } })
         return
+      }
       case "error": {
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)

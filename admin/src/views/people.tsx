@@ -10,7 +10,7 @@ import { ago, date, dollars } from "../lib/format.ts";
 import { go, useRoute } from "../lib/route.ts";
 
 const JOURNEY = [["installed", "Installed"], ["onboarded", "Set up"], ["firstRequest", "First request"], ["day2", "Back day 2"], ["day7", "Back day 7"]] as const;
-const PLANS: [Plan | null, string][] = [[null, "Beta"], ["standard", "Standard"], ["pro", "Pro"]];
+const PLANS: [Plan | null, string][] = [[null, "Beta"], ["standard", "Standard"], ["pro", "Pro"], ["max", "Max"]];
 const EXTRA = [100, 200, 500];
 
 /** Five dots: installed, set up, first request, back on day 2, back on day 7. Hollow where it hasn't happened, faint where it's too soon to tell. */

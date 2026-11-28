@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { memorySql } from "./sqlite.ts";
 
-const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
+const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
@@ -73,6 +73,39 @@ test("on a node that runs several at once, a new request starts beside the run g
     assert.ok(statuses.some((status) => status.id === "r1" && status.slot === 0 && status.label === "Standing desk"));
     assert.ok(statuses.some((status) => status.id === "r2" && status.slot === 1 && status.label === "Table"));
     assert.equal(replies(sent).length, 0);
+  } finally {
+    await done();
+  }
+});
+
+test("while an agent works, the newest request that isn't a handoff (a correction's included) runs on SERVICE_TIER, and each run before it drops to Standard from its next call", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const calls: { tier: unknown; answer: (output: unknown[]) => void }[] = [];
+  const fetch = async (request: Request) => {
+    const body = await request.clone().json();
+    return new Promise<Response>((resolve, reject) => {
+      calls.push({ tier: body.service_tier ?? "standard", answer: (output) => resolve(Response.json({ id: `r${calls.length}`, object: "response", status: "completed", output, usage })) });
+      request.signal.addEventListener("abort", () => reject(request.signal.reason));
+    });
+  };
+  const recall = [{ type: "function_call", id: "fc1", call_id: "c1", name: "recall", arguments: "{}", status: "completed" }];
+  const { say, settle, done } = setup({ runs: true }, { KEYS: { fetch }, SERVICE_TIER: "ultrafast" });
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await settle(() => calls.length === 1);
+    await say("r2", "book a table at Nopa for 8 tonight");
+    await settle(() => calls.length === 2);
+    calls[0].answer(recall);
+    await settle(() => calls.length === 3);
+    await say("r2b", "no, make it 9 instead");
+    await settle(() => calls.length === 4);
+    await say("r3", "have an agent find flights to Tokyo in the background");
+    await settle(() => calls.length === 5);
+    calls[3].answer(recall);
+    await settle(() => calls.length === 6);
+    calls[2].answer(recall);
+    await settle(() => calls.length === 7);
+    assert.deepEqual(calls.map((call) => call.tier), ["ultrafast", "ultrafast", "standard", "ultrafast", "standard", "ultrafast", "standard"]);
   } finally {
     await done();
   }

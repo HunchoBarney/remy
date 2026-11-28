@@ -7,7 +7,7 @@ make install                                   # build, sign with the local iden
 open ~/remy-local/Remy.app
 ```
 
-Remy asks for nothing upfront that a request doesn't need. If the microphone, Accessibility or Screen Recording is missing, one Set up Remy window lists them, opens each in turn, ticks them off as they're allowed and relaunches after Screen Recording. Calendar and Automation (Spotify, Notes, System Events) are asked the first time a request uses them. Pause Remy in the menu stops the microphone and the brain link on the Mac.
+First run is one window (`Onboarding`): it redeems an invite code when the brain says this install has no account, then asks for the Microphone, Accessibility, Screen Recording and Automation (System Events) one at a time, each with its live status and a link to its System Settings pane, and ends when Remy hears “Hey Remy”. It relaunches after Screen Recording and picks up where it was. A Mac that has everything never sees it. Calendar, Reminders, Contacts and Automation for other apps (Spotify, Notes) are asked the first time a request uses them. Send Feedback… (the menu and Home) posts the text and the last request ids to the brain. Pause Remy in the menu stops the microphone and the brain link on the Mac.
 
 RemyBuddy (`Sources/RemyBuddy`) is the floating Remy on screen; its `BuddyState` (listening, thinking, acting(device, app, step), confirm, done, error) is the app's state API, and its Stop, Approve and Decline go to the brain.
 

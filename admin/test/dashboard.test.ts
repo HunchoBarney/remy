@@ -14,6 +14,7 @@ const SECRET = "test-secret";
 
 function memoryStore(log: Omit<AuditEntry, "id" | "at">[]) {
   const keys: Passkey[] = [];
+  const used = new Set<string>();
   const challenges = new Map<string, Pending & { expires: number }>();
   const grants = new Map<string, { until: number; body: string }>();
   const marks = { read: new Set<string>(), seen: new Set<string>() };
@@ -25,6 +26,8 @@ function memoryStore(log: Omit<AuditEntry, "id" | "at">[]) {
     passkeys: async () => keys,
     addPasskey: async (passkey) => void keys.push(passkey),
     replacePasskeys: async (passkey) => void keys.splice(0, keys.length, passkey),
+    enrollUsed: async (hash) => used.has(hash),
+    claimEnroll: async (hash) => !used.has(hash) && !!used.add(hash),
     setCounter: async () => {},
     putChallenge: async (session, pending, expires) => void challenges.set(session, { ...pending, expires }),
     takeChallenge: async (session, now) => {
@@ -150,12 +153,12 @@ test("the brain client sends the admin token, keeps hashes to a 12-character pre
       return new Response("Not found\n", { status: 404 });
     },
   } as unknown as Fetcher;
-  const source = brainSource(brain, "tok");
+  const source = brainSource(brain);
   const people = await source.people();
   assert.equal(people[1].installs[0].short, "a1b2c3d4e5f6");
   assert.ok(!JSON.stringify(people).includes(full));
   await source.revokeInstall("acct_" + "1".repeat(20), "a1b2c3d4e5f6");
-  assert.ok(calls.includes(`POST /admin/installs/${full}/revoke Bearer tok`));
+  assert.ok(calls.includes(`POST /admin/installs/${full}/revoke undefined`), "the binding is the authentication, so no token is sent");
   await assert.rejects(source.ownerCode(), { code: "not_on_brain_yet" });
   await assert.rejects(source.revoke("acct_" + "1".repeat(20)), { status: 502, code: "not_deleted" });
 });
@@ -234,6 +237,50 @@ test("a passkey registers only with the setup code; after that only an existing 
   assert.ok(log.filter((entry) => entry.action === "passkey.verify").every((entry) => entry.outcome !== "ok"));
 });
 
+/** A software authenticator's "none" attestation for `challenge`, as a browser would send it after Touch ID. */
+async function attestation(challenge: string) {
+  const cbor = (value: unknown): number[] => {
+    const head = (major: number, n: number) => n < 24 ? [major << 5 | n] : n < 256 ? [major << 5 | 24, n] : [major << 5 | 25, n >> 8, n & 255];
+    if (typeof value === "number") return value < 0 ? head(1, -1 - value) : head(0, value);
+    if (typeof value === "string") return [...head(3, value.length), ...new TextEncoder().encode(value)];
+    if (value instanceof Uint8Array) return [...head(2, value.length), ...value];
+    const entries = value instanceof Map ? [...value] : Object.entries(value as object);
+    return [...head(5, entries.length), ...entries.flatMap(([key, item]) => [...cbor(key), ...cbor(item)])];
+  };
+  const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]) as CryptoKeyPair;
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey) as ArrayBuffer);
+  const id = crypto.getRandomValues(new Uint8Array(16));
+  const key = cbor(new Map<number, unknown>([[1, 2], [3, -7], [-1, 1], [-2, raw.slice(1, 33)], [-3, raw.slice(33)]]));
+  const rpIdHash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(new URL(ORIGIN).hostname)));
+  const authData = new Uint8Array([...rpIdHash, 0x45, 0, 0, 0, 0, ...new Uint8Array(16), 0, id.length, ...id, ...key]);
+  const clientData = new TextEncoder().encode(JSON.stringify({ type: "webauthn.create", challenge, origin: ORIGIN }));
+  return {
+    id: b64url(id), rawId: b64url(id), type: "public-key", clientExtensionResults: {},
+    response: { clientDataJSON: b64url(clientData), attestationObject: b64url(new Uint8Array(cbor({ fmt: "none", attStmt: {}, authData }))) },
+  };
+}
+
+test("a setup code registers one passkey: once it has, the code and any challenge already handed out for it are refused", async () => {
+  const { deps: plain, store } = setup();
+  const deps = { ...plain, enroll: "setup-code-123" };
+  const as = async (session: string, path: string, body: unknown) =>
+    handle(await post(path, { "x-test-session": session, "x-csrf-token": await csrfToken(SECRET, session) }, JSON.stringify(body)), deps);
+  const begin = async (session: string) => {
+    const reply = await as(session, "/api/passkey/options", { action: "account.revoke", target: "acct_" + "1".repeat(20), enroll: "setup-code-123" });
+    assert.equal(reply.status, 200);
+    return ((await reply.json()) as { options: { challenge: string } }).options.challenge;
+  };
+  const [first, second] = [await begin("s1"), await begin("s2")];
+  assert.equal((await as("s1", "/api/passkey/verify", { response: await attestation(first) })).status, 200);
+  assert.equal(store.keys.length, 1);
+  const registered = store.keys[0].id;
+  assert.equal((await as("s1", "/api/passkey/options", { action: "account.revoke", target: "acct_" + "1".repeat(20), enroll: "setup-code-123" })).status, 403, "a setup code registers once, even if the secret is never deleted");
+  const stale = await as("s2", "/api/passkey/verify", { response: await attestation(second) });
+  assert.equal(stale.status, 403, "a challenge handed out before the code was used can't replace the passkey");
+  assert.deepEqual(store.keys.map((key) => key.id), [registered]);
+});
+
 test("the request detail holds the words only when the tester attached it to feedback", async () => {
   const { deps } = setup();
   const get = async (path: string) => (await handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), deps)).json();
@@ -243,6 +290,19 @@ test("the request detail holds the words only when the tester attached it to fee
   const plain = requests.find((row) => !row.attached)!;
   assert.equal(typeof ((await get(`/api/requests/${attached.id}`)) as { text?: string }).text, "string");
   assert.equal(((await get(`/api/requests/${plain.id}`)) as { text?: string }).text, undefined);
+});
+
+test("a request opens scoped to its home, an install's home included, and a malformed home is refused", async () => {
+  const { deps } = setup();
+  const homes: (string | undefined)[] = [];
+  const source = { ...deps.source, request: async (id: string, home?: string) => (homes.push(home), deps.source.request(id)) };
+  const get = (path: string) => handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), { ...deps, source });
+  const { requests } = (await (await get("/api/requests?outcome=problems")).json()) as { requests: { id: string }[] };
+  const install = "install:" + "a".repeat(64);
+  assert.equal((await get(`/api/requests/${requests[0].id}?home=${encodeURIComponent(install)}`)).status, 200);
+  assert.equal((await get(`/api/requests/${requests[0].id}?home=acct_${"1".repeat(20)}`)).status, 200);
+  assert.deepEqual(homes, [install, "acct_" + "1".repeat(20)]);
+  assert.equal((await get(`/api/requests/${requests[0].id}?home=install:nothex`)).status, 400);
 });
 
 test("the audit is written before acting: a failed start write stops the action, a failed outcome write doesn't undo it", async () => {
@@ -279,13 +339,13 @@ test("Touch ID approves one body: the card names the person and amount, and a gr
   const give = (cents: number) => post(`/api/homes/${tester.id}/allowance`, {}, JSON.stringify({ cents }));
   const refused = await handle(await give(100), deps);
   assert.equal(refused.status, 403);
-  assert.equal(((await refused.json()) as { label: string }).label, `Give ${tester.name} $1.00 more today`);
+  const card = async (body: Record<string, unknown>) => ((await (await handle(await post("/api/passkey/options", {}, JSON.stringify({ registered: false, ...body })), { ...deps, demo: true })).json()) as { label: string }).label;
+  assert.equal(await card({ action: "home.allowance", target: tester.id, body: { cents: 100 } }), `Give ${tester.name} $1.00 more today`);
   await store.allow("home.allowance", tester.id, "s1", undefined, { cents: 100 });
   assert.equal((await handle(await give(500), deps)).status, 403, "the body changed after Touch ID");
   await store.allow("home.allowance", tester.id, "s1", undefined, { cents: 100 });
   assert.equal((await handle(await give(100), deps)).status, 200);
-  const card = (await (await handle(await post("/api/passkey/options", {}, JSON.stringify({ action: "account.revoke", target: tester.id, registered: false })), { ...deps, demo: true })).json()) as { label: string };
-  assert.equal(card.label, `Revoke ${tester.name} and delete their data`);
+  assert.equal(await card({ action: "account.revoke", target: tester.id }), `Revoke ${tester.name} and delete their data`);
 });
 
 test("the brain client reads the request log's shapes: names joined in, steps only in the detail, words only from attached feedback, no run labels", async () => {
@@ -299,7 +359,7 @@ test("the brain client reads the request log's shapes: names joined in, steps on
     "/admin/funnel": { homes: [{ home: account, installed: now - 9 * 86_400_000, firstRequest: now - 9 * 86_400_000, day2: now - 8 * 86_400_000 }] },
   };
   const brain = { fetch: async (url: string) => Response.json(replies[new URL(url).pathname] ?? {}) } as unknown as Fetcher;
-  const source = brainSource(brain, "tok");
+  const source = brainSource(brain);
   assert.deepEqual((await source.live())?.map((run) => [run.person, run.app]), [["Maya", "Starting"], ["You", "Safari"]]);
   const detail = await source.request("r1");
   assert.equal(detail.person, "Maya");
