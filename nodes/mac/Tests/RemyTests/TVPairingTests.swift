@@ -33,6 +33,22 @@ struct TVPairingTests {
         #expect(seen.firstIndex(of: .needsDebugging(tv))! < seen.firstIndex(of: .waitingForAllow(tv))!)
     }
 
+    @Test func aRokuWaitsWhileControlIsLimitedThenConnectsWithoutAPrompt() async {
+        let tries = OSAllocatedUnfairLock(initialState: 0)
+        let roku = TVFound(name: "Living Room Roku", host: "192.168.1.60", brand: .roku)
+        let pairing = TVPairing(find: { found in found(roku); return [roku] },
+                                probe: { _ in Issue.record("a Roku has no adb port"); return nil },
+                                pair: { _, _, _ in Issue.record("a Roku doesn't pair over adb") },
+                                pairRoku: { _ in if tries.withLock({ $0 += 1; return $0 <= 2 }) { throw TVError.rokuLimited } },
+                                every: .milliseconds(10))
+        var seen: [TVPairing.State] = []
+        pairing.onChange = { seen.append($0) }
+        pairing.start()
+        #expect(await until(pairing) { $0 == .connected(roku) })
+        #expect(seen.contains(.needsDebugging(roku)) && !seen.contains(.waitingForAllow(roku)))
+        #expect(pairing.steps(roku, "needsDebugging").first?.contains("Control by mobile apps") == true)
+    }
+
     @Test func severalTVsWaitForAPickAndNoneSaysSo() async {
         let (a, b) = (living, bedroom)
         let paired = OSAllocatedUnfairLock(initialState: [String]())

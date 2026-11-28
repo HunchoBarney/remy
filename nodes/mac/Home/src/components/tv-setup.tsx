@@ -167,7 +167,7 @@ export function TVSetup({ onDone }: { onDone: () => void }) {
 
   const name = picked.name ?? pairing?.name
   const lines = steps[brand]?.[state] ?? []
-  const waiting = state === "needs_debugging" ? "Waiting for ADB debugging…" : state === "waiting_for_allow" ? (brand === "fire_tv" ? "Waiting for OK on the TV…" : "Waiting for the TV…") : null
+  const waiting = state === "needs_debugging" ? (brand === "roku" ? "Waiting for Control by mobile apps…" : "Waiting for ADB debugging…") : state === "waiting_for_allow" ? (brand === "fire_tv" ? "Waiting for OK on the TV…" : "Waiting for the TV…") : null
   return (
     <Resize>
       <div className="flex items-center gap-3 py-1">

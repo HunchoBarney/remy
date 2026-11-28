@@ -46,10 +46,13 @@ final class TVPairing {
     /// Pairs with the TV: `prompted` when it shows its Allow prompt, `code` to ask for the code it shows (nil if he left).
     typealias Pair = @Sendable (_ tv: TVFound, _ prompted: @escaping @Sendable () -> Void,
                                 _ code: @escaping @Sendable (_ length: Int) async -> String?) async throws -> Void
+    /// Checks a Roku lets Remy control it and remembers it: TVError.rokuLimited while Control by mobile apps is Limited.
+    typealias PairRoku = @Sendable (_ tv: TVFound) async throws -> Void
 
     @ObservationIgnored private let find: Find
     @ObservationIgnored private let probe: Probe
     @ObservationIgnored private let pair: Pair
+    @ObservationIgnored private let pairRoku: PairRoku
     @ObservationIgnored private let every: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var waitingCode: CheckedContinuation<String?, Never>?
@@ -59,11 +62,12 @@ final class TVPairing {
     init(find: @escaping Find = { await TVDiscovery.all(found: $0) },
          probe: @escaping Probe = { await TVPairing.adbPort($0) },
          pair: @escaping Pair = { tv, prompted, _ in try await TVLink.shared.pair(tv, promptWait: .seconds(120), prompted: prompted) },
+         pairRoku: @escaping PairRoku = { _ = try await Roku.pair($0) },
          every: Duration = .seconds(2)) {
-        (self.find, self.probe, self.pair, self.every) = (find, probe, pair, every)
+        (self.find, self.probe, self.pair, self.pairRoku, self.every) = (find, probe, pair, pairRoku, every)
     }
 
-    /// Looks for Fire TVs, and pairs with the only one.
+    /// Looks for TVs, and pairs with the only one.
     func start() {
         cancel()
         state = .searching([])
@@ -132,6 +136,7 @@ final class TVPairing {
 
     private func run(_ tv: TVFound) {
         stop()
+        if tv.brand == .roku { return runRoku(tv) }
         let mine = attempt
         task = Task { [weak self, probe, pair, every] in
             let giveUp = ContinuousClock.now + .seconds(900)
@@ -162,6 +167,28 @@ final class TVPairing {
                     }, { [weak self] length in await self?.askCode(tv, length: length, attempt: mine) })
                     if !Task.isCancelled { self?.state = .connected(tv) }
                 } catch TVError.adbOff {
+                    if !Task.isCancelled { self?.state = .needsDebugging(tv) }
+                    try? await Task.sleep(for: every)
+                    continue
+                } catch let error as TVError {
+                    if !Task.isCancelled { self?.state = .failed(tv, error.errorDescription!) }
+                } catch {
+                    if !Task.isCancelled { self?.state = .failed(tv, TVError.lost.errorDescription!) }
+                }
+                return
+            }
+        }
+    }
+
+    /// A Roku needs no prompt: it answers, or waits while Control by mobile apps is Limited.
+    private func runRoku(_ tv: TVFound) {
+        task = Task { [weak self, pairRoku, every] in
+            let giveUp = ContinuousClock.now + .seconds(900)
+            while !Task.isCancelled {
+                do {
+                    try await pairRoku(tv)
+                    if !Task.isCancelled { self?.state = .connected(tv) }
+                } catch TVError.rokuLimited where ContinuousClock.now < giveUp {
                     if !Task.isCancelled { self?.state = .needsDebugging(tv) }
                     try? await Task.sleep(for: every)
                     continue
@@ -287,7 +314,12 @@ extension TVPairing {
         "samsung": ["waiting_for_allow": ["On the TV, choose **Allow**."]],
         "lg": ["waiting_for_allow": ["On the TV, choose **Yes** to let Remy connect."]],
         "apple_tv": ["needs_code": ["Enter the **PIN shown on the TV**."]],
-        "roku": [:],
+        "roku": [
+            "needs_debugging": [
+                "On the Roku, open **Settings › System › Advanced system settings › Control by mobile apps**.",
+                "Set **Network access** to **Default**.",
+            ],
+        ],
     ]
 
     /// The steps for `tv` in `state`: "needsDebugging", "needsCode" or "waitingForAllow" (or their snake_case).
