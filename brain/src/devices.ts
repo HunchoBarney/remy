@@ -37,7 +37,7 @@ const b64url = (data: Uint8Array) => btoa(String.fromCharCode(...data)).replace(
 
 /** The exact bytes a node signs: `install` is its token's SHA-256 in lowercase hex. */
 export const proofMessage = (purpose: ProofPurpose, nonce: string, install: string) =>
-  new TextEncoder().encode(`remy-device-v1\n${purpose}\n${nonce}\n${install}`);
+  Uint8Array.from(new TextEncoder().encode(`remy-device-v1\n${purpose}\n${nonce}\n${install}`));
 
 export class DeviceKeys {
   constructor(private readonly sql: Sql) {
