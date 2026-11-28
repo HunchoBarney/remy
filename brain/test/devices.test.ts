@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { ApprovalKeys, actionHash } from "../src/approval-keys.ts";
+import { pays, remoteConfirm, remoteYes, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
+import { RemoteUsage } from "../src/remote-usage.ts";
 import { bare, deviceNote, deviceOf, named, prefixed } from "../src/devices.ts";
 import { sha256 } from "../src/homes.ts";
 import { memorySql } from "./sqlite.ts";
@@ -179,7 +182,10 @@ test("a request on the Mac that names the PC calls the PC alone; a result for it
   assert.doesNotMatch(answered, /forged/);
   assert.deepEqual(replies(mac).map((reply) => [reply.id, reply.text]), [["r1", "Chrome is open on your PC."]]);
   assert.deepEqual(replies(pc), [], "the reply goes to the requester only");
-  for (const ws of [mac, pc]) assert.ok(ws.sent.some((message) => message.type === "status" && message.id === "r1" && message.step === "Opening Chrome on the PC" && message.device === "pc"));
+  for (const ws of [mac, pc]) assert.ok(ws.sent.some((message) => message.type === "status" && message.id === "r1" && message.step === "Opening Chrome on the PC" && message.device === "pc" && message.device_id === pc.deserializeAttachment().node), "the status names the device by its id too");
+  await tell(mac, { type: "history.get", id: "h1" });
+  const turn = mac.sent.filter((message) => message.type === "history").at(-1).turns.at(-1);
+  assert.deepEqual(turn.actions, [{ summary: "Opening Chrome on the PC: Opened Chrome", device_id: pc.deserializeAttachment().node }], "the chat's action names the device it ran on");
   assert.ok(mac.sent.some((message) => message.type === "activity" && message.item.stop === "r1" && message.item.text === "Remy is working on your PC from your Mac."));
 
   const names: string[] = bodies[0].tools.map((t: any) => String(t.name ?? t.type));
@@ -365,7 +371,7 @@ test("V-04: a typed or spoken yes from an unkeyed socket approves nothing and sa
     const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" }, runs: true }, 1);
     pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed });
     Object.assign(instance as any, { pending: "Send the email to Sam?", pendingNode: pc.deserializeAttachment().node, pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } }, pendingConfirm: { id: "q1", at: Date.now() } });
-    await tell(pc, { type: "request", id: "r1", text: "yes" });
+    await tell(pc, { type: "request", id: "r1", text: "yes", via: "typed" });
     await settled();
     assert.deepEqual(pc.sent.filter((message) => message.type === "confirm.cleared").map((message) => message.outcome), [outcome], `DEVICE_KEYS=${keys}, keyed=${keyed}`);
     assert.match(outputs(bodies.at(-1)).get("y1")!, said);
@@ -390,6 +396,20 @@ test("a device-key reset closes that install's sockets with 4401, and only its o
   const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" } }, 2);
   await (instance as any).reverify("pc-1".padEnd(64, "0"));
   assert.deepEqual([mac.closed, pc.closed], [[], [4401]]);
+});
+
+test("a re-link closes the old socket and rejects an upgrade already authorized by the Worker", async () => {
+  const { instance, connect, sockets } = home(() => []);
+  const token = "jv1_" + "m".repeat(43);
+  const node = await sha256(token);
+  const mac = await connect(node, { device: MAC }, 1);
+  const upgrade = new Request("https://brain/v1/node", {
+    headers: { upgrade: "websocket", "x-remy-billing": token, "x-remy-home": "owner" },
+  });
+  await instance.reverify(node, true);
+  assert.deepEqual(mac.closed, [4401]);
+  assert.equal((await instance.fetch(upgrade)).status, 403);
+  assert.equal(sockets.length, 1);
 });
 
 test("a consent the PC answers with never becomes a Mac confirm", async () => {
@@ -474,4 +494,289 @@ test("a question the Mac was asked can't be answered or approved from the PC", a
   await settled();
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Nothing is waiting for approval/, "the PC's yes approves nothing of the Mac's");
   assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared"), "the Mac's question is still open");
+});
+
+test("remote yes stays on the keyed requester and matches the held call; stop releases nothing", async () => {
+  const { instance, tell, connect, directory } = home(() => [], { REMOTE_YES: "on" });
+  const keys = new ApprovalKeys(memorySql());
+  directory.prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
+  directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(keys, step, signature, false);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
+  const phone = await connect("iphone-1", { device: { kind: "ios", name: "iPhone", remote: true } }, 3);
+  mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+  const run = { turn: { abort: new AbortController() }, on: new Set(), from: "mac-1" };
+  (instance as any).runs.set("remote-run", run);
+  const link = await (instance as any).link(pc, "remote-run", Date.now(), undefined, mac);
+  const last = (socket: Socket, type: string) => socket.sent.findLast((message) => message.type === type);
+  const ask = async (kind: string, prompt: string, host?: string) => {
+    const result: Promise<unknown> = link.call("computer", { action: { type: "click", x: 1, y: 2 } });
+    const sent = calls(pc).at(-1);
+    assert.ok(sent);
+    await tell(pc, { type: "asking", id: sent.id, kind, prompt, app: host ? "chrome.exe" : "mail.exe", host });
+    return { sent, result };
+  };
+  const waitFor = async (socket: Socket, type: string, id?: string) => {
+    for (let i = 0; i < 100; i++) {
+      const message = last(socket, type);
+      if (message && (id === undefined || id === message.id)) return message;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.fail("No " + type + " was received");
+  };
+  const confirmation = () => waitFor(mac, "confirm");
+  try {
+    const ordinary = await ask("send", "Send the message");
+    const confirm = await confirmation();
+    assert.equal(confirm.prompt, "On your PC: Send the message");
+    assert.equal(confirm.tier, "ordinary");
+    assert.equal(confirm.target, pc.deserializeAttachment().node);
+    assert.equal(confirm.action, await actionHash({ target: confirm.target, tool: "computer", args: ordinary.sent.args, prompt: confirm.prompt }));
+    assert.equal(last(phone, "confirm"), undefined);
+    await tell(phone, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action });
+    await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "spoken", quiet: true, final: true });
+    assert.equal(last(mac, "error").error, "tap_required", "a voice yes without speaker verification leaves the card open");
+    assert.equal(last(pc, "approval"), undefined, "neither answer releases the held action");
+    await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action });
+    assert.deepEqual(await waitFor(pc, "approval", ordinary.sent.id), { type: "approval", id: ordinary.sent.id, yes: true });
+    assert.equal(last(mac, "confirm.cleared").outcome, "yes");
+    for (const ws of [mac, pc, phone]) assert.equal(last(ws, "activity").item.stop, "remote-run");
+    await tell(pc, { type: "result", id: ordinary.sent.id, ok: true });
+    assert.equal((await ordinary.result as { ok: boolean }).ok, true);
+
+    const before = mac.sent.filter((message) => message.type === "confirm").length;
+    const payment = await ask("other", "Confirm", "store.steampowered.com");
+    assert.deepEqual(await payment.result, { ok: false, error: "approval_key_required" });
+    assert.deepEqual(last(pc, "approval"), { type: "approval", id: payment.sent.id, yes: false });
+    assert.equal(mac.sent.filter((message) => message.type === "confirm").length, before, "payments never show a tap-only card");
+
+    mac.sent.splice(0);
+    const wrong = await ask("delete", "Delete the message");
+    const wrongConfirm = await confirmation();
+    await tell(mac, { type: "confirm.answer", id: wrongConfirm.id, yes: true, action: "f".repeat(64) });
+    assert.deepEqual(await wrong.result, { ok: false, error: "remote step was not approved" });
+    assert.deepEqual(last(pc, "approval"), { type: "approval", id: wrong.sent.id, yes: false });
+
+    mac.sent.splice(0);
+    const stopped = await ask("other", "Change sharing settings");
+    const stoppedConfirm = await confirmation();
+    await tell(phone, { type: "stop", run: "remote-run" });
+    await tell(mac, { type: "confirm.answer", id: stoppedConfirm.id, yes: true, action: stoppedConfirm.action });
+    assert.deepEqual(await stopped.result, { ok: false, error: "stopped" });
+    assert.equal(last(pc, "cancel").id, stopped.sent.id);
+    assert.equal(pc.sent.filter((message) => message.type === "approval" && message.yes).length, 1);
+  } finally {
+    run.turn.abort.abort();
+    link.close();
+  }
+});
+
+test("cloud yes without explicit typed or final and quiet voice provenance leaves the card open", async () => {
+  const { instance, tell, settled, connect, bodies } = home(() => [say("ok")]);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  Object.assign(instance as any, {
+    pending: "Send the email to Sam?", pendingNode: mac.deserializeAttachment().node,
+    pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } },
+    pendingConfirm: { id: "cloud-card", at: Date.now() },
+  });
+  for (const [id, provenance] of [
+    ["legacy", {}], ["ambient", { via: "voice", quiet: false, final: true }],
+    ["partial", { via: "voice", quiet: true, final: false }],
+  ] as const) {
+    await tell(mac, { type: "request", id, text: "yes", ...provenance });
+  }
+  await settled();
+  assert.equal(bodies.length, 0, "no untrusted affirmative reached the model");
+  await tell(mac, { type: "confirm.answer", id: "cloud-card", yes: true, source: "spoken", quiet: true, final: false });
+  assert.equal(mac.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+  assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared" && message.id === "cloud-card"));
+  await tell(mac, { type: "confirm.answer", id: "cloud-card", yes: true, source: "tap" });
+  assert.equal(mac.sent.findLast((message) => message.type === "confirm.cleared")?.outcome, "yes");
+});
+
+test("a final quiet Mac-local voice yes keeps the existing cloud approval path", async () => {
+  const { instance, tell, settled, connect, bodies } = home((body) => outputs(body).has("y1") ? [say("ok")] : [call("y1", "confirm_pending", {})]);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  Object.assign(instance as any, {
+    pending: "Send the email to Sam?", pendingNode: mac.deserializeAttachment().node,
+    pendingAction: { tool: "GMAIL_SEND_EMAIL", arguments: { to: "sam@example.com" } },
+    pendingConfirm: { id: "cloud-card", at: Date.now() },
+  });
+  await tell(mac, { type: "request", id: "yes", text: "yes", via: "voice", quiet: true, final: true });
+  await settled();
+  assert.equal(mac.sent.findLast((message) => message.type === "confirm.cleared")?.outcome, "yes");
+  assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
+});
+
+test("remote allowance counts approvals over a rolling hour", () => {
+  const usage = new RemoteUsage(memorySql());
+  const now = Date.UTC(2026, 0, 2);
+  for (let i = 0; i < 10; i++) assert.equal(usage.record("first", false, now), true);
+  assert.equal(usage.atLimit("first", now), true);
+  assert.equal(usage.record("first", false, now), false);
+  assert.equal(usage.record("first", true, now), true, "a verified biometric step can exceed the ordinary limit");
+  assert.equal(usage.record("second", false, now), true, "the quota belongs to the requester");
+  assert.equal(usage.record("first", false, now + 3_600_000), true);
+});
+
+test("daily remote notices count successful sends per requester and allow retry after failure", async () => {
+  const sql = memorySql();
+  const usage = new RemoteUsage(sql);
+  const now = Date.UTC(2026, 0, 2);
+  const stalled = Promise.withResolvers<boolean>();
+  const first = usage.pushOnce("first", now, () => stalled.promise);
+  await usage.pushOnce("first", now, async () => assert.fail("a notice is already in flight"));
+  let sent = 0;
+  const send = async () => { sent++; return true; };
+  await usage.pushOnce("second", now, send);
+  stalled.resolve(false);
+  await first;
+  await usage.pushOnce("first", now, send);
+  assert.equal(sent, 2, "a second requester has its own notice and failure doesn't consume the first");
+  const reloaded = new RemoteUsage(sql);
+  await reloaded.pushOnce("first", now + 3_600_000, async () => assert.fail("already sent today"));
+  await reloaded.pushOnce("second", now + 3_600_000, async () => assert.fail("already sent today"));
+  await reloaded.pushOnce("first", now + 86_400_000, send);
+  assert.equal(sent, 3, "the next UTC day can notify again");
+});
+
+test("a Windows request that omits remote:true still gets action-bound cloud consent; a pay step stays closed", async () => {
+  const original = globalThis.fetch;
+  const executed: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const path = String(input).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "test-session" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/test-session/toolkits?")) {
+      return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "test-connection" } }] });
+    }
+    if (path.startsWith("/tools/")) return Response.json({ toolkit: { slug: "gmail", name: "Gmail" } });
+    if (path.endsWith("/execute")) {
+      executed.push(JSON.parse(String(init?.body)).tool_slug);
+      return Response.json({ result_type: "completed", data: {} });
+    }
+    assert.fail("unexpected test fetch: " + path);
+  }) as typeof fetch;
+  try {
+    const { instance, tell, settled, connect, ctx, directory } = home((body) => {
+      if (outputs(body).has("app")) return [say("Done.")];
+      const pay = JSON.stringify(body.input.at(-1)).includes("test pay operation");
+      return [call("app", "apps", {
+        action: "run", tool: pay ? "GMAIL_RENEW_SUBSCRIPTION" : "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: "sam@example.com", subject: "Lunch", body: "See you at noon" },
+      })];
+    }, { REMOTE_YES: "on", COMPOSIO_API_KEY: "test-composio" });
+    const keys = new ApprovalKeys(memorySql());
+    directory.callsTake = async () => ({ granted: 30 });
+    directory.prepareRemote = async (step: RemoteStep) => pays(step) ? null : remoteConfirm(keys, step);
+    directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(keys, step, signature, false);
+    const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" } }, 1);
+    pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed: true });
+    await tell(pc, { type: "request", id: "send", text: "Send the lunch email", via: "typed" });
+    await settled();
+    const confirm = pc.sent.findLast((message) => message.type === "confirm");
+    assert.ok(confirm);
+    assert.equal(confirm.remote, true);
+    assert.equal(confirm.tier, "ordinary");
+    assert.deepEqual(executed, []);
+    await tell(pc, { type: "request", id: "bare-yes", text: "yes", via: "typed" });
+    await settled();
+    assert.deepEqual(executed, [], "a free-form yes cannot approve a remote cloud action");
+    await tell(pc, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "tap" });
+    await settled();
+    assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"]);
+    assert.equal(pc.sent.findLast((message) => message.type === "activity" && message.item.stop)?.item.stop, "send");
+
+    const phone = await connect("iphone-1", { device: { kind: "ios", name: "iPhone" } }, 2);
+    const stopped = async (run: string, verifyInFlight: boolean) => {
+      await tell(pc, { type: "request", id: run, text: "Send the lunch email", via: "typed" });
+      await settled();
+      const card = pc.sent.findLast((message) => message.type === "confirm");
+      assert.notEqual(card.id, confirm.id);
+      const answer = () => tell(pc, { type: "confirm.answer", id: card.id, yes: true, action: card.action, source: "tap" });
+      if (verifyInFlight) {
+        const original = directory.verifyRemote;
+        const checking = Promise.withResolvers<void>();
+        const verdict = Promise.withResolvers<"ok">();
+        directory.verifyRemote = () => { checking.resolve(); return verdict.promise; };
+        const approved = answer();
+        await checking.promise;
+        await tell(phone, { type: "stop", run });
+        verdict.resolve("ok");
+        await approved;
+        directory.verifyRemote = original;
+      } else {
+        await tell(phone, { type: "stop", run });
+        await answer();
+      }
+      assert.ok(pc.sent.some((message) => message.type === "confirm.cleared" && message.id === card.id && message.outcome === "no"));
+      assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "Stop cancels the pending cloud write");
+    };
+    await stopped("stop-before-yes", false);
+    await stopped("stop-during-verify", true);
+
+    const prepare = directory.prepareRemote as (step: RemoteStep) => Promise<RemoteFields>;
+    const preparing = Promise.withResolvers<void>();
+    const prepared = Promise.withResolvers<void>();
+    directory.prepareRemote = async (step: RemoteStep) => {
+      preparing.resolve();
+      await prepared.promise;
+      return prepare(step);
+    };
+    await tell(pc, { type: "request", id: "stop-during-prepare", text: "Send the lunch email", via: "typed" });
+    await preparing.promise;
+    await tell(phone, { type: "stop", run: "stop-during-prepare" });
+    prepared.resolve();
+    await settled();
+    assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 3);
+    directory.prepareRemote = prepare;
+
+    await tell(pc, { type: "request", id: "stop-before-dispatch", text: "Send the lunch email", via: "typed" });
+    await settled();
+    const dispatchCard = pc.sent.findLast((message) => message.type === "confirm");
+    const sessionLookup = Promise.withResolvers<void>();
+    const releaseSession = Promise.withResolvers<void>();
+    const get = ctx.storage.get;
+    ctx.storage.get = async (key) => {
+      if (key === "composioSessionAll") {
+        sessionLookup.resolve();
+        await releaseSession.promise;
+      }
+      return get(key);
+    };
+    const dispatch = tell(pc, { type: "confirm.answer", id: dispatchCard.id, yes: true, action: dispatchCard.action, source: "tap" });
+    await sessionLookup.promise;
+    const notice = phone.sent.findLast((message) => message.type === "activity" && message.item.stop === "stop-before-dispatch");
+    try {
+      assert.ok(notice);
+      await tell(phone, { type: "stop", run: notice.item.stop });
+    } finally {
+      releaseSession.resolve();
+      await dispatch;
+      ctx.storage.get = get;
+    }
+    assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "activity Stop reaches Composio before the write is dispatched");
+
+    await tell(pc, { type: "request", id: "pay", text: "test pay operation", via: "typed" });
+    await settled();
+    assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 4, "no ordinary card for the pay step");
+    assert.match(replies(pc).at(-1).text, /needs an approval key/);
+    assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"]);
+
+    const next = socket({ ...pc.deserializeAttachment(), conn: "pc-new" });
+    ctx.acceptWebSocket(next);
+    await tell(next, { type: "hello", device: { kind: "windows", name: "PC" }, tools: [] });
+    await tell(pc, { type: "request", id: "disconnect", text: "Send the lunch email", via: "typed" });
+    await settled();
+    const card = pc.sent.findLast((message) => message.type === "confirm");
+    assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 5);
+    const answer = { type: "confirm.answer", id: card.id, yes: true, action: card.action, source: "tap" };
+    await tell(next, answer);
+    pc.close(1000);
+    await instance.webSocketClose(pc as never);
+    await tell(next, answer);
+    assert.equal(next.sent.filter((message) => message.type === "confirm.cleared" && message.id === card.id && message.outcome === "expired").length, 2);
+    assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "a new socket of the same requester cannot release a cloud write");
+  } finally {
+    globalThis.fetch = original;
+  }
 });

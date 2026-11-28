@@ -53,10 +53,23 @@ const CURRENCY = /[$€£¥₹₩₽₺₪฿₿¢]|(?<![\d,])\d[\d,]*(?:\.\d+)?
 /** A tool's name as the tool patterns read it: no device prefix, camelCase and kebab-case as snake_case. */
 const slug = (tool: string) => tool.replace(/^[a-z0-9]+__/i, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_");
 
+const NATIVE_APPS = new Set([
+  "mail", "com.apple.mail", "mail.exe", "outlook.exe",
+  "finder", "com.apple.finder", "explorer.exe",
+  "notes", "com.apple.notes", "textedit", "com.apple.textedit", "notepad.exe",
+  "terminal", "com.apple.terminal", "windowsterminal.exe",
+]);
+const SCREEN_INPUT = /^(computer|click|double_click|type_text|set_value|press_key|hotkey|invoke_menu|run_steps)$/i;
+const MAIL_HOSTS = new Set(["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com"]);
+
 /** Whether a remote step is in the pay tier, so its yes needs the approval key. The target can raise the tier but never lower it. */
-export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" | "overLimit" | "app" | "host">): boolean {
+export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" | "overLimit" | "app" | "host">, awaitingContext = false): boolean {
   if (step.overLimit === true || step.said === undefined || !NOT_PAY.has(step.said)) return true;
   const tool = slug(step.tool);
+  const host = (step.host ?? "").toLowerCase().replace(/\.$/, "");
+  const native = !host && NATIVE_APPS.has((step.app ?? "").normalize("NFKC").trim().toLowerCase());
+  const webmail = step.said === "send" && MAIL_HOSTS.has(host);
+  if (!awaitingContext && SCREEN_INPUT.test(tool) && !native && !webmail) return true;
   let args: string;
   try {
     args = JSON.stringify(step.args) ?? "";
@@ -72,17 +85,20 @@ export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" 
 const SEND_TOOL = /(^|_)(SEND|REPLY|POST|INVITE|FORWARD|SHARE|PUBLISH|TWEET|RETWEET|COMMENT|MESSAGE|RSVP)(_|$)/i;
 const DELETE_TOOL = /(^|_)(DELETE|ARCHIVE|REMOVE|TRASH)(_|$)/i;
 const OTHER_TOOL = /(^|_)(CREATE|UPDATE|ADD|EDIT|MOVE|RENAME|LABEL|MARK|STAR|PIN|SCHEDULE|ACCEPT|DECLINE|APPEND|INSERT)(_|$)/i;
+/** Cloud platforms that bill for what they create, launch or deploy: every action there but a delete is pay. */
+const CLOUD_TOOLKIT = /(^|_)(AWS|AMAZON_WEB_SERVICES|GCP|GOOGLE_CLOUD|GOOGLECLOUD|AZURE|VERCEL|NETLIFY|CLOUDFLARE|HEROKU|DIGITALOCEAN|DIGITAL_OCEAN|RENDER|RAILWAY|FLY|FLYIO|LINODE|VULTR|HETZNER|SUPABASE|FIREBASE|MONGODB_ATLAS|SNOWFLAKE|DATABRICKS|OPENAI|ANTHROPIC|REPLICATE|TWILIO)(_|$)/i;
 
 /**
  * The consequence label the brain gives its own cloud step (a Composio tool run for another device's request), which no
  * target labels (JARA-116 R-3): money, commerce, booking, ride and subscription toolkits and pay words are pay, then
- * delete, archive and remove are delete, send, reply, post and invite are send, ordinary writes are other, and any
- * tool the map doesn't name is pay. Pass it as the step's `said`.
+ * delete, archive and remove are delete, any other action on a cloud platform that bills is pay, send, reply, post and
+ * invite are send, ordinary writes are other, and any tool the map doesn't name is pay. Pass it as the step's `said`.
  */
 export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
   const tool = slug(name.replace(/__/g, "_"));
   if (MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool)) return "pay";
   if (DELETE_TOOL.test(tool)) return "delete";
+  if (CLOUD_TOOLKIT.test(tool)) return "pay";
   if (SEND_TOOL.test(tool)) return "send";
   return OTHER_TOOL.test(tool) ? "other" : "pay";
 }

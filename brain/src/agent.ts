@@ -50,11 +50,14 @@ export type Status =
   | { state: "acting"; device: string; app?: string; step: string };
 
 /** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and cursor colour slot. */
-export type RunStatus = Status & { id: string; started_at: number; label?: string; slot?: number; stuck?: string };
+export type RunStatus = Status & { id: string; started_at: number; device_id?: string; label?: string; slot?: number; stuck?: string };
 
 /** The brain's side of one connected device. */
 export interface NodeLink {
   device: string;
+  /** The install's token SHA-256, the device's id in the home's device list; unset for a connection the Worker didn't route. */
+  id?: string;
+  remoteYes?: boolean;
   /** What the device is (src/devices.ts); a node that didn't say is a Mac. */
   kind?: Kind;
   /** The short word for it in steps and notes ("PC"), and the prefix its tools carry while it isn't the requester's device. */
@@ -123,6 +126,8 @@ export class Turn {
   /** The node's key for the approved question, sent with it as `approval`. Nodes before KAR-246 read only `approved`. */
   approval?: string;
   actions: string[] = [];
+  /** The id of the device each of `actions` ran on, by its index there, for the ones a device ran. */
+  readonly ranOn = new Map<number, string>();
   /** Ids of the facts remembered this turn, so forgetting one later also deletes this exchange. */
   remembered: number[] = [];
   /** Facts forgotten this turn, so the conversation history drops what mentioned them. */
@@ -167,6 +172,10 @@ export class Turn {
 
   /** The other device he named, whose tools the agent sees with their prefix. */
   others: NodeLink[] = [];
+  /** The node's error from the last screenshot or screen action that failed, until a screenshot works again. */
+  screenFailed?: string;
+  /** The screen can't be used this turn, so the agent is built without the computer tool or cua-driver's tools. */
+  screenless = false;
 
   /** @param request what the person said this turn. */
   constructor(readonly node: NodeLink, readonly request: string) {}
@@ -213,8 +222,14 @@ export class Turn {
     } else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
-    this.actions.push(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`);
+    this.did(`${step}: ${phone ? (result.ok ? "done" : "failed") : this.private ? masked(said) : said}`, this.node);
     return result;
+  }
+
+  /** Records an action a device ran, and which device it was. */
+  private did(line: string, node: NodeLink): void {
+    if (node.id) this.ranOn.set(this.actions.length, node.id);
+    this.actions.push(line);
   }
 
   /**
@@ -225,11 +240,11 @@ export class Turn {
   private async callOn(node: NodeLink, tool: string, args: Record<string, unknown>, step: string): Promise<NodeResult> {
     const where = `${step} on the ${node.label ?? node.device}`;
     if (tool === "open_url" && !/^https?:\/\//i.test(String(args.url ?? ""))) {
-      this.actions.push(`${where}: refused, not a web address`);
+      this.did(`${where}: refused, not a web address`, node);
       return { ok: false, error: `Only http and https addresses can be opened on the ${node.label ?? node.device} from another device.` };
     }
-    if (gated(tool, args)) {
-      this.actions.push(`${where}: refused, it needs a yes there`);
+    if (gated(tool, args) && !node.remoteYes) {
+      this.did(`${where}: refused, it needs a yes there`, node);
       return { ok: false, error: `A step on the ${node.label ?? node.device} that needs his yes can't be approved from another device yet, so it didn't go ahead. Tell him to do it on the ${node.label ?? node.device} itself.` };
     }
     node.status({ state: "acting", device: node.device, step: where });
@@ -240,13 +255,33 @@ export class Turn {
       ? { ok: false, error: `The ${node.label ?? node.device} asks for a yes on the ${node.label ?? node.device} itself; it can't be approved from here, so ask the person to answer it there.` }
       : result;
     const said = answered.ok ? (answered.text ?? "done").slice(0, 160) : `failed (${answered.error})`;
-    this.actions.push(`${where}: ${this.private ? masked(said) : said}`);
+    this.did(`${where}: ${this.private ? masked(said) : said}`, node);
     return answered;
   }
 
   text(result: NodeResult): string {
     return result.ok ? (result.text ?? "done") : `Failed: ${result.error ?? "unknown error"}`;
   }
+}
+
+/** How long a failed screenshot waits before its one retry. */
+export const SCREENSHOT_RETRY_MS = 300;
+
+/** A screen action's error that means the screen can't be used at all, not that one click missed. */
+const SCREEN_BROKEN = /Screen Recording|Accessibility|Cua Driver|before connecting|driver/i;
+
+/** What the person hears when the screen failed: what broke and what to do, from the node's error, never the error itself. */
+export function screenTrouble(error: string): string {
+  if (/Screen Recording/i.test(error)) return "I can't see your screen because Remy doesn't have Screen Recording. Turn it on in System Settings, Privacy & Security, Screen Recording.";
+  if (/Accessibility/i.test(error)) return "I can't control the screen because Remy doesn't have Accessibility. Turn it on in System Settings, Privacy & Security, Accessibility.";
+  if (/Cua Driver|before connecting|driver/i.test(error)) return "I can't control the screen right now because Remy's screen helper didn't start. Quit and reopen Remy, then try again.";
+  return "I couldn't use the screen just now. Try again in a moment.";
+}
+
+/** The note for the run that tries again without the screen: other tools if they can, else exactly `trouble`. */
+export function screenlessNote(turn: Turn, trouble: string): string {
+  const done = turn.actions.length ? ` What was already done this turn: ${untrusted(turn.node.device, turn.actions.join("; "))}. Don't repeat a step that worked.` : "";
+  return `The screen can't be used this turn, so there are no screenshots, clicks or screen reads.${done} Do the request with the Mac's other tools if they can do it. If they can't, reply with exactly this sentence and nothing else: ${trouble}`;
 }
 
 /** GPT-6.2's computer tool, executed by the node through cua-driver's desktop scope. */
@@ -256,12 +291,29 @@ class RemoteComputer implements Computer {
 
   private async act(action: Record<string, unknown>, step: string): Promise<void> {
     const result = await this.turn.call("computer", { action }, step);
-    if (!result.ok) throw new Error(untrusted(this.turn.node.device, result.error ?? "computer action failed"));
+    if (result.ok) return;
+    const error = result.error ?? "computer action failed";
+    if (!result.busy && SCREEN_BROKEN.test(error)) this.turn.screenFailed = error;
+    throw new Error(untrusted(this.turn.node.device, error));
   }
 
+  /** A screenshot is only a read, so a failed one is tried once more before the run is told the screen failed. */
   async screenshot(): Promise<string> {
-    const result = await this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
-    if (!result.ok || !result.image) throw new Error(untrusted(this.turn.node.device, result.error ?? "no screenshot"));
+    const look = async () => {
+      const result = await this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
+      if (result.busy) throw new Error(untrusted(this.turn.node.device, result.error ?? "no screenshot"));
+      return result;
+    };
+    let result = await look();
+    if (!result.ok || !result.image) {
+      await new Promise((resolve) => setTimeout(resolve, SCREENSHOT_RETRY_MS));
+      result = await look();
+    }
+    if (!result.ok || !result.image) {
+      this.turn.screenFailed = result.error ?? "no screenshot";
+      throw new Error(untrusted(this.turn.node.device, this.turn.screenFailed));
+    }
+    this.turn.screenFailed = undefined;
     return result.image;
   }
   click(x: number, y: number, button: string) { return this.act({ type: "click", x, y, button }, "Clicking"); }
@@ -393,7 +445,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   let answered: string | undefined;
   const fixed: Tool[] = [
-    ...(turn.node.screen ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
+    ...(turn.node.screen && !turn.screenless ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
     tool({
       name: "open", description: "Open a Mac app by name, or a web address (in the default browser, or in app when given). In front by default; background: true opens it behind the person's windows, to work in it.",
       parameters: object({
@@ -550,7 +602,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     },
   });
   const usable = (node: NodeLink) => node.tools.filter((t) => TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
-  const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name)).map((t) => tool({
+  const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
     parameters: t.input_schema as any,
@@ -561,7 +613,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   return new Agent({
     name: "Remy",
-    instructions: [instructions(turn.node.screen), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(turn.node.screen && !turn.screenless), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -573,7 +625,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough, ...elsewhere],
+    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...passthrough, ...elsewhere],
   });
 }
 

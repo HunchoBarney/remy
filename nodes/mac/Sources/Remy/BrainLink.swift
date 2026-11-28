@@ -34,6 +34,8 @@ final class BrainLink {
     /// signed in, or its account moved to another Mac.
     var onRefused: (() -> Void)?
     private(set) var connected = false
+    /// The brain's answer to this socket's `device.relink`, while one is waiting.
+    private var relinking: CheckedContinuation<String?, Never>?
 
     private let tools: NodeTools
     private var socket: URLSessionWebSocketTask?
@@ -102,6 +104,26 @@ final class BrainLink {
         }
     }
 
+    /// A one-time re-link code from the brain for this keyless install (`Relink`), bound to the key this socket proved;
+    /// nil when the brain refuses or doesn't answer within 10 seconds.
+    func relinkCode() async -> String? {
+        guard connected, relinking == nil else { return nil }
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { self?.answerRelink(nil) }
+        }
+        defer { timeout.cancel() }
+        return await withCheckedContinuation { continuation in
+            relinking = continuation
+            send(["type": "device.relink"]) { [weak self] in self?.answerRelink(nil) }
+        }
+    }
+
+    private func answerRelink(_ code: String?) {
+        relinking?.resume(returning: code)
+        relinking = nil
+    }
+
     func recordRequest(_ id: String) { sentAt[id] = .now }
 
     /// Stops one agent run, or all of them, including requests whose first tool call hasn't arrived yet.
@@ -125,6 +147,8 @@ final class BrainLink {
                 var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 if let node = Services.pairedNodeToken { request.setValue(node, forHTTPHeaderField: "X-Remy-Node") }
+                for (name, value) in (try? await DeviceKey.connectHeaders(token: token)) ?? [:] { request.setValue(value, forHTTPHeaderField: name) }
+                guard generation == self.generation else { return }
                 let socket = URLSession.shared.webSocketTask(with: request)
                 self.socket = socket
                 socket.resume()
@@ -156,9 +180,13 @@ final class BrainLink {
                 try await receive(on: socket)
             } catch {
                 Self.log.error("brain_link \(error.localizedDescription, privacy: .public)")
-                if (socket?.response as? HTTPURLResponse)?.statusCode == 403 { onRefused?() }
+                if running, generation == self.generation,
+                   [401, 403].contains((socket?.response as? HTTPURLResponse)?.statusCode) || socket?.closeCode.rawValue == 4401 || socket?.response == nil {
+                    onRefused?()
+                }
             }
             guard generation == self.generation else { return }
+            answerRelink(nil)
             finishRuns()
             connected = false
             onConnected?(false)
@@ -237,6 +265,8 @@ final class BrainLink {
             guard let id = message["id"]?.string else { return }
             finish(id)
             onRunEnded?(id)
+        case "device.relink":
+            answerRelink(message["code"]?.string)
         case "features":
             onFeatures?((message["types"]?.array ?? []).compactMap(\.string))
             onHome?(message)

@@ -73,8 +73,8 @@ export interface Routing {
 }
 
 /** The home and the install token to bill, or the refusal. */
-/** `keyed`: the connection proved the install's registered device key. */
-export type Route = { home: string; install: string; keyed?: true } | { refused: number; reason: string };
+/** `keyed`: the connection proved the install's registered device key. `proven`: it proved a key the install hasn't registered. */
+export type Route = { home: string; install: string; keyed?: true; proven?: string } | { refused: number; reason: string };
 
 export async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -94,5 +94,5 @@ export async function route(request: Request, routing: Routing): Promise<Route> 
   if (bound !== OWNER && !(bound && ACCOUNT.test(bound))) return { refused: 403, reason: INVITE_REQUIRED };
   const checked = await routing.directory.proof(install, sentProof(request));
   if ("refused" in checked) return { refused: 401, reason: checked.refused };
-  return { home: bound, install: token, ...("keyed" in checked && checked.keyed ? { keyed: true as const } : {}) };
+  return { home: bound, install: token, ...("keyed" in checked && checked.keyed ? { keyed: true as const } : {}), ...("unregistered" in checked && checked.unregistered ? { proven: checked.unregistered } : {}) };
 }

@@ -11,7 +11,16 @@ import os
 /// the first time Remy uses it.
 struct AppIntegrations: Sendable {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "apps")
-    enum Saved: Equatable, Sendable { case saved, denied, failed }
+    enum Saved: Equatable, Sendable { case saved, exists, denied, failed }
+    /// A calendar event to save. An all-day one starts at midnight and ends at the midnight after its last day.
+    struct NewEvent: Equatable, Sendable {
+        var title: String
+        var start: Date
+        var end: Date
+        var allDay = false
+        var place: String?
+        var notes: String?
+    }
     /// How a script ended: its result, an error (the app refused it), or
     /// killed at the timeout, when the app may still have done it.
     enum ScriptOutcome: Equatable, Sendable { case done(String), failed, timedOut }
@@ -24,15 +33,16 @@ struct AppIntegrations: Sendable {
     /// Opens URLs in the app with this bundle id, launching it if needed, and
     /// brings it forward. Returns its pid.
     var openInFront: @Sendable (String, [String]) async throws -> Int
-    /// Saves a calendar event in the default calendar for new events.
-    var addEvent: @Sendable (_ title: String, _ start: Date, _ end: Date) async -> Saved
+    /// Saves a calendar event in the default calendar for new events, unless
+    /// one with the same title and start is already there (KAR-319).
+    var addEvent: @Sendable (_ event: NewEvent) async -> Saved
     /// Saves a reminder in the named list, else the default one, due and alerting at the date.
     var addReminder: @Sendable (_ title: String, _ due: Date?, _ list: String?) async -> Saved
 
     static let live = AppIntegrations(
         script: { await runAppleScript($0, arguments: $1) },
         openInFront: { try await openInFrontApp(bundleID: $0, urls: $1) },
-        addEvent: { await saveEvent(title: $0, start: $1, end: $2) },
+        addEvent: { await saveEvent($0) },
         addReminder: { await saveReminder(title: $0, due: $1, list: $2) })
 
     /// osascript in a child process, so a slow app or a first-time
@@ -149,13 +159,22 @@ struct AppIntegrations: Sendable {
         }
     }
 
-    static func saveEvent(title: String, start: Date, end: Date) async -> Saved {
+    static func saveEvent(_ new: NewEvent) async -> Saved {
         guard let store = await store(for: .event) else { return .denied }
+        guard let calendar = store.defaultCalendarForNewEvents else { return .failed }
+        let title = new.title.trimmingCharacters(in: .whitespaces)
+        let there = store.events(matching: store.predicateForEvents(withStart: new.start, end: new.end, calendars: [calendar]))
+        if there.contains(where: { $0.startDate == new.start && ($0.title ?? "").trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(title) == .orderedSame }) {
+            return .exists
+        }
         let event = EKEvent(eventStore: store)
         event.title = title
-        event.startDate = start
-        event.endDate = end
-        event.calendar = store.defaultCalendarForNewEvents
+        event.startDate = new.start
+        event.endDate = new.allDay ? new.end.addingTimeInterval(-1) : new.end
+        event.isAllDay = new.allDay
+        event.location = new.place
+        event.notes = new.notes
+        event.calendar = calendar
         guard (try? store.save(event, span: .thisEvent, commit: true)) != nil,
               let id = event.eventIdentifier, store.event(withIdentifier: id) != nil else { return .failed }
         return .saved

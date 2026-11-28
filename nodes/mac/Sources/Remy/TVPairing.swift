@@ -46,10 +46,19 @@ final class TVPairing {
     /// Pairs with the TV: `prompted` when it shows its Allow prompt, `code` to ask for the code it shows (nil if he left).
     typealias Pair = @Sendable (_ tv: TVFound, _ prompted: @escaping @Sendable () -> Void,
                                 _ code: @escaping @Sendable (_ length: Int) async -> String?) async throws -> Void
+    /// Checks a Roku lets Remy control it and remembers it: TVError.rokuLimited while Control by mobile apps is Limited.
+    typealias PairRoku = @Sendable (_ tv: TVFound) async throws -> Void
+    /// Whether a Roku answers at an address he typed, so it's set up as a Roku rather than a Fire TV.
+    typealias IsRoku = @Sendable (_ host: String) async -> Bool
+    typealias PairGoogle = @Sendable (_ tv: TVFound, _ code: @escaping @Sendable () async -> String?) async throws -> Void
 
     @ObservationIgnored private let find: Find
     @ObservationIgnored private let probe: Probe
     @ObservationIgnored private let pair: Pair
+    @ObservationIgnored private let pairRoku: PairRoku
+    @ObservationIgnored private let pairGoogle: PairGoogle
+    @ObservationIgnored private let isRoku: IsRoku
+    @ObservationIgnored private let isGoogleTV: @Sendable (String) async -> Bool
     @ObservationIgnored private let every: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var waitingCode: CheckedContinuation<String?, Never>?
@@ -59,11 +68,17 @@ final class TVPairing {
     init(find: @escaping Find = { await TVDiscovery.all(found: $0) },
          probe: @escaping Probe = { await TVPairing.adbPort($0) },
          pair: @escaping Pair = { tv, prompted, _ in try await TVLink.shared.pair(tv, promptWait: .seconds(120), prompted: prompted) },
+         pairRoku: @escaping PairRoku = { _ = try await Roku.pair($0) },
+         pairGoogle: @escaping PairGoogle = { tv, code in try await GoogleTV.pair(tv, code: code) },
+         isRoku: @escaping IsRoku = { await Roku.answers($0) },
+         isGoogleTV: @escaping @Sendable (String) async -> Bool = { await GoogleTV.answers($0) },
          every: Duration = .seconds(2)) {
-        (self.find, self.probe, self.pair, self.every) = (find, probe, pair, every)
+        (self.find, self.probe, self.pair, self.pairRoku, self.isRoku, self.every) = (find, probe, pair, pairRoku, isRoku, every)
+        self.pairGoogle = pairGoogle
+        self.isGoogleTV = isGoogleTV
     }
 
-    /// Looks for Fire TVs, and pairs with the only one.
+    /// Looks for TVs, and pairs with the only one.
     func start() {
         cancel()
         state = .searching([])
@@ -71,8 +86,9 @@ final class TVPairing {
         task = Task { [weak self, find] in
             let all = await find { tv in
                 Task { @MainActor [weak self] in
-                    guard let self, self.attempt == mine, case .searching(let list) = self.state, !list.contains(tv) else { return }
-                    self.state = .searching(list + [tv])
+                    guard let self, self.attempt == mine, case .searching(let list) = self.state else { return }
+                    if let previous = list.first(where: { $0.host == tv.host }), previous.brand == .googleTV { return }
+                    self.state = .searching(list.filter { $0.host != tv.host } + [tv])
                 }
             }
             guard let self, !Task.isCancelled else { return }
@@ -94,7 +110,15 @@ final class TVPairing {
             state = .failed(nil, "That isn't an address on this Wi-Fi.")
             return
         }
-        pick(TVFound(name: host, host: host))
+        stop()
+        let mine = attempt
+        task = Task { [weak self, isRoku, isGoogleTV] in
+            async let roku = isRoku(host)
+            async let google = isGoogleTV(host)
+            let brand: TVFound.Brand = await google ? .googleTV : (await roku ? .roku : .fireTV)
+            guard let self, self.attempt == mine, !Task.isCancelled else { return }
+            self.pick(TVFound(name: host, host: host, brand: brand))
+        }
     }
 
     /// The code or PIN the TV shows, typed in.
@@ -132,6 +156,8 @@ final class TVPairing {
 
     private func run(_ tv: TVFound) {
         stop()
+        if tv.brand == .roku { return runRoku(tv) }
+        if tv.brand == .googleTV { return runGoogle(tv) }
         let mine = attempt
         task = Task { [weak self, probe, pair, every] in
             let giveUp = ContinuousClock.now + .seconds(900)
@@ -175,10 +201,59 @@ final class TVPairing {
         }
     }
 
+    /// A Roku needs no prompt: it answers, or waits while Control by mobile apps is Limited.
+    private func runRoku(_ tv: TVFound) {
+        task = Task { [weak self, pairRoku, every] in
+            let giveUp = ContinuousClock.now + .seconds(900)
+            while !Task.isCancelled {
+                do {
+                    try await pairRoku(tv)
+                    if !Task.isCancelled { self?.state = .connected(tv) }
+                } catch TVError.rokuLimited where ContinuousClock.now < giveUp {
+                    if !Task.isCancelled { self?.state = .needsDebugging(tv) }
+                    try? await Task.sleep(for: every)
+                    continue
+                } catch let error as TVError {
+                    if !Task.isCancelled { self?.state = .failed(tv, error.errorDescription!) }
+                } catch {
+                    if !Task.isCancelled { self?.state = .failed(tv, TVError.lost.errorDescription!) }
+                }
+                return
+            }
+        }
+    }
+
+    private func runGoogle(_ tv: TVFound) {
+        let mine = attempt
+        task = Task { [weak self, pairGoogle] in
+            do {
+                try await pairGoogle(tv) { [weak self] in await self?.askCode(tv, length: 6, attempt: mine) }
+                if !Task.isCancelled { self?.state = .connected(tv) }
+            } catch {
+                if !Task.isCancelled {
+                    let failure: any Error
+                    if let network = error as? ADBError {
+                        failure = network == .refused ? TVError.off(tv.host) : TVError(network, host: tv.host)
+                    } else {
+                        failure = error
+                    }
+                    self?.state = .failed(tv, failure.localizedDescription)
+                }
+            }
+        }
+    }
+
     private func askCode(_ tv: TVFound, length: Int, attempt mine: Int) async -> String? {
         guard attempt == mine else { return nil }
         waitingCode?.resume(returning: nil)
         state = .needsCode(tv, length: length)
+        let timeout = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(120))) != nil,
+                  let self, self.attempt == mine else { return }
+            self.waitingCode?.resume(returning: nil)
+            self.waitingCode = nil
+        }
+        defer { timeout.cancel() }
         return await withCheckedContinuation { waitingCode = $0 }
     }
 
@@ -202,19 +277,27 @@ extension TVPairing {
     static func homeSettings(_ defaults: UserDefaults = .standard) -> [String: Any] {
         let settings = TVSettings(defaults)
         var out: [String: Any] = ["on": settings.enabled]
-        if let host = settings.host { out["tv"] = ["name": defaults.string(forKey: "tv.name") ?? host, "host": host] }
+        if let host = settings.host {
+            var tv = ["name": defaults.string(forKey: "tv.name") ?? host, "host": host]
+            tv["brand"] = settings.brand
+            out["tv"] = tv
+        }
         return out
     }
 
     /// Runs one of Home's tv.* requests. True when the saved settings changed.
     func handle(_ type: String, _ message: [String: Any], defaults: UserDefaults = .standard,
-                forget: () async -> Void = { await TVLink.shared.forget() },
+                forget: () async -> Void = {
+                    await TVLink.shared.forget()
+                    KeychainGoogleTVPairing.forget()
+                },
                 disconnect: () async -> Void = { await TVLink.shared.disconnect() }) async -> Bool {
         switch type {
         case "tv.settings":
             let on = message["on"] as? Bool ?? false
             defaults.set(on, forKey: "tv.enabled")
             if !on {
+                GoogleTV.invalidate()
                 cancel()
                 await disconnect()
             }
@@ -235,6 +318,7 @@ extension TVPairing {
         case "tv.cancel":
             cancel()
         case "tv.forget":
+            GoogleTV.invalidate()
             cancel()
             await forget()
             return true
@@ -287,7 +371,12 @@ extension TVPairing {
         "samsung": ["waiting_for_allow": ["On the TV, choose **Allow**."]],
         "lg": ["waiting_for_allow": ["On the TV, choose **Yes** to let Remy connect."]],
         "apple_tv": ["needs_code": ["Enter the **PIN shown on the TV**."]],
-        "roku": [:],
+        "roku": [
+            "needs_debugging": [
+                "On the Roku, open **Settings › System › Advanced system settings › Control by mobile apps**.",
+                "Set **Network access** to **Enabled**.",
+            ],
+        ],
     ]
 
     /// The steps for `tv` in `state`: "needsDebugging", "needsCode" or "waitingForAllow" (or their snake_case).
