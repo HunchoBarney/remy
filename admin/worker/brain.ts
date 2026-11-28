@@ -1,7 +1,12 @@
-import type { Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
+import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
 import { funnelOf } from "./insights.ts";
-import { type Source, SourceError } from "./source.ts";
+import { type Assertion, type Source, SourceError } from "./source.ts";
 
+interface BrainKey { install: string; home: string; fingerprint: string; keySha256: string; at: number; kind?: DeviceKind | null; name?: string | null }
+interface BrainPasskey { credential: string; transports?: string[]; at: number }
+/** An assertion in the brain's field names (brain/src/passkeys.ts). */
+const signedBy = ({ credential, authenticatorData, clientDataJson, signature }: Assertion) =>
+  ({ credential, authenticator_data: authenticatorData, client_data_json: clientDataJson, signature });
 interface Account { id: string; name?: string; uses: number; used: number; signedIn: boolean; revoked: boolean; at: number }
 interface BoundInstall { install: string; home: string; at: number; kind?: DeviceKind | null }
 /** `plan` is JARA-153's planUsage (#113); `extraCents` is today's extra allowance (proposed, with POST /admin/homes/:id/allowance). */
@@ -65,6 +70,13 @@ export function brainSource(brain: Fetcher): Source {
   const accounts = async () => (await call<{ accounts: Account[] }>("GET", "/admin/accounts")).accounts;
   const installs = async () => (await optional(call<{ installs: BoundInstall[] }>("GET", "/admin/installs")))?.installs;
   const usage = () => call<Usage>("GET", "/admin/usage");
+  const keys = (home?: string) => call<{ trusted: BrainKey[]; pending: BrainKey[] }>("GET", `/admin/approval-keys${home ? `?home=${encodeURIComponent(home)}` : ""}`);
+  /** The full install hash of the owner's one pending key that a 12-character prefix names. */
+  const pendingInstall = async (short: string) => {
+    const matches = (await action(keys(OWNER))).pending.filter((row) => row.install.startsWith(short));
+    if (matches.length !== 1) throw new SourceError(404, "no_pending_key");
+    return matches[0].install;
+  };
   const names = async () => new Map<string, string>([[OWNER, "You"], ...(await accounts()).map((row): [string, string] => [row.id, row.name ?? "Unnamed"])]);
   const overview = () => optional(call<BrainOverview>("GET", "/admin/overview"));
   const feedback = async () => (await call<{ feedback: { id: string; day: string; text: string; requests: string[]; app: { version?: string; build?: string }; os?: string; gaze?: Feedback["gaze"]; home?: string }[] }>("GET", "/admin/feedback?limit=200")).feedback;
@@ -154,6 +166,53 @@ export function brainSource(brain: Fetcher): Source {
     },
     async bindOwner(install, kind) {
       await action(call("POST", `/admin/installs/${install}/owner${kind ? `?kind=${kind}` : ""}`, {}));
+    },
+
+    async approvals() {
+      const [found, passkeys] = await Promise.all([optional(keys()), optional(call<{ passkeys: BrainPasskey[] }>("GET", "/admin/passkeys"))]);
+      if (!found) return null;
+      const row = (trusted: boolean) => (key: BrainKey): ApprovalKey => ({
+        short: key.install.slice(0, 12), home: key.home, fingerprint: key.fingerprint, keySha256: key.keySha256, trusted, at: key.at,
+        ...(key.kind ? { kind: key.kind } : {}), ...(key.name ? { name: key.name } : {}),
+      });
+      return {
+        keys: [...found.pending.map(row(false)), ...found.trusted.map(row(true))],
+        passkeys: (passkeys?.passkeys ?? []).map(({ credential, transports, at }) => ({ credential, transports: transports ?? [], at })),
+      };
+    },
+
+    async passkeyChallenge() {
+      const { nonce, challenge, endorse } = await action(call<{ nonce: string; challenge: string; endorse?: boolean }>("POST", "/admin/passkeys/challenge", {}));
+      return { nonce, challenge, endorse: endorse === true };
+    },
+
+    async addPasskey(added) {
+      await action(call("POST", "/admin/passkeys", {
+        nonce: added.nonce, credential: added.credential, key: added.key, authenticator_data: added.authenticatorData,
+        client_data_json: added.clientDataJson, transports: added.transports, rp: added.rp, origin: added.origin,
+        ...(added.assertion ? { assertion: signedBy(added.assertion) } : {}),
+      }));
+    },
+
+    async removeChallenge(credential) {
+      const { nonce, challenge } = await action(call<{ nonce: string; challenge: string }>("POST", `/admin/passkeys/${encodeURIComponent(credential)}/challenge`, {}));
+      return { nonce, challenge };
+    },
+
+    async removePasskey(credential, nonce, assertion) {
+      await action(call("POST", `/admin/passkeys/${encodeURIComponent(credential)}/remove`, { nonce, assertion: signedBy(assertion) }));
+    },
+
+    async trustChallenge(short) {
+      const made = await action(call<{ nonce: string; challenge: string; keySha256: string; fingerprint: string }>("POST", `/admin/approval-keys/${await pendingInstall(short)}/challenge`, {}));
+      return { nonce: made.nonce, challenge: made.challenge, keySha256: made.keySha256, fingerprint: made.fingerprint };
+    },
+
+    async trust(short, signed) {
+      const { fingerprint } = await action(call<{ fingerprint: string }>("POST", `/admin/approval-keys/${await pendingInstall(short)}/trust`, {
+        key_sha256: signed.keySha256, nonce: signed.nonce, ...signedBy(signed),
+      }));
+      return { fingerprint };
     },
 
     async ownerCode() {

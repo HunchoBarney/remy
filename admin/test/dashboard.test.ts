@@ -396,3 +396,69 @@ test("binding a device to the owner's home needs Touch ID for that full install 
   await brainSource(brain).bindOwner(install);
   assert.deepEqual(calls, [`POST /admin/installs/${install}/owner?kind=windows`, `POST /admin/installs/${install}/owner`]);
 });
+
+test("approval keys: the page sees prefixes, and the brain client trusts the one full install a prefix names with exactly the signed fields", async () => {
+  const full = "c0ffee".repeat(10) + "abcd";
+  const calls: { path: string; body?: unknown }[] = [];
+  const brain = {
+    fetch: async (url: string, init: RequestInit) => {
+      const { pathname, search } = new URL(url);
+      calls.push({ path: `${init.method} ${pathname}${search}`, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
+      if (pathname === "/admin/approval-keys") return Response.json({ trusted: [], pending: [{ install: full, home: "owner", alg: "ES256", keySha256: "k".repeat(64), fingerprint: "K7Q2-MX4D", at: 1, kind: "windows", name: "Karanvir's PC" }] });
+      if (pathname === "/admin/passkeys") return Response.json({ passkeys: [{ credential: "cred1", rp: "admin.example", origin: "https://admin.example", transports: ["internal"], at: 2 }] });
+      if (pathname.endsWith("/trust")) return Response.json({ install: full, fingerprint: "K7Q2-MX4D", trusted: true });
+      if (pathname === "/admin/passkeys/challenge") return Response.json({ nonce: "n2", challenge: "n2", expires: 3, endorse: true });
+      if (pathname === "/admin/passkeys/cred1/challenge") return Response.json({ nonce: "n3", challenge: "c3", expires: 3 });
+      if (pathname === "/admin/passkeys" || pathname.endsWith("/remove")) return Response.json({ ok: true });
+      return new Response("Not found\n", { status: 404 });
+    },
+  } as unknown as Fetcher;
+  const source = brainSource(brain);
+  const approvals = await source.approvals();
+  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "K7Q2-MX4D", keySha256: "k".repeat(64), trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
+  assert.deepEqual(approvals?.passkeys, [{ credential: "cred1", transports: ["internal"], at: 2 }]);
+  assert.ok(!JSON.stringify(approvals).includes(full));
+  const signed = { nonce: "n1", keySha256: "k".repeat(64), credential: "cred1", authenticatorData: "ad", clientDataJson: "cd", signature: "sig" };
+  assert.deepEqual(await source.trust(full.slice(0, 12), signed), { fingerprint: "K7Q2-MX4D" });
+  assert.deepEqual(calls.at(-1), { path: `POST /admin/approval-keys/${full}/trust`, body: { key_sha256: "k".repeat(64), nonce: "n1", credential: "cred1", authenticator_data: "ad", client_data_json: "cd", signature: "sig" } });
+  await assert.rejects(source.trust("ffffffffffff", signed), { status: 404, code: "no_pending_key" });
+
+  const assertion = { credential: "cred1", authenticatorData: "ad", clientDataJson: "cd", signature: "sig" };
+  const sent = { credential: "cred1", authenticator_data: "ad", client_data_json: "cd", signature: "sig" };
+  assert.deepEqual(await source.passkeyChallenge(), { nonce: "n2", challenge: "n2", endorse: true });
+  await source.addPasskey({ nonce: "n2", credential: "cred2", key: "pk", authenticatorData: "ad2", clientDataJson: "cd2", transports: [], rp: "admin.example", origin: "https://admin.example", assertion });
+  assert.deepEqual(calls.at(-1), { path: "POST /admin/passkeys", body: { nonce: "n2", credential: "cred2", key: "pk", authenticator_data: "ad2", client_data_json: "cd2", transports: [], rp: "admin.example", origin: "https://admin.example", assertion: sent } });
+  assert.deepEqual(await source.removeChallenge("cred1"), { nonce: "n3", challenge: "c3" });
+  await source.removePasskey("cred1", "n3", assertion);
+  assert.deepEqual(calls.at(-1), { path: "POST /admin/passkeys/cred1/remove", body: { nonce: "n3", assertion: sent } });
+});
+
+test("trusting a key needs Touch ID for that key and that signed body, only for the owner's devices, and a new passkey's site comes from the request", async () => {
+  const { deps, store } = setup();
+  const added: unknown[] = [];
+  const trusted: unknown[] = [];
+  const withKeys = { ...deps, source: { ...deps.source, addPasskey: async (passkey: unknown) => { added.push(passkey); }, trust: async (short: string, signed: unknown) => (trusted.push([short, signed]), { fingerprint: "K7Q2-MX4D" }) } };
+  const send = async (path: string, body: unknown) => (await handle(await post(path, {}, JSON.stringify(body)), withKeys)).status;
+  const short = "c0ffeec0ffee";
+  const body = { nonce: "n1", keySha256: "k".repeat(64), response: { id: "cred1", response: { authenticatorData: "ad", clientDataJSON: "cd", signature: "sig" } } };
+  assert.equal(await send(`/api/approvals/owner/${short}/trust`, body), 403, "no Touch ID yet");
+  await store.allow("approvals.key.trust", `owner/${short}`, "s1", undefined, body);
+  assert.equal(await send(`/api/approvals/owner/${short}/trust`, { ...body, nonce: "n2" }), 403, "the signed body changed after Touch ID");
+  await store.allow("approvals.key.trust", `owner/${short}`, "s1", undefined, body);
+  assert.equal(await send(`/api/approvals/owner/${short}/trust`, body), 200);
+  assert.deepEqual(trusted, [[short, { nonce: "n1", keySha256: "k".repeat(64), credential: "cred1", authenticatorData: "ad", clientDataJson: "cd", signature: "sig" }]]);
+  assert.equal(await send(`/api/approvals/acct_${"1".repeat(20)}/${short}/trust`, body), 404, "only the owner's devices are trusted here");
+
+  const registration = { nonce: "n3", response: { id: "cred2", response: { publicKey: "pk", authenticatorData: "ad2", clientDataJSON: "cd2", transports: ["internal"] } }, rp: "evil.example", origin: "https://evil.example" };
+  await store.allow("approvals.passkey.add", "owner", "s1", undefined, registration);
+  assert.equal(await send("/api/approvals/passkeys", registration), 200);
+  assert.deepEqual(added, [{ nonce: "n3", credential: "cred2", key: "pk", authenticatorData: "ad2", clientDataJson: "cd2", transports: ["internal"], rp: new URL(ORIGIN).hostname, origin: ORIGIN }]);
+
+  const endorse = await handle(await post("/api/approvals/passkey-endorse-options", {}, JSON.stringify({ nonce: "n4", credential: "cred2", key: "pk" })), withKeys);
+  const keySha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("pk")))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const message = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`remy-passkey-add-v1\ncred2\n${keySha}\nn4`)));
+  assert.equal((await endorse.json() as { options: { challenge: string } }).options.challenge, Buffer.from(message).toString("base64url"), "the brain's addMessage challenge");
+
+  const removal = { credential: "cred1", nonce: "n5", response: { id: "cred1", response: { authenticatorData: "ad", clientDataJSON: "cd", signature: "sig" } } };
+  assert.equal(await send("/api/approvals/passkeys/remove", removal), 403, "removing a passkey needs Touch ID too");
+});

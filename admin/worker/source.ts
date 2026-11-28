@@ -1,4 +1,4 @@
-import type { DeviceKind, Funnel, FailureGroup, Inbox, Invite, Issued, LiveRun, Overview, Person, Plan, RequestDetail, RequestRow, System } from "../shared/types.ts";
+import type { Approvals, DeviceKind, Funnel, FailureGroup, Inbox, Invite, Issued, LiveRun, Overview, Person, Plan, RequestDetail, RequestRow, System } from "../shared/types.ts";
 
 /** Where the dashboard's data and actions come from: the brain's admin routes, or the preview's fake data. */
 export interface Source {
@@ -28,7 +28,24 @@ export interface Source {
   /** Extra allowance for a tester's home today, on top of the beta cap. */
   allowance(home: string, cents: number): Promise<{ extraToday: number }>;
   setPlan(account: string, plan: Plan | null): Promise<void>;
+  /** Devices' approval keys and the passkeys that can trust them; null where the brain doesn't have them yet. */
+  approvals(): Promise<Approvals | null>;
+  /** The brain's single-use challenge for adding a passkey; `endorse` when it already holds one, whose assertion the add then needs. */
+  passkeyChallenge(): Promise<{ nonce: string; challenge: string; endorse: boolean }>;
+  /** Adds a passkey the brain checks itself: its attested id and key, the challenge, the site and Touch ID, and after the first an existing passkey's assertion. */
+  addPasskey(added: AddedPasskey): Promise<void>;
+  /** The brain's single-use challenge for removing a passkey, which one of the brain's passkeys signs. */
+  removeChallenge(credential: string): Promise<{ nonce: string; challenge: string }>;
+  removePasskey(credential: string, nonce: string, assertion: Assertion): Promise<void>;
+  /** The brain's single-use challenge for trusting the pending key of one of the owner's devices. */
+  trustChallenge(short: string): Promise<{ nonce: string; challenge: string; keySha256: string; fingerprint: string }>;
+  trust(short: string, signed: SignedTrust): Promise<{ fingerprint: string }>;
 }
+
+/** A user-verified WebAuthn assertion by one of the brain's passkeys. */
+export interface Assertion { credential: string; authenticatorData: string; clientDataJson: string; signature: string }
+export interface AddedPasskey { nonce: string; credential: string; key: string; authenticatorData: string; clientDataJson: string; transports: string[]; rp: string; origin: string; assertion?: Assertion }
+export interface SignedTrust extends Assertion { nonce: string; keySha256: string }
 
 export interface RequestFilter { outcome?: string; app?: string; reason?: string; home?: string; since?: number }
 

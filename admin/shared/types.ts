@@ -230,3 +230,30 @@ export type Plan = "standard" | "pro" | "max";
 
 /** What a device registers as with the brain (docs/node-protocol.md). */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv";
+
+/** A device's approval key (KAR-286): it signs the device's approvals once the owner trusts it with his passkey. */
+export interface ApprovalKey {
+  /** The install's first 12 hex characters. */
+  short: string;
+  home: string;
+  /** What the device itself shows, like K7Q2-MX4D, for the owner to compare before trusting it. */
+  fingerprint: string;
+  /** The SHA-256 of its public key: what the owner's passkey signs over. */
+  keySha256: string;
+  trusted: boolean;
+  at: number;
+  kind?: DeviceKind;
+  name?: string;
+}
+
+/** A passkey the brain accepts when the owner trusts an approval key. */
+export interface ApprovalPasskey {
+  credential: string;
+  transports: string[];
+  at: number;
+}
+
+export interface Approvals {
+  keys: ApprovalKey[];
+  passkeys: ApprovalPasskey[];
+}

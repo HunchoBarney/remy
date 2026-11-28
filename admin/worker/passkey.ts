@@ -9,7 +9,8 @@ import type { Store } from "./store.ts";
 /** How long a Touch ID confirmation stays good for the one action it was given for. */
 export const GRANT_MS = 5 * 60_000;
 /** The actions that need Touch ID: everything that changes a person, a code or an allowance. */
-export const STEP_UP_ACTIONS = new Set(["invite.issue", "invite.reissue", "account.revoke", "install.revoke", "owner.code", "install.owner", "home.allowance", "account.plan"]);
+export const STEP_UP_ACTIONS = new Set(["invite.issue", "invite.reissue", "account.revoke", "install.revoke", "owner.code", "install.owner", "home.allowance", "account.plan",
+  "approvals.passkey.add", "approvals.passkey.remove", "approvals.key.trust"]);
 const CHALLENGE_MS = 2 * 60_000;
 
 /** A body's JSON with its keys sorted, so the same action hashes the same however it was written. */
@@ -32,7 +33,7 @@ async function sameSecret(given: string, secret: string): Promise<boolean> {
   return a.reduce((diff, byte, i) => diff | (byte ^ b[i]), 0) === 0;
 }
 
-const site = (request: Request) => {
+export const site = (request: Request) => {
   const url = new URL(request.url);
   return { rpID: url.hostname, origin: url.origin };
 };
