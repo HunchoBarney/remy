@@ -76,9 +76,16 @@ const WORDS: Record<Kind, RegExp> = {
 export function bare(schema: unknown): unknown {
   if (Array.isArray(schema)) return schema.map(bare);
   if (!schema || typeof schema !== "object") return schema;
-  return Object.fromEntries(Object.entries(schema)
-    .filter(([key, value]) => !(["description", "title", "examples", "$comment"].includes(key) && (typeof value === "string" || Array.isArray(value))))
-    .map(([key, value]) => [key, bare(value)]));
+  return Object.fromEntries(Object.entries(schema).flatMap(([key, value]): [string, unknown][] => {
+    const said = typeof value === "string" || Array.isArray(value);
+    if (["description", "title", "examples", "$comment", "pattern"].includes(key) && said) return [];
+    if ((key === "default" || key === "const") && (said || typeof value !== "object" || value === null)) return [];
+    if (key === "enum" && Array.isArray(value)) {
+      const kept = value.filter((option) => typeof option !== "string" || /^[\w.:-]{1,40}$/.test(option));
+      return kept.length ? [[key, kept]] : [];
+    }
+    return [[key, bare(value)]];
+  }));
 }
 
 /** The devices online in the order they connected, each with its prefix: mac, pc, tv, and mac2 or pc2 for a second of a kind. */
