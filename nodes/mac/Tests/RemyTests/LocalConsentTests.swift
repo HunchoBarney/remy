@@ -408,6 +408,20 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertFalse(CodeSurfaces.fetchesCode("./build.sh"))
     }
 
+    /// KAR-308 voice rule: a fetch hides behind no global option or version number, and a question behind no name or filler.
+    func testFetchesCodeAfterGlobalOptionsAndVersionedTools() {
+        for command in ["git --no-pager fetch", "git -C ~/src clone repo", "cargo +nightly install ripgrep", "pip3.12 install requests",
+                        "docker run -it alpine", "nix run nixpkgs#hello", "gh release download v1", "pipenv install"] {
+            XCTAssertTrue(CodeSurfaces.fetchesCode(command), command)
+        }
+        for command in ["git status", "git log --oneline", "go test ./...", "python3 script.py", "docker ps"] {
+            XCTAssertFalse(CodeSurfaces.fetchesCode(command), command)
+        }
+        XCTAssertFalse(CodeSurfaces.named("rm -rf build", in: "Remy, what does rm -rf build do", spoken: true))
+        XCTAssertFalse(CodeSurfaces.named("ls", in: "do I need to run ls", spoken: true))
+        XCTAssertTrue(CodeSurfaces.named("ls", in: "Remy, run ls", spoken: true))
+    }
+
     /// KAR-308 voice rule: words heard while Remy was speaking may be Remy, or the room under it.
     func testRemySpeakingOverTheWordsCounts() {
         let words = [LiveTranscriptDelta(text: "yes", startMs: 1000, endMs: 1400)]

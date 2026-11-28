@@ -172,17 +172,25 @@ enum CodeSurfaces {
         if lower.range(of: #"[a-z0-9-]\.(com|net|org|io|dev|ai|co|xyz|me|ly|gg|ru|cn|info|biz|site|online|top|tk)\b"#, options: .regularExpression) != nil {
             return true
         }
-        let words = lower.split(whereSeparator: { !($0.isLetter || $0.isNumber || "-_.".contains($0)) }).map(String.init)
-        let fetchers: Set<String> = ["pip", "pip3", "pipx", "uv", "uvx", "npm", "pnpm", "yarn", "npx", "bun", "bunx", "brew", "port", "gem", "conda",
-                                     "curl", "wget", "mas", "softwareupdate", "installer"]
-        let pairs: Set<String> = ["git clone", "git pull", "git fetch", "git submodule", "go install", "go get", "cargo install", "gh extension", "gh repo"]
-        return words.contains(where: fetchers.contains) || zip(words, words.dropFirst()).contains { pairs.contains("\($0) \($1)") }
+        let words = lower.split(whereSeparator: { !($0.isLetter || $0.isNumber || "-_.".contains($0)) })
+            .map { String($0.reversed().drop(while: { $0.isNumber || $0 == "." }).reversed()) }
+        let fetchers: Set<String> = ["pip", "pipx", "pipenv", "poetry", "uv", "uvx", "npm", "pnpm", "yarn", "npx", "bun", "bunx", "deno", "corepack", "nvm",
+                                     "brew", "port", "gem", "conda", "mamba", "micromamba", "composer", "cpan", "cpanm", "rustup", "nix", "nix-shell", "nix-env",
+                                     "curl", "wget", "aria2c", "scp", "sftp", "ftp", "svn", "mas", "softwareupdate", "installer", "xcode-select"]
+        let subcommands: [String: Set<String>] = ["git": ["clone", "pull", "fetch", "submodule", "lfs"], "hg": ["clone", "pull"], "go": ["install", "get"],
+                                                  "cargo": ["install", "add"], "gh": ["extension", "repo", "release", "gist"], "docker": ["pull", "run", "create"],
+                                                  "podman": ["pull", "run", "create"], "dotnet": ["add", "tool"], "mise": ["install", "use"], "asdf": ["install", "plugin"]]
+        return words.contains(where: fetchers.contains) || words.indices.contains { index in
+            subcommands[words[index]].map { !$0.isDisjoint(with: words[(index + 1)...]) } ?? false
+        }
     }
 
-    /// Whether spoken words ask about something rather than tell Remy to do it: "what does … do", "is … safe".
+    /// Whether spoken words ask about something rather than tell Remy to do it: "what does … do", "is … safe", also after
+    /// his name or a filler word ("Remy, what does … do").
     private static func asks(_ words: String) -> Bool {
-        let first = CuaPolicy.normalize(words.lowercased()).split(separator: " ").first.map(String.init) ?? ""
-        return ["what", "whats", "why", "how", "does", "is", "are", "who", "where", "when", "which", "should"].contains(first)
+        let filler: Set<String> = ["hey", "remy", "so", "and", "ok", "okay", "um", "uh", "wait"]
+        let first = CuaPolicy.normalize(words.lowercased()).split(separator: " ").map(String.init).first { !filler.contains($0) } ?? ""
+        return ["what", "whats", "why", "how", "does", "do", "did", "is", "are", "was", "were", "who", "where", "when", "which", "should"].contains(first)
     }
 
     static func question(_ command: String, kind: Kind, app: String) -> String {
