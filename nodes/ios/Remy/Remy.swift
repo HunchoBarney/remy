@@ -27,6 +27,8 @@ final class Remy {
     var code = ""
     private(set) var signInError: String?
     private(set) var signingIn = false
+    /// A device link is claimed and waits for the Allow tap on the device that showed the code.
+    private(set) var waitingForAllow = false
     private(set) var feed: [FeedItem] = []
     private(set) var feedLoaded = false
     private(set) var confirm: Confirm?
@@ -86,10 +88,30 @@ final class Remy {
         guard !code.isEmpty, !signingIn else { return }
         signingIn = true
         signInError = nil
-        defer { signingIn = false }
+        defer { signingIn = false; waitingForAllow = false }
         do {
             let token = try await Services.installToken()
-            account = try await AccountAPI.redeem(code: code, token: token, proof: try await DeviceKey.headers(purpose: "redeem", token: token))
+            let device = ["kind": "ios", "name": UIDevice.current.name]
+            var staleProof = false
+            while account == nil {
+                let redeemed: AccountAPI.Redeemed
+                do {
+                    redeemed = try await AccountAPI.redeem(code: code, device: device, token: token,
+                                                           proof: try await DeviceKey.headers(purpose: "redeem", token: token))
+                } catch let failure as AccountAPI.Failure where failure.code == "device_proof_invalid" && !staleProof {
+                    staleProof = true
+                    continue
+                }
+                staleProof = false
+                switch redeemed {
+                case .signedIn(let signedIn):
+                    account = signedIn
+                case .waiting(let until):
+                    guard until > .now else { throw AccountAPI.Failure(status: 410, code: "used_up") }
+                    waitingForAllow = true
+                    try await Task.sleep(for: .seconds(3))
+                }
+            }
             self.code = ""
             UserDefaults.standard.set(true, forKey: "signedIn")
             phase = .ready

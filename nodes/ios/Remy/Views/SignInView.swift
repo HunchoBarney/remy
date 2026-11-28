@@ -16,7 +16,8 @@ struct SignInView: View {
                 .frame(width: 96, height: 96)
             VStack(spacing: 8) {
                 Text("Remy").font(.largeTitle.bold())
-                Text("Scan the code on your Mac, or type it.")
+                Text(remy.waitingForAllow ? "Tap Allow on your Mac." : "Scan the code on your Mac, or type it.")
+                    .contentTransition(.opacity)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
@@ -63,6 +64,7 @@ struct SignInView: View {
         }
         .padding(24)
         .animation(.easeOut(duration: 0.2), value: remy.signInError)
+        .animation(.easeOut(duration: 0.2), value: remy.waitingForAllow)
         .task { installID = (try? await Services.installID()) ?? "" }
     }
 }

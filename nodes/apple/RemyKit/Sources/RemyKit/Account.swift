@@ -36,16 +36,32 @@ public enum AccountAPI {
         return try account(data: data, status: status)
     }
 
-    /// `proof`: the device key's headers for "redeem", so the brain registers the key with this sign-in.
-    public static func redeem(code: String, token: String, proof: [String: String], session: URLSession = .shared) async throws -> Account {
+    /// A redeem's answer: signed in, or a device link claimed and waiting for
+    /// the minting device's Allow tap until `until`.
+    public enum Redeemed: Equatable, Sendable {
+        case signedIn(Account)
+        case waiting(until: Date)
+    }
+
+    /// `device`: the kind and name a device link pins this install to.
+    /// `proof`: the device key's headers for "redeem", fresh for each try,
+    /// so the brain registers the key with this sign-in.
+    public static func redeem(code: String, device: [String: String], token: String, proof: [String: String],
+                              session: URLSession = .shared) async throws -> Redeemed {
         var request = URLRequest(url: Services.brain.appending(path: "v1/account/redeem"))
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         for (name, value) in proof { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code])
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code, "device": device] as [String: Any])
         let (data, response) = try await session.data(for: request)
-        return try account(data: data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 202 {
+            struct Waiting: Decodable { let expires_at: Double }
+            let expires = (try? JSONDecoder().decode(Waiting.self, from: data))?.expires_at ?? Date.now.addingTimeInterval(600).timeIntervalSince1970 * 1000
+            return .waiting(until: Date(timeIntervalSince1970: expires / 1000))
+        }
+        return .signedIn(try account(data: data, status: status))
     }
 
     static func account(data: Data, status: Int) throws -> Account {
