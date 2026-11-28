@@ -16,6 +16,8 @@ export interface Plans {
 const HOUR = 60 * 60 * 1000;
 const WHEN = { type: "string", description: "ISO 8601 with offset, or a bare date (YYYY-MM-DD) for a whole day." };
 const BARE = /^\d{4}-\d{2}-\d{2}$/;
+/** An instant as the Mac node reads it: ISO 8601 to the second, since its date parser refuses milliseconds. */
+const seconds = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /**
  * add_event and add_task: Remy's own calendar and list, or the person's connected calendar and task apps. Neither invites or tells anyone.
@@ -63,7 +65,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
         turn.abort.signal.throwIfAborted();
         if (mac && calendar === REMY && !args.calendar) {
           return mac("new_event", {
-            title: args.title, start: new Date(start).toISOString(), end: new Date(end).toISOString(), ...(allDay ? { all_day: true } : {}),
+            title: args.title, start: seconds(start), end: seconds(end), ...(allDay ? { all_day: true } : {}),
             ...(args.place ? { place: args.place } : {}), ...(args.notes ? { notes: args.notes } : {}), final: args.final,
           }, `Adding ${args.title} to Calendar`);
         }

@@ -755,8 +755,8 @@ test("KAR-319: with no calendar app connected a voice add goes to the Mac's Cale
     "Added Lunch with Anouk to the calendar, Fri, Nov 27, 3:00 PM.");
   await say(addEvent, { title: "Hike", start: "2027-03-14" });
   assert.deepEqual(sent, [
-    ["new_event", { title: "Lunch with Anouk", start: "2026-11-27T23:00:00.000Z", end: "2026-11-28T00:00:00.000Z", place: "Cafe", final: true }],
-    ["new_event", { title: "Hike", start: "2027-03-14T08:00:00.000Z", end: "2027-03-15T07:00:00.000Z", all_day: true, final: undefined }],
+    ["new_event", { title: "Lunch with Anouk", start: "2026-11-27T23:00:00Z", end: "2026-11-28T00:00:00Z", place: "Cafe", final: true }],
+    ["new_event", { title: "Hike", start: "2027-03-14T08:00:00Z", end: "2027-03-15T07:00:00Z", all_day: true, final: undefined }],
   ]);
   assert.deepEqual((await calendar.get([], undefined, NOW, NOW + 7 * DAY, PACIFIC)).events, []);
   assert.equal(await say(addEvent, { title: "Lunch", start: "2026-11-27T15:00:00-08:00", calendar: "Work" }), "Not done: There's no calendar called Work.");
