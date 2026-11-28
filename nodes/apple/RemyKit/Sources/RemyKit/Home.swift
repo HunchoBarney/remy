@@ -93,6 +93,8 @@ public struct Confirm: Decodable, Equatable, Sendable, Identifiable {
     public let expiresAt: Double
     public let remote: Bool
     public let device: String?
+    /// For a remote step, the SHA-256 the brain binds the yes to; a tap echoes it exactly.
+    public let action: String?
     public let approval: Approval?
 
     public init(from decoder: Decoder) throws {
@@ -104,10 +106,11 @@ public struct Confirm: Decodable, Equatable, Sendable, Identifiable {
         expiresAt = try c.decode(Double.self, forKey: .expiresAt)
         remote = (try? c.decodeIfPresent(Bool.self, forKey: .remote)) ?? false
         device = try? c.decodeIfPresent(String.self, forKey: .device)
+        action = try? c.decodeIfPresent(String.self, forKey: .action)
         approval = try? c.decodeIfPresent(Approval.self, forKey: .approval)
     }
 
-    enum CodingKeys: String, CodingKey { case id, prompt, app, kind, expiresAt, remote, device, approval }
+    enum CodingKeys: String, CodingKey { case id, prompt, app, kind, expiresAt, remote, device, action, approval }
 
     public var expires: Date { Date(timeIntervalSince1970: expiresAt / 1000) }
 }

@@ -44,6 +44,8 @@ final class Remy {
         var device: String?
         var stuck: String?
         var startedAt = Date.now
+        /// A run another device started here, from `activity {item: {stop}}`.
+        var remote = false
     }
 
     private(set) var working: [String: Work] = [:]
@@ -268,9 +270,18 @@ final class Remy {
         link.send(["type": "tasks.complete", "id": nextID("task"), "task": task.id, "done": done])
     }
 
+    /// A run another device started, from its in-app activity or its
+    /// notice: Working on shows it with Stop until he stops it or an hour passes.
+    func remoteStarted(run: String, text: String?) {
+        working = working.filter { !$0.value.remote || $0.value.startedAt > .now.addingTimeInterval(-3600) }
+        if let text, !text.isEmpty { working[run, default: Work(step: text, remote: true)].step = text }
+        else if working[run] == nil { working[run] = Work(step: "A remote step was approved.", remote: true) }
+    }
+
     /// Stop one run, from any device.
     func stop(run id: String) {
         link.send(["type": "stop", "run": id])
+        if working[id]?.remote == true { working[id] = nil }
     }
 
     func remove(_ device: Device) {
@@ -290,10 +301,20 @@ final class Remy {
             Task { await approve(confirm) }
             return
         }
-        sendAnswer(["type": "confirm.answer", "id": confirm.id, "yes": yes])
+        sendAnswer(Self.answer(confirm, yes: yes))
     }
 
-    /// Allow on a question's notification: yes, as soon as the question is shown.
+    /// `confirm.answer` for his tap: a remote step echoes its exact `action`.
+    private static func answer(_ confirm: Confirm, yes: Bool) -> [String: Any] {
+        var answer: [String: Any] = ["type": "confirm.answer", "id": confirm.id, "yes": yes]
+        if let action = confirm.action { answer["action"] = action }
+        if confirm.remote { answer["source"] = "tap" }
+        return answer
+    }
+
+    /// Allow on a question's notification: yes, as soon as the question is
+    /// shown. A step on another device never takes a notification's yes; it
+    /// waits on the card for his tap.
     func allow(confirm id: String) {
         allowed = id
         answerAllowed()
@@ -302,7 +323,7 @@ final class Remy {
     private func answerAllowed() {
         guard let id = allowed, let confirm, confirm.id == id, active else { return }
         allowed = nil
-        answer(yes: true)
+        if !confirm.remote { answer(yes: true) }
     }
 
     private func sendAnswer(_ answer: [String: Any]) {
@@ -331,7 +352,9 @@ final class Remy {
             }
             let signature = try ApprovalKey.approve(confirm: confirm.id, nonce: approval.nonce, requester: install, target: approval.target,
                                                     expires: expires, action: approval.action, context: context)
-            sendAnswer(["type": "confirm.answer", "id": confirm.id, "yes": true, "signature": signature])
+            var answer = Self.answer(confirm, yes: true)
+            answer["signature"] = signature
+            sendAnswer(answer)
         } catch {
             answering = false
             if (error as? LAError)?.code != .userCancel { notice = error.localizedDescription }
@@ -457,6 +480,9 @@ final class Remy {
             work.stuck = message["stuck"]?.string
             if let started = message["started_at"]?.number { work.startedAt = started.brainDate }
             working[id] = work
+        case "activity":
+            guard let item = message["item"], let run = item["stop"]?.string else { return }
+            remoteStarted(run: run, text: item["text"]?.string)
         case "weather":
             if let forecast = try? message.decode(Weather.self) { weather = forecast }
         case "calendar":

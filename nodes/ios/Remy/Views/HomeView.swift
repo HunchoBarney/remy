@@ -225,17 +225,19 @@ struct WorkRow: View {
                     Text(work.step)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.ink)
-                        .lineLimit(1)
+                        .lineLimit(work.remote ? 2 : 1)
                 }
-                HStack(spacing: 4) {
-                    Text(Remy.deviceLabel(work.device ?? "mac"))
-                    if let stuck = work.stuck {
-                        Text("·")
-                        Text(stuck).foregroundStyle(.coral).lineLimit(1)
+                if !work.remote {
+                    HStack(spacing: 4) {
+                        Text(Remy.deviceLabel(work.device ?? "mac"))
+                        if let stuck = work.stuck {
+                            Text("·")
+                            Text(stuck).foregroundStyle(.coral).lineLimit(1)
+                        }
                     }
+                    .font(.footnote)
+                    .foregroundStyle(.muted)
                 }
-                .font(.footnote)
-                .foregroundStyle(.muted)
             }
             Spacer(minLength: 8)
             Button { remy.stop(run: id) } label: {

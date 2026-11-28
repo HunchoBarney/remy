@@ -13,6 +13,10 @@ import UserNotifications
 enum Notifications {
     static let confirmCategory = "REMY_CONFIRM"
     static let replyCategory = "REMY_REPLY"
+    /// A remote step's question: no Allow, since only a tap on the card says yes.
+    static let remoteConfirmCategory = "REMY_REMOTE_CONFIRM"
+    /// The brain's daily notice that a remote step was approved. It's never a question.
+    static let remoteActivityCategory = "REMY_REMOTE_ACTIVITY"
     static let allow = "REMY_ALLOW"
 
     static var pushEnabled: Bool { (Bundle.main.object(forInfoDictionaryKey: "RemyPush") as? String) == "YES" }
@@ -24,7 +28,11 @@ enum Notifications {
                                              hiddenPreviewsBodyPlaceholder: "Remy needs your OK", options: [])
         let reply = UNNotificationCategory(identifier: replyCategory, actions: [], intentIdentifiers: [],
                                            hiddenPreviewsBodyPlaceholder: "Remy answered", options: [])
-        UNUserNotificationCenter.current().setNotificationCategories([confirm, reply])
+        let remoteConfirm = UNNotificationCategory(identifier: remoteConfirmCategory, actions: [], intentIdentifiers: [],
+                                                   hiddenPreviewsBodyPlaceholder: "Remy needs your OK", options: [])
+        let activity = UNNotificationCategory(identifier: remoteActivityCategory, actions: [], intentIdentifiers: [],
+                                              hiddenPreviewsBodyPlaceholder: "A remote step was approved", options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([confirm, reply, remoteConfirm, activity])
     }
 
     @MainActor
@@ -37,7 +45,7 @@ enum Notifications {
         let content = UNMutableNotificationContent()
         content.title = "Remy needs your yes"
         content.body = confirm.prompt
-        content.categoryIdentifier = confirmCategory
+        content.categoryIdentifier = confirm.remote ? remoteConfirmCategory : confirmCategory
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.userInfo = ["confirm": confirm.id]
@@ -77,9 +85,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     /// Allow opens Remy (after Face ID) and answers yes there, once the
-    /// question is on screen; a plain tap just opens Remy to it.
+    /// question is on screen; a plain tap just opens Remy to it. The remote
+    /// activity notice opens Remy to the run with its Stop.
     @MainActor
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        if response.notification.request.content.categoryIdentifier == Notifications.remoteActivityCategory {
+            if let run = info["run"] as? String { Remy.shared.remoteStarted(run: run, text: nil) }
+            return
+        }
         guard response.actionIdentifier == Notifications.allow,
               let id = response.notification.request.content.userInfo["confirm"] as? String else { return }
         Remy.shared.allow(confirm: id)
