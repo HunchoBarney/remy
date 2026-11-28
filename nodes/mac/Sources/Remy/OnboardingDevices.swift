@@ -161,6 +161,16 @@ final class DeviceLinks {
     }
 }
 
+/// Whether the event being handled came from a person's own mouse or
+/// keyboard. An event another process posts carries that process's id.
+enum HardwareTap {
+    static func isPhysical(_ event: NSEvent?) -> Bool {
+        guard let event, [.leftMouseDown, .leftMouseUp, .keyDown].contains(event.type),
+              let source = event.cgEvent else { return false }
+        return source.getIntegerValueField(.eventSourceUnixProcessID) == 0
+    }
+}
+
 enum QRCode {
     static func image(_ text: String) -> CGImage? {
         let filter = CIFilter.qrCodeGenerator()
@@ -270,6 +280,10 @@ struct DevicesStage: View {
     }
 
     @ViewBuilder private var panel: some View {
+        rowPanel
+    }
+
+    @ViewBuilder private var rowPanel: some View {
         switch links.selected {
         case .mac:
             heading("This Mac", "Remy works here already.", done: true)

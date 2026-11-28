@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Remy
 
@@ -112,12 +113,260 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertTrue(links.anyAdded(tv: TVPairing()))
     }
 
+    func testAJoinIsAnsweredOnceAndAllowOnlyByAPersonsTap() {
+        var tapped = false
+        let joins = DeviceJoins(isHardwareTap: { _ in tapped })
+        joins.presents = false
+        var sent: [[String: Any]] = []
+        joins.send = { message, _ in sent.append(message) }
+        let expires = Date(timeIntervalSince1970: 4_102_444_800)
+        let join: [String: Any] = ["type": "devices.join", "join": "j1", "device": ["id": "pc", "kind": "windows", "name": "Karanvir's PC", "fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": expires.timeIntervalSince1970 * 1000]
+        XCTAssertTrue(joins.fromBrain(join))
+        XCTAssertTrue(joins.fromBrain(join))
+        XCTAssertEqual(joins.joins, [DeviceJoins.Join(id: "j1", name: "Karanvir's PC", kind: .windows, fingerprint: "EDRC-YZAU-6KT4-OQPD", expires: expires)])
+        joins.answer(join: "j1", allow: true)
+        XCTAssertNotNil(joins.current, "an Allow that isn't a person's own click or key does nothing")
+        tapped = true
+        joins.answer(join: "j1", allow: true)
+        joins.answer(join: "j1", allow: false)
+        joins.fromBrain(join)
+        XCTAssertNil(joins.current, "an answered join isn't asked again when the brain repeats it")
+        let answers = sent.filter { $0["type"] as? String == "devices.join.answer" }
+        XCTAssertEqual(answers.count, 1)
+        XCTAssertEqual(answers.first?["allow"] as? Bool, true)
+        XCTAssertEqual(answers.first?["fingerprint"] as? String, "EDRC-YZAU-6KT4-OQPD", "the answer echoes the fingerprint the person compared")
+        XCTAssertTrue(joins.fromBrain(["type": "devices.join.cleared", "id": answers[0]["id"]!, "join": "j1", "outcome": "allowed"]))
+        XCTAssertFalse(joins.fromBrain(["type": "devices", "devices": []]), "everything else is left for the others")
+    }
+
+    func testAnExpiredOrUnsentJoinIsNotLost() {
+        let joins = DeviceJoins()
+        joins.presents = false
+        var reachable = false
+        var sent = 0
+        joins.send = { _, failed in sent += 1; if !reachable { failed() } }
+        let late: [String: Any] = ["type": "devices.join", "join": "old", "device": ["name": "Old PC", "fingerprint": "R4TN-7CWE-MQ3K-PZ2A"], "expires_at": 1000.0]
+        joins.fromBrain(late)
+        XCTAssertNil(joins.current, "a join that already ran out is never asked")
+        XCTAssertTrue(joins.fromBrain(["type": "devices.join", "join": "bare", "device": ["name": "PC"], "expires_at": 4_102_444_800_000.0]))
+        XCTAssertNil(joins.current, "a join without a fingerprint can't be decided, so it isn't asked")
+        joins.fromBrain(["type": "devices.join", "join": "j2", "device": ["name": "Karanvir's PC", "fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": 4_102_444_800_000.0])
+        joins.answer(join: "j2", allow: false)
+        XCTAssertEqual(joins.current?.id, "j2", "an answer that didn't send asks again")
+        XCTAssertNotNil(joins.note)
+        reachable = true
+        joins.answer(join: "j2", allow: false)
+        XCTAssertNil(joins.current)
+        XCTAssertEqual(sent, 2)
+    }
+
     func testLinkCodesAreToldApartFromInvites() {
         XCTAssertTrue(Account.isLinkCode("K7Q-2XP"))
         XCTAssertTrue(Account.isLinkCode(" k7q 2xp "))
         XCTAssertFalse(Account.isLinkCode("REMY-7K2D-QX9P"))
         XCTAssertFalse(Account.isLinkCode("K7Q2X0"), "0 isn't in the alphabet")
         XCTAssertNotEqual(Account.RedeemError.usedUp.message(link: true), Account.RedeemError.usedUp.message())
+    }
+
+    func testProgrammaticButtonActivationAndMissingInputCannotAllow() {
+        let joins = DeviceJoins()
+        joins.presents = false
+        var sent = 0
+        joins.send = { _, _ in sent += 1 }
+        joins.fromBrain(["type": "devices.join", "join": "j1", "device": ["fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": 4_102_444_800_000.0])
+        joins.answer(join: "j1", allow: true)
+        XCTAssertEqual(sent, 0)
+        XCTAssertEqual(joins.current?.id, "j1")
+
+        _ = NSApplication.shared
+        let button = DeviceJoinAllowButton(frame: .zero)
+        var activated = false
+        button.onAllow = { _ in activated = true }
+        button.performClick(nil)
+        XCTAssertFalse(activated)
+    }
+
+    func testARejectedAnswerRetriesOnlyThatAttemptAndAClearWinsOverLateFailure() throws {
+        let joins = DeviceJoins()
+        joins.presents = false
+        var sent: [(String, () -> Void)] = []
+        joins.send = { message, failed in
+            if let id = message["id"] as? String { sent.append((id, failed)) }
+        }
+        let join: [String: Any] = ["type": "devices.join", "join": "j1", "device": ["fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": 4_102_444_800_000.0]
+        joins.fromBrain(join)
+        joins.answer(join: "j1", allow: false)
+        let first = try XCTUnwrap(sent.first)
+        XCTAssertFalse(joins.fromBrain(["type": "error", "id": "different-request"]))
+        XCTAssertTrue(joins.fromBrain(["type": "error", "id": first.0]))
+        XCTAssertEqual(joins.current?.id, "j1")
+        XCTAssertNotNil(joins.note)
+        joins.answer(join: "j1", allow: false)
+        let second = try XCTUnwrap(sent.dropFirst().first)
+        first.1()
+        XCTAssertNil(joins.current, "the first attempt can't reopen the second")
+        joins.fromBrain(["type": "devices.join.cleared", "join": "j1", "outcome": "denied"])
+        second.1()
+        joins.fromBrain(join)
+        XCTAssertNil(joins.current, "the clear wins over a delayed failure and a replay")
+        XCTAssertNil(joins.note)
+        XCTAssertEqual(sent.count, 2)
+    }
+
+    func testPendingAndFailedAnswersExpireWithoutReopening() throws {
+        let joins = DeviceJoins()
+        joins.presents = false
+        let start = Date(timeIntervalSince1970: 2_000)
+        var now = start
+        joins.now = { now }
+        var failed: (() -> Void)?
+        joins.send = { _, failure in failed = failure }
+        for id in ["sending", "waiting", "queued"] {
+            joins.fromBrain(["type": "devices.join", "join": id, "device": ["fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": 2_001_000.0])
+        }
+        joins.answer(join: "sending", allow: false)
+        let firstFailure = try XCTUnwrap(failed)
+        now = start.addingTimeInterval(1)
+        joins.answer(join: "waiting", allow: false)
+        XCTAssertNil(joins.current, "answering an expired join also prunes the expired queue")
+        firstFailure()
+        XCTAssertNil(joins.current)
+        XCTAssertNil(joins.note)
+    }
+
+    func testAClearBeforeTheReconnectReplayStillSuppressesTheJoin() {
+        let joins = DeviceJoins()
+        joins.presents = false
+        joins.now = { Date(timeIntervalSince1970: 2_000) }
+        joins.fromBrain(["type": "devices.join.cleared", "join": "j1", "outcome": "denied"])
+        joins.fromBrain(["type": "devices.join", "join": "j1", "device": ["fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": 2_001_000.0])
+        XCTAssertNil(joins.current)
+    }
+
+    func testReconnectCanReplayUnacknowledgedButNotClearedJoins() throws {
+        let joins = DeviceJoins()
+        joins.presents = false
+        var failures: [() -> Void] = []
+        joins.send = { _, failed in failures.append(failed) }
+        let device = ["fingerprint": "EDRC-YZAU-6KT4-OQPD"]
+        let cleared: [String: Any] = ["type": "devices.join", "join": "cleared", "device": device, "expires_at": 4_102_444_800_000.0]
+        let unacknowledged: [String: Any] = ["type": "devices.join", "join": "unacknowledged", "device": device, "expires_at": 4_102_444_800_000.0]
+        joins.fromBrain(cleared)
+        joins.answer(join: "cleared", allow: false)
+        joins.fromBrain(["type": "devices.join.cleared", "join": "cleared", "outcome": "denied"])
+        joins.fromBrain(unacknowledged)
+        joins.answer(join: "unacknowledged", allow: false)
+        joins.disconnected()
+        let lateFailure = try XCTUnwrap(failures.dropFirst().first)
+        lateFailure()
+        XCTAssertNil(joins.current, "a stale send callback does not answer for the brain")
+        joins.fromBrain(cleared)
+        joins.fromBrain(unacknowledged)
+        XCTAssertEqual(joins.joins.map(\.id), ["unacknowledged"])
+        XCTAssertEqual(failures.count, 2, "replay asks again without automatically resending either decision")
+    }
+
+    func testStoppingTheBrainReleasesAnUnacknowledgedJoinBeforeRestart() {
+        let joins = DeviceJoins()
+        joins.presents = false
+        var sends = 0
+        joins.send = { _, _ in sends += 1 }
+        let brain = BrainLink(tools: NodeTools(consent: LocalConsent()))
+        brain.onConnected = { up in
+            if !up { joins.disconnected() }
+        }
+        brain.handle(.object(["type": .string("ready")]))
+        let join: [String: Any] = ["type": "devices.join", "join": "j1", "device": ["fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": 4_102_444_800_000.0]
+        joins.fromBrain(join)
+        joins.answer(join: "j1", allow: false)
+        XCTAssertNil(joins.current)
+
+        brain.stop()
+        XCTAssertFalse(brain.connected)
+        joins.fromBrain(join)
+        XCTAssertEqual(joins.current?.id, "j1")
+        XCTAssertEqual(sends, 1)
+    }
+
+    func testClosingThePromptDeniesOnlyTheDisplayedJoin() throws {
+        let joins = DeviceJoins()
+        joins.presents = false
+        var sent: [[String: Any]] = []
+        joins.send = { message, _ in sent.append(message) }
+        for id in ["first", "next"] {
+            joins.fromBrain(["type": "devices.join", "join": id, "device": ["fingerprint": "EDRC-YZAU-6KT4-OQPD"], "expires_at": 4_102_444_800_000.0])
+        }
+        joins.closePrompt()
+        XCTAssertEqual(joins.current?.id, "next")
+        XCTAssertEqual(sent.count, 1)
+        let denial = try XCTUnwrap(sent.first)
+        XCTAssertEqual(denial["join"] as? String, "first")
+        XCTAssertEqual(denial["allow"] as? Bool, false)
+        joins.fromBrain(["type": "devices.join.cleared", "join": "next"])
+        joins.closePrompt()
+        XCTAssertEqual(sent.count, 1, "closing an empty prompt does not deny again")
+    }
+
+    func testSuccessfulRedeemThatNeedsRelinkContinuesOnboarding() async {
+        let onboarding = Onboarding()
+        onboarding.steps = [.signIn, .hello]
+        onboarding.code = "REMY-7K2D-QX9P"
+        await onboarding.redeem(using: { _ in .relink })
+        XCTAssertEqual(onboarding.step, .hello)
+        XCTAssertNil(onboarding.codeError)
+    }
+
+    func testCancelDiscardsAnInFlightSuccessfulRedeem() async {
+        let onboarding = Onboarding()
+        onboarding.steps = [.signIn, .hello]
+        onboarding.code = "K7Q-2XP"
+        var codes: [String] = []
+        var reply: CheckedContinuation<Account.Redeemed, Never>?
+        let redeem = Task {
+            await onboarding.redeem(using: { code in
+                codes.append(code)
+                if codes.count == 1 { return .waiting(until: .distantFuture, fingerprint: "EDRC-YZAU-6KT4-OQPD") }
+                return await withCheckedContinuation { reply = $0 }
+            }, pollEvery: .zero)
+        }
+        for _ in 0..<100 where reply == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(codes, ["K7Q-2XP", "K7Q-2XP"])
+        XCTAssertTrue(onboarding.waitingForAllow)
+        onboarding.cancelWaiting()
+        reply?.resume(returning: .signedIn)
+        await redeem.value
+        XCTAssertEqual(onboarding.step, .signIn)
+        XCTAssertFalse(onboarding.waitingForAllow)
+        XCTAssertFalse(onboarding.redeeming)
+        XCTAssertNil(onboarding.codeError)
+    }
+
+    func testAnExpiredRedeemDoesNotPollAgainOrAdvance() async {
+        let onboarding = Onboarding()
+        onboarding.steps = [.signIn, .hello]
+        onboarding.code = "K7Q-2XP"
+        var tries = 0
+        await onboarding.redeem(using: { _ in
+            tries += 1
+            return tries == 1 ? .waiting(until: .distantPast, fingerprint: nil) : .signedIn
+        }, pollEvery: .zero)
+        XCTAssertEqual(tries, 1)
+        XCTAssertEqual(onboarding.step, .signIn)
+        XCTAssertEqual(onboarding.codeError, Account.RedeemError.usedUp.message(link: true))
+    }
+
+    func testFinalRedeemPicksUpAnAllowJustBeforeExpiry() async {
+        let onboarding = Onboarding(defaults: UserDefaults(suiteName: "remy.devices.final-redeem.\(UUID().uuidString)")!)
+        onboarding.steps = [.signIn, .hello]
+        onboarding.code = "K7Q-2XP"
+        var tries = 0
+        await onboarding.redeem(using: { _ in
+            tries += 1
+            return tries == 1 ? .waiting(until: Date().addingTimeInterval(1), fingerprint: nil) : .signedIn
+        })
+        XCTAssertEqual(tries, 2)
+        XCTAssertEqual(onboarding.step, .hello)
+        XCTAssertNil(onboarding.codeError)
     }
 
     func testTheDevicesStepShowsOnlyWhenTheBrainCanLinkDevices() {

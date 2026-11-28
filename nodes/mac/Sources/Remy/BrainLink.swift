@@ -71,9 +71,12 @@ final class BrainLink {
     }
 
     func stop() {
+        let wasActive = running || connected || socket != nil
         running = false
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        connected = false
+        if wasActive { onConnected?(false) }
     }
 
     /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
@@ -198,9 +201,9 @@ final class BrainLink {
             answerRelink(nil)
             finishRuns()
             connected = false
-            onConnected?(false)
             socket = nil
             guard running else { return }
+            onConnected?(false)
             try? await Task.sleep(for: .seconds(backoff))
             backoff = min(backoff * 2, 30)
         }

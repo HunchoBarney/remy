@@ -190,7 +190,7 @@ enum Account {
     enum RelinkResult { case registered, retry, refused }
 
     enum RedeemError: Error {
-        case invalid, usedUp, otherAccount, rateLimited, unreachable, replacementExpired
+        case invalid, usedUp, otherAccount, rateLimited, unreachable, replacementExpired, needsKey
 
         /// A link code from another device reads differently when it's spent or wrong.
         func message(link: Bool = false) -> String {
@@ -201,6 +201,7 @@ enum Account {
             case .rateLimited: "Too many tries. Wait a while and try again."
             case .unreachable: "Remy can't reach its home. Try again."
             case .replacementExpired: "This sign-in attempt expired. Try again with your new invite."
+            case .needsKey: "This Mac needs an update before it can join with a code."
             }
         }
     }
@@ -227,13 +228,6 @@ enum Account {
     static func keyless(token: String? = nil) async -> Bool {
         guard let (status, reply) = await call("v1/account", method: "GET", token: token) else { return false }
         return status == 200 && reply["device_key"] as? String == "none"
-    }
-
-    static func redeem(_ code: String) async throws(RedeemError) {
-        let body = try? JSONSerialization.data(withJSONObject: ["code": code.trimmingCharacters(in: .whitespacesAndNewlines)])
-        let proof = (try? await DeviceKey.redeemHeaders()) ?? [:]
-        guard let (status, _) = await call("v1/account/redeem", method: "POST", body: body, headers: proof) else { throw .unreachable }
-        try check(status)
     }
 
     static func redeemReplacement(_ code: String, token: String) async throws(RedeemError) {
@@ -263,6 +257,37 @@ enum Account {
               let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: proof, token: token) else { return .retry }
         if status == 200 && reply["device_key"] as? String == "registered" { return .registered }
         return status >= 500 || status == 429 ? .retry : .refused
+    }
+
+    enum Redeemed: Equatable {
+        case signedIn
+        /// The device that made the code hasn't tapped Allow yet. The fingerprint is this Mac's key, which that device shows too.
+        case waiting(until: Date, fingerprint: String?)
+        /// The account is signed in; the brain connection will re-link its keyless install.
+        case relink
+    }
+
+    /// An invite signs in at once. A link code from another device answers
+    /// 202 until that device taps Allow, so the caller asks again every few seconds.
+    static func redeem(_ code: String) async throws(RedeemError) -> Redeemed {
+        var request: [String: Any] = ["code": code.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if isLinkCode(code) { request["device"] = ["kind": "mac", "name": Host.current().localizedName ?? "Mac"] }
+        let body = try? JSONSerialization.data(withJSONObject: request)
+        let headers = (try? await DeviceKey.redeemHeaders()) ?? [:]
+        guard !Task.isCancelled else { throw .unreachable }
+        guard let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: headers) else { throw .unreachable }
+        switch status {
+        case 202:
+            guard let expires = reply["expires_at"] as? Double, expires.isFinite else { throw .unreachable }
+            var fingerprint = reply["fingerprint"] as? String
+            if fingerprint == nil { fingerprint = await DeviceKey.fingerprint() }
+            return .waiting(until: Date(timeIntervalSince1970: expires / 1000), fingerprint: fingerprint)
+        case 200: return reply["device_key"] as? String == "relink_required" ? .relink : .signedIn
+        case 401 where reply["error"] as? String == "device_key_required": throw .needsKey
+        default:
+            try check(status)
+            throw .unreachable
+        }
     }
 
     private static func check(_ status: Int) throws(RedeemError) {
@@ -356,6 +381,10 @@ final class Onboarding {
     var granted: Set<Permission> = []
     var code = ""
     var redeeming = false
+    /// A link code was taken: this Mac waits for the device that made it to tap Allow.
+    var waitingForAllow = false
+    /// This Mac's key fingerprint while it waits, for the person to compare with the Allow prompt.
+    var waitingFingerprint: String?
     var codeError: String?
     var recoveryMessage: String?
     /// Permissions first run sent to System Settings this run.
@@ -382,6 +411,7 @@ final class Onboarding {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var window: NSWindow?
     @ObservationIgnored private var poll: Task<Void, Never>?
+    @ObservationIgnored private var redeemTask: Task<Void, Never>?
     @ObservationIgnored private var advancing: Task<Void, Never>?
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     @ObservationIgnored private var closeObserver: NSObjectProtocol?
@@ -484,25 +514,56 @@ final class Onboarding {
 
     // MARK: actions
 
-    func redeem() async {
+    func redeem(using redeemAccount: @escaping @MainActor (String) async throws(Account.RedeemError) -> Account.Redeemed = Account.redeem,
+                pollEvery: Duration = .seconds(3)) async {
+        let code = self.code
         guard !redeeming, !code.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         redeeming = true
         codeError = nil
-        defer { redeeming = false }
-        do {
-            if recoveryMessage != nil {
+        if recoveryMessage != nil {
+            defer { redeeming = false }
+            do {
                 try await ReplacementSignIn.live.signIn(code)
-                code = ""
+                self.code = ""
                 window?.close()
                 begin()
-            } else {
-                try await Account.redeem(code)
-                advance()
+            } catch {
+                codeError = error.message()
             }
-        } catch {
-            codeError = error.message(link: recoveryMessage == nil && Account.isLinkCode(code))
+            return
         }
+        let task = Task {
+            defer {
+                redeemTask = nil
+                redeeming = false
+                waitingForAllow = false
+                waitingFingerprint = nil
+            }
+            do throws(Account.RedeemError) {
+                while !Task.isCancelled {
+                    let redeemed = try await redeemAccount(code)
+                    guard !Task.isCancelled else { return }
+                    switch redeemed {
+                    case .signedIn, .relink: return advance()
+                    case .waiting(let until, let fingerprint):
+                        let remaining = until.timeIntervalSinceNow
+                        guard remaining > 0 else { throw .usedUp }
+                        waitingForAllow = true
+                        waitingFingerprint = fingerprint
+                        try? await Task.sleep(for: min(pollEvery, .seconds(remaining)))
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                codeError = error.message(link: Account.isLinkCode(code))
+            }
+        }
+        redeemTask = task
+        await task.value
     }
+
+    /// Stops waiting for Allow on the other device; the code can be typed again.
+    func cancelWaiting() { redeemTask?.cancel() }
 
     func allow(_ permission: Permission) async {
         asked.insert(permission)
@@ -599,6 +660,7 @@ final class Onboarding {
     private func closed() {
         poll?.cancel()
         advancing?.cancel()
+        cancelWaiting()
         if window != nil { PermissionGuide.close() }
         left()
         for observer in [activeObserver, closeObserver, terminateObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(observer) }
@@ -674,6 +736,7 @@ struct OnboardingView: View {
         case .signIn:
             DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: 340, y: 150), to: InviteTicket.target, leaves: true)) { frame in
                 InviteTicket(code: $model.code, focused: $codeFocused, press: frame.on) { Task { await model.redeem() } }
+                    .disabled(model.waitingForAllow)
                     .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.red) }
             }
         case .permission(let permission):
@@ -720,7 +783,10 @@ struct OnboardingView: View {
 
     private var line: String {
         switch model.step {
-        case .signIn: model.codeError ?? model.recoveryMessage ?? "Enter the code from your invite, or from Remy on another device."
+        case .signIn:
+            model.waitingForAllow
+                ? model.waitingFingerprint.map { "Check that your other device shows \($0), then tap Allow there." } ?? "Now tap Allow on your other device to add this Mac."
+                : model.codeError ?? model.recoveryMessage ?? "Enter the code from your invite, or from Remy on another device."
         case .permission(let permission): permission.line
         case .apps: model.apps.note ?? "Connect the apps you live in. Remy only touches them when you ask."
         case .devices: "Use Remy on your other devices too. You can add them later in Home."
@@ -763,6 +829,18 @@ struct OnboardingView: View {
         HStack(spacing: 10) {
             Spacer()
             switch model.step {
+            case .signIn where model.waitingForAllow:
+                Button("Cancel") { model.cancelWaiting() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                Button {} label: {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Waiting for Allow")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(true)
             case .signIn:
                 Button {
                     Task { await model.redeem() }
