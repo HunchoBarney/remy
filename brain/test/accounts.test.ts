@@ -106,6 +106,23 @@ test("KAR-243: a code signs in only the first Mac that redeems it; a reinstall n
   assert.equal((await call("POST", "/admin/accounts/acct_nope/code", ADMIN)).status, 404);
 });
 
+test("KAR-243: a reissued code can't pull a Mac out of another home, and a revoked account gets no new code", async () => {
+  const { call, invite, connect, reissue, deps } = brain();
+  const sam = await invite();
+  const kim = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code: sam.code });
+  await call("POST", "/v1/account/redeem", install(2), { code: kim.code });
+  deps.accounts.bind(await sha256(install(3)), OWNER);
+  const again = await reissue(sam.account.id);
+  for (const mac of [2, 3]) assert.deepEqual(await call("POST", "/v1/account/redeem", install(mac), { code: again }), { status: 409, body: { error: "already_bound" } });
+  assert.deepEqual(await connect(install(2)), { home: kim.account.id, install: install(2) });
+  assert.deepEqual(await connect(install(1)), { home: sam.account.id, install: install(1) });
+  assert.equal((await call("POST", "/v1/account/redeem", install(4), { code: again })).status, 200);
+  await call("POST", `/admin/accounts/${kim.account.id}/revoke`, ADMIN);
+  assert.equal((await call("POST", `/admin/accounts/${kim.account.id}/code`, ADMIN)).status, 404);
+  assert.deepEqual(await call("POST", "/v1/account/redeem", install(5), { code: kim.code }), { status: 410, body: { error: "used_up" } });
+});
+
 test("an account is on one Mac at a time: signing in on one signs the other out, and only the current code's Mac gets back in", async () => {
   const { call, invite, connect, reissue } = brain();
   const { code, account } = await invite();
