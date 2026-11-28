@@ -66,6 +66,12 @@ final class Eyes {
         }
     }
 
+    /// Eye tracking is shelved (owner, 2026-11-28: "let's scrap eye tracking
+    /// for now"). While this is false no Mac gets it, whatever the brain
+    /// sends: no Labs row, no camera ask, no calibration and no looking_at.
+    /// Set it to true to bring it back.
+    static let shipped = false
+
     /// Whether this Mac gets eye tracking at all (the brain's "eyes" feature):
     /// the owner always, testers when the owner test has passed. Without it
     /// Settings has no Eyes row and nothing runs.
@@ -102,6 +108,7 @@ final class Eyes {
     /// The one toggle. Turning it on is what may ask for the camera, and the
     /// first time it then calibrates.
     func setEnabled(_ on: Bool) {
+        guard allowed else { return }
         defaults.set(on, forKey: Self.enabledKey)
         guard on else {
             pause()

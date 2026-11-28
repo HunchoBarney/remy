@@ -24,6 +24,8 @@
     <string>With eye tracking on, Remy uses the camera while it's listening or working to see which window you mean. Nothing from the camera is saved or sent.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Remy listens for “Hey Remy” on this Mac and hears what you ask it.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Remy hears short commands like “open Safari” on this Mac, so they run at once without going online.</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>Remy plays music, writes notes and changes settings like dark mode when you ask.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
