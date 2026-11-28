@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { adjustsScreen, asksScreen, cleanSignal, credentialSeconds, DAILY_STARTS, dayRefusal, iceServers, revokeTurn, screenEnds, SDP_CHARS, today } from "../src/screens.ts";
+import { adjustsScreen, asksScreen, cleanSignal, credentialSeconds, DAILY_STARTS, dayRefusal, iceServers, revokeTurn, screenEnds, screensMode, SDP_CHARS, today } from "../src/screens.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -20,6 +20,14 @@ test("only his own words asking to see or share a screen start one; resize and c
   }
   for (const said of ["make it smaller", "full screen", "move it to the top left", "close it", "stop sharing"]) assert.ok(adjustsScreen(said), said);
   assert.ok(!adjustsScreen("open Chrome"));
+});
+
+test("SCREENS=staging is on only on a Worker whose ENVIRONMENT is staging; production needs SCREENS=on", () => {
+  assert.equal(screensMode("staging", "staging"), "on");
+  assert.equal(screensMode("staging", undefined), "off");
+  assert.equal(screensMode("staging", "production"), "off");
+  assert.equal(screensMode("on", undefined), "on");
+  assert.equal(screensMode(undefined, "staging"), "off");
 });
 
 test("the model can't pick a device he didn't name, and only a Mac or a PC sends", () => {
@@ -106,7 +114,7 @@ const id = (conn: string) => node(conn).slice(0, 16);
 const KEY = (conn: string) => "BK" + conn;
 
 /** A home on SCREENS (staging unless env says otherwise) whose model answers with script(body). */
-function home(script: (body: any) => unknown[], env: Record<string, unknown> = { SCREENS: "staging" }) {
+function home(script: (body: any) => unknown[], env: Record<string, unknown> = { SCREENS: "staging", ENVIRONMENT: "staging" }) {
   const stored = new Map<string, unknown>();
   const sockets: Socket[] = [];
   const work: Promise<unknown>[] = [];
@@ -329,4 +337,69 @@ test("his Mac on his TV: the Mac launches the receiver, only the paired TV may j
   await settled();
   assert.deepEqual(tvCalls.map((args) => args.action), ["launch", "small", "close"]);
   assert.deepEqual(of(back, "screen.ended").map((message) => message.reason), ["closed"]);
+});
+test("a sign-out the brain makes ends the session and revokes its TURN credentials at once, and a socket without a device key outside the session can't stop it or unpair", async () => {
+  const user = "cd".repeat(24);
+  const asked: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    asked.push(String(url));
+    if (String(url).endsWith("/revoke")) return new Response(null, { status: 204 });
+    return Response.json({ iceServers: [{ urls: ["turns:turn.cloudflare.com:443?transport=tcp"], username: user, credential: "c" }] }, { status: 201 });
+  }) as typeof fetch;
+  try {
+    const { tell, settled, connect, instance } = home(showOnPhone, { SCREENS: "on", TURN_KEY_ID: "key-1", TURN_KEY_API_TOKEN: "tok" });
+    const mac = await connect("a1", MAC, 1);
+    const phone = await connect("b2", PHONE, 2);
+    const copied = await connect("f6", { device: { kind: "windows", name: "PC", remote: true } }, 3, false);
+    asks(mac, tell);
+    await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+    await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+    await settled();
+    const [start] = of(mac, "screen.start");
+    assert.equal(start.ice_servers[0].username, user);
+    assert.equal(asked.filter((url) => url.endsWith("/generate-ice-servers")).length, 2, "one credential for each end");
+
+    await tell(copied, { type: "screen.stop", session: start.session });
+    await tell(copied, { type: "screen.unpair", id: "u1", device: id("a1") });
+    await settled();
+    assert.equal(of(phone, "screen.ended").length, 0, "an unkeyed socket outside the session stops nothing");
+    assert.deepEqual(of(copied, "error").map((message) => message.error), ["device_key_required"]);
+
+    await instance.signOut();
+    await settled();
+    assert.deepEqual(of(phone, "screen.ended").map((message) => message.reason), ["disconnected"]);
+    assert.equal(asked.filter((url) => url.endsWith(`/credentials/${user}/revoke`)).length, 2);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+test("a session a restart lost from memory is still revoked, counted and ended at the next screen message", async () => {
+  const user = "ef".repeat(24);
+  const asked: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    asked.push(String(url));
+    if (String(url).endsWith("/revoke")) return new Response(null, { status: 204 });
+    return Response.json({ iceServers: [{ urls: ["turns:turn.cloudflare.com:443?transport=tcp"], username: user, credential: "c" }] }, { status: 201 });
+  }) as typeof fetch;
+  try {
+    const { tell, settled, connect, instance, stored } = home(showOnPhone, { SCREENS: "on", TURN_KEY_ID: "key-1", TURN_KEY_API_TOKEN: "tok" });
+    const mac = await connect("a1", MAC, 1);
+    const phone = await connect("b2", PHONE, 2);
+    asks(mac, tell);
+    await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+    await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+    await settled();
+    const [start] = of(mac, "screen.start");
+    (instance as any).screenSessions.clear();
+    await tell(phone, { type: "screen.devices.get", id: "d1" });
+    await settled();
+    assert.deepEqual(of(phone, "screen.ended").map((message) => [message.session, message.reason]), [[start.session, "lost"]]);
+    assert.equal(asked.filter((url) => url.endsWith("/revoke")).length, 2);
+    assert.equal((stored.get("screenDay") as any).starts, 1);
+    assert.deepEqual(stored.get("screenTurn"), {});
+  } finally {
+    globalThis.fetch = real;
+  }
 });

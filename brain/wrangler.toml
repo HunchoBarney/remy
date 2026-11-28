@@ -72,7 +72,8 @@ SERVICE_TIER = "ultrafast"
 SIMPLE_MODEL = "gpt-6.2-sol"
 SIMPLE_EFFORT = "low"
 # Screens (src/screens.ts): one device's screen on another, view-only, each session after a yes on the sending device.
-# Unset is off. Set it first on remy-brain-staging only (wrangler deploy --var SCREENS:staging), and here only with the go. Away
+# Unset is off. "staging" works only where ENVIRONMENT is "staging" (remy-brain-staging: --var SCREENS:staging --var ENVIRONMENT:staging);
+# production needs SCREENS = "on", which stays off until the device PRs are approved. Away
 # viewing relays through Cloudflare TURN when the secrets TURN_KEY_ID and TURN_KEY_API_TOKEN are set; SCREENS_DAILY_MINUTES
 # (default 240) caps a home's screen minutes a day.
 # SCREENS = "staging"

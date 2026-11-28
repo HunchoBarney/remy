@@ -8,9 +8,10 @@ import { KIND, type Kind } from "./devices.ts";
  * the setup between the two installs of a session and never sees a frame.
  */
 
-/** SCREENS: "on" (or "staging", where it's first set) turns screens on; unset or anything else is off. */
+/** SCREENS: "on" turns screens on; "staging" does only on a Worker whose own ENVIRONMENT is "staging"; anything else is off. */
 export type ScreensMode = "off" | "on";
-export const screensMode = (value: string | undefined): ScreensMode => (value === "on" || value === "staging" ? "on" : "off");
+export const screensMode = (value: string | undefined, environment: string | undefined): ScreensMode =>
+  (value === "on" || (value === "staging" && environment === "staging") ? "on" : "off");
 
 /** The longest a session lasts, and how long a TV the Mac launched has to join it. */
 export const SESSION_MS = 4 * 60 * 60 * 1000;
