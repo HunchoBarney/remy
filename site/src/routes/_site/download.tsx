@@ -73,8 +73,8 @@ function Download() {
         </div>
         <p className="mt-4 text-sm text-fg-muted">
           The Windows beta is for invited testers only. On first launch, enter
-          the invite code we sent you, or the 6-character code from Remy on
-          your Mac. It isn&rsquo;t signed yet, so Windows shows &ldquo;Windows
+          the invite code we sent you, or the 6-character code from Remy on your
+          Mac. It isn&rsquo;t signed yet, so Windows shows &ldquo;Windows
           protected your PC&rdquo;: choose More info, then Run anyway. If you
           see any other warning, or the SHA-256 doesn&rsquo;t match the one we
           sent you, stop and don&rsquo;t run it.
