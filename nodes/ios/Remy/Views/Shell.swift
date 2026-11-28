@@ -229,7 +229,7 @@ struct Shell: View {
         .environment(chrome)
         .onAppear { chrome.reduceMotion = reduceMotion }
         .onChange(of: reduceMotion) { _, reduce in chrome.reduceMotion = reduce }
-        .onChange(of: remy.talkNow) { _, now in
+        .onChange(of: remy.talkNow, initial: true) { _, now in
             guard now else { return }
             remy.talkNow = false
             if !remy.voice.isOpen { remy.voice.toggle() }

@@ -86,7 +86,16 @@ final class Remy {
 
     // MARK: sign-in
 
+    private var launching: Task<Void, Never>?
+
+    /// Once per launch, from the window or from Siri when iOS starts Remy
+    /// without one; a second caller waits for the first.
     func start() async {
+        if launching == nil { launching = Task { await launch() } }
+        await launching?.value
+    }
+
+    private func launch() async {
         guard phase == .starting else { return }
         #if DEBUG
         if let scene = Self.previewScene { return preview(scene) }
@@ -99,7 +108,7 @@ final class Remy {
             phase = signedIn ? .ready : .signedOut
         }
         UserDefaults.standard.set(phase == .ready, forKey: "signedIn")
-        if phase == .ready { link.start() }
+        if phase == .ready { link.start() } else { talkNow = false }
     }
 
     func signIn() async {
@@ -151,8 +160,9 @@ final class Remy {
         self.code = code
     }
 
+    /// Before launch has signed in, it waits for Home to open.
     func talkFromShortcut() {
-        guard phase == .ready else { return }
+        guard phase != .signedOut else { return }
         talkNow = true
     }
 
@@ -260,6 +270,7 @@ final class Remy {
 
     /// Siri's "Ask Remy": waits for the reply, or says it's still going.
     func ask(_ text: String) async -> String {
+        if phase == .starting { await start() }
         guard phase == .ready else { return "Open Remy and sign in first." }
         guard await link.ready() else { return "I can't reach Remy right now." }
         let id = nextID("siri")
