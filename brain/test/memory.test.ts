@@ -169,6 +169,11 @@ test("KAR-239: forget everything asks first, and runs only on the person's own \
   await yes.forget.invoke({}, JSON.stringify({ all: true }));
   assert.equal(yes.turn.forgotAll, true);
   assert.equal((await memory.recall("", 10)).length, 0);
+  for (const request of ["ok, erase it all", "yes, wipe everything"]) {
+    const other = tools(request, true);
+    await other.forget.invoke({}, JSON.stringify({ all: true }));
+    assert.equal(other.turn.forgotAll, true, request);
+  }
 });
 
 test("only a request about forgetting counts as asking: app verbs and \"don't forget\" don't", async () => {

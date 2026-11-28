@@ -63,8 +63,9 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       strict: false,
       execute: async (args: any) => {
         const all = args.all === true;
-        if (!FORGET.test(turn.request ?? "")) return "Not forgotten: the person didn't ask you to forget anything. Forget only when their own words ask you to.";
-        if (all && !(turn.forgetAllAsked && FORGET_ALL_YES.test(turn.request ?? ""))) {
+        const confirmed = all && turn.forgetAllAsked && FORGET_ALL_YES.test(turn.request ?? "");
+        if (!confirmed && !FORGET.test(turn.request ?? "")) return "Not forgotten: the person didn't ask you to forget anything. Forget only when their own words ask you to.";
+        if (all && !confirmed) {
           turn.asksForgetAll = true;
           turn.finalText = FORGET_ALL_QUESTION;
           return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${FORGET_ALL_QUESTION}`;
