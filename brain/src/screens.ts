@@ -18,6 +18,8 @@ export const SESSION_MS = 4 * 60 * 60 * 1000;
 export const JOIN_MS = 30_000;
 /** How soon the alarm retries TURN revocations Cloudflare didn't confirm. */
 export const REVOKE_RETRY_MS = 60_000;
+/** How long a TURN revoke may take before it counts as failed and is retried. */
+const REVOKE_TIMEOUT_MS = 10_000;
 /** How long the sending device has to say yes (a tap, or a voice yes under its own rules) before nothing is shown. */
 export const ASK_MS = 60_000;
 /** Setup messages one session may relay (offer, answer, ICE candidates, a renegotiation or two). */
@@ -184,7 +186,7 @@ export async function iceServers(env: TurnEnv, ttl: number, fetcher: typeof fetc
 export async function revokeTurn(env: TurnEnv, username: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN || !TURN_USER.test(username)) return true;
   const response = await fetcher(TURN_API + encodeURIComponent(env.TURN_KEY_ID) + "/credentials/" + username + "/revoke", {
-    method: "POST", headers: { authorization: `Bearer ${env.TURN_KEY_API_TOKEN}` },
+    method: "POST", headers: { authorization: `Bearer ${env.TURN_KEY_API_TOKEN}` }, signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
   }).catch(() => undefined);
   if (response && (response.ok || response.status === 404)) return true;
   console.error(JSON.stringify({ event: "turn_revoke_failed", user: username.slice(0, 8), status: response?.status ?? null }));

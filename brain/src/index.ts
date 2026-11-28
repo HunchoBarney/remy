@@ -895,15 +895,15 @@ export class Home extends DurableObject<Env> {
 
   /**
    * Its account was revoked: close its nodes, which then reconnect to the sign-in step. Screens end first, persisted ones
-   * included, so devices hear it; false when a TURN credential couldn't be revoked yet, which the alarm retries.
+   * included, so devices hear it, and every socket closes before any TURN credential is revoked. False when one couldn't
+   * be revoked yet, which the alarm retries.
    */
   async signOut(): Promise<boolean> {
     for (const session of [...this.screenSessions.values()]) this.screenEnd(session, "signed_out");
-    const released = await this.screenSweep();
-    if (!released) await this.schedule();
+    await this.screenLost();
     for (const ws of this.ctx.getWebSockets()) await this.signedOut(ws);
     for (const run of this.runs.values()) run.turn.abort.abort();
-    return released;
+    return this.screenSweep();
   }
 
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
@@ -915,15 +915,18 @@ export class Home extends DurableObject<Env> {
     ws.close(4003, "signed out");
   }
 
-  /** An install's device key was reset: its screens end and its sockets close at once, so none stays marked as keyed without a key. */
+  /**
+   * An install's device key was reset: its screens end and its sockets close at once, so none stays marked as keyed without
+   * a key. Revoking TURN credentials comes after, so a slow TURN provider never holds the old socket open.
+   */
   async reverify(node: string): Promise<void> {
     for (const session of [...this.screenSessions.values()]) if (session.source.node === node || session.viewer.node === node) this.screenEnd(session, "reverified");
-    if (!(await this.screenSweep())) await this.schedule();
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
       this.dropped(ws);
       this.shut(ws, 4401, "re-verify");
     }
+    await this.screenSweep();
   }
 
   /**
@@ -2154,10 +2157,7 @@ export class Home extends DurableObject<Env> {
     const [forSource, forViewer] = await Promise.all([iceServers(this.env, ttl), iceServers(this.env, ttl)]);
     for (const { username } of [forSource, forViewer]) if (username) session.turn.push(username);
     await this.screenKeep(session);
-    if (!this.screenSessions.has(session.id)) {
-      for (const user of session.turn) this.ctx.waitUntil(revokeTurn(this.env, user));
-      return;
-    }
+    if (!this.screenSessions.has(session.id)) return this.screenReleasing(session.id, session.turn);
     session.state = "live";
     const peer = (party: Session["source"]) => ({ id: deviceId(party.node), kind: party.kind, name: party.name, key: party.key });
     source.send(JSON.stringify({ type: "screen.start", session: session.id, viewer: peer(session.viewer), ice_servers: forSource.servers, size: session.size, expires: session.expires }));
@@ -2172,9 +2172,7 @@ export class Home extends DurableObject<Env> {
     session.answer?.(false);
     for (const timer of session.timers) clearTimeout(timer);
     const minutes = (Date.now() - session.started) / 60_000;
-    const release = this.screenRelease(session.id, session.turn, minutes);
-    this.screenReleases.set(session.id, release);
-    this.ctx.waitUntil(release.finally(() => this.screenReleases.delete(session.id)));
+    this.screenReleasing(session.id, session.turn, minutes);
     for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify({ type: "screen.ended", session: session.id, reason }));
     console.log(JSON.stringify({ event: "screen_ended", session: session.id.slice(0, 8), reason, minutes: Math.round(minutes * 10) / 10 }));
   }
@@ -2186,9 +2184,17 @@ export class Home extends DurableObject<Env> {
     await this.ctx.storage.put(SCREEN_TURN, { ...held, [session.id]: { started: session.started, expires: session.expires, turn: session.turn } satisfies ScreenRecord });
   }
 
+  /** Releases an ended session's credentials in the background, after any release of it already running; a sweep waits for it. */
+  private screenReleasing(id: string, turn: string[], minutes?: number): void {
+    const release = (this.screenReleases.get(id) ?? Promise.resolve(true)).then(() => this.screenRelease(id, turn, minutes));
+    this.screenReleases.set(id, release);
+    this.ctx.waitUntil(release.finally(() => { if (this.screenReleases.get(id) === release) this.screenReleases.delete(id); }));
+  }
+
   /**
-   * An ended session's minutes are counted (when given) and its TURN credentials revoked. Its record goes only once every
-   * revoke succeeded; otherwise it stays, marked ended with the usernames left, for the next sweep to retry. True when none are left.
+   * An ended session's minutes are counted (when given) and these TURN credentials revoked. Its record goes once nothing
+   * is left to revoke; otherwise it stays, marked ended with the usernames left, and the alarm is armed to retry them.
+   * True when none are left.
    */
   private async screenRelease(id: string, turn: string[], minutes?: number): Promise<boolean> {
     if (minutes !== undefined) {
@@ -2198,28 +2204,47 @@ export class Home extends DurableObject<Env> {
     const failed: string[] = [];
     for (const user of turn) if (!(await revokeTurn(this.env, user))) failed.push(user);
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
-    if (failed.length) held[id] = { ...(held[id] ?? { started: Date.now(), expires: Date.now() }), turn: failed, ended: true };
+    const left = [...(held[id]?.ended ? held[id].turn.filter((user) => !turn.includes(user)) : []), ...failed];
+    if (left.length) held[id] = { ...(held[id] ?? { started: Date.now(), expires: Date.now() }), turn: left, ended: true };
     else delete held[id];
     await this.ctx.storage.put(SCREEN_TURN, held);
-    return !failed.length;
+    if (left.length) await this.schedule();
+    return !left.length;
   }
 
   /**
-   * Sessions storage holds that memory doesn't: one a restart lost is counted and announced as ended, and every one has
-   * its TURN credentials revoked, retrying earlier failures. Waits for releases already running. True when nothing is left to revoke.
+   * Sessions storage holds that memory doesn't, which a restart lost: each is counted, marked ended and announced to every
+   * device. Only local storage, never the TURN provider, so a caller about to close sockets doesn't wait on it.
+   */
+  private async screenLost(): Promise<void> {
+    const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
+    const lost = Object.keys(held).filter((session) => !held[session].ended && !this.screenSessions.has(session) && !this.screenReleases.has(session));
+    if (!lost.length) return;
+    const now = Date.now();
+    const minutes = lost.reduce((sum, session) => sum + Math.max(0, Math.min(now, held[session].expires) - held[session].started) / 60_000, 0);
+    const day = thisDay(await this.ctx.storage.get<Day>(SCREEN_DAY));
+    await this.ctx.storage.put(SCREEN_DAY, { ...day, minutes: day.minutes + minutes } satisfies Day);
+    const fresh = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
+    for (const session of lost) if (fresh[session] && !fresh[session].ended) fresh[session] = { ...fresh[session], ended: true };
+    await this.ctx.storage.put(SCREEN_TURN, fresh);
+    for (const session of lost) {
+      for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify({ type: "screen.ended", session, reason: "lost" }));
+    }
+    console.log(JSON.stringify({ event: "screen_lost", sessions: lost.length }));
+  }
+
+  /**
+   * Ends what a restart lost (screenLost), then revokes every ended session's credentials left in storage, retrying earlier
+   * failures. Waits for releases already running. True when nothing is left to revoke.
    */
   private async screenSweep(): Promise<boolean> {
     await Promise.allSettled([...this.screenReleases.values()]);
+    await this.screenLost();
     const held = (await this.ctx.storage.get<Record<string, ScreenRecord>>(SCREEN_TURN)) ?? {};
-    const lost = Object.keys(held).filter((session) => !this.screenSessions.has(session));
-    if (!lost.length) return true;
-    const now = Date.now();
-    for (const session of lost.filter((session) => !held[session].ended)) {
-      for (const other of this.ctx.getWebSockets()) if (attached(other).kind) other.send(JSON.stringify({ type: "screen.ended", session, reason: "lost" }));
-    }
-    const results = await Promise.all(lost.map((session) => this.screenRelease(session, held[session].turn,
-      held[session].ended ? undefined : Math.max(0, Math.min(now, held[session].expires) - held[session].started) / 60_000)));
-    console.log(JSON.stringify({ event: "screen_swept", sessions: lost.length, left: results.filter((done) => !done).length }));
+    const ended = Object.keys(held).filter((session) => held[session].ended && !this.screenReleases.has(session));
+    if (!ended.length) return true;
+    const results = await Promise.all(ended.map((session) => this.screenRelease(session, held[session].turn)));
+    console.log(JSON.stringify({ event: "screen_swept", sessions: ended.length, left: results.filter((done) => !done).length }));
     return results.every(Boolean);
   }
 

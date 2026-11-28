@@ -120,6 +120,7 @@ function home(script: (body: any) => unknown[], env: Record<string, unknown> = {
   const work: Promise<unknown>[] = [];
   const bodies: any[] = [];
   const keys = new Map<string, string>();
+  const alarms: number[] = [];
   const ctx = {
     storage: {
       sql: memorySql(),
@@ -128,7 +129,7 @@ function home(script: (body: any) => unknown[], env: Record<string, unknown> = {
         for (const [k, v] of typeof key === "string" ? [[key, value]] : Object.entries(key)) stored.set(k as string, structuredClone(v));
       },
       delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
-      setAlarm: async () => {},
+      setAlarm: async (at: number) => { alarms.push(at); },
     },
     getWebSockets: () => sockets.filter((ws) => !ws.closed.length),
     acceptWebSocket: (ws: Socket) => { sockets.push(ws); },
@@ -159,7 +160,7 @@ function home(script: (body: any) => unknown[], env: Record<string, unknown> = {
     await tell(ws, { type: "hello", tools: [], time_zone: "UTC", ...hello });
     return ws;
   };
-  return { instance, tell, settled, connect, bodies, stored, keys, directory };
+  return { instance, tell, settled, connect, bodies, stored, keys, directory, alarms };
 }
 
 const MAC = { device: { kind: "mac", name: "Mac", remote: true }, runs: true, screens: { send: true } };
@@ -406,11 +407,15 @@ test("a session a restart lost from memory is still revoked, counted and ended a
 });
 
 /** A fetch that mints user's TURN credential and answers revokes with revokeStatus(), recording every URL. */
-function turnFetch(user: string, revokeStatus: () => number) {
+function turnFetch(user: string, revokeStatus: () => number, hold: { mint?: Promise<void>; revoke?: Promise<void> } = {}) {
   const asked: string[] = [];
   const fetcher = (async (url: string) => {
     asked.push(String(url));
-    if (String(url).endsWith("/revoke")) return new Response(null, { status: revokeStatus() });
+    if (String(url).endsWith("/revoke")) {
+      await hold.revoke;
+      return new Response(null, { status: revokeStatus() });
+    }
+    await hold.mint;
     return Response.json({ iceServers: [{ urls: ["turns:turn.cloudflare.com:443?transport=tcp"], username: user, credential: "c" }] }, { status: 201 });
   }) as typeof fetch;
   return { asked, fetcher };
@@ -518,6 +523,99 @@ test("Stop lands with the window's rate bucket empty and the screen queue stuck:
     for (const ws of [mac, phone]) assert.deepEqual(of(ws, "screen.ended").map((message) => [message.session, message.reason]), [[start.session, "stopped"]]);
     assert.equal(of(mac, "screen.signal").length, 0, "the setup message was over the rate and dropped");
     assert.equal(asked.filter((url) => url.endsWith(`/credentials/${user}/revoke`)).length, 2);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("a device-key reset and a sign-out close their sockets before the TURN provider answers a single revoke", async () => {
+  const user = "ab".repeat(24);
+  let open!: () => void;
+  const hold: { revoke?: Promise<void> } = {};
+  const { asked, fetcher } = turnFetch(user, () => 204, hold);
+  const real = globalThis.fetch;
+  globalThis.fetch = fetcher;
+  try {
+    for (const reset of [true, false]) {
+      const { tell, settled, connect, instance, stored } = home(showOnPhone, TURN_ENV);
+      const mac = await connect("a1", MAC, 1);
+      const phone = await connect("b2", PHONE, 2);
+      asks(mac, tell);
+      await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+      await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+      await settled();
+      assert.equal(of(mac, "screen.start").length, 1);
+      hold.revoke = new Promise<void>((resolve) => { open = resolve; });
+      const revokes = asked.filter((url) => url.endsWith("/revoke")).length;
+      const done = reset ? instance.reverify(node("a1")) : instance.signOut();
+      await until(() => mac.closed.length > 0);
+      assert.deepEqual(mac.closed, [reset ? 4401 : 4003], "closed while every revoke is still pending");
+      if (!reset) assert.deepEqual(phone.closed, [4003]);
+      await until(() => asked.filter((url) => url.endsWith("/revoke")).length > revokes);
+      open();
+      await done;
+      await settled();
+      assert.deepEqual(stored.get("screenTurn"), {});
+      hold.revoke = undefined;
+    }
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("a Stop whose revoke fails, and a session stopped while its TURN credentials were being minted, both keep their usernames and arm the alarm with no later traffic", async () => {
+  const user = "cd".repeat(24);
+  let status = 500;
+  let open!: () => void;
+  const hold: { mint?: Promise<void> } = {};
+  const { asked, fetcher } = turnFetch(user, () => status, hold);
+  const real = globalThis.fetch;
+  globalThis.fetch = fetcher;
+  try {
+    {
+      const { tell, settled, connect, instance, stored, alarms } = home(showOnPhone, TURN_ENV);
+      const mac = await connect("a1", MAC, 1);
+      const phone = await connect("b2", PHONE, 2);
+      asks(mac, tell);
+      await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+      await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+      await settled();
+      const [start] = of(mac, "screen.start");
+      status = 500;
+      const armed = alarms.length;
+      await tell(phone, { type: "screen.stop", session: start.session });
+      await settled();
+      assert.deepEqual((stored.get("screenTurn") as any)[start.session].turn, [user, user]);
+      assert.ok(alarms.length > armed && alarms.at(-1)! - Date.now() <= 60_000, "the retry is armed within a minute");
+      status = 204;
+      await instance.alarm();
+      assert.deepEqual(stored.get("screenTurn"), {});
+    }
+    {
+      const { tell, settled, connect, instance, stored, alarms } = home(showOnPhone, TURN_ENV);
+      const mac = await connect("a1", MAC, 1);
+      const phone = await connect("b2", PHONE, 2);
+      asks(mac, tell);
+      await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+      await settled();
+      hold.mint = new Promise<void>((resolve) => { open = resolve; });
+      const minted = asked.filter((url) => url.endsWith("/generate-ice-servers")).length;
+      await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
+      await until(() => asked.filter((url) => url.endsWith("/generate-ice-servers")).length === minted + 2);
+      const [ask] = of(mac, "screen.ask");
+      await tell(phone, { type: "screen.stop", session: ask.session });
+      status = 500;
+      const armed = alarms.length;
+      open();
+      await settled();
+      assert.equal(of(mac, "screen.start").length + of(phone, "screen.view").length, 0, "late credentials never reach a device");
+      assert.deepEqual((stored.get("screenTurn") as any)[ask.session], { ...(stored.get("screenTurn") as any)[ask.session], turn: [user, user], ended: true });
+      assert.ok(alarms.length > armed);
+      status = 204;
+      await instance.alarm();
+      assert.deepEqual(stored.get("screenTurn"), {});
+      hold.mint = undefined;
+    }
   } finally {
     globalThis.fetch = real;
   }
