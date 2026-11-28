@@ -15,8 +15,6 @@ export const LINK_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 export const LINK_CHARS = 6;
 /** How long a code, and the join it starts, stays good. */
 export const LINK_MS = 10 * 60 * 1000;
-/** The device-key fingerprint both screens show is 4 groups of 4 base32 characters: 80 bits of the key's SHA-256. */
-export const FINGERPRINT_GROUPS = 4;
 /** Codes one install may mint in an hour. */
 export const LINKS_PER_HOUR = 10;
 const HOUR = 60 * 60 * 1000;
@@ -84,13 +82,13 @@ export class Links {
     const moved = this.accounts.relinkRefusal(install);
     if (moved) return moved;
     if (row.claimed_by === install) {
-      return row.device_key === key ? { waiting: true, expires: Number(row.expires), fingerprint: fingerprint(keySha, FINGERPRINT_GROUPS) } : { status: 401, error: "device_proof_invalid" };
+      return row.device_key === key ? { waiting: true, expires: Number(row.expires), fingerprint: fingerprint(keySha) } : { status: 401, error: "device_proof_invalid" };
     }
     const said = device === undefined ? undefined : deviceOf(device);
     const name = said && typeof (device as { name?: unknown } | null)?.name === "string" ? said.name : "New device";
     this.sql.exec("UPDATE link_codes SET claimed_by = ?, kind = ?, name = ?, device_key = ?, key_sha = ? WHERE code = ?", install, said?.kind ?? null, name, key, keySha, hash);
     console.log(JSON.stringify({ event: "link_claimed", by: (row.by_install as string).slice(0, 12), install: install.slice(0, 12) }));
-    const shown = fingerprint(keySha, FINGERPRINT_GROUPS);
+    const shown = fingerprint(keySha);
     return { waiting: true, expires: Number(row.expires), fingerprint: shown, ask: { link: hash, by: row.by_install as string, home, install, ...(said ? { kind: said.kind } : {}), name, fingerprint: shown, expires: Number(row.expires) } };
   }
 
@@ -121,6 +119,6 @@ export class Links {
   /** The joins waiting on device `by`'s answer, so a device that was offline when they came in is asked when it connects. */
   asks(by: string, now = Date.now()): JoinAsk[] {
     return this.sql.exec("SELECT code, home, claimed_by, kind, name, key_sha, expires FROM link_codes WHERE by_install = ? AND claimed_by IS NOT NULL AND decided IS NULL AND expires >= ?", by, now).toArray()
-      .map((row) => ({ link: row.code as string, by, home: row.home as string, install: row.claimed_by as string, ...(row.kind ? { kind: row.kind as Kind } : {}), name: row.name as string, fingerprint: fingerprint(row.key_sha as string, FINGERPRINT_GROUPS), expires: Number(row.expires) }));
+      .map((row) => ({ link: row.code as string, by, home: row.home as string, install: row.claimed_by as string, ...(row.kind ? { kind: row.kind as Kind } : {}), name: row.name as string, fingerprint: fingerprint(row.key_sha as string), expires: Number(row.expires) }));
   }
 }

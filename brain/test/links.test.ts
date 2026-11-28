@@ -7,7 +7,7 @@ import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, proofMessage } from "../src/devic
 import { api, type ApiDeps } from "../src/api.ts";
 import { type InstallAdmin, OWNER, sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
-import { FINGERPRINT_GROUPS, type JoinAsk, LINK_ALPHABET, LINKS_PER_HOUR, linkCode, Links } from "../src/links.ts";
+import { type JoinAsk, LINK_ALPHABET, LINKS_PER_HOUR, linkCode, Links } from "../src/links.ts";
 import { memorySql } from "./sqlite.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -61,14 +61,14 @@ function brain() {
     const reply = await api(new Request("https://brain/v1/account/redeem", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...proof }, body: JSON.stringify(body) }), deps);
     return { status: reply!.status, body: await reply!.json() as Record<string, any> };
   };
-  const shown = async (token: string) => fingerprint(await sha256(keys.get(token)!.key), FINGERPRINT_GROUPS);
+  const shown = async (token: string) => fingerprint(await sha256(keys.get(token)!.key));
   return { sql, accounts, deps, links: deps.links!, asked, tiers, redeem, shown };
 }
 
 test("the device-key fingerprint both screens show is 80 bits in 4 groups, matching the vector in docs/node-protocol.md", async () => {
   const key = "BNcXIWzo2cxIhUAyuOnJTI9ixnFkpWjFqnN8wkp5JeWhAiMkb8rIXW6MXDVZ0UbtcMNXBnqBpSFqXlPmCtTpv2k";
   assert.equal(await sha256(key), "20e22c6414f2a7c741e3e5bf740c28882e483494bb66af99ad44ed05dde2bb0d");
-  assert.equal(fingerprint(await sha256(key), FINGERPRINT_GROUPS), "EDRC-YZAU-6KT4-OQPD");
+  assert.equal(fingerprint(await sha256(key)), "EDRC-YZAU-6KT4-OQPD");
 });
 
 test("a link code reads however it's typed and never holds a letter that looks like another", () => {
@@ -265,7 +265,7 @@ test("D-1: a minting device with no trusted approval key is offered nothing to e
   d.approvals.forget([d.mac]);
   const [offer] = d.dir.linkAsks(d.mac) as (JoinAsk & { approval?: unknown })[];
   assert.equal(offer.approval, undefined);
-  assert.equal(offer.fingerprint, fingerprint(await sha256("pc-device-key"), FINGERPRINT_GROUPS));
+  assert.equal(offer.fingerprint, fingerprint(await sha256("pc-device-key")));
   const decided = await d.dir.linkDecide(d.link, d.mac, true);
   assert.equal(decided?.endorsed, false);
   assert.equal(d.approvals.trusted(d.pc, OWNER), null, "its approval key stays pending");
