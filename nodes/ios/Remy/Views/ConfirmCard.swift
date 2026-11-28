@@ -28,14 +28,14 @@ struct ConfirmCard: View {
                 .foregroundStyle(.ink)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
-                Button { remy.answer(yes: true) } label: {
+                Button { remy.answer(confirm, yes: true) } label: {
                     HStack(spacing: 6) {
                         if confirm.approval != nil { Image(systemName: "faceid") }
                         Text(title)
                     }
                 }
                 .buttonStyle(RaisedButtonStyle())
-                Button("Not now") { remy.answer(yes: false) }
+                Button("Not now") { remy.answer(confirm, yes: false) }
                     .buttonStyle(QuietButtonStyle())
             }
             .disabled(remy.answering)

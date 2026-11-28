@@ -297,14 +297,20 @@ final class Remy {
     /// His tap in the app is the yes. A question that carries an approval
     /// challenge (buying or paying) is signed with this iPhone's approval key,
     /// which asks for Face ID first.
-    func answer(yes: Bool) {
-        guard let confirm, !answering else { return }
-        answering = true
-        if yes, confirm.approval != nil {
-            Task { await approve(confirm) }
+    /// `shown` is the question on the card he tapped: a yes never reaches
+    /// a question that replaced it.
+    func answer(_ shown: Confirm, yes: Bool) {
+        guard !answering else { return }
+        guard confirm == shown else {
+            notice = "That question changed. Check it and answer again."
             return
         }
-        sendAnswer(Self.answer(confirm, yes: yes))
+        answering = true
+        if yes, shown.approval != nil {
+            Task { await approve(shown) }
+            return
+        }
+        sendAnswer(Self.answer(shown, yes: yes))
     }
 
     /// `confirm.answer` for his tap: a remote step echoes its exact `action`.
@@ -326,7 +332,7 @@ final class Remy {
     private func answerAllowed() {
         guard let id = allowed, let confirm, confirm.id == id, active else { return }
         allowed = nil
-        if !confirm.remote { answer(yes: true) }
+        if !confirm.remote { answer(confirm, yes: true) }
     }
 
     private func sendAnswer(_ answer: [String: Any]) {
@@ -353,6 +359,7 @@ final class Remy {
                     throw RemyError("Remy isn't connected, so nothing was sent.")
                 }
             }
+            guard self.confirm == confirm else { throw RemyError("That question changed, so nothing was sent.") }
             let signature = try ApprovalKey.approve(confirm: confirm.id, nonce: approval.nonce, requester: install, target: approval.target,
                                                     expires: expires, action: approval.action, context: context)
             var answer = Self.answer(confirm, yes: true)
