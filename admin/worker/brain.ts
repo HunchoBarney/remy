@@ -1,9 +1,9 @@
-import type { Crash, Day, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
+import type { Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
 import { funnelOf } from "./insights.ts";
 import { type Source, SourceError } from "./source.ts";
 
 interface Account { id: string; name?: string; uses: number; used: number; signedIn: boolean; revoked: boolean; at: number }
-interface BoundInstall { install: string; home: string; at: number }
+interface BoundInstall { install: string; home: string; at: number; kind?: DeviceKind | null }
 /** `plan` is JARA-153's planUsage (#113); `extraCents` is today's extra allowance (proposed, with POST /admin/homes/:id/allowance). */
 interface Usage {
   day: string; caps: { home: number; all: number }; testers: number; owner: number;
@@ -96,7 +96,7 @@ export function brainSource(brain: Fetcher): Source {
       const person = (id: string, name: string, owner: boolean, revoked: boolean, signedIn: boolean): Person => {
         const home = stats?.homes[id];
         const list: Install[] = (bound ?? []).filter((row) => row.home === id).map((row) => ({
-          short: row.install.slice(0, 12), at: row.at,
+          short: row.install.slice(0, 12), at: row.at, ...(row.kind ? { kind: row.kind } : {}),
           ...(home?.installs?.[row.install]?.lastSeen ? { lastSeen: home.installs[row.install].lastSeen } : {}),
           ...(home?.installs?.[row.install]?.version ? { version: home.installs[row.install].version } : {}),
         }));

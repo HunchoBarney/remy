@@ -51,7 +51,7 @@ const ids = (input: Record<string, unknown>) => {
 const PLAN_NAMES: Record<string, string> = { standard: "Standard", pro: "Pro", max: "Max" };
 const KIND_NAMES: Record<string, string> = { mac: "Mac", windows: "PC", ios: "iPhone", tv: "TV" };
 
-/** What a Touch ID confirmation approves, in words the owner can check: who, which Mac, how much. */
+/** What a Touch ID confirmation approves, in words the owner can check: who, which device, how much. */
 async function approval(name: string, target: string, input: Record<string, unknown>, source: Source): Promise<string> {
   const [home, short] = target.split("/");
   const who = home === "owner" ? "you" : (await source.people().catch(() => [])).find((person) => person.id === home)?.name ?? "this tester";
@@ -59,7 +59,7 @@ async function approval(name: string, target: string, input: Record<string, unkn
     case "invite.issue": return typeof input.name === "string" && input.name.trim() ? `Issue an invite for ${input.name.trim().slice(0, NAME_CHARS)}` : "Issue an invite";
     case "invite.reissue": return `Make a new code for ${who}`;
     case "account.revoke": return `Revoke ${who} and delete their data`;
-    case "install.revoke": return `Sign out Mac ${short} (${who})`;
+    case "install.revoke": return `Sign out device ${short} (${who})`;
     case "home.allowance": return typeof input.cents === "number" ? `Give ${who} $${(input.cents / 100).toFixed(2)} more today` : `Give ${who} more today`;
     case "account.plan": return `Move ${who} to ${PLAN_NAMES[String(input.plan)] ?? "Beta"}`;
     case "install.owner": return Object.hasOwn(KIND_NAMES, String(input.kind)) ? `Add ${KIND_NAMES[String(input.kind)]} ${short} to your home` : `Add device ${short} to your home, its kind pinned on first connect`;

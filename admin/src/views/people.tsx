@@ -1,4 +1,4 @@
-import { Desktop } from "@phosphor-icons/react";
+import { CircleDashed, Desktop, DeviceMobile, Laptop, Television } from "@phosphor-icons/react";
 import { clsx } from "clsx";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -14,6 +14,12 @@ const PLANS: [Plan | null, string][] = [[null, "Beta"], ["standard", "Standard"]
 const EXTRA = [100, 200, 500];
 const KINDS: [DeviceKind | null, string][] = [[null, "Pin on first connect"], ["mac", "Mac"], ["windows", "PC"], ["ios", "iPhone"], ["tv", "TV"]];
 const INSTALL = /^[0-9a-f]{64}$/;
+const KIND_ICON = { mac: Laptop, windows: Desktop, ios: DeviceMobile, tv: Television } as const;
+
+function KindIcon({ kind }: { kind?: DeviceKind }) {
+  const Icon = kind ? KIND_ICON[kind] : CircleDashed;
+  return <Icon className="shrink-0 text-muted" size={18} role="img" aria-label={KINDS.find(([value]) => value === kind)?.[1] ?? "Kind not pinned yet"} />;
+}
 
 /** Five dots: installed, set up, first request, back on day 2, back on day 7. Hollow where it hasn't happened, faint where it's too soon to tell. */
 function JourneyDots({ journey }: { journey?: Funnel["people"][number] }) {
@@ -72,7 +78,7 @@ export function PeopleView() {
                   <div className="flex items-center gap-2.5">
                     <Dot live={!row.revoked && !!row.lastSeen && now - row.lastSeen < ONLINE_MS} />
                     <span className="font-medium">{row.name}</span>
-                    <span className="text-faint">{row.installs.length === 1 ? "1 Mac" : `${row.installs.length} Macs`}</span>
+                    <span className="text-faint">{row.installs.length === 1 ? "1 device" : `${row.installs.length} devices`}</span>
                   </div>
                 </td>
                 <td>{row.revoked ? <Pill tone="red">Revoked</Pill> : row.plan ? <Pill tone="violet">{row.plan.name[0].toUpperCase() + row.plan.name.slice(1)} · {row.plan.percent}%</Pill> : row.tier ? <Pill tone={TIER_TONE[row.tier]}>{row.owner ? "Owner" : row.tier[0].toUpperCase() + row.tier.slice(1)}</Pill> : <Pill>—</Pill>}</td>
@@ -176,11 +182,11 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
             </div>
           </div>
         )}
-        <h3 className="px-6 pt-5 pb-2 text-[12px] font-medium text-muted">Macs</h3>
+        <h3 className="px-6 pt-5 pb-2 text-[12px] font-medium text-muted">Devices</h3>
         <ul className="mx-6 divide-y divide-line rounded-[14px] border border-line">
           {person.installs.length ? person.installs.map((install) => (
             <li key={install.short} className="flex items-center gap-3 px-4 py-3 text-[13px]">
-              <Desktop className="shrink-0 text-muted" size={18} />
+              <KindIcon kind={install.kind} />
               <div className="min-w-0 flex-1">
                 <div className="font-mono text-[12px]">{install.short}</div>
                 <div className="text-[12px] text-muted">
@@ -237,7 +243,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         open={confirm === "revoke"}
         onOpenChange={(next) => !next && setConfirm(undefined)}
         title={`Revoke ${person.name}?`}
-        body="Signs out every Mac, turns the code off and deletes their home: connected apps, memory and history. This can't be undone."
+        body="Signs out every device, turns the code off and deletes their home: connected apps, memory and history. This can't be undone."
         action="Revoke and delete"
         danger
         busy={busy}
@@ -250,8 +256,8 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
       <Confirm
         open={typeof confirm === "object"}
         onOpenChange={(next) => !next && setConfirm(undefined)}
-        title="Sign out this Mac?"
-        body={<>Mac <span className="font-mono">{typeof confirm === "object" ? confirm.short : ""}</span> loses its access and needs a new code to come back.</>}
+        title="Sign out this device?"
+        body={<>Device <span className="font-mono">{typeof confirm === "object" ? confirm.short : ""}</span> loses its access and needs a new code to come back.</>}
         action="Sign out"
         danger
         busy={busy}

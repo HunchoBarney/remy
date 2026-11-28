@@ -140,7 +140,7 @@ function build(now: number): State {
   const people: Person[] = [
     {
       id: "owner", name: "You", owner: true, tier: "developer", revoked: false,
-      installs: [{ short: hex(random, 12), at: now - 20 * DAY_MS, lastSeen: now - 4 * 60_000, version: "0.9.3" }, { short: hex(random, 12), at: now - 6 * DAY_MS, lastSeen: now - 30 * HOUR, version: "0.9.3" }],
+      installs: [{ short: hex(random, 12), at: now - 20 * DAY_MS, lastSeen: now - 4 * 60_000, version: "0.9.3", kind: "mac" }, { short: hex(random, 12), at: now - 6 * DAY_MS, lastSeen: now - 30 * HOUR, version: "0.9.3", kind: "windows" }],
       lastSeen: now - 4 * 60_000, centsToday: days[13].ownerCents, centsMonth: days.reduce((sum, day) => sum + day.ownerCents, 0) + 1840, apps: 5, requestsWeek: 212,
     },
     ...TESTERS.map(([name, use], i): Person => {
@@ -148,7 +148,7 @@ function build(now: number): State {
       const seen = now - (use > 0.4 ? random() * 3 * HOUR : (1 + random() * 5) * DAY_MS);
       return {
         id: `acct_${hex(random, 20)}`, name, owner: false, tier: "member", revoked: false,
-        installs: [{ short: hex(random, 12), at: now - (12 - i) * DAY_MS, lastSeen: seen, version: i % 3 ? "0.9.3" : "0.9.2" }],
+        installs: [{ short: hex(random, 12), at: now - (12 - i) * DAY_MS, lastSeen: seen, version: i % 3 ? "0.9.3" : "0.9.2", kind: "mac" }],
         lastSeen: seen, centsToday: today, centsMonth: Math.round(today * (5 + random() * 6)), apps: Math.floor(random() * 4),
         requestsWeek: Math.round(use * 140),
       };

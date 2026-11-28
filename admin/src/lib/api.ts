@@ -93,7 +93,7 @@ const MESSAGES: Record<string, string> = {
   revoked: "Already revoked",
   invalid: "Not accepted",
   wipe_failed: "Data not fully deleted, revoke again",
-  revoke_incomplete: "Some Macs weren't signed out, revoke again",
+  revoke_incomplete: "Some devices weren't signed out, revoke again",
   not_deleted: "Revoked, but this brain can't delete data yet",
   keys_unavailable: "Couldn't reach jarvis-keys, try again",
   unavailable: "Brain unavailable",

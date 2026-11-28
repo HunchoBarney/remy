@@ -42,6 +42,8 @@ export interface Install {
   at: number;
   lastSeen?: number;
   version?: string;
+  /** What it registered as: unset until bind-owner names it or its first hello does. */
+  kind?: DeviceKind;
 }
 
 export interface Person {
