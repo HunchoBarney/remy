@@ -12,10 +12,10 @@ const ONLINE_MS = 10 * 60_000;
 const TIER_TONE = { developer: "violet", member: "blue", none: "neutral" } as const;
 
 export function PeopleView() {
-  const { data, reload } = useResource<{ people: Person[] }>("/api/people");
+  const { data, error, reload } = useResource<{ people: Person[] }>("/api/people");
   const { data: overview } = useResource<Overview>("/api/overview");
   const [open, setOpen] = useState<string>();
-  if (!data) return <Loading />;
+  if (!data) return <Loading error={error} retry={reload} />;
   const cap = overview?.caps.home ?? 200;
   const person = data.people.find((row) => row.id === open);
   const now = Date.now();

@@ -11,13 +11,13 @@ import { ago } from "../lib/format.ts";
 const STATUS = { unused: ["Unused", "blue"], redeemed: ["In use", "green"], revoked: ["Revoked", "red"] } as const;
 
 export function InvitesView() {
-  const { data, reload } = useResource<{ invites: Invite[] }>("/api/invites");
+  const { data, error, reload } = useResource<{ invites: Invite[] }>("/api/invites");
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [issued, setIssued] = useState<{ title: string; code: string }>();
   const [confirm, setConfirm] = useState<{ invite: Invite; verb: "reissue" | "revoke" }>();
   const [busy, setBusy] = useState(false);
-  if (!data) return <Loading />;
+  if (!data) return <Loading error={error} retry={reload} />;
   const unused = data.invites.filter((row) => row.status === "unused").length;
   const inUse = data.invites.filter((row) => row.status === "redeemed").length;
 

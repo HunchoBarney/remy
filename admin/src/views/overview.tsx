@@ -26,9 +26,9 @@ function Tip({ active, payload, label, rows }: { active?: boolean; payload?: { d
 }
 
 export function OverviewView() {
-  const { data } = useResource<Overview>("/api/overview");
+  const { data, error, reload } = useResource<Overview>("/api/overview");
   const { data: people } = useResource<{ people: Person[] }>("/api/people");
-  if (!data) return <div className="grid gap-3"><Loading /><Loading /></div>;
+  if (!data) return error ? <Loading error={error} retry={reload} /> : <div className="grid gap-3"><Loading /><Loading /></div>;
   const today = data.days.at(-1)!;
   const week = data.days.slice(-7);
   const sum = (rows: typeof week, pick: (row: (typeof week)[number]) => number) => rows.reduce((total, row) => total + pick(row), 0);
