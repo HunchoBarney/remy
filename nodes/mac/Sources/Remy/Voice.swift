@@ -20,7 +20,8 @@ final class Voice {
     /// How long a request's transcript may trail its delegation.
     private static let trailing: TimeInterval = 0.6
 
-    var onRequest: ((_ id: String, _ text: String) -> Void)?
+    /// `aside`: what was said in the room before the request, background for it only (`Addressed`).
+    var onRequest: ((_ id: String, _ text: String, _ aside: String) -> Void)?
     var onState: ((RemyState) -> Void)?
     var onLevel: ((Double) -> Void)?
     /// True while something on the Mac still needs the person's voice, like a
@@ -32,8 +33,9 @@ final class Voice {
     private let broker: HostedLiveSessions
     private var session: LiveSession?
     private var armed = false
-    /// What the person said since the last delegation.
-    private var heard = ""
+    /// What Live heard since the last delegation, and where each of Live's own words ended.
+    private var heard: [LiveTranscriptDelta] = []
+    private var spoke: [Int] = []
     private var working: Set<String> = []
     /// When the person last spoke to Remy (a wake or a request) or Remy last
     /// spoke. Speech that gets no answer doesn't count: that's the room.
@@ -51,7 +53,7 @@ final class Voice {
     /// Connected in Standby but not hearing the room: only the wake word listens.
     private var gated = false
     /// The request just sent, which a trailing transcript completes.
-    private var inFlight: (id: String, text: String, at: TimeInterval)?
+    private var inFlight: (id: String, heard: [LiveTranscriptDelta], offsetMs: Int, spoke: [Int], at: TimeInterval)?
     private var resend: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var meter: Task<Void, Never>?
@@ -202,7 +204,8 @@ final class Voice {
         microphone.relay.capture(since: moment)
         record(turns.woke(phraseEnded: moment, at: ProcessInfo.processInfo.systemUptime, warm: session != nil))
         wokeAt = moment
-        heard = ""
+        heard = []
+        spoke = []
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
         if let session, !starting { start(session) } else if session == nil { start(makeSession()) } else if sessionReady { startListening() }
@@ -256,20 +259,21 @@ final class Voice {
         switch event {
         case .inputTranscript(let delta):
             record(turns.heard(delta))
-            if var flight = inFlight, now - flight.at < Self.trailing {
-                flight.text += delta.text
+            if var flight = inFlight, now - flight.at < Self.trailing, Addressed.belongs(delta, to: flight.offsetMs) {
+                flight.heard.append(delta)
                 inFlight = flight
                 resend?.cancel()
                 resend = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(150))
                     guard !Task.isCancelled, let self, let flight = self.inFlight else { return }
+                    let split = Addressed.split(flight.heard, offsetMs: flight.offsetMs, liveSpoke: flight.spoke)
                     self.turns.requested(flight.id, at: ProcessInfo.processInfo.systemUptime)
-                    self.onRequest?(flight.id, flight.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    self.onRequest?(flight.id, split.request, split.aside)
                 }
             } else {
-                heard += delta.text
+                heard.append(delta)
                 ambient = true
-                if let session, Self.dismisses(heard) {
+                if let session, Self.dismisses(heard.map(\.text).joined()) {
                     Self.log.notice("live_dismissed")
                     ended(closing: session)
                     return
@@ -278,6 +282,7 @@ final class Voice {
             onState?(.listening)
         case .outputTranscript(let delta):
             turns.spoke(delta, at: now)
+            spoke.append(delta.endMs)
             lastActivity = now
             if let wokeAt {
                 Self.log.notice("live_first_word after=\(self.since(wokeAt), privacy: .public)s")
@@ -289,19 +294,20 @@ final class Voice {
             record(turns.delegated(delegation.id, at: now))
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
-            let text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
-            heard = ""
-            if !text.isEmpty {
-                inFlight = (delegation.id, text, now)
+            let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
+            let split = Addressed.split(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke)
+            inFlight = (delegation.id, mine, delegation.offsetMs, spoke, now)
+            heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
+            spoke.removeAll { $0 <= delegation.offsetMs }
+            if !split.request.isEmpty {
                 turns.requested(delegation.id, at: now)
-                onRequest?(delegation.id, text)
+                onRequest?(delegation.id, split.request, split.aside)
                 return
             }
             // Nothing transcribed yet: it trails the delegation by a moment.
-            inFlight = (delegation.id, "", now)
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(Int(Self.trailing * 1000)))
-                guard let self, let flight = self.inFlight, flight.id == delegation.id, flight.text.isEmpty else { return }
+                guard let self, let flight = self.inFlight, flight.id == delegation.id, flight.heard.isEmpty else { return }
                 self.reply(to: delegation.id, text: "I didn't catch that. Say it again?")
             }
         case .resumed:
@@ -350,6 +356,8 @@ final class Voice {
         awaitingConfirm = false
         gated = false
         inFlight = nil
+        heard = []
+        spoke = []
         working.removeAll()
         wokeAt = nil
         microphone.relay.stop()

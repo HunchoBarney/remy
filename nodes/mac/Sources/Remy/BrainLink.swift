@@ -74,13 +74,15 @@ final class BrainLink {
 
     /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
     /// Every request is what he said or typed on this Mac, so a clear yes in one approves the question waiting for it.
-    func request(id: String, text: String, lookingAt: Any? = nil) {
+    /// `aside`: what was said in the room just before, not to Remy: background for this request only, never acted on or remembered.
+    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "") {
         Self.log.notice("request id=\(id, privacy: .public)")
         LocalConsent.shared.heard(text, run: id)
-        RequestLog.shared.write("request", ["id": id, "text": text])
+        RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
         sentAt[id] = .now
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
         if let lookingAt { message["looking_at"] = lookingAt }
+        if !aside.isEmpty { message["aside"] = aside }
         send(message) { [weak self] in
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false, [])
         }
