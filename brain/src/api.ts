@@ -1,6 +1,6 @@
 import type { Accounts } from "./accounts.ts";
 import { type DeviceKeys, sentProof } from "./device-keys.ts";
-import { KIND } from "./devices.ts";
+import { KIND, type Kind } from "./devices.ts";
 import { bearer, type InstallAdmin, type InstallRef, type InstallState, type InstallTier, INSTALL_TOKEN, OWNER, sha256, tierFor } from "./homes.ts";
 import { isPlan, type Plan } from "./plans.ts";
 import type { Inbox } from "./inbox.ts";
@@ -25,6 +25,8 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** Tells a home that bind-owner added an install to it, of the kind it was registered as if any. */
+  added?(home: string, install: string, kind: Kind | null): Promise<void>;
   /** Puts an account on a paid plan (src/plans.ts), or back on the beta's caps with null; false when there's no such account. */
   setPlan?(id: string, plan: Plan | null): boolean;
   /** The plan an account is on (src/spend.ts), which its installs carry at jarvis-keys; null on no plan. */
@@ -393,6 +395,8 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const install = owned[1];
     const kind = new URL(request.url).searchParams.get("kind");
     if (!HASH.test(install) || (kind !== null && !Object.hasOwn(KIND, kind))) return error(400, "invalid");
+    const pinned = deps.accounts.pinned(install);
+    if (kind && pinned && pinned !== kind) return error(409, "kind_mismatch");
     const bound = deps.accounts.home(install);
     if (bound && bound !== OWNER && !bound.startsWith("install:")) return error(409, "already_bound");
     if (deps.admission) {
@@ -415,8 +419,10 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (bound !== OWNER) deps.accounts.unbind(install);
     deps.accounts.bind(install, OWNER);
     if (kind) deps.accounts.setKind(install, kind);
-    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(kind ? { kind } : {}) }));
-    return json({ install, home: OWNER, tier: "developer", ...(kind ? { kind } : {}) });
+    const registered = deps.accounts.pinned(install) as Kind | null;
+    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(registered ? { kind: registered } : {}) }));
+    await Promise.resolve(deps.added?.(OWNER, install, registered)).catch(() => console.error(JSON.stringify({ event: "device_added_failed" })));
+    return json({ install, home: OWNER, tier: "developer", ...(registered ? { kind: registered } : {}) });
   }
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
   if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));

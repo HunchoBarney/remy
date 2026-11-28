@@ -72,9 +72,14 @@ export class Accounts {
     return (this.sql.exec("SELECT kind FROM homes WHERE install = ?", install).toArray()[0]?.kind as string | null | undefined) ?? null;
   }
 
-  /** Registers the kind of device a bound install is. */
+  /** Registers the kind of device a bound install is, unless it's pinned already. */
   setKind(install: string, kind: string): void {
-    this.sql.exec("UPDATE homes SET kind = ? WHERE install = ?", kind, install);
+    this.sql.exec("UPDATE homes SET kind = ? WHERE install = ? AND kind IS NULL", kind, install);
+  }
+
+  /** The kind a bound install is pinned to, or null when it's unbound or not pinned yet. */
+  pinned(install: string): string | null {
+    return (this.sql.exec("SELECT kind FROM homes WHERE install = ?", install).toArray()[0]?.kind as string | null | undefined) ?? null;
   }
 
   /** The home an install is bound to, if any. */
@@ -89,9 +94,9 @@ export class Accounts {
   }
 
   /** Every bound install, by its token's SHA-256, with its home: one home's, or all of them. */
-  installs(home?: string): { install: string; home: string; at: number }[] {
-    return this.sql.exec(`SELECT install, home, at FROM homes${home ? " WHERE home = ?" : ""} ORDER BY at DESC, install`, ...(home ? [home] : [])).toArray()
-      .map((row) => ({ install: row.install as string, home: row.home as string, at: Number(row.at) }));
+  installs(home?: string): { install: string; home: string; at: number; kind: string | null }[] {
+    return this.sql.exec(`SELECT install, home, at, kind FROM homes${home ? " WHERE home = ?" : ""} ORDER BY at DESC, install`, ...(home ? [home] : [])).toArray()
+      .map((row) => ({ install: row.install as string, home: row.home as string, at: Number(row.at), kind: (row.kind as string | null | undefined) ?? null }));
   }
 
   /** Takes an install out of its home, the owner's included; the home it was in, or null when it wasn't bound. */

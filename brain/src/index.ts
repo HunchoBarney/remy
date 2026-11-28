@@ -123,7 +123,7 @@ interface Place { city: string; region?: string; country: string; lat: number; l
 /** `checked`: when jarvis-keys last admitted its install. */
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
-interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean }
+interface Attachment { device: string; timeZone: string; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; keyed?: boolean }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
@@ -153,6 +153,8 @@ const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partia
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */
 const BILLING = "x-remy-billing";
+/** Set by the Worker, never by the node: "1" when the connection proved the install's registered device key. */
+const KEYED = "x-remy-device-keyed";
 const HOME = "x-remy-home";
 /** Set only by the Worker: the connection's city-level place, from Cloudflare's IP location. */
 const PLACE = "x-remy-place";
@@ -241,6 +243,8 @@ export default {
     const headers = new Headers(request.headers);
     headers.set(BILLING, found.install);
     headers.set(HOME, found.home);
+    headers.delete(KEYED);
+    if (found.keyed) headers.set(KEYED, "1");
     headers.delete(PLACE);
     const cf = request.cf as { city?: string; region?: string; country?: string; latitude?: string; longitude?: string; timezone?: string } | undefined;
     if (cf?.latitude && cf.longitude) {
@@ -377,6 +381,7 @@ export class Directory extends DurableObject<Env> {
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
+      added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       setPlan: (id, plan) => {
         if (!this.accounts.list().some((account) => account.id === id)) return false;
         this.spend.setPlan(id, plan);
@@ -519,7 +524,7 @@ export class Home extends DurableObject<Env> {
     }
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now() } satisfies Partial<Attachment>);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), keyed: request.headers.get(KEYED) === "1" } satisfies Partial<Attachment>);
     const home = request.headers.get(HOME);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
@@ -1168,6 +1173,11 @@ export class Home extends DurableObject<Env> {
           return send({ type: "confirm.cleared", id: message.id, outcome: "no" });
         }
         const action = this.pendingAction;
+        if (action && action.tool !== REMY_MAC && !this.mayApprove(ws)) {
+          console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
+          this.pending = this.pendingToken = this.pendingAction = this.pendingConfirm = undefined;
+          return send({ type: "confirm.cleared", id: message.id, outcome: "refused" });
+        }
         if (!action || action.tool === REMY_MAC) {
           const request = typeof message.request === "string" && /^[\w-]{1,80}$/.test(message.request) ? message.request : crypto.randomUUID();
           await this.answer(ws, request, "yes", [], "typed");
@@ -1602,9 +1612,33 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The first time an install connects to this home, the devices already here hear it joined; the home's first install is only noted. */
-  private async joined(ws: WebSocket, node: string, name: string, kind: Kind): Promise<void> {
-    const seen = await this.ctx.storage.get<Record<string, { name: string; kind: Kind; at: number }>>(NODES_SEEN);
+  /**
+   * Whether a yes from this socket may run an action the brain carries out itself (a cloud send, a delete). Once
+   * DEVICE_KEYS is "approvals" or "required", only a socket that proved its install's registered device key may (V-04).
+   */
+  private mayApprove(ws: WebSocket): boolean {
+    const keys = this.env.DEVICE_KEYS;
+    return (keys !== "approvals" && keys !== "required") || attached(ws).keyed === true;
+  }
+
+  /** bind-owner put an install in this home: it's recorded as seen, and the devices online hear that a device was added. */
+  async deviceAdded(node: string, kind: Kind | null): Promise<void> {
+    const seen = await this.ctx.storage.get<Record<string, { name: string; kind?: Kind; at: number }>>(NODES_SEEN);
     if (seen?.[node]) return;
+    await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { name: kind ? KIND[kind].label : "New device", ...(kind ? { kind } : {}), at: Date.now() } });
+    console.log(JSON.stringify({ event: "device_added", install: node.slice(0, 12), first: !seen }));
+    if (!seen) return;
+    const item: ActivityItem = { id: `joined:${node.slice(0, 12)}`, at: Date.now(), app: "remy", text: `A new ${kind ? KIND[kind].label : "device"} was added to your home.`, undoable: false };
+    for (const other of this.ctx.getWebSockets()) if (attached(other).kind) this.activity(other, item);
+  }
+
+  private async joined(ws: WebSocket, node: string, name: string, kind: Kind): Promise<void> {
+    const seen = await this.ctx.storage.get<Record<string, { name: string; kind?: Kind; at: number }>>(NODES_SEEN);
+    const known = seen?.[node];
+    if (known) {
+      if (known.name !== name || known.kind !== kind) await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { ...known, name, kind } });
+      return;
+    }
     await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { name, kind, at: Date.now() } });
     console.log(JSON.stringify({ event: "device_joined", install: node.slice(0, 12), first: !seen }));
     if (!seen) return;
@@ -1892,9 +1926,11 @@ export class Home extends DurableObject<Env> {
     const handoff = HANDOFF.test(text);
     turn.agent = handoff || others.length > 0;
     for (const other of others) other.turn.agent = true;
-    turn.pending = mine ? this.pending : undefined;
-    turn.pendingToken = mine ? this.pendingToken : undefined;
-    turn.pendingAction = mine ? this.pendingAction : undefined;
+    const unkeyed = mine && this.pendingAction !== undefined && this.pendingAction.tool !== REMY_MAC && !this.mayApprove(ws);
+    if (unkeyed) console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", kind: attached(ws).kind ?? "mac" }));
+    turn.pending = mine && !unkeyed ? this.pending : undefined;
+    turn.pendingToken = mine && !unkeyed ? this.pendingToken : undefined;
+    turn.pendingAction = mine && !unkeyed ? this.pendingAction : undefined;
     const asked = turn.pendingAction;
     if (mine) {
       this.pending = this.pendingToken = undefined;

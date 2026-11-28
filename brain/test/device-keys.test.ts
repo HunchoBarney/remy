@@ -67,13 +67,13 @@ test("KAR-286: a copied install token is refused once its device has registered 
   const b = brain();
   const { device: mac, account } = await linked(b, install(1));
   const thief = await deviceKey();
-  assert.deepEqual(await b.connect(install(1), await b.proven(install(1), mac)), { home: account.id, install: install(1) });
+  assert.deepEqual(await b.connect(install(1), await b.proven(install(1), mac)), { home: account.id, install: install(1), keyed: true }, "the connection is marked as proven with the device's key");
   assert.deepEqual(await b.connect(install(1)), { refused: 401, reason: "device_proof_required" }, "the token alone, as a copier has it");
   assert.deepEqual(await b.connect(install(1), await b.proven(install(1), thief)), { refused: 401, reason: "device_proof_invalid" }, "the copier's own key");
   const forged = { key: mac.key, proof: (await b.proven(install(1), thief)).proof };
   assert.deepEqual(await b.connect(install(1), forged), { refused: 401, reason: "device_proof_invalid" }, "the Mac's public key with the copier's signature");
   assert.deepEqual(await b.connect(install(1), { proof: (await b.proven(install(1), thief)).proof }), { refused: 401, reason: "device_proof_invalid" }, "no key header");
-  assert.deepEqual(await b.connect(install(1), { proof: await mac.sign("node", await b.nonce(install(1)), install(1)) }), { home: account.id, install: install(1) }, "the Mac itself needs no key header");
+  assert.deepEqual(await b.connect(install(1), { proof: await mac.sign("node", await b.nonce(install(1)), install(1)) }), { home: account.id, install: install(1), keyed: true }, "the Mac itself needs no key header");
 });
 
 test("KAR-286 K-01: a redeem that fails registers no key, so a copier's wrong code can't claim the install", async () => {
@@ -121,7 +121,7 @@ test("KAR-286 K-03: each challenge is spent only by the proof that names it, so 
   const mine = await b.nonce(install(1));
   await b.nonce(install(1));
   assert.deepEqual(await b.connect(install(1), { proof: "garbage.proof" }), { refused: 401, reason: "device_proof_invalid" });
-  assert.deepEqual(await b.connect(install(1), { proof: await mac.sign("node", mine, install(1)) }), { home: account.id, install: install(1) }, "a newer challenge and a bad proof left it live");
+  assert.deepEqual(await b.connect(install(1), { proof: await mac.sign("node", mine, install(1)) }), { home: account.id, install: install(1), keyed: true }, "a newer challenge and a bad proof left it live");
   assert.deepEqual(await b.connect(install(1), { proof: await mac.sign("node", mine, install(1)) }), { refused: 401, reason: "device_proof_invalid" }, "replayed");
   for (let n = (await b.challenge(install(1))).status === 200 ? 2 : 0; n <= LIVE_CHALLENGES; n++) await b.nonce(install(1));
   assert.equal((await b.challenge(install(1))).status, 429, "a full set of live challenges refuses another rather than dropping one");
@@ -168,7 +168,7 @@ test("KAR-286: with DEVICE_KEYS=required only an install that registered at sign
   assert.deepEqual(await b.connect(install(2)), { refused: 401, reason: "device_key_required" });
   assert.deepEqual(await b.connect(install(2), await b.proven(install(2), old)), { refused: 401, reason: "device_key_required" }, "a connect can't register");
   const { device: mac, account } = await linked(b, install(3));
-  assert.deepEqual(await b.connect(install(3), await b.proven(install(3), mac)), { home: account.id, install: install(3) });
+  assert.deepEqual(await b.connect(install(3), await b.proven(install(3), mac)), { home: account.id, install: install(3), keyed: true });
   assert.equal((await b.challenge("nope")).status, 401, "the challenge route needs a known install");
 });
 
