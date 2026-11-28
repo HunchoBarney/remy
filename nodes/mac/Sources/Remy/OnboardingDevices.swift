@@ -360,6 +360,9 @@ private struct TVPanel: View {
                 ForEach(tvs) { found in
                     Button(found.name) { tv.pick(found) }.controlSize(.small)
                 }
+            case .connecting(let found):
+                title(found.name)
+                waiting("Connecting…")
             case .needsDebugging(let found):
                 title(found.name)
                 steps(tv.steps(found, "needsDebugging"))
