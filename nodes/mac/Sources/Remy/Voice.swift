@@ -289,7 +289,7 @@ final class Voice {
             let captured = Double(fed + rest.count) / relay.sampleRate
             let words = await transcript.finish(rest: rest, within: Self.decide)
             guard !Task.isCancelled else { return }
-            let whole = reason != "full" || words?.end.map { captured - $0 >= Self.settle } == true
+            let whole = reason == "settled" || words?.end.map { captured - $0 >= Self.settle } == true
             let text = whole ? words?.text : nil
             let decided = ProcessInfo.processInfo.systemUptime
             self.turns.decidedOnMac(at: decided)
