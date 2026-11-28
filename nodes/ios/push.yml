@@ -1,0 +1,36 @@
+# Push, for a paid Apple team (KAR-255): APNs and the notification extension
+# that opens sealed pushes. `make project PUSH=1` includes it.
+targets:
+  Remy:
+    dependencies:
+      - target: RemyNotify
+    settings:
+      base:
+        REMY_ENTITLEMENTS: Remy/Push.entitlements
+        REMY_PUSH: "YES"
+    info:
+      path: Remy/Info.plist
+      properties:
+        RemyKeychainGroup: $(AppIdentifierPrefix)com.karanvirkang.remy.ios.shared
+  RemyNotify:
+    type: app-extension
+    platform: iOS
+    sources:
+      - RemyNotify
+    dependencies:
+      - package: RemyKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.karanvirkang.remy.ios.notify
+        CODE_SIGN_ENTITLEMENTS: RemyNotify/RemyNotify.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: RemyNotify/Info.plist
+      properties:
+        CFBundleDisplayName: Remy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        RemyKeychainGroup: $(AppIdentifierPrefix)com.karanvirkang.remy.ios.shared
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
