@@ -197,9 +197,18 @@ async function writeTier(admission: InstallAdmin | undefined, install: InstallRe
   }
 }
 
-function setTier(deps: ApiDeps, install: string, grant: Grant, ref: InstallRef = { tokenHash: install }): Promise<boolean> {
-  if (grant.tier !== "none" && deps.accounts.relinkRefusal(install)) return Promise.resolve(false);
-  return writeTier(deps.admission, ref, grant);
+function sendOrdinaryTier(accounts: Accounts, admission: InstallAdmin, install: string, grant: Grant, ref: InstallRef): Promise<InstallState | null> {
+  if (grant.tier !== "none" && accounts.relinkRefusal(install)) return Promise.resolve(null);
+  return sendTier(admission, ref, grant);
+}
+
+async function setTier(deps: ApiDeps, install: string, grant: Grant, ref: InstallRef = { tokenHash: install }): Promise<boolean> {
+  if (!deps.admission) return true;
+  try {
+    return (await sendOrdinaryTier(deps.accounts, deps.admission, install, grant, ref))?.ok ?? false;
+  } catch {
+    return false;
+  }
 }
 
 /** The grant an install bound to `home` should have at jarvis-keys: a member carries its account's. */
@@ -456,7 +465,7 @@ async function admit(deps: ApiDeps, dry: boolean) {
     try {
       if (!dry) {
         if (want === "revoked") await admission.revoke({ tokenHash });
-        else await setTier(deps, tokenHash, { ...grant, tier: want, plan });
+        else await sendOrdinaryTier(deps.accounts, admission, tokenHash, { ...grant, tier: want, plan }, { tokenHash });
       }
       const state = await admission.getInstall({ tokenHash });
       const ok = state.ok && (want === "revoked"
