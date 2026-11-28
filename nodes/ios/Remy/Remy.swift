@@ -1,0 +1,330 @@
+import Foundation
+import Observation
+import RemyKit
+import UIKit
+import UserNotifications
+
+/// The phone's side of Remy: its sign-in, its link to the brain, Home's feed
+/// and drafts, the question the brain holds a step on, and the conversation.
+@MainActor @Observable
+final class Remy {
+    static let shared = Remy()
+
+    enum Phase: Equatable { case starting, signedOut, ready }
+
+    struct Line: Identifiable, Equatable {
+        enum Who { case you, remy }
+        let id: String
+        let who: Who
+        let text: String
+    }
+
+    private(set) var phase: Phase = .starting
+    private(set) var connection: NodeLink.State = .offline
+    private(set) var account: Account?
+    /// A code from the Mac's QR, waiting for his tap on Join.
+    var code = ""
+    private(set) var signInError: String?
+    private(set) var signingIn = false
+    private(set) var feed: [FeedItem] = []
+    private(set) var feedLoaded = false
+    private(set) var confirm: Confirm?
+    private(set) var answering = false
+    private(set) var lines: [Line] = []
+    /// What Remy says it's doing for each request still running.
+    private(set) var working: [String: String] = [:]
+    private(set) var drafting: Set<String> = []
+    private(set) var sending: Set<String> = []
+    var notice: String?
+    /// Set by the Action button or Control Center: open listening.
+    var talkNow = false
+    let voice = PhoneVoice()
+
+    private let link: NodeLink
+    private var waitingReplies: [String: CheckedContinuation<String, Never>] = [:]
+    private var active = true
+    private var background: UIBackgroundTaskIdentifier = .invalid
+    private var pushToken: String?
+
+    private init() {
+        link = NodeLink(token: { try await Services.installToken() }, hello: Remy.hello)
+        link.onState = { [weak self] in self?.linked($0) }
+        link.onMessage = { [weak self] in self?.receive($0) }
+        voice.onRequest = { [weak self] id, text in self?.request(id: id, text: text, via: "voice") }
+    }
+
+    static func hello() -> [String: Any] {
+        ["type": "hello", "device": ["kind": "ios", "name": UIDevice.current.name], "tools": [] as [Any],
+         "time_zone": TimeZone.current.identifier, "runs": false]
+    }
+
+    // MARK: sign-in
+
+    func start() async {
+        guard phase == .starting else { return }
+        let signedIn = UserDefaults.standard.bool(forKey: "signedIn")
+        do {
+            account = try await AccountAPI.current(token: try await Services.installToken())
+            phase = account == nil ? .signedOut : .ready
+        } catch {
+            phase = signedIn ? .ready : .signedOut
+        }
+        UserDefaults.standard.set(phase == .ready, forKey: "signedIn")
+        if phase == .ready { link.start() }
+    }
+
+    func signIn() async {
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty, !signingIn else { return }
+        signingIn = true
+        signInError = nil
+        defer { signingIn = false }
+        do {
+            account = try await AccountAPI.redeem(code: code, token: try await Services.installToken())
+            self.code = ""
+            UserDefaults.standard.set(true, forKey: "signedIn")
+            phase = .ready
+            link.start()
+            await Notifications.ask()
+        } catch {
+            signInError = error.localizedDescription
+        }
+    }
+
+    /// A link opened Remy: the Mac's QR fills in the code, which he still
+    /// joins with a tap, so no link can put this iPhone in a home by itself.
+    func open(_ url: URL) {
+        if url.scheme == "remy", url.host == "talk" { return talkFromShortcut() }
+        guard let code = AccountAPI.code(in: url) else { return }
+        guard phase != .ready else { notice = "This iPhone is already signed in."; return }
+        self.code = code
+    }
+
+    func talkFromShortcut() {
+        guard phase == .ready else { return }
+        talkNow = true
+    }
+
+    // MARK: the app's life
+
+    func scene(active: Bool) {
+        self.active = active
+        guard phase == .ready else { return }
+        if active {
+            endBackground()
+            link.start()
+            if connection == .online { load() }
+        } else {
+            holdBriefly()
+        }
+    }
+
+    /// In the background the link stays up only while something is still
+    /// on its way (a reply, a yes), at most the time iOS gives, then closes.
+    private func holdBriefly() {
+        guard background == .invalid else { return }
+        background = UIApplication.shared.beginBackgroundTask(withName: "remy.link") { [weak self] in
+            self?.link.stop()
+            self?.endBackground()
+        }
+        Task { [weak self] in
+            for _ in 0..<50 {
+                try? await Task.sleep(for: .seconds(0.5))
+                guard let self, !self.active else { return }
+                if self.working.isEmpty, self.waitingReplies.isEmpty, !self.voice.isOpen { break }
+            }
+            guard let self, !self.active, !self.voice.isOpen else { return }
+            self.link.stop()
+            self.endBackground()
+        }
+    }
+
+    private func endBackground() {
+        guard background != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(background)
+        background = .invalid
+    }
+
+    private func linked(_ state: NodeLink.State) {
+        connection = state
+        switch state {
+        case .online:
+            load()
+            if let pushToken { link.send(["type": "push.register", "token": pushToken, "env": Notifications.pushEnvironment]) }
+        case .signedOut:
+            phase = .signedOut
+            account = nil
+            UserDefaults.standard.set(false, forKey: "signedIn")
+        case .offline, .connecting:
+            break
+        }
+    }
+
+    func registered(pushToken token: String) {
+        pushToken = token
+        link.send(["type": "push.register", "token": token, "env": Notifications.pushEnvironment])
+    }
+
+    // MARK: asking
+
+    private var serial = 0
+    private func nextID(_ kind: String) -> String {
+        serial += 1
+        return "ios-\(kind)-\(serial)-\(UUID().uuidString.prefix(8))"
+    }
+
+    /// Typed in the app.
+    func type(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        request(id: nextID("r"), text: text, via: "typed")
+    }
+
+    /// Siri's "Ask Remy": waits for the reply, or says it's still going.
+    func ask(_ text: String) async -> String {
+        guard phase == .ready else { return "Open Remy and sign in first." }
+        guard await link.ready() else { return "I can't reach Remy right now." }
+        let id = nextID("siri")
+        request(id: id, text: text, via: "typed")
+        let late = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(25))
+            self?.resolveReply(id, "I'm still working on that. Open Remy to see how it's going.")
+        }
+        defer { late.cancel() }
+        return await withCheckedContinuation { waitingReplies[id] = $0 }
+    }
+
+    private func request(id: String, text: String, via: String) {
+        lines.append(Line(id: id + ":you", who: .you, text: text))
+        working[id] = "Thinking"
+        guard link.send(["type": "request", "id": id, "text": text, "via": via]) else {
+            return replied(id: id, text: "I can't reach Remy right now.", quiet: false, spoken: true)
+        }
+    }
+
+    func stop() {
+        link.send(["type": "stop"])
+        voice.end()
+    }
+
+    // MARK: the yes
+
+    /// His tap in the app.
+    func answer(yes: Bool) {
+        guard let confirm, !answering else { return }
+        answering = true
+        if !link.send(["type": "confirm.answer", "id": confirm.id, "yes": yes]) {
+            answering = false
+            notice = "Remy isn't connected, so nothing was sent. Try again in a moment."
+        }
+    }
+
+    // MARK: Home
+
+    /// Home's reads, and the last few turns, so a reply that came while the
+    /// phone was away still shows.
+    func load() {
+        link.send(["type": "feed.get", "id": nextID("feed")])
+        link.send(["type": "history.get", "id": nextID("history"), "limit": 6])
+    }
+
+    func draft(_ item: FeedItem) {
+        guard !drafting.contains(item.id) else { return }
+        drafting.insert(item.id)
+        if !link.send(["type": "feed.draft", "id": nextID("draft"), "items": [item.id]]) { drafting.remove(item.id) }
+    }
+
+    /// His Send in the reply sheet: the tap is the yes for this send.
+    func send(_ item: FeedItem, text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending.contains(item.id) else { return }
+        sending.insert(item.id)
+        if !link.send(["type": "feed.send", "id": nextID("send"), "replies": [["item": item.id, "text": text]]]) {
+            sending.remove(item.id)
+            notice = "Remy isn't connected, so nothing was sent."
+        }
+    }
+
+    func done(_ item: FeedItem) {
+        feed.removeAll { $0.id == item.id }
+        link.send(["type": "feed.act", "id": nextID("act"), "item": item.id, "action": "done"])
+    }
+
+    func snooze(_ item: FeedItem) {
+        feed.removeAll { $0.id == item.id }
+        let tomorrow = Calendar.current.date(byAdding: .hour, value: 20, to: .now) ?? .now
+        link.send(["type": "feed.act", "id": nextID("act"), "item": item.id, "action": "snooze", "until": Int(tomorrow.timeIntervalSince1970 * 1000)])
+    }
+
+    // MARK: from the brain
+
+    private func receive(_ message: JSONValue) {
+        switch message["type"]?.string {
+        case "reply":
+            guard let id = message["id"]?.string else { return }
+            let quiet = message["quiet"]?.bool == true
+            replied(id: id, text: message["text"]?.string ?? "", quiet: quiet, spoken: !quiet, privately: message["private"]?.bool == true)
+        case "ended":
+            guard let id = message["id"]?.string else { return }
+            working[id] = nil
+            resolveReply(id, "")
+        case "status":
+            guard let id = message["id"]?.string, working[id] != nil else { return }
+            if let step = message["step"]?.string, !step.isEmpty { working[id] = step }
+        case "confirm":
+            guard let confirm = try? message.decode(Confirm.self) else { return }
+            self.confirm = confirm
+            answering = false
+            if !active { Notifications.post(confirm) }
+        case "confirm.cleared":
+            guard let id = message["id"]?.string else { return }
+            Notifications.clear(confirm: id)
+            if confirm?.id == id {
+                if message["outcome"]?.string == "expired" { notice = "That question timed out, so nothing happened." }
+                confirm = nil
+                answering = false
+            }
+        case "feed":
+            if let items = try? message["items"]?.decode([FeedItem].self) {
+                feed = items.sorted { ($0.rank ?? .max, -$0.at) < ($1.rank ?? .max, -$1.at) }
+                feedLoaded = true
+                drafting.formIntersection(feed.filter { $0.draft == nil }.map(\.id))
+                sending.removeAll()
+            }
+            if let failed = message["failed"]?.array?.first?["error"]?.string { notice = failed }
+        case "error":
+            if let id = message["id"]?.string {
+                if id.contains("-send-") { sending.removeAll() }
+                if id.contains("-draft-") { drafting.removeAll() }
+            }
+            notice = message["error"]?.string
+        case "history":
+            let turns = message["turns"]?.array ?? []
+            let seen = Set(lines.map(\.id))
+            let missed = turns.compactMap { turn -> Line? in
+                guard let id = turn["id"]?.string, let text = turn["text"]?.string, !text.isEmpty, !seen.contains(id) else { return nil }
+                return Line(id: id, who: turn["who"]?.string == "remy" ? .remy : .you, text: text)
+            }
+            if lines.isEmpty { lines = missed }
+        case "call":
+            guard let id = message["id"]?.string else { return }
+            link.send(["type": "result", "id": id, "ok": false, "error": "This iPhone has no tool by that name."])
+        default:
+            break
+        }
+    }
+
+    private func replied(id: String, text: String, quiet: Bool, spoken: Bool, privately: Bool = false) {
+        working[id] = nil
+        voice.reply(to: id, text: text, quiet: !spoken)
+        if !text.isEmpty, !quiet { lines.append(Line(id: id + ":remy", who: .remy, text: text)) }
+        let waited = waitingReplies[id] != nil
+        resolveReply(id, text)
+        if !active, !waited, !quiet, !privately, !text.isEmpty { Notifications.post(replyTo: id) }
+    }
+
+    private func resolveReply(_ id: String, _ text: String) {
+        waitingReplies.removeValue(forKey: id)?.resume(returning: text.isEmpty ? "Done." : text)
+    }
+
+}

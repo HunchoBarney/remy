@@ -1,0 +1,28 @@
+import Foundation
+import Testing
+@testable import RemyKit
+
+@Test func linkCodesFromTheMacsQR() {
+    #expect(AccountAPI.code(in: URL(string: "remy://link?code=K7Q2XP")!) == "K7Q2XP")
+    #expect(AccountAPI.code(in: URL(string: "remy://link?code=k7q-2xp")!) == "K7Q2XP")
+    #expect(AccountAPI.code(in: URL(string: "https://remy-brain.gokayakusa.workers.dev/link/K7Q2XP")!) == "K7Q2XP")
+    #expect(AccountAPI.code(in: URL(string: "remy://elsewhere?code=K7Q2XP")!) == nil)
+    #expect(AccountAPI.code(in: URL(string: "remy://link")!) == nil)
+}
+
+@Test func redeemFailuresKeepTheBrainsCode() throws {
+    #expect(throws: AccountAPI.Failure(status: 410, code: "used_up")) {
+        try AccountAPI.account(data: Data(#"{"error":"used_up"}"#.utf8), status: 410)
+    }
+    let account = try AccountAPI.account(data: Data(#"{"account":{"id":"owner"}}"#.utf8), status: 200)
+    #expect(account.id == "owner")
+}
+
+@Test func feedItemsDecodeLeniently() throws {
+    let json = #"{"id":"slack:1","app":"slack","kind":"brand_new","title":"Ship it?","at":1764300000000,"due_at":1764310000000,"from":{"name":"Maya"},"draft":"On it"}"#
+    let item = try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)).decode(FeedItem.self)
+    #expect(item.kind == .other)
+    #expect(item.dueAt == 1764310000000)
+    #expect(item.from?.name == "Maya")
+    #expect(item.draft == "On it")
+}
