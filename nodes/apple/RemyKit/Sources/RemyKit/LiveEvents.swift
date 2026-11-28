@@ -4,7 +4,7 @@ import Foundation
 public extension LiveSessionEvent {
     /// Decodes one server event. Events Remy doesn't use, and delegations
     /// for any target but the client, come back nil.
-    public static func decode(_ json: Data) throws -> LiveSessionEvent? {
+    static func decode(_ json: Data) throws -> LiveSessionEvent? {
         let wire = try JSONDecoder().decode(Wire.self, from: json)
         switch wire.type {
         case "session.started":
@@ -82,7 +82,7 @@ public enum LiveEventError: Error, Equatable {
 public extension LiveAppend {
     /// The client event, with \`delegation_id\` present even when null, as the
     /// API requires.
-    public func json() throws -> Data {
+    func json() throws -> Data {
         try JSONSerialization.data(withJSONObject: [
             "type": kind.rawValue, "event_id": eventID, "content": content,
             "delegation_id": delegationID ?? NSNull(),

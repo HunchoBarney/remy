@@ -10,7 +10,7 @@ import os
 public final class NodeLink {
     public enum State: Equatable, Sendable { case offline, connecting, online, signedOut }
 
-    private static let log = Logger(subsystem: "com.karanvirkang.remy.ios", category: "brain")
+    nonisolated private static let log = Logger(subsystem: "com.karanvirkang.remy.ios", category: "brain")
 
     public private(set) var state: State = .offline {
         didSet { if oldValue != state { onState?(state) } }
