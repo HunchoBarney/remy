@@ -42,8 +42,10 @@ final class DeviceLinks {
 
     @ObservationIgnored var send: (_ message: [String: Any], _ failed: @escaping () -> Void) -> Void = { _, failed in failed() }
     @ObservationIgnored var now: () -> Date = Date.init
+    @ObservationIgnored var patience: Duration = .seconds(12)
     @ObservationIgnored private var asked: String?
     @ObservationIgnored private var renew: Task<Void, Never>?
+    @ObservationIgnored private var answerWait: Task<Void, Never>?
     @ObservationIgnored private var count = 0
 
     /// Asks for the device list and a fresh code.
@@ -55,16 +57,32 @@ final class DeviceLinks {
     func stop() {
         renew?.cancel()
         renew = nil
+        answerWait?.cancel()
+        answerWait = nil
     }
 
     func mint() {
         count += 1
         let id = "\(Self.prefix)-link-\(count)"
         asked = id
+        answerWait?.cancel()
+        answerWait = Task { [weak self] in
+            try? await Task.sleep(for: self?.patience ?? .seconds(12))
+            guard !Task.isCancelled, let self, self.asked == id else { return }
+            self.noCode("Codes aren't available right now. Add devices later in Home.")
+        }
         send(["type": "devices.link", "id": id]) { [weak self] in
             guard let self, self.asked == id else { return }
-            self.note = "Remy can't reach its home. A code appears once it's back."
+            self.noCode("Remy can't reach its home. A code appears once it's back.")
         }
+    }
+
+    /// The asked-for code isn't coming: take down the last one, which is about to run out, and say why.
+    private func noCode(_ why: String) {
+        asked = nil
+        answerWait?.cancel()
+        link = nil
+        note = why
     }
 
     /// Whether a device already covers the row.
@@ -107,6 +125,7 @@ final class DeviceLinks {
         case "devices.link":
             guard let id, id == asked else { break }
             asked = nil
+            answerWait?.cancel()
             if let code = message["code"] as? String, let page = (message["url"] as? String).flatMap(URL.init(string:)), page.scheme == "https" {
                 let expires = (message["expires_at"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? now().addingTimeInterval(600)
                 link = Link(code: code, url: page, expires: expires)
@@ -120,6 +139,9 @@ final class DeviceLinks {
                 default: "Codes aren't available right now. Add devices later in Home."
                 }
             }
+        case "error":
+            guard let id, id == asked else { break }
+            noCode("Codes aren't available right now. Add devices later in Home.")
         default:
             break
         }

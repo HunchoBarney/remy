@@ -43,6 +43,36 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertTrue(links.note?.contains("can't reach") == true)
     }
 
+    func testABrainThatErrorsOrNeverAnswersStillEndsTheSpinner() async throws {
+        let (links, sent) = links { _ in nil }
+        links.mint()
+        links.fromBrain(["type": "error", "id": sent()[0]["id"]!, "error": "Unknown message."])
+        XCTAssertTrue(links.note?.contains("later in Home") == true)
+
+        let (quiet, _) = self.links { _ in nil }
+        quiet.patience = .milliseconds(20)
+        quiet.mint()
+        for _ in 0..<250 where quiet.note == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(quiet.link)
+        XCTAssertTrue(quiet.note?.contains("later in Home") == true)
+    }
+
+    func testAFailedRenewalTakesTheOldCodeDown() {
+        let links = DeviceLinks()
+        var up = true
+        links.send = { [weak links] message, failed in
+            guard up else { return failed() }
+            links?.fromBrain(["type": "devices.link", "id": message["id"]!, "code": "K7Q2XP", "url": "https://brain.example/link/K7Q2XP"])
+        }
+        links.mint()
+        XCTAssertNotNil(links.link)
+        up = false
+        links.mint()
+        links.stop()
+        XCTAssertNil(links.link, "an expiring code never stays up when its renewal can't be sent")
+        XCTAssertTrue(links.note?.contains("can't reach") == true)
+    }
+
     func testOnlyTheNewestRequestCountsAndOnlyHttpsPagesBecomeCodes() {
         let (links, sent) = links { _ in nil }
         links.mint()
