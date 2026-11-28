@@ -140,6 +140,17 @@ def strip_reserved(value: Any) -> Any:
 HELD = "Remy is waiting for your answer to a question on this PC, so it held this step. Try again after it's answered."
 CHANGED = "The screen changed before Remy acted, so it didn't. Take a new screenshot."
 STOPPED = "Stopped."
+class Question(str):
+    """A question's text, carrying the kind the brain is told the step is (policy.Ask.kind)."""
+
+    kind: str
+
+    def __new__(cls, text: str, kind: str) -> "Question":
+        question = super().__new__(cls, text)
+        question.kind = kind
+        return question
+
+
 Asker = Callable[[str], Awaitable[bool]]
 
 
@@ -177,9 +188,10 @@ class ToolBox:
         self._apps: tuple[float, list[tuple[str, str]]] | None = None
         self._asking = 0
         self._holder: str | None = None  # the call whose approved step is still on its way (glide, press)
-        # Where Enter last ran a command (its window and focused control) and what Remy typed there since its
-        # last Enter. Any other target, and any click, starts it over: a terminal's tabs share one window.
-        self._typed: tuple[tuple, str] | None = None
+        # Per window where Enter runs a command: everything Remy typed there since its last Enter there. It's
+        # cleared only by that Enter or when the window closes, so the question never shows less than Remy
+        # put on the line (a terminal's tabs share one window, which only ever shows more).
+        self._typed: dict[int, str] = {}
 
     async def run(self, call: Call, ask: Asker) -> Result:
         handler = {
@@ -308,7 +320,7 @@ class ToolBox:
         if isinstance(decision, Deny):
             return failed(decision.reason), False
         if isinstance(decision, Ask):
-            return (None if await ask(decision.question) else DECLINED), True
+            return (None if await ask(Question(decision.question, decision.kind)) else DECLINED), True
         return None, False
 
     def _point(self, action: dict[str, Any], key_x: str = "x", key_y: str = "y") -> tuple[float, float]:
@@ -351,7 +363,6 @@ class ToolBox:
             window, element, context, item, selection = await self.on_desktop(self._mouse_target, x, y, presses)
             button = action.get("button") if action.get("button") in ("left", "right", "middle") else "left"
             if presses:
-                self._typed = None
                 owner = await self.on_desktop(d.foreground) if selection is not None else None
                 decision = policy.mouse_decision(kind, element, context, window, item, d.open_handler, selection,
                                                  owner, button)
@@ -380,14 +391,14 @@ class ToolBox:
                     points.append(self._point({"x": point[0], "y": point[1]}))
             if len(points) < 2:
                 return failed("A drag needs at least two points.")
-            self._typed = None
             await self.on_desktop(self._point_guard, *points[-1])
             window, element, context, start, selection = await self.on_desktop(self._mouse_target, *points[0], True)
             end_window, end, _, end_item, _ = await self.on_desktop(self._mouse_target, *points[-1], True)
+            end_folder = await self.on_desktop(d.shell_folder_at, *points[-1])
             owner = await self.on_desktop(d.foreground) if selection is not None else None
             decision = policy.stricter(
                 policy.mouse_decision("drag", element, context, window, None, d.open_handler, selection, owner),
-                policy.drop_decision(start, end_item, end, end_window))
+                policy.drop_decision(start, end_item, end_folder, end, end_window))
             stop, _ = await self._decide(decision, ask, call)
             if stop:
                 return stop
@@ -416,8 +427,11 @@ class ToolBox:
                     return failed(str(error))
             window, focus, context, line, selection = await self.on_desktop(self._key_target)
             terminal = window is not None and policy.runs_commands(window, focus)
-            target = (window.hwnd, focus.signature) if terminal else None
-            typed = self._typed[1] if terminal and self._typed and self._typed[0] == target else None
+            if terminal:
+                for hwnd in [h for h in self._typed if h != window.hwnd]:
+                    if not await self.on_desktop(d.is_window, hwnd):
+                        del self._typed[hwnd]
+            typed = self._typed.get(window.hwnd) if terminal else None
             decision = (policy.type_decision(text, focus, window, typed, d.open_handler) if kind == "type"
                         else policy.keypress_decision(names, focus, window, context, typed, d.open_handler, selection))
             stop, asked = await self._decide(decision, ask, call)
@@ -426,12 +440,10 @@ class ToolBox:
             act = (lambda: d.type_text(text, lambda: call.stopped)) if kind == "type" else (lambda: d.press(names))
             await self.on_desktop(self._final(call, act, window=window, focus=focus, refocus=asked,
                                               line_hash=_hash(line) if asked and line is not None else None))
-            if not terminal:
-                self._typed = None
-            else:
+            if terminal:
                 entered = "\n" in text or "\r" in text if kind == "type" else "enter" in names
                 after = text.replace("\r", "\n").rsplit("\n", 1)[-1] if kind == "type" else ""
-                self._typed = (target, after if entered else (typed or "") + (text if kind == "type" else ""))
+                self._typed[window.hwnd] = after if entered else (typed or "") + (text if kind == "type" else "")
             if kind == "type":
                 return Result(ok=True, text=f"Typed {len(text)} characters.")
             return Result(ok=True, text=f"Pressed {'+'.join(names)}.")

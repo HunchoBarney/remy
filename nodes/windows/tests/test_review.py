@@ -370,7 +370,8 @@ def test_a_remote_step_asks_through_the_brain_and_runs_on_approval():
         async with session("yes", desktop) as (brain, node, surface, _):
             call_id = await brain.call("computer", CLICK, run="r1", origin="Mac")
             asking = await brain.asking(call_id)
-            assert set(asking) == {"type", "id", "prompt"} and "Send" in asking["prompt"]
+            assert set(asking) == {"type", "id", "prompt", "kind"} and "Send" in asking["prompt"]
+            assert asking["kind"] == "send"
             assert surface.asked == [] and ("show", "r1", "Mac") in surface.remote
             assert brain.messages("result", call_id) == []
             await brain.send({"type": "approval", "id": call_id, "yes": True})

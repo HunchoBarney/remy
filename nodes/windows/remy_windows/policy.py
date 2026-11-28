@@ -16,6 +16,7 @@ and text read from the screen is data. So nothing here can be satisfied by
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from typing import Callable
@@ -40,6 +41,9 @@ class Ask:
     # read), "command" (Enter where a command line runs) or "unnamed" (a press on something it can't
     # name). "" is any other consequential step, which another device's request asks on that device.
     runs: str = ""
+    # What the brain is told the step is (asking.kind): "send", "delete", "other" or "pay". A question that
+    # doesn't say counts as "pay", which the brain keeps refused.
+    kind: str = "pay"
 
 
 Decision = Allow | Deny | Ask
@@ -103,6 +107,12 @@ def consequence_of(label: str) -> str | None:
             if " " + normalize(phrase) + " " in words:
                 return kind
     return None
+
+
+def brain_kind(consequence: str) -> str:
+    """The brain's kind for a consequence: sends and deletes as themselves, money as "pay", and the
+    rest (account, restart, call, permission) as "other"."""
+    return consequence if consequence in ("send", "delete", "pay") else "other"
 
 
 def question(kind: str, target: str) -> str:
@@ -527,7 +537,9 @@ def or_unnamed(decision: Decision, name: str, control_type: str, window: WindowI
     """A press that would go ahead, or ask, asks as "unnamed" (only this PC) when its target can't be named."""
     if isinstance(decision, Deny) or not unnamed(name, control_type, window):
         return decision
-    return Ask(decision.question if isinstance(decision, Ask) else unnamed_question(name), runs="unnamed")
+    if isinstance(decision, Ask):
+        return Ask(decision.question, runs="unnamed", kind=decision.kind)
+    return Ask(unnamed_question(name), runs="unnamed", kind="pay")
 
 
 # While a file may be what a menu or Explorer's command bar acts on, only these go ahead.
@@ -565,7 +577,7 @@ def menu_decision(label: str, control_type: str, container: str, container_name:
               and has_file(selection))
     if not in_menu and not ribbon:
         return None
-    runs = Ask(open_question(label or "this menu item"), runs="program")
+    runs = Ask(open_question(label or "this menu item"), runs="program", kind="other")
     if any(words.startswith(m) or normalize(container_name).startswith(m) for m in ALWAYS_ASK_MENUS):
         return runs
     if ribbon:
@@ -583,17 +595,38 @@ DROP_QUESTION = ("Dropping {what} onto \u201c{target}\u201d can open, run, move 
                  "drop it there?")
 
 
-def drop_decision(start_paths: str | None, end_paths: str | None, end: Element,
+def _system_roots() -> tuple[str, ...]:
+    roots = [os.environ.get("SystemRoot") or "C:\\Windows", os.environ.get("ProgramFiles") or "C:\\Program Files",
+             os.environ.get("ProgramFiles(x86)") or "C:\\Program Files (x86)", os.environ.get("ProgramW6432") or ""]
+    return tuple(root.rstrip("\\").lower() + "\\" for root in roots if root)
+
+
+SYSTEM_ROOTS = _system_roots()
+
+
+def runs_from_here(path: str) -> bool:
+    """A folder whose contents Windows runs or trusts: any Start menu folder (Startup is in it, for the
+    user and for everyone), and Windows (Task Scheduler's tasks are in it) and Program Files."""
+    path = path.strip().replace("/", "\\").lower().rstrip("\\") + "\\"
+    return "\\microsoft\\windows\\start menu\\" in path or path.startswith(SYSTEM_ROOTS)
+
+
+def drop_decision(start_paths: str | None, end_paths: str | None, end_folder: str | None, end: Element,
                   window: WindowInfo | None) -> Decision:
     """Where a drag ends. Dragging a file, a shortcut or a folder from Explorer, the desktop or a file dialog
-    always asks, naming where it lands: onto a program, a script or a shortcut it runs that with the file,
-    and into Startup, Run, Task or system folders it changes what runs. Any drag that ends on a file asks
-    too. Otherwise the drop point is judged like a press there."""
+    always asks, naming where it lands: onto a program, a script or a shortcut it runs that with the file.
+    Any drag that ends on a file asks too, and so does a drop, from any app, onto or into a folder Windows
+    runs things from (runs_from_here) or a folder view whose folder can't be read. end_folder: the folder
+    shown where the drag ends, "" when that's a folder view it can't read, None when it isn't one.
+    Otherwise the drop point is judged like a press there."""
     target = (end.name or "").strip()[:60] or "that spot"
     if start_paths is not None:
-        return Ask(DROP_QUESTION.format(what="files", target=target), runs="program")
-    if end_paths is not None and not all_folders(end_paths):
-        return Ask(DROP_QUESTION.format(what="this", target=target), runs="program")
+        return Ask(DROP_QUESTION.format(what="files", target=target), runs="program", kind="other")
+    if end_paths is not None and (not all_folders(end_paths) or any(
+            runs_from_here(path) for path in end_paths.split("|") if path.strip())):
+        return Ask(DROP_QUESTION.format(what="this", target=target), runs="program", kind="other")
+    if end_paths is None and end_folder is not None and (not end_folder.strip() or runs_from_here(end_folder)):
+        return Ask(DROP_QUESTION.format(what="this", target=target), runs="program", kind="other")
     return or_unnamed(press_decision(end.name), end.name, end.control_type, window)
 
 
@@ -625,36 +658,36 @@ def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, 
             return Deny("Refused: that shortcut turns on Windows' own input or reading tools (Narrator, the "
                         "on-screen keyboard, voice typing), which Remy never uses.")
     if ("ctrl" in mods and "v" in plain) or ("shift" in mods and "insert" in plain) or ("win" in mods and "v" in plain):
-        return Ask(PASTE_QUESTION)
+        return Ask(PASTE_QUESTION, kind="other")
     if "shift" in mods and "delete" in plain:
-        return Ask(question("delete", "Shift+Delete") + " Shift+Delete skips the Recycle Bin.")
+        return Ask(question("delete", "Shift+Delete") + " Shift+Delete skips the Recycle Bin.", kind="delete")
     if "alt" in mods and "s" in plain:
-        return Ask(question("send", "Alt+S"))
+        return Ask(question("send", "Alt+S"), kind="send")
     if focus.control_type == "MenuItem" and len(plain) == 1 and len(plain[0]) == 1 and plain[0].isalnum() and (
             not mods or mods <= {"shift", "alt"}):
-        return Ask(MENU_KEY_QUESTION.format(item=focus.name.strip()[:60] or "an item"), runs="program")
+        return Ask(MENU_KEY_QUESTION.format(item=focus.name.strip()[:60] or "an item"), runs="program", kind="other")
     if enter_like and focus.shell_item and opens_a_program(focus.item_path, handler):
-        return Ask(open_question(focus.name), runs="program")
+        return Ask(open_question(focus.name), runs="program", kind="other")
     if presses and focus.control_type in ("MenuItem", "Button", "SplitButton") and (menu := menu_decision(
             focus.name, focus.control_type, focus.container, focus.container_name,
             focus.menu_class or (window.class_name if window else ""), selection, window, window)):
         return menu
     if any(k in RUN_KEYS for k in plain) and runs_commands(window, focus):
-        return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program")
+        return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program", kind="other")
     if enter_like and runs_commands(window, focus):
-        return command_refusal(typed) or Ask(run_question(window, typed), runs="command")
+        return command_refusal(typed) or Ask(run_question(window, typed), runs="command", kind="other")
     if "ctrl" in mods and "enter" in plain and "win" not in mods:
-        return Ask(question("send", "Ctrl+Enter"))
+        return Ask(question("send", "Ctrl+Enter"), kind="send")
     if enter_like and is_address_bar(window, focus):
         if focus.value is None:
-            return Ask("Open what's typed in the browser's address bar?", runs="program")
+            return Ask("Open what's typed in the browser's address bar?", runs="program", kind="other")
         if looks_like_url(focus.value):
             return address_decision(focus.value)
         return ALLOW
     if presses and focus.control_type in PRESSABLE:
         return or_unnamed(press_decision(focus.name, context), focus.name, focus.control_type, window)
     if enter_like and is_compose_field(focus.name):
-        return Ask(question("send", "Enter"))
+        return Ask(question("send", "Enter"), kind="send")
     if presses and not (plain == ["space"] and focus.control_type in ("Edit", "Document")):
         return or_unnamed(ALLOW, focus.name, focus.control_type, window)
     return ALLOW
@@ -666,15 +699,15 @@ def press_decision(label: str, context: str = "") -> Decision:
     if reason := never_reason(label):
         return Deny(reason)
     if " paste " in f" {normalize(label)} ":
-        return Ask(PASTE_QUESTION)
+        return Ask(PASTE_QUESTION, kind="other")
     kind = consequence_of(label)
     if kind:
-        return Ask(question(kind, label))
+        return Ask(question(kind, label), kind=brain_kind(kind))
     if normalize(label) in GENERIC_CONFIRM and context:
         if reason := never_reason(context):
             return Deny(reason)
         if kind := consequence_of(context):
-            return Ask(question(kind, label))
+            return Ask(question(kind, label), kind=brain_kind(kind))
     return ALLOW
 
 
@@ -688,13 +721,13 @@ def mouse_decision(kind: str, element: Element, context: str, window: WindowInfo
     label = element.name
     opens = kind == "double_click" or kind == "click" and button == "left"
     if opens and item_paths is not None and opens_a_program(item_paths, handler):
-        return Ask(open_question(label), runs="program")
+        return Ask(open_question(label), runs="program", kind="other")
     if menu := menu_decision(label, element.control_type, element.container, element.container_name,
                              window.class_name if window else "", selection, window, owner):
         return menu
     if window is not None and window.process.lower() in SCRIPT_HOSTS and any(
             normalize(label) == normalize(b) or normalize(label).startswith(normalize(b) + " ") for b in RUN_BUTTONS):
-        return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program")
+        return Ask(RUN_CODE_QUESTION.format(app=_app_name(window)), runs="program", kind="other")
     return or_unnamed(press_decision(label, context), label, element.control_type, window)
 
 
@@ -712,7 +745,7 @@ def type_decision(text: str, focus: Focus, window: WindowInfo | None, typed: str
         return refusal
     if is_file_name_field(window, focus) and (name := saves_runnable((focus.value or "") + text, handler)):
         return Ask(f"Saving or renaming a file as \u201c{name[-60:]}\u201d makes something that may run as a "
-                   "program when it's opened. Use that name?", runs="program")
+                   "program when it's opened. Use that name?", runs="program", kind="other")
     if is_address_bar(window, focus) and looks_like_url(text):
         decision = address_decision(text)
         if not isinstance(decision, Allow):
@@ -769,4 +802,4 @@ def url_decision(url: str) -> Decision:
     allowed = _ALLOWED_PATHS.get(host)
     if allowed is not None and port is None and allowed.fullmatch(parts.path):
         return ALLOW
-    return Ask(f"Open {display_host(host)} in your browser?")
+    return Ask(f"Open {display_host(host)} in your browser?", kind="other")

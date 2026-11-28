@@ -315,6 +315,29 @@ def open_handler(extension: str) -> str:
     return "|".join(v for v in found if v)
 
 
+def shell_folder_at(x: float, y: float) -> str | None:
+    """The folder an Explorer window or the desktop under the point shows, which a drop there lands in:
+    its path, "" for a folder view it can't read (a file dialog's), None when the point isn't on one."""
+    root = root_window_at(x, y) or 0
+    kind = _class(root)
+    if kind not in ("CabinetWClass", "ExploreWClass", "Progman", "WorkerW", "#32770"):
+        return None
+    if kind == "#32770":
+        return ""
+    try:
+        import win32com.client
+
+        shell = win32com.client.Dispatch("Shell.Application")
+        if kind in ("Progman", "WorkerW"):
+            return str(shell.NameSpace(0x10).Self.Path)
+        for window in shell.Windows():
+            if int(window.HWND) == int(root):
+                return str(window.Document.Folder.Self.Path)
+    except Exception:
+        return ""
+    return ""
+
+
 def selected_paths() -> str:
     """The foreground window's selected shell items (see shell_paths): what a menu's Open would open."""
     return shell_paths(foreground_hwnd())

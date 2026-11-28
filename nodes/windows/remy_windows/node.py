@@ -46,6 +46,8 @@ CLOSE_REPLACED, CLOSE_REVOKED, CLOSE_WRONG_DEVICE = 4000, 4003, 4400
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 CONFIRM_MAX_S = 300  # a relayed confirm stays up at most this long, whatever its expires_at says
 CONFIRM_PROMPT_MAX = 300
+DEVICE_NAME_MAX = 30
+ASKING_KINDS = {"send", "delete", "other", "pay"}
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 HELLO_NEEDED = "Needs Windows Hello: approving a payment from this PC isn't available yet."
 
@@ -68,12 +70,18 @@ def confirm_seconds_left(expires_at: Any, now: float) -> float | None:
     return min(left, CONFIRM_MAX_S) if left > 0 else None
 
 
-def plain_prompt(text: str) -> str:
-    """A relayed prompt as one line of plain text: no control or format characters (so no bidi
-    overrides), at most CONFIRM_PROMPT_MAX characters."""
+def asking_kind(question: str) -> str:
+    """The kind an asking tells the brain (policy.Ask.kind); a question that doesn't carry one is "pay"."""
+    kind = getattr(question, "kind", "pay")
+    return kind if kind in ASKING_KINDS else "pay"
+
+
+def plain_prompt(text: str, limit: int = CONFIRM_PROMPT_MAX) -> str:
+    """Text the brain relays (a prompt, a device name) as one line of plain text: no control or format
+    characters (so no bidi overrides or zero-width characters), at most limit characters."""
     kept = "".join(" " if c in "\r\n\t" else c for c in text if unicodedata.category(c) not in ("Cc", "Cf")
                    or c in "\r\n\t")
-    return " ".join(kept.split())[:CONFIRM_PROMPT_MAX]
+    return " ".join(kept.split())[:limit]
 
 
 def check_brain_url(url: str) -> str:
@@ -267,7 +275,7 @@ class Node:
         confirm_id, action, prompt = message.get("id"), message.get("action"), message.get("prompt")
         if not isinstance(confirm_id, str) or not confirm_id or confirm_id in self.confirms:
             return
-        device = message.get("device") if isinstance(message.get("device"), str) else ""
+        device = plain_prompt(message["device"], DEVICE_NAME_MAX) if isinstance(message.get("device"), str) else ""
         left = confirm_seconds_left(message.get("expires_at"), time.time())
         shown = plain_prompt(prompt) if isinstance(prompt, str) else ""
         if message.get("tier") == "payment":
@@ -287,7 +295,7 @@ class Node:
         def answered(yes: bool) -> None:
             loop.call_soon_threadsafe(self._confirm_answered, confirm_id, yes is True)
 
-        self.surface.ask(f"confirm:{confirm_id}", shown, device.strip()[:30] or "another device", 0, answered)
+        self.surface.ask(f"confirm:{confirm_id}", shown, device or "another device", 0, answered)
 
     def _confirm_answered(self, confirm_id: str, yes: bool) -> None:
         entry = self.confirms.pop(confirm_id, None)
@@ -358,7 +366,7 @@ class Node:
         answered: asyncio.Future[bool] = loop.create_future()
         if call.origin:
             self.approvals[call.id] = answered
-            await self._send({"type": "asking", "id": call.id, "prompt": question})
+            await self._send({"type": "asking", "id": call.id, "prompt": str(question), "kind": asking_kind(question)})
             log.info("call %s asking the requesting device", call.tool)
             try:
                 return await asyncio.wait_for(answered, PROMPT_TIMEOUT_S)
@@ -370,7 +378,7 @@ class Node:
         def answer(yes: bool) -> None:
             loop.call_soon_threadsafe(lambda: answered.done() or answered.set_result(yes))
 
-        await self._send({"type": "asking", "id": call.id})
+        await self._send({"type": "asking", "id": call.id, "kind": asking_kind(question)})
         log.info("call %s asking", call.tool)
         self.surface.ask(call.id, question, call.label or "Remy", call.slot or 0, answer)
         try:

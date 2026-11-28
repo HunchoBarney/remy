@@ -31,6 +31,8 @@ class FakeDesktop:
         self.selection = ""  # selected_paths()
         self.elements = None  # element_at() by point, when set
         self.items = None  # shell_item_at() by point, when set
+        self.folder: str | None = None  # shell_folder_at()
+        self.folders = None  # shell_folder_at() by point, when set
         self.item: str | None = None  # shell_item_at(): an Explorer item's type, or None
         self.focused: Focus = EDITOR
         self.line: str | None = None  # what command_line() reads
@@ -87,6 +89,9 @@ class FakeDesktop:
 
     def selected_paths(self):
         return self.selection
+
+    def shell_folder_at(self, x, y):
+        return self.folder if self.folders is None else self.folders(x, y)
 
     def focused_element(self):
         return self.focused

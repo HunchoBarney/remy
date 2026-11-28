@@ -4,6 +4,8 @@ CONSENT.md maps each rule to its tests."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from conftest import FakeDesktop, make_toolbox, run
 from test_protocol import session
@@ -328,11 +330,11 @@ def test_x01_dragging_a_file_asks_names_the_target_and_is_refused_remotely(end_i
 
 
 def test_x01_a_drag_that_ends_on_a_file_asks_and_one_between_named_controls_goes_ahead():
-    decision = policy.drop_decision(None, "C:\\Windows\\py.exe", Element("py.exe", "ListItem"), EXPLORER)
+    decision = policy.drop_decision(None, "C:\\Windows\\py.exe", None, Element("py.exe", "ListItem"), EXPLORER)
     assert isinstance(decision, Ask) and decision.runs == "program"
-    assert policy.drop_decision(None, None, Element("Volume", "Slider"), NOTEPAD) == Allow()
-    assert policy.drop_decision(None, "C:\\x\\sub\\", Element("sub", "ListItem"), EXPLORER) == Allow()
-    assert policy.drop_decision(None, None, Element("", "Pane"), NOTEPAD).runs == "unnamed"
+    assert policy.drop_decision(None, None, None, Element("Volume", "Slider"), NOTEPAD) == Allow()
+    assert policy.drop_decision(None, "C:\\x\\sub\\", None, Element("sub", "ListItem"), EXPLORER) == Allow()
+    assert policy.drop_decision(None, None, None, Element("", "Pane"), NOTEPAD).runs == "unnamed"
     desktop = FakeDesktop()
     two_points(desktop, Element("Volume", "Thumb"), Element("Volume", "Slider"))
     assert drag_on(desktop, origin="Mac").ok and len(desktop.actions) == 1
@@ -406,25 +408,145 @@ def test_x03_a_single_left_click_on_a_file_counts_as_opening_it():
     assert not result.ok and desktop.actions == []
 
 
-# ---- X-04: what Remy typed belongs to one terminal tab ----
+# ---- Y-01: what Remy typed stays with its terminal until Enter ----
+
+TERMINAL_W = WindowInfo(10, "WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS", "PowerShell", hwnd=10)
 
 
-def test_x04_what_remy_typed_starts_over_when_the_focus_or_a_click_moves():
+def terminal_desktop():
     desktop = FakeDesktop()
-    terminal = WindowInfo(10, "WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS", "PowerShell", hwnd=10)
-    desktop.front, desktop.focused = terminal, Focus("PowerShell", "Text", "TermControl")
-    asked = []
+    desktop.front, desktop.focused = TERMINAL_W, Focus("PowerShell", "Text", "TermControl")
+    desktop.windows.append((10, TERMINAL_W))
+    return desktop
+
+
+def test_y01_type_click_type_shows_everything_remy_typed():
+    desktop, asked = terminal_desktop(), []
     toolbox = make_toolbox(desktop=desktop)
-    assert call_on(toolbox, {"type": "type", "text": "git status"}, ask=asker(asked)).ok
+    assert call_on(toolbox, {"type": "type", "text": "git log "}, ask=asker(asked)).ok
+    desktop.label = "PowerShell"
+    assert call_on(toolbox, CLICK, ask=asker(asked)).ok
+    assert call_on(toolbox, {"type": "keypress", "keys": ["home"]}, ask=asker(asked)).ok
+    assert call_on(toolbox, {"type": "type", "text": "--oneline"}, ask=asker(asked)).ok
     desktop.focused = Focus("Ubuntu", "Text", "TermControl")
     assert call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=asker(asked)).ok
-    assert "git status" not in asked[-1] and "can't read whole" in asked[-1]
-    desktop.focused = Focus("PowerShell", "Text", "TermControl")
-    assert call_on(toolbox, {"type": "type", "text": "dir"}, ask=asker(asked)).ok
-    desktop.label = "Bold"
-    assert call_on(toolbox, CLICK, ask=asker(asked)).ok
-    assert call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=asker(asked)).ok
-    assert "\u201cdir\u201d" not in asked[-1]
+    assert "\u201cgit log --oneline\u201d" in asked[-1]
     assert call_on(toolbox, {"type": "type", "text": "ls"}, ask=asker(asked)).ok
     assert call_on(toolbox, {"type": "keypress", "keys": ["enter"]}, ask=asker(asked)).ok
     assert "\u201cls\u201d" in asked[-1]
+
+
+def test_y01_the_200_character_cap_and_the_deny_check_hold_across_calls_and_clicks():
+    desktop = terminal_desktop()
+    toolbox = make_toolbox(desktop=desktop)
+    desktop.label = "PowerShell"
+    for _ in range(3):
+        assert call_on(toolbox, {"type": "type", "text": "a" * 60}).ok
+        assert call_on(toolbox, CLICK).ok
+    result = call_on(toolbox, {"type": "type", "text": "b" * 30})
+    assert not result.ok and "Run it yourself" in result.error
+    result = call_on(toolbox, {"type": "keypress", "keys": ["enter"]})
+    assert result.ok
+    assert call_on(toolbox, {"type": "type", "text": "history "}).ok
+    assert call_on(toolbox, CLICK).ok
+    result = call_on(toolbox, {"type": "type", "text": "-c"})
+    assert not result.ok and "Refused" in result.error
+
+
+def test_y01_a_closed_terminal_forgets_what_was_typed_there():
+    desktop = terminal_desktop()
+    toolbox = make_toolbox(desktop=desktop)
+    assert call_on(toolbox, {"type": "type", "text": "git push"}).ok
+    other = WindowInfo(11, "cmd.exe", "ConsoleWindowClass", "cmd", hwnd=11)
+    desktop.front = other
+    desktop.windows = [(1, NOTEPAD), (11, other)]
+    assert call_on(toolbox, {"type": "type", "text": "dir"}).ok
+    assert 10 not in toolbox._typed and toolbox._typed[11] == "dir"
+
+
+# ---- Y-02: drops into folders Windows runs things from ----
+
+
+@pytest.mark.parametrize("folder", [
+    "C:\\Users\\k\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+    "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\",
+    "C:\\Users\\k\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu", "C:\\Windows\\System32\\Tasks",
+    "C:\\Windows", "c:\\windows\\system32", "C:\\Program Files\\App", "C:\\Program Files (x86)", "",
+])
+def test_y02_a_drop_from_any_app_into_a_folder_windows_runs_from_asks(folder):
+    end = Element("Items View", "List")
+    decision = policy.drop_decision(None, None, folder, end, EXPLORER)
+    assert isinstance(decision, Ask) and decision.runs == "program", folder
+    item = policy.drop_decision(None, folder.rstrip("\\") + "\\" if folder else "", None, Element("x", "ListItem"),
+                                EXPLORER)
+    assert isinstance(item, Ask), folder
+    desktop = FakeDesktop()
+    two_points(desktop, Element("download.exe", "Button"), end)
+    desktop.at, desktop.folder = EXPLORER, folder
+    result = drag_on(desktop, origin="Mac")
+    assert not result.ok and desktop.actions == []
+
+
+def test_y02_a_drop_from_a_browser_into_an_ordinary_folder_stays_quiet():
+    end = Element("Items View", "List")
+    assert policy.drop_decision(None, None, "C:\\Users\\k\\Downloads", end, EXPLORER) == Allow()
+    assert policy.drop_decision(None, "C:\\Users\\k\\Documents\\", None, Element("Documents", "ListItem"),
+                                EXPLORER) == Allow()
+
+
+# ---- every asking tells the brain its kind ----
+
+
+@pytest.mark.parametrize("decision,kind", [
+    (policy.press_decision("Send"), "send"), (policy.press_decision("Submit"), "send"),
+    (policy.press_decision("Delete"), "delete"), (policy.press_decision("Move to Recycle Bin"), "delete"),
+    (policy.press_decision("Buy now"), "pay"), (policy.press_decision("Subscribe"), "pay"),
+    (policy.press_decision("Place order"), "pay"), (policy.press_decision("Sign out"), "other"),
+    (policy.press_decision("Paste"), "other"), (policy.press_decision("OK", "Delete 3 items?"), "delete"),
+    (keys("ctrl", "enter"), "send"), (keys("alt", "s"), "send"), (keys("shift", "delete"), "delete"),
+    (keys("enter", focus=Focus("Message", "Edit")), "send"), (keys("ctrl", "v"), "other"),
+    (keys("enter", window=TERMINAL_W, focus=Focus("PowerShell", "Text")), "other"),
+    (keys("f5", window=WindowInfo(1, "code.exe")), "other"),
+    (keys("o", focus=Focus("Open", "MenuItem")), "other"),
+    (policy.mouse_decision("double_click", Element("run", "ListItem"), "", EXPLORER, "C:\\x\\run.bat"), "other"),
+    (click(Element("Open", "MenuItem", container="Menu"), FILE_DIALOG_MENU), "other"),
+    (policy.drop_decision("C:\\x\\a.txt", None, None, Element("py.exe", "ListItem"), EXPLORER), "other"),
+    (policy.type_decision("run.bat", FILE_NAME, SAVE_AS), "other"), (policy.url_decision("https://example.com"), "other"),
+    (click(Element("", "Button")), "pay"), (click(Element("Send", "Button"), WindowInfo(5, "mstsc.exe")), "send"),
+])
+def test_every_question_carries_the_kind_the_brain_is_told(decision, kind):
+    assert isinstance(decision, Ask) and decision.kind == kind
+
+
+@pytest.mark.parametrize("origin", [None, "Mac"])
+@pytest.mark.parametrize("label,kind", [("Send", "send"), ("Delete", "delete"), ("Buy now", "pay"), ("Sign out", "other")])
+def test_every_asking_sets_a_kind(origin, label, kind):
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = label
+        async with session("yes", desktop) as (brain, _, _, _):
+            call_id = await brain.call("computer", {"action": CLICK}, run="r1", origin=origin)
+            asking = await brain.asking(call_id)
+            assert asking["kind"] == kind and (("prompt" in asking) == bool(origin))
+    run(body())
+
+
+def test_a_question_without_a_kind_is_told_as_pay():
+    from remy_windows.node import asking_kind
+    from remy_windows.tools import Question
+
+    assert asking_kind("Press it?") == "pay" and asking_kind(Question("x", "send")) == "send"
+    assert asking_kind(Question("x", "transfer")) == "pay" and Ask("x").kind == "pay"
+
+
+def test_y03_the_device_name_is_cleaned_like_the_prompt():
+    async def body():
+        async with session("hold") as (brain, _, surface, _):
+            labels = []
+            surface.ask = lambda call_id, prompt, label, slot, answer: labels.append(label)
+            await brain.send({"type": "confirm", "id": "k1", "kind": "other", "remote": True, "prompt": "On your Mac: Send?",
+                              "device": "Mac\u202e\u200b\nlap" + "x" * 50, "target": "a" * 64, "action": "b" * 64,
+                              "tier": "ordinary", "expires_at": time.time() + 60})
+            await brain.until(lambda: labels)
+            assert labels == ["Mac lap" + "x" * 23]
+    run(body())
