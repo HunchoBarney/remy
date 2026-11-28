@@ -1,3 +1,4 @@
+import { sha256 } from "./homes.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -5,7 +6,9 @@ import type { Sql } from "./memory.ts";
  * device's pending key with its fingerprint, he taps Trust, and his passkey's user-verified assertion over
  * `remy-approval-root-v1\n<install>\n<key_sha256>\n<nonce>` trusts it. A credential is added only over the BrainAdmin
  * binding while ADMIN_OWNER_GRANT is on, and only with a user-verified WebAuthn registration over a challenge the brain
- * issued (A-2), so the dashboard can't hand the brain a bare key.
+ * issued (A-2). With no attestation, a registration alone could be built by whoever calls the binding, so only the first
+ * passkey comes in on it, while there's none: every later add, and every remove, also needs a user-verified assertion
+ * from a passkey the brain already holds.
  */
 
 /** How long the dashboard has to finish a passkey registration. */
@@ -33,6 +36,10 @@ const utf8 = (text: string) => Uint8Array.from(new TextEncoder().encode(text));
 export const rootMessage = (install: string, keySha: string, nonce: string) => `remy-approval-root-v1\n${install}\n${keySha}\n${nonce}`;
 /** The WebAuthn challenge for a root message: its SHA-256, base64url. */
 export const rootChallenge = async (message: string) => b64url(await digest(utf8(message)));
+/** What an existing passkey signs to add another: the new credential id, the SHA-256 hex of its base64url SPKI, and the add challenge. */
+export const addMessage = (credential: string, keySha: string, nonce: string) => `remy-passkey-add-v1\n${credential}\n${keySha}\n${nonce}`;
+/** What a passkey signs to remove one (itself included). */
+export const removeMessage = (credential: string, nonce: string) => `remy-passkey-remove-v1\n${credential}\n${nonce}`;
 
 /** An ASN.1 DER ECDSA signature as the raw 64-byte r‖s WebCrypto takes; null when it isn't one. */
 function raw(der: Uint8Array): Uint8Array<ArrayBuffer> | null {
@@ -54,7 +61,8 @@ function raw(der: Uint8Array): Uint8Array<ArrayBuffer> | null {
 
 export interface Assertion { credential: unknown; authenticator_data: unknown; client_data_json: unknown; signature: unknown }
 /** A webauthn.create as the dashboard sends it: the response's credential id, SPKI, authenticator data and client data, and the RP id and origin. */
-export interface Registration { nonce: unknown; credential: unknown; key: unknown; authenticator_data: unknown; client_data_json: unknown; rp: unknown; origin: unknown; transports?: unknown }
+export interface Registration { nonce: unknown; credential: unknown; key: unknown; authenticator_data: unknown; client_data_json: unknown; rp: unknown; origin: unknown; transports?: unknown; assertion?: unknown }
+export type ChallengePurpose = "add" | "remove";
 
 /** The COSE_Key that starts at `at` and where it ends: a CBOR map of integer labels to integers or byte strings, which is all an EC2 key holds. */
 function coseKey(data: Uint8Array, at: number): { key: Map<number, number | Uint8Array>; end: number } | null {
@@ -95,7 +103,7 @@ const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every(
 export class OwnerPasskeys {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS owner_passkeys (credential TEXT PRIMARY KEY, key TEXT NOT NULL, rp TEXT NOT NULL, origin TEXT NOT NULL, count INTEGER NOT NULL, at INTEGER NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS passkey_challenges (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS passkey_challenges (nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL, expires INTEGER NOT NULL)");
     try {
       sql.exec("ALTER TABLE owner_passkeys ADD COLUMN transports TEXT NOT NULL DEFAULT '[]'");
     } catch (error) {
@@ -103,25 +111,38 @@ export class OwnerPasskeys {
     }
   }
 
-  /** A new registration challenge, which is also its nonce; null while LIVE_CHALLENGES are live. */
-  challenge(now = Date.now()): { nonce: string; expires: number } | null {
+  /** A new add or remove nonce (an add's is also its registration challenge); null while LIVE_CHALLENGES are live. */
+  challenge(purpose: ChallengePurpose, now = Date.now()): { nonce: string; expires: number } | null {
     this.sql.exec("DELETE FROM passkey_challenges WHERE expires < ?", now);
     if (Number(this.sql.exec("SELECT COUNT(*) AS n FROM passkey_challenges").toArray()[0]?.n ?? 0) >= LIVE_CHALLENGES) return null;
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
-    this.sql.exec("INSERT INTO passkey_challenges (nonce, expires) VALUES (?, ?)", nonce, now + REGISTER_MS);
+    this.sql.exec("INSERT INTO passkey_challenges (nonce, purpose, expires) VALUES (?, ?, ?)", nonce, purpose, now + REGISTER_MS);
     return { nonce, expires: now + REGISTER_MS };
+  }
+
+  /** Spends a nonce issued for `purpose`; whether it was live. Any attempt to use it spends it. */
+  private spend(nonce: unknown, purpose: ChallengePurpose, now: number): boolean {
+    if (typeof nonce !== "string") return false;
+    const live = this.sql.exec("SELECT expires FROM passkey_challenges WHERE nonce = ? AND purpose = ?", nonce, purpose).toArray()[0];
+    if (live) this.sql.exec("DELETE FROM passkey_challenges WHERE nonce = ?", nonce);
+    return live !== undefined && Number(live.expires) >= now;
+  }
+
+  /** Whether the brain holds any passkey, so a new one needs an existing one's assertion. */
+  any(): boolean {
+    return this.sql.exec("SELECT 1 FROM owner_passkeys LIMIT 1").toArray().length > 0;
   }
 
   /**
    * Adds the owner's passkey from a webauthn.create over a live challenge from `challenge` (spent by any attempt): from the
    * dashboard's https origin, on the RP id or a domain above it, for that RP id, with the user present and verified, and
-   * attested credential data whose id and ES256 P-256 key are the ones sent. False otherwise.
+   * attested credential data whose id and ES256 P-256 key are the ones sent. Unless it's the first, `assertion` must be an
+   * existing passkey's over addMessage. False otherwise.
    */
   async add(sent: Registration, now = Date.now()): Promise<boolean> {
     const { nonce, credential, key, rp, origin } = sent;
-    const live = typeof nonce === "string" ? this.sql.exec("SELECT expires FROM passkey_challenges WHERE nonce = ?", nonce).toArray()[0] : undefined;
-    if (live) this.sql.exec("DELETE FROM passkey_challenges WHERE nonce = ?", nonce as string);
-    if (!live || Number(live.expires) < now) return false;
+    if (!this.spend(nonce, "add", now)) return false;
+    const first = !this.any();
     const id = bytes(credential);
     const spki = bytes(key);
     const data = bytes(sent.authenticator_data);
@@ -157,10 +178,13 @@ export class OwnerPasskeys {
     } catch {
       return false;
     }
+    const endorsed = typeof sent.assertion === "object" && sent.assertion !== null ? sent.assertion as Assertion : undefined;
+    if (!first && !(endorsed && (await this.verify(endorsed, await rootChallenge(addMessage(credential as string, await sha256(key as string), nonce as string)))))) return false;
+    if (first && this.any()) return false;
     const transports = Array.isArray(sent.transports) ? [...new Set(sent.transports.filter((item): item is string => TRANSPORTS.has(item as string)))] : [];
     this.sql.exec("INSERT OR REPLACE INTO owner_passkeys (credential, key, rp, origin, count, at, transports) VALUES (?, ?, ?, ?, ?, ?, ?)",
       credential as string, key as string, rp, origin, new DataView(data.buffer).getUint32(33), now, JSON.stringify(transports));
-    console.log(JSON.stringify({ event: "owner_passkey_added" }));
+    console.log(JSON.stringify({ event: "owner_passkey_added", first }));
     return true;
   }
 
@@ -169,10 +193,18 @@ export class OwnerPasskeys {
       .map((row) => ({ credential: String(row.credential), rp: String(row.rp), origin: String(row.origin), transports: JSON.parse(String(row.transports)) as string[], at: Number(row.at) }));
   }
 
-  remove(credential: string): boolean {
-    const had = this.sql.exec("SELECT 1 FROM owner_passkeys WHERE credential = ?", credential).toArray().length > 0;
+  /** Whether the brain holds this passkey. */
+  has(credential: string): boolean {
+    return this.sql.exec("SELECT 1 FROM owner_passkeys WHERE credential = ?", credential).toArray().length > 0;
+  }
+
+  /** Removes a passkey on a user-verified assertion by one of the owner's passkeys (itself included) over removeMessage and a live remove nonce. */
+  async remove(credential: string, nonce: unknown, assertion: unknown, now = Date.now()): Promise<boolean> {
+    if (!this.spend(nonce, "remove", now) || typeof assertion !== "object" || assertion === null || !this.has(credential)) return false;
+    if (!(await this.verify(assertion as Assertion, await rootChallenge(removeMessage(credential, nonce as string))))) return false;
     this.sql.exec("DELETE FROM owner_passkeys WHERE credential = ?", credential);
-    return had;
+    console.log(JSON.stringify({ event: "owner_passkey_removed" }));
+    return true;
   }
 
   /**

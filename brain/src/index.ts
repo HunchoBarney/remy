@@ -398,6 +398,7 @@ export class Directory extends DurableObject<Env> {
         spend: (since) => this.spend.history(since),
       },
       wipe: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).wipe(home),
+      notify: (home, text) => this.env.HOME.get(this.env.HOME.idFromName(home)).announce(text),
     };
   }
 
@@ -691,6 +692,12 @@ export class Home extends DurableObject<Env> {
     if (allowed) bucket.tokens--;
     await this.ctx.storage.put("rateBuckets", { ...buckets, [kind]: bucket });
     return allowed;
+  }
+
+  /** A security notice for every device connected here, in its Activity. */
+  async announce(text: string): Promise<void> {
+    const item: ActivityItem = { id: `notice:${Date.now()}`, at: Date.now(), app: "remy", text, undoable: false };
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).kind) this.activity(ws, item);
   }
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */

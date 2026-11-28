@@ -19,7 +19,7 @@ const HOUR = 60 * 60 * 1000;
 export const OWNER_CODE_MS = 15 * 60 * 1000;
 
 export interface Account { id: string; name?: string }
-export type Redeemed = { account: Account } | { status: 400 | 409 | 410 | 429; error: "invalid" | "already_bound" | "used_up" | "rate_limited" };
+export type Redeemed = { account: Account } | { status: 400 | 401 | 409 | 410 | 429; error: "invalid" | "device_proof_invalid" | "already_bound" | "used_up" | "rate_limited" };
 
 /** The 8 characters of an invite code, however it was typed: any case, spaces, dashes, the REMY prefix, O for 0 and I or L for 1. */
 export function normalizeCode(code: string): string | null {
@@ -159,9 +159,10 @@ export class Accounts {
   /**
    * Signs `install` in to the account whose code this is, and its other Macs out. A code is spent by the first install
    * that redeems it; that install redeeming it again changes nothing. Wrong codes are limited per install and for
-   * every install together, since installs are free.
+   * every install together, since installs are free. `claim` runs in the same synchronous step that spends the code, just
+   * before it does (D-03): the redeem registers the device's key there, and false refuses without spending anything.
    */
-  async redeem(install: string, code: string, now = Date.now()): Promise<Redeemed> {
+  async redeem(install: string, code: string, now = Date.now(), claim: () => boolean = () => true): Promise<Redeemed> {
     const plain = normalizeCode(code);
     const hash = plain ? await sha256(plain) : undefined;
     const hour = Math.floor(now / HOUR);
@@ -173,6 +174,7 @@ export class Accounts {
       if (owner.install === install && bound === OWNER) return { account: { id: OWNER } };
       if (owner.install !== null || Number(owner.expires) < now) return { status: 410, error: "used_up" };
       if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
+      if (!claim()) return { status: 401, error: "device_proof_invalid" };
       this.sql.exec("UPDATE owner_codes SET install = ? WHERE code = ?", install, hash!);
       this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, OWNER, now);
       console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12) }));
@@ -191,6 +193,7 @@ export class Accounts {
     const bound = this.home(install);
     if (bound === account.id && row.code_install === install) return { account };
     if (bound && bound !== account.id && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
+    if (!claim()) return { status: 401, error: "device_proof_invalid" };
     this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ?", install, account.id);
     this.sql.exec("DELETE FROM homes WHERE home = ?", account.id);
     this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, account.id, now);

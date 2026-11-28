@@ -23,15 +23,45 @@ async function trustedRequester() {
 }
 
 const step = (over: Partial<RemoteStep> = {}): RemoteStep => ({
-  confirm: "c1", requester, target, home, tool: "click", args: { x: 10, y: 20 }, prompt: "Click Send in Mail on your Mac?", expires: Date.now() + 60_000, ...over,
+  confirm: "c1", requester, target, home, tool: "click", args: { x: 10, y: 20 }, prompt: "Click Send in Mail on your Mac?", expires: Date.now() + 60_000, said: "send", ...over,
 });
 
-test("the pay tier: buying or paying tools and questions, or a target that says pay; an ordinary step isn't", () => {
-  for (const tool of ["STRIPE_CREATE_PAYMENT", "AMAZON_PLACE_ORDER", "checkout", "VENMO_SEND_MONEY", "PAYPAL_PAY"]) assert.equal(pays({ tool, prompt: "Go ahead?" }), true, tool);
-  for (const prompt of ["Buy these AirPods for $179?", "Place the order on your PC?", "Pay Sam $20 with Venmo?", "Subscribe to Netflix?", "Check out the cart?"]) assert.equal(pays({ tool: "click", prompt }), true, prompt);
-  assert.equal(pays({ tool: "click", prompt: "Click OK?", said: "pay" }), true, "the target can raise the tier");
-  for (const prompt of ["Click Send in Mail?", "Here's a tip: open Settings?", "Wire up the dock?", "Reorder these tabs?"]) assert.equal(pays({ tool: "click", prompt }), false, prompt);
-  assert.equal(pays({ tool: "REORDER_LIST", prompt: "Go?" }), false);
+/** JARA-171's probe of the pay tier on #167: every one of these buys, books, bills or moves money. */
+const PROBE: [string, string, Record<string, unknown>?][] = [
+  ["mac__press", "Press Book now for the $412 flight to Denver?"],
+  ["pc__click", "Click Reserve for the hotel, $180 a night?"],
+  ["mac__click", "Click Renew for Adobe Creative Cloud?"],
+  ["mac__click", "Click Upgrade to Pro ($20/month)?"],
+  ["mac__click", "Click Place bid on eBay?"],
+  ["mac__click", "Click Transfer $500 to savings?"],
+  ["PAYPAL_CREATE_PAYOUT", "Send Alex $50?"],
+  ["VENMO_SEND", "Send Alex $50?"],
+  ["COINBASE_SEND_CRYPTO", "Send 0.1 BTC to this wallet?"],
+  ["SQUARE_CREATE_REFUND", "Go ahead?", { payment_id: "p_1" }],
+  ["STRIPE_CREATE_INVOICE", "Go ahead?", { customer: "cus_1" }],
+  ["UBER_REQUEST_RIDE", "Go ahead?", { to: "SFO" }],
+  ["DOORDASH_CREATE_DELIVERY", "Go ahead?", { store: "s_1" }],
+  ["mac__click", "Click Place your order?"],
+  ["mac__click", "Click Confirm purchase?"],
+  ["pc__click", "Click Pay now?"],
+  ["mac__click", "Click checkout?"],
+  ["VENMO_SEND_MONEY", "Send $50 to Alex on Venmo?"],
+  ["STRIPE_CREATE_PAYMENT_INTENT", "Go ahead?", { amount: 2000 }],
+  ["pc__type_text", "Type into the gift amount field?", { text: "€25" }],
+];
+
+test("P-1: the pay tier fails closed: all 20 of JARA-171's probe steps are pay, even when the target labels them send", () => {
+  for (const [tool, prompt, args = { x: 1, y: 2 }] of PROBE) assert.equal(pays({ tool, prompt, args, said: "send" }), true, `${tool}: ${prompt}`);
+});
+
+test("the target's label: pay, a missing label or an unknown one is pay, and so is a requester over the hourly limit; send, delete and other keep an ordinary step ordinary", () => {
+  const press = { tool: "click", args: { x: 1, y: 2 }, prompt: "Click Send in Mail?" };
+  assert.equal(pays({ ...press, said: "pay" }), true);
+  assert.equal(pays(press), true, "no label from the target");
+  assert.equal(pays({ ...press, said: "harmless" }), true, "a label the brain doesn't know");
+  assert.equal(pays({ ...press, said: "send", overLimit: true }), true, "past REMOTE_CONSEQUENTIAL_PER_HOUR");
+  for (const said of ["send", "delete", "other"]) assert.equal(pays({ ...press, said }), false, said);
+  for (const prompt of ["Press Return in Terminal?", "Click Delete on the draft?", "Quit Safari?", "Reorder these tabs?"]) assert.equal(pays({ ...press, prompt, said: "other" }), false, prompt);
 });
 
 test("an ordinary remote yes is bound to the action the brain holds: changed args, prompt or target, or a late yes, are refused", async () => {

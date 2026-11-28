@@ -7,7 +7,11 @@ import { actionHash, type ApprovalKeys } from "./approval-keys.ts";
  * action's hash. Either way the yes is bound to the action hash, recomputed from what the brain will forward.
  */
 
-/** A held remote step as the relay keeps it: `args` exactly as forwarded, `prompt` exactly as shown, `said` the target's `kind`. */
+/**
+ * A held remote step as the relay keeps it: `args` exactly as forwarded, `prompt` exactly as shown, `said` the
+ * consequence label the target's `asking` carried (`kind`), and `overLimit` when the requester is past
+ * REMOTE_CONSEQUENTIAL_PER_HOUR, which puts every step in the pay tier.
+ */
 export interface RemoteStep {
   confirm: string;
   requester: string;
@@ -18,16 +22,39 @@ export interface RemoteStep {
   prompt: string;
   expires: number;
   said?: string;
+  overLimit?: boolean;
 }
 /** What `remoteConfirm` added to the confirm, which the relay keeps on the step and passes back to `remoteYes`. */
 export interface RemoteFields { action: string; approval?: { nonce: string; expires: number; target: string; action: string } }
 
-/** Tools and questions that buy or pay. The target can only raise the tier, by saying `kind: "pay"`, never lower it. */
-const PAY_TOOL = /(^|_)(PAY|PAYMENT|PURCHASE|CHECKOUT|BUY|ORDER|SUBSCRIBE|CHARGE|SEND_MONEY|TRANSFER_MONEY|TIP|DONATE)(_|$)/i;
-const PAY_PROMPT = /\b(pay|payment|buy|purchase|checkout|check out|place (?:the |your |an? )?order|order now|subscribe|subscription|send money|transfer money|wire (?:money|transfer)|send (?:a |the )?tip|donate|venmo|zelle|paypal|cash app|apple pay|google pay)\b/i;
+/**
+ * The pay tier fails closed (JARA-116 P-1): a false positive only asks for Face ID, Touch ID or Hello, so anything that
+ * might move money is in it. The consequence labels a target may send that keep a step out of it; a missing or unknown
+ * label puts the step in.
+ */
+const NOT_PAY = new Set(["send", "delete", "other"]);
+/** Toolkits that move money: payments, banking, crypto, commerce, travel booking, rides and delivery. Every action counts. */
+const MONEY_TOOLKIT = /^(STRIPE|PAYPAL|SQUARE|SQUAREUP|VENMO|CASHAPP|CASH_APP|ZELLE|WISE|REVOLUT|MONZO|PLAID|BRAINTREE|ADYEN|RAZORPAY|PADDLE|CHARGEBEE|RECURLY|LEMON_?SQUEEZY|GUMROAD|KLARNA|AFFIRM|BREX|RAMP|MERCURY|CHIME|QUICKBOOKS|XERO|COINBASE|KRAKEN|BINANCE|ROBINHOOD|ALPACA|ETORO|METAMASK|SHOPIFY|AMAZON|EBAY|ETSY|WALMART|TARGET|BESTBUY|INSTACART|DOORDASH|UBER|UBEREATS|UBER_EATS|LYFT|GRUBHUB|POSTMATES|DELIVEROO|OPENTABLE|RESY|AIRBNB|EXPEDIA|BOOKING|BOOKING_COM|KAYAK|SKYSCANNER|HOTELS|TICKETMASTER|EVENTBRITE|STUBHUB|SEATGEEK|FANDANGO)(_|$)/i;
+/** Words in a tool's name that buy, pay, book or bill, in any app. */
+const PAY_TOOL = /(^|_)(PAY|PAYS|PAYMENT|PAYMENTS|PAYOUT|PAYOUTS|PURCHASE|CHECKOUT|BUY|ORDER|ORDERS|SUBSCRIBE|SUBSCRIPTION|SUBSCRIPTIONS|BILLING|INVOICE|INVOICES|CHARGE|CHARGES|REFUND|REFUNDS|TRANSFER|TRANSFERS|WITHDRAW|WITHDRAWAL|DEPOSIT|SEND_MONEY|SEND_CRYPTO|CRYPTO|TIP|TIPS|DONATE|DONATION|BOOK|BOOKING|RESERVE|RESERVATION|RENEW|RENEWAL|UPGRADE|BID|RENT|TOPUP|TOP_UP|RIDE|DELIVERY|CART)(_|$)/i;
+/** The same, and the money apps, in the question shown or the action's arguments. */
+const PAY_WORDS = /\b(pay|pays|paid|payment|payout|buy|purchase|checkout|check out|order|subscribe|subscription|billing|invoice|charge|refund|transfer|withdraw|deposit|tip|donate|donation|book|booking|reserve|reservation|renew|renewal|upgrade|bid|rent|top up|send money|crypto|bitcoin|wallet|venmo|zelle|paypal|cash app|apple pay|google pay)\b/i;
+/** A currency symbol anywhere, or an amount in a currency's name or code. */
+const CURRENCY = /[$€£¥₹₩₽₺₪฿₿¢]|\b\d[\d,]*(?:\.\d+)?\s?(?:usd|eur|gbp|cad|aud|jpy|inr|mxn|chf|dollars?|bucks|euros?|pounds?|yen|rupees?|btc|eth|usdc|usdt|sats?)\b|\b(?:usd|eur|gbp|cad|aud|btc|eth|usdc)\s?\d/i;
 
-/** Whether a remote step buys or pays, so its yes needs the approval key. */
-export const pays = (step: Pick<RemoteStep, "tool" | "prompt" | "said">) => step.said === "pay" || PAY_TOOL.test(step.tool) || PAY_PROMPT.test(step.prompt);
+/** Whether a remote step is in the pay tier, so its yes needs the approval key. The target can raise the tier but never lower it. */
+export function pays(step: Pick<RemoteStep, "tool" | "args" | "prompt" | "said" | "overLimit">): boolean {
+  if (step.overLimit === true || step.said === undefined || !NOT_PAY.has(step.said)) return true;
+  const tool = step.tool.replace(/^[a-z0-9]+__/i, "");
+  let args: string;
+  try {
+    args = JSON.stringify(step.args) ?? "";
+  } catch {
+    return true;
+  }
+  const text = `${step.prompt}\n${args}`;
+  return MONEY_TOOLKIT.test(tool) || PAY_TOOL.test(tool) || PAY_WORDS.test(text) || CURRENCY.test(text);
+}
 
 /** The fields a remote confirm carries: the action's hash, and for the pay tier a single-use approve nonce good until the confirm expires. */
 export async function remoteConfirm(approvals: ApprovalKeys, step: RemoteStep, now = Date.now()): Promise<RemoteFields> {
