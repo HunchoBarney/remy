@@ -280,7 +280,10 @@ final class Remy {
 
     /// Stop one run, from any device.
     func stop(run id: String) {
-        link.send(["type": "stop", "run": id])
+        guard link.send(["type": "stop", "run": id]) else {
+            notice = "Remy isn't connected, so nothing was stopped. Try again in a moment."
+            return
+        }
         if working[id]?.remote == true { working[id] = nil }
     }
 
