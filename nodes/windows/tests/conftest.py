@@ -33,6 +33,7 @@ class FakeDesktop:
         self.items = None  # shell_item_at() by point, when set
         self.folder: str | None = None  # shell_folder_at()
         self.folders = None  # shell_folder_at() by point, when set
+        self.host: str | None = None  # front_app()'s page host
         self.item: str | None = None  # shell_item_at(): an Explorer item's type, or None
         self.focused: Focus = EDITOR
         self.line: str | None = None  # what command_line() reads
@@ -65,6 +66,9 @@ class FakeDesktop:
 
     def foreground_hwnd(self):
         return self.front.hwnd if self.front else 0
+
+    def front_app(self):
+        return (self.front.process if self.front else ""), self.host
 
     def visible_windows(self):
         return list(self.windows if self.shown is None else self.shown)

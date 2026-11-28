@@ -1,5 +1,7 @@
 """Logging: tool names, outcomes and connection states only. A filter scrubs
-anything token-shaped from every record as a second line of defence."""
+anything token-shaped from every record as a second line of defence, and any
+long base64url run, which covers a device key's public point and a proof's
+signature (devicekey.py never logs either)."""
 
 from __future__ import annotations
 
@@ -9,7 +11,7 @@ import os
 import re
 from pathlib import Path
 
-_SECRET = re.compile(r"jv1_[A-Za-z0-9_-]+|(?i:bearer)\s+\S+")
+_SECRET = re.compile(r"jv1_[A-Za-z0-9_-]+|(?i:bearer)\s+\S+|[A-Za-z0-9_-]{80,}")
 
 
 class RedactingFormatter(logging.Formatter):
