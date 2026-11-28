@@ -263,6 +263,18 @@ test("revoking an account signs out its Macs and turns its code off", async () =
   assert.deepEqual((await call("GET", "/admin/accounts", ADMIN)).body?.accounts.map((row: { revoked: boolean; signedIn: boolean }) => [row.revoked, row.signedIn]), [[true, false]]);
 });
 
+test("revoking an account deletes the feedback it sent and keeps everyone else's", async () => {
+  const { sql, call, invite, signIn } = brain();
+  await signIn(2);
+  const { code, account } = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  assert.equal((await call("POST", "/v1/feedback", install(1), { text: "from the tester" })).status, 201);
+  assert.equal((await call("POST", "/v1/feedback", install(2), { text: "from the owner" })).status, 201);
+  assert.deepEqual(sql.exec("SELECT home FROM feedback ORDER BY home").toArray().map((row) => row.home), [account.id, OWNER].sort());
+  assert.equal((await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN)).status, 200);
+  assert.deepEqual(sql.exec("SELECT text, home FROM feedback").toArray().map((row) => [row.text, row.home]), [["from the owner", OWNER]]);
+});
+
 test("codes are stored only as their hash", async () => {
   const { sql, invite } = brain();
   const { code } = await invite();
