@@ -289,6 +289,24 @@ test("an install gets at most 10 pushes a minute and 60 an hour, each collapsed 
   }
 });
 
+test("a confirm.answer is acted on only after jarvis-keys admits the install afresh", async () => {
+  for (const status of [403, 503]) {
+    const { phone, tell, keys, instance, settled } = await asking(false);
+    const id = (instance as any).pendingConfirm.id;
+    keys.status = status;
+    await tell(phone, { type: "confirm.answer", id, yes: true });
+    await settled();
+    assert.deepEqual(phone.sent.filter((message) => message.type === "confirm.cleared"), [], String(status));
+    assert.equal((instance as any).pendingConfirm?.id, id, "the yes did nothing");
+    assert.deepEqual(phone.closed, status === 403 ? [4003] : []);
+  }
+  const { phone, tell, instance, settled } = await asking(false);
+  const id = (instance as any).pendingConfirm.id;
+  await tell(phone, { type: "confirm.answer", id, yes: false });
+  await settled();
+  assert.deepEqual(phone.sent.filter((message) => message.type === "confirm.cleared").map((message) => message.outcome), ["no"]);
+});
+
 test("with any APNs secret missing nothing is sent and push_skipped is logged", async () => {
   const logged: string[] = [];
   const log = console.log;
