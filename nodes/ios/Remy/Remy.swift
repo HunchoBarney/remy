@@ -65,8 +65,6 @@ final class Remy {
     private let link: NodeLink
     private var waitingReplies: [String: CheckedContinuation<String, Never>] = [:]
     private var waitingNonces: [String: CheckedContinuation<String?, Never>] = [:]
-    /// A question he allowed from its notification, answered once it's on screen.
-    private var allowed: String?
     private var active = true
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var pushToken: String?
@@ -168,7 +166,6 @@ final class Remy {
             endBackground()
             link.start()
             if connection == .online { load() }
-            answerAllowed()
         } else {
             holdBriefly()
         }
@@ -324,20 +321,6 @@ final class Remy {
         if let action = confirm.action { answer["action"] = action }
         if confirm.remote { answer["source"] = "tap" }
         return answer
-    }
-
-    /// Allow on a question's notification: yes, as soon as the question is
-    /// shown. A step on another device never takes a notification's yes; it
-    /// waits on the card for his tap.
-    func allow(confirm id: String) {
-        allowed = id
-        answerAllowed()
-    }
-
-    private func answerAllowed() {
-        guard let id = allowed, let confirm, confirm.id == id, active else { return }
-        allowed = nil
-        if !confirm.remote { answer(confirm, yes: true) }
     }
 
     private func sendAnswer(_ answer: [String: Any]) {
@@ -515,7 +498,7 @@ final class Remy {
             guard let confirm = try? message.decode(Confirm.self) else { return }
             self.confirm = confirm
             answering = false
-            if active { answerAllowed() } else { Notifications.post(confirm) }
+            if !active { Notifications.post(confirm) }
         case "confirm.cleared":
             guard let id = message["id"]?.string else { return }
             Notifications.clear(confirm: id)
@@ -576,7 +559,7 @@ final class Remy {
         if !text.isEmpty, !quiet { lines.append(Line(id: id + ":remy", who: .remy, text: text)) }
         let waited = waitingReplies[id] != nil
         resolveReply(id, text)
-        if !active, !waited, !quiet, !privately, !text.isEmpty { Notifications.post(reply: text, id: id) }
+        if !active, !waited, !quiet, !privately, !text.isEmpty { Notifications.post(reply: id) }
     }
 
     private func resolveReply(_ id: String, _ text: String) {

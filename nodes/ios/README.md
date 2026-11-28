@@ -15,9 +15,11 @@ another, so the phone asks and approves; the Mac and PC act.
 - **Voice.** Push-to-talk on the Mac's GPT-Live path: a session from
   jarvis-keys over WebRTC (the iOS slice of the same LiveKit build), client
   delegations to the brain, replies said by Live.
-- **Yes.** The brain's questions show as a card in the app and as a
-  notification whose Yes needs Face ID. Push needs the Apple Developer account
-  (KAR-255); until then the app posts the notification itself while it runs.
+- **Yes.** The brain's questions show as a card in the app, and the yes is a
+  tap on the card (with Face ID for a payment). A notification says only
+  "Remy needs your OK" and opens the app; it has no Allow. Push needs the Apple
+  Developer account (KAR-255); until then the app posts the notification itself
+  while it runs.
 - **Siri and controls.** "Ask Remy" (Siri and Shortcuts), "Talk to Remy" (the
   Action button, Shortcuts and a Control Center control).
 
