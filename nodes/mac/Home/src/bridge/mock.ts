@@ -1,8 +1,16 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
+
+/** A Pro home this month at the given share of its budget, with Live minutes a little behind; ?plan=trial makes it a trial with 5 days left. */
+function planUsage(percent: number, month = new Date(clock()).toISOString().slice(0, 7)): PlanUsage {
+  const trial = globalThis.location?.search.includes("plan=trial")
+  const limit = trial ? 900 : 6000
+  const minutes = trial ? 90 : 700
+  return { plan: trial ? "trial" : "pro", month, budget: { cents: Math.round((limit * percent) / 100), limit }, today: { cents: 140, guard: 600 }, speed: { cents: 0, allowance: 150 }, tasks: Math.round(percent * 1.4), percent, live: { seconds: Math.round(minutes * 60 * percent * 0.0068), limit: minutes * 60 }, ends_at: trial ? clock() + 4.6 * 86_400_000 : undefined }
+}
 
 type RawTurn = Omit<Turn, "conversation"> & { conversation?: string }
 
@@ -180,7 +188,6 @@ function seed(now: number) {
       { app: "Spotify", granted: true },
       { app: "Safari", granted: true },
     ],
-    liveMinutes: { used: 212, total: 600 },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
   }
 
@@ -408,6 +415,7 @@ export class MockBrain implements Bridge {
   private paused = false
   private used = 0
   failWrites = false
+  private usage: PlanUsage | null = planUsage(45)
 
   subscribe(listener: (message: Inbound) => void) {
     this.listeners.add(listener)
@@ -438,8 +446,29 @@ export class MockBrain implements Bridge {
     if (mode === "empty") {
       this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
+    this.usage = mode === "empty" ? null : planUsage(45)
     this.learning = true
     this.hidden.clear()
+  }
+
+  /** The brain's once-a-month notice at 80%. A home without a plan never gets one. */
+  planNotice() {
+    if (!this.usage) return
+    this.usage = planUsage(80, this.usage.month)
+    this.emitUsage("usage.notice")
+  }
+
+  /** The month's budget is used up: tasks pause until the plan renews. */
+  planUsedUp() {
+    if (!this.usage) return
+    this.usage = planUsage(100, this.usage.month)
+    this.emitUsage("usage.paused")
+  }
+
+  private emitUsage(type: "usage.notice" | "usage.paused") {
+    const usage = this.usage!
+    const [year, month] = usage.month.split("-").map(Number)
+    this.emit({ type, usage, resets_at: Date.UTC(year, month, 1) }, 200)
   }
 
   private async locate() {
@@ -480,7 +509,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review"] }, 0)
+        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review", "usage.get"] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -736,6 +765,8 @@ export class MockBrain implements Bridge {
         return this.heyRemy()
       case "feedback.send":
         return this.emit({ type: "ok", id: message.id }, 600)
+      case "usage.get":
+        return this.emit({ type: "usage", id: message.id, usage: this.usage }, 180)
       case "request":
         return this.answer(message.id, message.text, "typed")
       case "open":
