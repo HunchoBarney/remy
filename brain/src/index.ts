@@ -167,7 +167,7 @@ type Inbound =
   | { type: "devices.link"; id: string }
   | { type: "devices.list"; id: string }
   | { type: "device.remove"; id: string; device: string }
-  | { type: "devices.join.answer"; id: string; join: string; allow: boolean; endorse?: { nonce?: unknown; signature?: unknown } }
+  | { type: "devices.join.answer"; id: string; join: string; fingerprint: string; allow: boolean; endorse?: { nonce?: unknown; signature?: unknown } }
   | ScreenMessage;
 
 /** Screen setup between two devices (src/screens.ts, docs/node-protocol.md). */
@@ -403,7 +403,7 @@ export class Directory extends DurableObject<Env> {
   private readonly devices = new DeviceKeys(this.sql);
   private readonly approvals = new ApprovalKeys(this.sql);
   private readonly passkeys = new OwnerPasskeys(this.sql);
-  private readonly links = new Links(this.sql, this.accounts);
+  private readonly links = new Links(this.sql, this.accounts, this.devices);
   private readonly inbox = new Inbox(this.sql);
   private readonly spend = new Spend(this.sql);
   private readonly requests = new RequestStats(this.sql, (home) => this.accounts.revoked(home));
@@ -446,11 +446,9 @@ export class Directory extends DurableObject<Env> {
    * the new install claimed with, and one that carries the minting device's endorsement trusts its pending approval key
    * (D-1); without one the key stays pending, never trusted on first use.
    */
-  async linkDecide(link: string, by: string, allowed: boolean, endorse?: { nonce?: unknown; signature?: unknown }): Promise<{ install: string; home: string; kind?: Kind; name: string; endorsed: boolean } | null> {
-    const found = this.links.decide(link, by, allowed);
-    if (!found) return null;
-    const { key, ...decided } = found;
-    if (allowed && !this.devices.register(decided.install, key)) console.error(JSON.stringify({ event: "link_key_not_registered", install: decided.install.slice(0, 12) }));
+  async linkDecide(link: string, by: string, shown: string, allowed: boolean, endorse?: { nonce?: unknown; signature?: unknown }): Promise<{ install: string; home: string; kind?: Kind; name: string; endorsed: boolean } | null> {
+    const decided = this.links.decide(link, by, shown, allowed);
+    if (!decided) return null;
     const pending = allowed && endorse ? this.approvals.pending(decided.install) : null;
     const endorsed = pending?.home === decided.home
       && (await this.approvals.endorse(by, decided.home, { install: decided.install, key_sha256: pending.keySha, nonce: endorse!.nonce, signature: endorse!.signature })) !== null;
@@ -1837,9 +1835,11 @@ export class Home extends DurableObject<Env> {
         return send({ type: "devices.link", id: message.id, code: minted.code, url: `${this.env.BRAIN_URL}/link/${minted.code}`, app_url: `remy://link?code=${minted.code}`, expires_at: minted.expires });
       }
       case "devices.join.answer": {
-        if (!node || typeof message.join !== "string" || typeof message.allow !== "boolean") return send({ type: "error", id: message.id, error: "invalid" });
+        if (!node || typeof message.join !== "string" || typeof message.fingerprint !== "string" || typeof message.allow !== "boolean") {
+          return send({ type: "error", id: message.id, error: "invalid" });
+        }
         const endorse = message.endorse && typeof message.endorse === "object" ? { nonce: message.endorse.nonce, signature: message.endorse.signature } : undefined;
-        const decided = await this.directory().linkDecide(message.join, node, message.allow, endorse).catch(() => undefined);
+        const decided = await this.directory().linkDecide(message.join, node, message.fingerprint, message.allow, endorse).catch(() => undefined);
         if (decided === undefined) return send({ type: "error", id: message.id, error: "unavailable" });
         if (!decided) return send({ type: "devices.join.cleared", id: message.id, join: message.join, outcome: "expired" });
         const outcome = message.allow ? "allowed" : "denied";
