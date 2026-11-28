@@ -1,6 +1,8 @@
 import { type Accounts, USES_PER_CODE } from "./accounts.ts";
 import { bearer, INSTALL_TOKEN, sha256 } from "./homes.ts";
 import type { Inbox } from "./inbox.ts";
+import { isHome, type RequestStats, type TurnFilter, type TurnRow, type TurnSummary } from "./requests.ts";
+import { OWNER } from "./homes.ts";
 
 /** Largest bodies each route reads. */
 const JSON_BYTES = 16 * 1024;
@@ -17,7 +19,19 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** The request log for the dashboard (src/requests.ts): the rollup here, each home's own rows on demand, and spend per day. */
+  requests?: {
+    stats: RequestStats;
+    list(home: string, filter: TurnFilter): Promise<TurnSummary[]>;
+    get(home: string, id: string): Promise<TurnRow | null>;
+    spend(since: number): { home: string; day: string; cents: number }[];
+  };
 }
+
+const DAY_MS = 86_400_000;
+const OUTCOMES = new Set(["ok", "failed", "stopped"]);
+const LABEL = /^[\p{L}\p{N} ._-]{1,40}$/u;
+const REQUEST = /^[A-Za-z0-9_-]{1,64}$/;
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const error = (status: number, code: string) => json({ error: code }, status);
@@ -91,6 +105,66 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   }
 }
 
+/** The feedback that attached each request, by request id. */
+function attachments(inbox: Inbox): Map<string, { id: string; text: string }> {
+  const attached = new Map<string, { id: string; text: string }>();
+  for (const note of inbox.feedbackList(500)) for (const id of note.requests) if (!attached.has(id)) attached.set(id, { id: note.id, text: note.text });
+  return attached;
+}
+
+/** The dashboard's request routes; null for any other path. No route returns what was said, apart from the feedback a tester attached a request to. */
+async function requestRoutes(pathname: string, query: URLSearchParams, limit: number, requests: NonNullable<ApiDeps["requests"]>, inbox: Inbox): Promise<Response | null> {
+  const now = Date.now();
+  if (pathname === "/admin/requests") {
+    const home = query.get("home") ?? undefined;
+    const since = query.has("since") ? Number(query.get("since")) : now - 7 * DAY_MS;
+    const outcome = query.get("outcome") ?? undefined;
+    const app = query.get("app") ?? undefined;
+    const reason = query.get("reason") ?? undefined;
+    if ((home !== undefined && !isHome(home)) || !Number.isFinite(since) || (outcome !== undefined && !OUTCOMES.has(outcome))
+      || [app, reason].some((value) => value !== undefined && !LABEL.test(value))) return error(400, "invalid");
+    const filter: TurnFilter = { since, limit, ...(outcome ? { outcome } : {}), ...(app ? { app } : {}), ...(reason ? { reason } : {}) };
+    const homes = home ? [home] : requests.stats.homesSince(since);
+    const rows = (await Promise.all(homes.map(async (name) => (await requests.list(name, filter)).map((row) => ({ ...row, home: name })))))
+      .flat().sort((a, b) => b.at - a.at).slice(0, limit);
+    const attached = attachments(inbox);
+    return json({ requests: rows.map((row) => ({ ...row, attached: attached.has(row.id) })) });
+  }
+  const one = /^\/admin\/homes\/([^/]+)\/requests\/([^/]+)$/.exec(pathname);
+  if (one) {
+    const [, home, id] = one;
+    if (!isHome(home) || !REQUEST.test(id)) return error(400, "invalid");
+    const row = await requests.get(home, id);
+    if (!row) return error(404, "not_found");
+    const feedback = attachments(inbox).get(id);
+    return json({ ...row, home, attached: !!feedback, ...(feedback ? { feedback } : {}) });
+  }
+  if (pathname === "/admin/failures") {
+    const days = Number(query.get("days") ?? 7);
+    if (!Number.isInteger(days) || days < 1 || days > 14) return error(400, "invalid");
+    return json({ groups: requests.stats.failures(days, now) });
+  }
+  if (pathname === "/admin/funnel") return json({ homes: requests.stats.funnel() });
+  if (pathname === "/admin/live") return json({ runs: requests.stats.live(now) });
+  if (pathname === "/admin/overview") {
+    const overview = requests.stats.overview(14, now);
+    const spent = requests.spend(now - 31 * DAY_MS);
+    const month = new Date(now).toISOString().slice(0, 7);
+    const days = overview.days.map((day) => {
+      const that = spent.filter((row) => row.day === day.day);
+      const sum = (rows: typeof that) => Math.round(rows.reduce((total, row) => total + row.cents, 0) * 100) / 100;
+      return { ...day, testerCents: sum(that.filter((row) => row.home !== OWNER)), ownerCents: sum(that.filter((row) => row.home === OWNER)) };
+    });
+    const homes: Record<string, { lastRequest?: number; requestsWeek?: number; centsMonth?: number }> = { ...overview.homes };
+    for (const row of spent.filter((entry) => entry.day.startsWith(month))) {
+      const home = (homes[row.home] ??= {});
+      home.centsMonth = Math.round(((home.centsMonth ?? 0) + row.cents) * 100) / 100;
+    }
+    return json({ ...overview, days, homes });
+  }
+  return null;
+}
+
 async function admin(request: Request, pathname: string, method: string, deps: ApiDeps): Promise<Response> {
   if (!deps.adminToken) return new Response("Not found\n", { status: 404 });
   if ((await sha256(bearer(request))) !== (await sha256(deps.adminToken))) return error(401, "unauthorized");
@@ -110,9 +184,14 @@ async function admin(request: Request, pathname: string, method: string, deps: A
   if (method === "POST" && revoke) {
     if (!deps.accounts.revoke(revoke[1])) return error(404, "not_found");
     await deps.signOut?.(revoke[1]);
+    deps.requests?.stats.forget(revoke[1]);
     return json({ id: revoke[1], revoked: true });
   }
   if (method === "GET" && pathname === "/admin/feedback") return json({ feedback: deps.inbox.feedbackList(limit) });
+  if (deps.requests && method === "GET") {
+    const found = await requestRoutes(pathname, new URL(request.url).searchParams, limit, deps.requests, deps.inbox);
+    if (found) return found;
+  }
   if (method === "GET" && pathname === "/admin/crashes") return json({ crashes: deps.inbox.crashList(limit) });
   const crash = /^\/admin\/crashes\/([^/]+)$/.exec(pathname);
   if (method === "GET" && crash) {

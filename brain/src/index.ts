@@ -25,6 +25,7 @@ import { spoken } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
+import { errorClass, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { allowed, brief, briefDue, type Candidate, candidates, nextCheck, readsFeed, Suggestions } from "./suggest.ts";
 import { type Control, control, freeSlot, listed, runLabel, runLimit, type Tier } from "./runs.ts";
 import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk } from "./bulk.ts";
@@ -59,7 +60,7 @@ interface Env extends KeysEnv, BrainEnv {
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean }
+  | { type: "hello"; device: string; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; onboarded?: boolean }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; looking_at?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -206,6 +207,7 @@ export class Directory extends DurableObject<Env> {
   private readonly accounts = new Accounts(this.sql);
   private readonly inbox = new Inbox(this.sql);
   private readonly spend = new Spend(this.sql);
+  private readonly requests = new RequestStats(this.sql);
 
   home(install: string): string | null {
     return this.accounts.home(install);
@@ -225,6 +227,23 @@ export class Directory extends DurableObject<Env> {
     this.spend.charge(home, cents);
   }
 
+  /** A home's request started, worked in an app, ended, or reached a funnel milestone (src/requests.ts). */
+  runStarted(home: string, request: string): void {
+    this.requests.started(home, request);
+  }
+
+  runWorking(request: string, app: string): void {
+    this.requests.working(request, app);
+  }
+
+  requestRecorded(home: string, row: TurnSummary): void {
+    this.requests.recorded(home, row);
+  }
+
+  milestone(home: string, kind: Milestone): void {
+    this.requests.milestone(home, kind);
+  }
+
   /** Sign-in, feedback and crash reports from Macs, and the owner's admin command (src/api.ts). */
   async fetch(request: Request): Promise<Response> {
     return (await api(request, {
@@ -234,6 +253,12 @@ export class Directory extends DurableObject<Env> {
       adminToken: this.env.ADMIN_TOKEN,
       usage: () => this.spend.usage(caps(this.env)),
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
+      requests: {
+        stats: this.requests,
+        list: (home, filter) => this.env.HOME.get(this.env.HOME.idFromName(home)).turnList(filter) as Promise<TurnSummary[]>,
+        get: (home, id) => this.env.HOME.get(this.env.HOME.idFromName(home)).turn(id) as Promise<TurnRow | null>,
+        spend: (since) => this.spend.history(since),
+      },
     })) ?? new Response("Not found\n", { status: 404 });
   }
 
@@ -276,6 +301,7 @@ export class Home extends DurableObject<Env> {
   private readonly weather = new Weather(this.ctx.storage);
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
+  private readonly turns = new TurnLog(this.ctx.storage.sql);
   private memory?: { home: string; store: Memory };
   /** Counts the window's deletes, so a run that was answering meanwhile keeps nothing it captured before. */
   private deletions = 0;
@@ -358,6 +384,25 @@ export class Home extends DurableObject<Env> {
       check: async () => (home === OWNER ? undefined : (await directory.spendCheck(home)) as SpendRefusal | undefined),
       charge: (cents) => this.ctx.waitUntil(directory.spendCharge(home, cents)),
     };
+  }
+
+  /** The owner's dashboard reads this home's requests through the Directory's admin routes. */
+  turnList(filter: TurnFilter): TurnSummary[] {
+    return this.turns.list(filter);
+  }
+
+  turn(id: string): TurnRow | null {
+    return this.turns.get(id);
+  }
+
+  private directory() {
+    return this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName("directory"));
+  }
+
+  /** Keeps one request's row here and counts it in the Directory. */
+  private recordTurn(home: string | undefined, row: TurnRow): void {
+    this.turns.add(row);
+    if (home) this.ctx.waitUntil(this.directory().requestRecorded(home, { ...row, steps: row.steps.length }).catch(() => {}));
   }
 
   /** Its account was revoked: close its nodes, which then reconnect to the sign-in step. */
@@ -449,6 +494,13 @@ export class Home extends DurableObject<Env> {
         } satisfies Attachment);
         await this.ctx.storage.put({ timeZone: message.time_zone ?? "America/Los_Angeles", seenAt: Date.now() });
         await this.schedule();
+        {
+          const home = (ws.deserializeAttachment() as Attachment).home;
+          if (home) {
+            this.ctx.waitUntil(this.directory().milestone(home, "installed").catch(() => {}));
+            if (message.onboarded === true) this.ctx.waitUntil(this.directory().milestone(home, "onboarded").catch(() => {}));
+          }
+        }
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...gazeFeatures(owner, this.env.GAZE)] }));
@@ -1377,9 +1429,20 @@ export class Home extends DurableObject<Env> {
     };
     const history = await this.history();
     const attachment = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
+    if (attachment.home) this.ctx.waitUntil(this.directory().runStarted(attachment.home, id).catch(() => {}));
+    let workingIn: string | undefined;
+    turn.working = (app) => {
+      if (app === workingIn || !attachment.home) return;
+      workingIn = app;
+      this.ctx.waitUntil(this.directory().runWorking(id, app).catch(() => {}));
+    };
     const timeZone = attachment.timeZone ?? "America/Los_Angeles";
     const memory = this.memoryFor(attachment.home);
-    const cloud = await this.apps(attachment.home);
+    const connected = await this.apps(attachment.home);
+    const cloud = connected && recording(connected, (step) => {
+      turn.steps.push(step);
+      if (step.app) turn.working?.(step.app);
+    });
     const here: Local = {
       home: attachment.home, signal: turn.abort.signal, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
@@ -1402,7 +1465,15 @@ export class Home extends DurableObject<Env> {
       },
     };
     const tier = attachment.home === OWNER ? this.env.SERVICE_TIER : undefined;
-    const client = keysClient(this.env, attachment.install, model, tier, this.budget(attachment.home));
+    let cents = 0;
+    const budget = this.budget(attachment.home);
+    const client = keysClient(this.env, attachment.install, model, tier, budget && {
+      check: () => budget.check(),
+      charge: (spent) => {
+        cents += spent;
+        budget.charge(spent);
+      },
+    });
     const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
     const forecast = WEATHER.test(text) ? this.forecast(ws, false) : undefined;
     const lane = !turn.pending && !handoff && this.env.SIMPLE_MODEL ? simpleLane(text) : undefined;
@@ -1430,6 +1501,8 @@ export class Home extends DurableObject<Env> {
     link.status({ state: "thinking" });
     let reply: string;
     let state: "done" | "confirm" | "error" = "done";
+    let failure: string | undefined;
+    let stopped = false;
     try {
       const notes = [
         facts ? untrusted("memory", facts) : "", weather ? weatherNote(weather, timeZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messagingNote(text), gazeNote(text, lookingAt),
@@ -1446,7 +1519,11 @@ export class Home extends DurableObject<Env> {
         reply = turn.consent;
         state = "confirm";
       } else if (turn.abort.signal.aborted) {
-        if (run.replaced) return;
+        if (run.replaced) {
+          this.recordTurn(attachment.home, turnRow(id, started, turn.steps, "stopped", "replaced", cents));
+          return;
+        }
+        stopped = true;
         reply = "Okay, I stopped.";
       } else {
         const status = (error as { status?: unknown } | null | undefined)?.status;
@@ -1456,6 +1533,8 @@ export class Home extends DurableObject<Env> {
           error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error",
           ...(typeof status === "number" ? { status } : {}),
         }));
+        const code = (error as { code?: unknown } | null | undefined)?.code;
+        failure = typeof code === "string" && limitReply(error) ? code : error instanceof ComposioError ? "app_error" : errorClass(error, "run_failed");
         reply = limitReply(error) ?? "Sorry, that didn't work.";
         state = "error";
       }
@@ -1507,6 +1586,8 @@ export class Home extends DurableObject<Env> {
       event: "answered", request: id, ms, state, steps: turn.actions.length, agent: turn.agent, running: others.length, ...(lane ? { lane, handed_off: !simple } : {}),
       memory_ms: memoryMs, model_calls: model.calls, model_ms: model.ms, tiered_calls: model.tiered, tool_ms: turn.toolMs,
     }));
+    this.recordTurn(attachment.home, state === "error" ? turnRow(id, started, turn.steps, "failed", failure, cents)
+      : stopped ? turnRow(id, started, turn.steps, "stopped", "user_stopped", cents) : turnRow(id, started, turn.steps, "ok", undefined, cents));
     if (changes.length) link.finish(changes);
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, ...(run.quiet ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}) }));
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
