@@ -215,12 +215,13 @@ final class Remy {
 
     // MARK: the yes
 
-    /// His tap in the app. A yes for a step on another device is signed with
-    /// this iPhone's approval key, which asks for Face ID first.
+    /// His tap in the app is the yes. A question that carries an approval
+    /// challenge (buying or paying) is signed with this iPhone's approval key,
+    /// which asks for Face ID first.
     func answer(yes: Bool) {
         guard let confirm, !answering else { return }
         answering = true
-        if yes, confirm.remote {
+        if yes, confirm.approval != nil {
             Task { await approve(confirm) }
             return
         }
@@ -250,12 +251,12 @@ final class Remy {
     private func approve(_ confirm: Confirm) async {
         guard let approval = confirm.approval, let expires = Self.text(approval.expires) else {
             answering = false
-            notice = "Steps on another device can't be approved from the iPhone yet."
+            notice = "Remy couldn't read that question. Ask again."
             return
         }
         do {
             let install = try await Services.installID()
-            let context = try await ApprovalKey.authenticate(reason: "Approve this on your \(confirm.device.map(Self.deviceLabel) ?? "other device")")
+            let context = try await ApprovalKey.authenticate(reason: confirm.remote ? "Approve this on your \(confirm.device.map(Self.deviceLabel) ?? "other device")" : "Approve this payment")
             if !UserDefaults.standard.bool(forKey: "approvalKeyRegistered") {
                 guard let nonce = await registrationNonce() else { throw RemyError("Remy couldn't set up approvals. Try again.") }
                 let made = try ApprovalKey.registration(nonce: nonce, install: install, context: context)
