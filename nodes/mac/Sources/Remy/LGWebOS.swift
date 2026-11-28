@@ -157,9 +157,9 @@ enum LGWebOS {
             }), let id = app["id"]?.string, id.wholeMatch(of: #/[A-Za-z0-9._-]{1,200}/#) != nil else {
                 return .failed("I couldn’t find that app on the LG TV.")
             }
+            try active()
             if ["com.webos.app.discovery", "com.webos.app.lgstore"].contains(id),
                let ask = confirm("Open the LG app store? It can install or buy apps.", "open|\(id)") { return ask }
-            try active()
             _ = try await tv.request("system.launcher/launch", payload: ["id": .string(id)])
             let note = args["query"]?.string?.isEmpty == false || args["url"]?.string?.isEmpty == false
                 ? " LG remote control can open the app, but not that link or search." : ""

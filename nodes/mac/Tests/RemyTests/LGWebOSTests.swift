@@ -130,6 +130,21 @@ struct LGWebOSTests {
         #expect(LGWebOS.pointerResource("wss://192.168.1.64:3001/resources/example", host: host) == nil)
     }
 
+    @Test func theLGStoreIsNotLaunchedWithoutConsent() async throws {
+        let link = FakeLG([
+            #"{"id":"remy_1","type":"response","payload":{"returnValue":true,"apps":[{"id":"com.webos.app.discovery","title":"LG Content Store"}]}}"#,
+            #"{"id":"remy_2","type":"response","payload":{"returnValue":true}}"#,
+        ])
+        var session = LGWebOSProtocol(link: link)
+        let result = try await LGWebOS.command("tv_open", ["app": .string("LG Content Store")], tv: &session,
+                                              active: {}, confirm: { question, step in
+            #expect(step == "open|com.webos.app.discovery")
+            return NodeResult(ok: false, consent: question)
+        }, pointer: { _, _ in Issue.record("Opening the store went to the pointer") })
+        #expect(result.consent != nil)
+        #expect(await link.sent.compactMap { $0["uri"]?.string } == ["ssap://com.webos.applicationManager/listApps"])
+    }
+
     @Test func playbackUsesExplicitPlayAndPauseInsteadOfAnUnsupportedToggle() async throws {
         let link = FakeLG([
             #"{"id":"remy_1","type":"response","payload":{"returnValue":true}}"#,
