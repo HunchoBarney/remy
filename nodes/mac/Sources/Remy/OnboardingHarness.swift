@@ -24,7 +24,7 @@ enum OnboardingHarness {
         if film != nil {
             record(to: out)
         } else {
-            shots(to: out)
+            shots(to: out, recoveryOnly: arguments.contains("--recovery-only"))
         }
         exit(0)
     }
@@ -111,10 +111,18 @@ enum OnboardingHarness {
         while !done, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     }
 
-    private static func shots(to dir: URL) {
+    private static func shots(to dir: URL, recoveryOnly: Bool) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        logos()
         func first(_ model: Onboarding) -> AnyView { AnyView(OnboardingView(model: model).environment(\.onboardingDemoTime, 10)) }
+        let recovery = ("02c-sign-in-recovery", first(onboarding(0) {
+            $0.steps = [.signIn]
+            $0.recoveryMessage = "Your sign-in moved to another device at Nov 28, 1:42 PM. Contact the Remy team for a new invite code."
+        }), true)
+        if recoveryOnly {
+            saveShots([recovery], to: dir)
+            return
+        }
+        logos()
         func feedback(_ change: (FeedbackForm) -> Void) -> AnyView {
             let form = FeedbackForm(send: { _ in })
             change(form)
@@ -125,6 +133,7 @@ enum OnboardingHarness {
             ("01-invite", first(onboarding(0)), true),
             ("02-invite-error", first(onboarding(0) { $0.code = "REMY-7K2D-QX9P"; $0.codeError = Account.RedeemError.invalid.message() }), true),
             ("02b-link-code-used", first(onboarding(0) { $0.code = "K7Q-2XP"; $0.codeError = Account.RedeemError.usedUp.message(link: true) }), true),
+            recovery,
             ("03-microphone", first(onboarding(1)), true),
             ("04-microphone-allowed", first(onboarding(1, granted: [.microphone])), true),
             ("05-accessibility", first(onboarding(2)), true),
@@ -162,6 +171,10 @@ enum OnboardingHarness {
             ("18-feedback-sent", feedback { $0.text = typed; $0.sent = true }, false),
             ("19-feedback-error", feedback { $0.text = typed; $0.error = "Couldn't send. Try again." }, false),
         ]
+        saveShots(shots, to: dir)
+    }
+
+    private static func saveShots(_ shots: [(String, AnyView, Bool)], to dir: URL) {
         for (name, view, chrome) in shots {
             for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 let frame = Frame(appearance: NSAppearance(named: appearance)!, chrome: chrome)

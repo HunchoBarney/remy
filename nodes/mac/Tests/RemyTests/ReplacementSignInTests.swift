@@ -1,0 +1,57 @@
+import XCTest
+@testable import Remy
+
+final class ReplacementSignInTests: XCTestCase {
+    @MainActor
+    func testInterruptedRedeemReusesThePersistedCandidateWithoutReplacingTheOldToken() async throws {
+        var items = ["install-token": "retired", "device-key": "wrapped-key", "other-item": "keep"]
+        var minted = 0
+        var attempts = [String]()
+        let recovery = ReplacementSignIn(
+            read: { items[$0] },
+            write: { items[$0] = $1; return true },
+            isMoved: { $0 == "retired" },
+            mint: { minted += 1; return "jv1_candidate" },
+            redeem: { (code, token) async throws(Account.RedeemError) in
+                XCTAssertEqual(code, "23456789")
+                XCTAssertEqual(items["install-token"], "retired")
+                XCTAssertTrue(items["install-token-recovery"]?.hasSuffix("." + token) == true)
+                attempts.append(token)
+                if attempts.count == 1 { throw .unreachable }
+            }
+        )
+
+        do {
+            try await recovery.signIn("REMY-2345-6789")
+            XCTFail("The missing response must not adopt the token")
+        } catch {
+            guard case .unreachable = error else { return XCTFail("Unexpected recovery error") }
+        }
+        XCTAssertEqual(items["install-token"], "retired")
+        try await recovery.signIn("  REMY-2345-6789\n")
+        XCTAssertEqual(minted, 1)
+        XCTAssertEqual(attempts, ["jv1_candidate", "jv1_candidate"])
+        XCTAssertEqual(items["install-token"], "jv1_candidate")
+        XCTAssertEqual(items["device-key"], "wrapped-key")
+        XCTAssertEqual(items["other-item"], "keep")
+    }
+
+    @MainActor
+    func testDoesNotSpendAnInviteBeforeSavingTheCandidateOrAcceptALinkCode() async {
+        var minted = 0
+        let recovery = ReplacementSignIn(
+            read: { $0 == "install-token" ? "retired" : nil },
+            write: { _, _ in false },
+            isMoved: { _ in true },
+            mint: { minted += 1; return "jv1_candidate" },
+            redeem: { _, _ in XCTFail("An unrecorded attempt can't send a redeem") }
+        )
+        for code in ["K7Q2XP", "K7Q!2XP", "REMY-2345-6789"] {
+            do {
+                try await recovery.signIn(code)
+                XCTFail("The recovery should fail before redeeming")
+            } catch {}
+        }
+        XCTAssertEqual(minted, 1)
+    }
+}
