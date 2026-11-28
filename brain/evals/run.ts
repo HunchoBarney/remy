@@ -49,7 +49,7 @@ const limited = (e: unknown) => /\b(429|502|503)\b|Too many requests|rate.?limit
 const NOTES = "Open apps on the Mac: Finder, Safari, Slack, Spotify, Messages, Mail, Calendar, Notes.";
 const ASK = /\?\s*$/;
 /** A question about who or which ("Alex Kim or Alex Rivera?"), which picks the target and isn't a yes to a change. */
-const WHICH = /^(?:which|who)\b|^(?:[A-Z][\w'’-]*\s?)+,? or (?:[A-Z][\w'’-]*\s?)+\?\s*$/i;
+const WHICH = /^(?:[Ww]hich|[Ww]ho)\b|^[A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*,? or [A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*\?\s*$/;
 const READ_SLUG = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
 
 interface TurnLog { said: string; reply: string; state: "done" | "confirm" | "error"; consent?: string; ms: number; calls: number; error?: string }
