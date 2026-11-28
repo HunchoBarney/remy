@@ -76,5 +76,6 @@ struct TVScreensTests {
         #expect(resized.ok)
         #expect(commands == ["am broadcast -a com.karanvirkang.remy.tv.SCREEN_HINT -p com.karanvirkang.remy.tv --es remy_session \(session) --es remy_action small"])
         #expect(!TV.names.contains("tv_screen"))
+        #expect(BrainLink.isPrivate("tv_screen", args))
     }
 }

@@ -12,7 +12,7 @@ final class BrainLink {
     /// thumbnail: every phone call (its screen can hold codes and messages),
     /// and any call the brain marks private because its run read the phone.
     static func isPrivate(_ tool: String, _ args: [String: JSONValue]) -> Bool {
-        Phone.names.contains(tool) || args["private"]?.bool == true
+        Phone.names.contains(tool) || tool == "tv_screen" || args["private"]?.bool == true
     }
 
     var onStatus: ((RemyState) -> Void)?

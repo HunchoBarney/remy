@@ -29,7 +29,7 @@ enum TVScreens {
             if action == .launch {
                 let installed = try await shell("pm path \(package)")
                 guard installed.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix("package:") }) else {
-                    return .failed("Remy Screens is not installed on the Fire TV. Install it from TV setup first.")
+                    return .failed("Remy Screens is not installed on the Fire TV.")
                 }
             }
             try Task.checkCancellation()

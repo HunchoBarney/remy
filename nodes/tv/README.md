@@ -21,7 +21,9 @@ test (`:app:connectedDebugAndroidTest`) uses an isolated Android Keystore
 profile and a fake token, not the network. Run it only on a disposable test
 target. Debug APKs and signing material are local only; do not use a debuggable
 build for an enrolled household receiver. `assembleRelease` produces an
-unsigned APK. Signing and installation belong to the Mac launch/install work.
+unsigned APK. The Mac can open an already-installed receiver; it does not
+bundle or install an APK. Signing and owner-approved installation are
+separate work. Leave the brain's `SCREENS` flag off in production.
 
 ## Enrollment and sender pin
 
