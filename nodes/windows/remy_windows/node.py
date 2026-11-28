@@ -15,7 +15,12 @@ only the person's own hardware input can answer. Only a tap on Yes sends
 `confirm.answer {id, yes: true, action}`, echoing `action` exactly. A
 payment needs Windows Hello (KAR-292), so it's declined. A malformed confirm
 is declined, an expired one closes, and an answer for an id that isn't open
-does nothing. A spoken yes never counts."""
+does nothing. A spoken yes never counts.
+
+Each connect carries a fresh proof from this PC's TPM device key when it has
+one (devicekey.py). The brain refusing it (401 device_proof_*) gets one retry
+with a new challenge, then the node waits in relink_required: the key is gone
+and only signing in again with a new code fixes it."""
 
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ from urllib.parse import urlsplit
 from websockets.asyncio.client import connect as _connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from . import devicekey
 from .surface import Surface
 from .token import USER_AGENT
 from .tools import TOOLS, Call, Result, ToolBox, failed, strip_reserved
@@ -114,7 +120,8 @@ class connect(_connect):
 
 class Node:
     def __init__(self, url: str, token: Callable[[], str], toolbox: ToolBox, surface: Surface,
-                 name: str, time_zone: str, ssl_context: Any = None):
+                 name: str, time_zone: str, ssl_context: Any = None,
+                 device_key: devicekey.DeviceKey | None = None, http: devicekey.Http = devicekey.brain_request):
         self.url = check_brain_url(url)
         self.token = token
         self.toolbox = toolbox
@@ -122,6 +129,9 @@ class Node:
         self.name = name
         self.time_zone = time_zone
         self.ssl_context = ssl_context
+        self.device_key = device_key
+        self.http = http
+        self._proof_retried = False
         self.ws = None
         self.state = "connecting"
         self.calls: dict[str, tuple[Call, asyncio.Task]] = {}
@@ -166,7 +176,21 @@ class Node:
         """One connection; returns (seconds to wait before the next, or None to wait for reconnect_now,
         and the next backoff)."""
         self._set_state("connecting")
-        kwargs: dict[str, Any] = {"additional_headers": {"Authorization": f"Bearer {self.token()}"},
+        token = self.token()
+        headers = {"Authorization": f"Bearer {token}"}
+        if self.device_key is not None:
+            try:
+                headers.update(await asyncio.to_thread(devicekey.node_headers, devicekey.http_base(self.url), token,
+                                                       self.device_key, self.http))
+            except devicekey.SignedOut:
+                log.info("brain refused the install token at challenge")
+                self._set_state("revoked")
+                return 600, delay
+            except devicekey.DeviceKeyError as error:
+                log.info("device proof failed: %s", type(error).__name__)
+                self._set_state("offline")
+                return delay, min(delay * 2, 60)
+        kwargs: dict[str, Any] = {"additional_headers": headers,
                                   "open_timeout": 15, "ping_interval": 20, "max_size": 8 * 2**20,
                                   "user_agent_header": USER_AGENT}
         if urlsplit(self.url).scheme == "wss":
@@ -181,6 +205,7 @@ class Node:
                     if message.get("type") == "ready" and not ready:
                         ready = True
                         delay = 1.0
+                        self._proof_retried = False
                         self._replaced = 0
                         self._set_state("connected")
                     self._handle(message)
@@ -191,6 +216,15 @@ class Node:
             if status == 403 and "invite_required" in body:
                 self._set_state("invite_required")
                 return 60, delay
+            if status == 401 and "device_proof_invalid" in body and not self._proof_retried:
+                self._proof_retried = True
+                return 0, delay
+            if status == 401 and any(refusal in body for refusal in
+                                     ("device_proof_invalid", "device_proof_required", "device_key_required")):
+                log.warning("brain refused the device key; sign in again")
+                self._proof_retried = False
+                self._set_state(devicekey.RELINK)
+                return None, delay
             self._set_state("error", f"HTTP {status}")
             return delay, min(delay * 2, 60)
         except ConnectionClosed as error:
