@@ -67,9 +67,9 @@ Add only these billing settings:
 }
 ```
 
-Build in a dedicated checkout with `BILLING_PREVIEW_BUILD=1` so static
-responses also carry `X-Robots-Tag: noindex, nofollow`. The Vite plugin uses
-the selected config to generate the artifact config. Inspect it before
+Build in a dedicated checkout. The Vite plugin uses the selected config to
+generate the artifact config, and `STAGING_BILLING: "stripe-test"` marks
+static and dynamic responses `X-Robots-Tag: noindex, nofollow`. Inspect the artifact before
 `wrangler versions upload --preview-alias gate4` to make sure it names the
 isolated Worker and has no routes or production resources. Do not activate
 the version. Use the exact preview URL Wrangler returns for the staging
@@ -89,7 +89,7 @@ Stripe URL on 200, translates 410 to expired/used, and allows only
 open a fresh Home link and choose Manage or cancel plan. Other upstream
 failure details stay private. Do not add analytics, tag managers, or other
 third-party scripts to the billing page or preview. Test with the fake binding using
-`node --experimental-strip-types --test tests/staging-billing.test.mjs`. No
+`node --experimental-strip-types --test tests/*.test.mjs`. No
 live charge or Stripe credentials are needed for these tests.
 
 ## Rules

@@ -16,9 +16,13 @@ export const billingHeaders = {
   "X-Robots-Tag": "noindex, nofollow",
 };
 
+export function isStagingBillingPreview(env: StagingBillingEnv) {
+  return env.STAGING_BILLING === "stripe-test";
+}
+
 export function getBillingBrain(env: StagingBillingEnv) {
   if (
-    env.STAGING_BILLING === "stripe-test" &&
+    isStagingBillingPreview(env) &&
     typeof env.BILLING_BRAIN?.fetch === "function"
   ) {
     return env.BILLING_BRAIN;
