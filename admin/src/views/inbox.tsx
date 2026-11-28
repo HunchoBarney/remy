@@ -49,7 +49,7 @@ export function InboxView() {
   const { data, error, reload } = useResource<Inbox>("/api/inbox");
   const { params } = useRoute();
   const focus = params.get("id");
-  const [request, setRequest] = useState<string>();
+  const [request, setRequest] = useState<{ id: string; home?: string }>();
   const [fresh, setFresh] = useState<Set<string>>();
   useEffect(() => {
     if (!data?.newCrashes || fresh) return;
@@ -71,7 +71,7 @@ export function InboxView() {
         className="lg:col-span-2"
       >
         <ul className="mt-3 border-t border-line">
-          {data.feedback.map((note) => <Note key={note.id} note={note} focused={note.id === focus} onRead={() => read([note.id])} onRequest={setRequest} />)}
+          {data.feedback.map((note) => <Note key={note.id} note={note} focused={note.id === focus} onRead={() => read([note.id])} onRequest={(id) => setRequest({ id, home: note.home })} />)}
         </ul>
         {!data.feedback.length && <Empty>No feedback yet</Empty>}
       </Card>
@@ -86,7 +86,7 @@ export function InboxView() {
         </ul>
         {!data.crashes.length && <Empty>No crashes</Empty>}
       </Card>
-      {request && <RequestCard key={request} id={request} onClose={() => setRequest(undefined)} />}
+      {request && <RequestCard key={`${request.home} ${request.id}`} id={request.id} home={request.home} onClose={() => setRequest(undefined)} />}
     </div>
   );
 }

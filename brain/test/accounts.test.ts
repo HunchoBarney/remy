@@ -294,6 +294,16 @@ test("revoking an account deletes the feedback it sent and keeps everyone else's
   assert.deepEqual(sql.exec("SELECT text, home FROM feedback").toArray().map((row) => [row.text, row.home]), [["from the owner", OWNER]]);
 });
 
+test("a revoke whose wipe fails has already deleted the account's feedback (J1)", async () => {
+  const { sql, deps, call, invite } = brain();
+  const { code, account } = await invite();
+  await call("POST", "/v1/account/redeem", install(1), { code });
+  assert.equal((await call("POST", "/v1/feedback", install(1), { text: "from the tester" })).status, 201);
+  deps.wipe = async () => { throw new Error("composio down"); };
+  assert.equal((await call("POST", `/admin/accounts/${account.id}/revoke`, ADMIN)).status, 502);
+  assert.deepEqual(sql.exec("SELECT home FROM feedback").toArray(), []);
+});
+
 test("codes are stored only as their hash", async () => {
   const { sql, invite } = brain();
   const { code } = await invite();

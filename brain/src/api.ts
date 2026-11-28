@@ -310,13 +310,13 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (!deps.accounts.revoke(id)) return error(404, "not_found");
     const installs = deps.accounts.strays(id);
     const failed = await revokeAll(deps.admission, installs);
+    deps.inbox.forget(id);
     try {
       await (deps.wipe ?? deps.signOut)?.(id);
     } catch {
       return error(502, "wipe_failed");
     }
     deps.requests?.stats.forget(id);
-    deps.inbox.forget(id);
     return json({ id, revoked: true, installs: installs.length - failed, failed });
   }
   const plan = /^\/admin\/accounts\/([^/]+)\/plan$/.exec(pathname);
