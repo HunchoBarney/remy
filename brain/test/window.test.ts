@@ -1879,3 +1879,34 @@ test("JARA-139-12: model calls checked at once can't all pass under the cap: eac
   await shared.get().spendCharge(tester, 2 - 5);
   assert.equal(shared.spend.usage(DEFAULT_CAPS).homes[0].cents, 201);
 });
+
+test("JARA-139-07: a home over its day can still disconnect an app and forget its memory, since deletes aren't refused", async () => {
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${url}`);
+    if (String(url).startsWith("https://api.supermemory.ai")) return Response.json({});
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [] });
+    if (path.startsWith("/connected_accounts?")) return Response.json({ items: [{ id: "ca1", toolkit: { slug: "gmail" } }] });
+    if (method === "DELETE") return Response.json({});
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const shared = directory();
+    const spent = "acct_" + "4".repeat(20);
+    shared.spend.charge(spent, DEFAULT_CAPS.home);
+    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", SUPERMEMORY_API_KEY: "sm", DIRECTORY: shared });
+    ws.serializeAttachment({ home: spent });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    await say({ type: "apps.disconnect", id: "d1", slug: "gmail" });
+    assert.ok(calls.includes("DELETE https://backend.composio.dev/api/v3.1/connected_accounts/ca1"), calls.join("\n"));
+    assert.equal(sent.find((message) => message.id === "d1")?.type, "apps");
+    await say({ type: "memory.forget", id: "m1", ids: "all" });
+    assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
+  } finally {
+    globalThis.fetch = original;
+  }
+});

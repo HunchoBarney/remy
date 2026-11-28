@@ -322,9 +322,11 @@ export class Home extends DurableObject<Env> {
     return forecast;
   }
 
-  /** The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window. */
-
-  private async apps(home: string | undefined): Promise<ComposioApps | undefined> {
+  /**
+   * The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window.
+   * Its calls are metered unless `metered` is false, which only a disconnect uses, so a capped home can still revoke an app.
+   */
+  private async apps(home: string | undefined, metered = true): Promise<ComposioApps | undefined> {
     if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
     let key = await this.ctx.storage.get<string>("appsKey");
     if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
@@ -332,7 +334,7 @@ export class Home extends DurableObject<Env> {
     return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
-    }, this.metered("composio", home), callback);
+    }, metered ? this.metered("composio", home) : undefined, callback);
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -386,9 +388,11 @@ export class Home extends DurableObject<Env> {
   /**
    * `fetch` for one of the home's paid services, which takes one of its metered calls first (src/spend.ts) and
    * refuses once the home's or the beta's day is used up. Calls are taken from the Directory CALL_BLOCK at a time.
+   * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
    */
   private metered(service: Service, home: string): typeof fetch {
     return async (input, init) => {
+      if (init?.method === "DELETE") return fetch(input, init);
       const day = new Date().toISOString().slice(0, 10);
       let held = this.allowances.get(service);
       if (!held || held.day !== day || held.left <= 0) {
@@ -647,7 +651,7 @@ export class Home extends DurableObject<Env> {
           : { type: "apps.connect", id: message.id, url: connection.url });
       }
       case "apps.disconnect": {
-        const apps = await this.apps(home);
+        const apps = await this.apps(home, false);
         if (apps) await apps.disconnect(String(message.slug ?? ""));
         this.feed.invalidate(String(message.slug ?? ""));
         this.calendar.invalidate(String(message.slug ?? ""));
