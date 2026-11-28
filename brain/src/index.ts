@@ -520,7 +520,7 @@ export class Directory extends DurableObject<Env> {
       admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
-      reverify: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install),
+      reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
       links: this.links,
       askJoin: (ask) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(this.offer(ask)),
       setPlan: (id, plan) => {
@@ -675,6 +675,7 @@ export class Home extends DurableObject<Env> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket only\n", { status: 426 });
     const install = request.headers.get(BILLING) ?? undefined;
     const node = install ? await sha256(install) : undefined;
+    if (node && await this.ctx.storage.get(`retiredNode:${node}`)) return new Response("Install moved\n", { status: 403 });
     for (const old of this.ctx.getWebSockets()) {
       if (attached(old).node !== node) continue;
       this.dropped(old);
@@ -882,8 +883,9 @@ export class Home extends DurableObject<Env> {
     ws.close(4003, "signed out");
   }
 
-  /** An install's device key was reset: its sockets close at once, so none stays marked as keyed without a key. */
-  async reverify(node: string): Promise<void> {
+  /** Closes sockets after a key reset or re-link. A re-link also refuses upgrades the Worker already authorized. */
+  async reverify(node: string, retired = false): Promise<void> {
+    if (retired) await this.ctx.storage.put(`retiredNode:${node}`, true);
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
       this.dropped(ws);

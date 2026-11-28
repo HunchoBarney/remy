@@ -47,7 +47,8 @@ function brain() {
     checkInstall: async (sent) => (revoked.has(await sha256(sent)) ? 401 : 200), accounts: new Accounts(sql), devices: new DeviceKeys(sql),
     approvals: new ApprovalKeys(sql), passkeys: new OwnerPasskeys(sql), inbox: new Inbox(sql), admission: admission as never,
     deviceRelinkUntil: new Date(Date.now() + 60_000).toISOString(),
-    notify: async (home, text) => { notices.push(`${home}: ${text}`); }, reverify: async (_home, install) => { closed.push(install); },
+    notify: async (home, text) => { notices.push(`${home}: ${text}`); },
+    reverify: async (_home, install, retired) => { if (retired) closed.push(install); },
   };
   const call = async (path: string, sent: string, init: { body?: unknown; headers?: Record<string, string> } = {}) => {
     const reply = await api(new Request(`https://brain${path}`, {

@@ -40,7 +40,7 @@ export interface ApiDeps {
   /** Asks the device that minted a link to Allow or Deny the install that redeemed it. */
   askJoin?(ask: JoinAsk): Promise<void>;
   /** Closes an install's sockets in its home after its device key was reset, so it connects again with a proof. */
-  reverify?(home: string, install: string): Promise<void>;
+  reverify?(home: string, install: string, retired?: boolean): Promise<void>;
   /** Puts an account on a paid plan (src/plans.ts), or back on the beta's caps with null; false when there's no such account. */
   setPlan?(id: string, plan: Plan | null): boolean;
   /** The plan an account is on (src/spend.ts), which its installs carry at jarvis-keys; null on no plan. */
@@ -134,7 +134,7 @@ async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<
     deps.devices.forget([code.install]);
     await dropApprovals(deps, [code.install]);
     try {
-      await deps.reverify(code.home, code.install);
+      await deps.reverify(code.home, code.install, true);
     } catch {
       console.error(JSON.stringify({ event: "reverify_failed" }));
       return error(503, "unavailable");
