@@ -1,0 +1,29 @@
+[project]
+name = "remy-windows"
+version = "0.1.0"
+description = "Remy's Windows node: runs the brain's tool calls on this PC with a visible agent cursor."
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "websockets==15.0.1",
+    "PySide6-Essentials==6.9.1",
+    "pywinauto==0.6.9",
+    "pillow==11.3.0",
+    "truststore==0.10.1",
+    "tzlocal==5.3.1",
+]
+
+[project.scripts]
+remy-node = "remy_windows.__main__:main"
+
+[dependency-groups]
+dev = ["pytest==8.4.1"]
+
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["remy_windows"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

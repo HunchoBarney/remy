@@ -1,0 +1,81 @@
+"""Checks on the real desktop. They move the mouse only onto Remy's own
+prompt and read the screen, so they're opt-in: REMY_DESKTOP_TESTS=1."""
+
+from __future__ import annotations
+
+import os
+import time
+
+from conftest import desktop_only
+
+from remy_windows import desktop
+
+
+def _qt():
+    from PySide6.QtWidgets import QApplication
+
+    desktop.make_dpi_aware()
+    return QApplication.instance() or QApplication([])
+
+
+def _pump(app, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+@desktop_only
+def test_screenshot_is_the_primary_display_at_logical_size():
+    from PIL import Image
+    import io
+
+    image = Image.open(io.BytesIO(desktop.screenshot_png()))
+    assert image.size == desktop.primary_logical()
+
+
+@desktop_only
+def test_start_menu_lists_notepad():
+    assert any(name == "Notepad" for name, _ in desktop.start_apps())
+
+
+@desktop_only
+def test_the_agent_cursor_is_click_through():
+    from remy_windows.ui import CursorWindow
+
+    app = _qt()
+    cursor = CursorWindow(0, "Search")
+    cursor.point_to(400, 400, "move")
+    _pump(app, 0.5)
+    window = desktop.window_at(400, 400)
+    cursor.close()
+    assert window is None or window.pid != os.getpid()
+
+
+@desktop_only
+def test_the_consent_prompt_ignores_injected_clicks_and_keys():
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QPushButton
+
+    from remy_windows.ui import PromptWindow
+
+    app = _qt()
+    answers = []
+    prompt = PromptWindow("Pressing “Send” sends this to other people. Send it?", "Test", 0, answers.append)
+    prompt.show_centered()
+    _pump(app, 0.6)
+    yes = next(b for b in prompt.findChildren(QPushButton) if b.text() == "Yes")
+    center = yes.mapToGlobal(QPoint(yes.width() // 2, yes.height() // 2))
+    scale = desktop.primary_scale()
+    desktop.click(center.x(), center.y())
+    _pump(app, 0.6)
+    assert answers == []
+    front = desktop.foreground()
+    if front and front.pid == os.getpid():
+        desktop.press(["y"])
+        _pump(app, 0.6)
+        assert answers == []
+    prompt._answered = True
+    prompt.close()
+    _pump(app, 0.2)
+    assert scale > 0

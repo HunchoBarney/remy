@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import os
+from typing import Any
+
+import pytest
+
+from remy_windows.policy import WindowInfo
+from remy_windows.surface import Surface
+from remy_windows.tools import ToolBox
+
+OWN_PID = 4242
+NOTEPAD = WindowInfo(pid=100, process="Notepad.exe", class_name="Notepad", title="Untitled - Notepad")
+
+
+class FakeDesktop:
+    """The desktop module's surface, recording input instead of sending it."""
+
+    OWN_PID = OWN_PID
+
+    def __init__(self):
+        self.actions: list[tuple] = []
+        self.at: WindowInfo | None = NOTEPAD
+        self.front: WindowInfo | None = NOTEPAD
+        self.label = ""
+        self.focused = ("Text editor", False)
+        self.windows: list[tuple[int, WindowInfo]] = [(1, NOTEPAD)]
+        self.apps = [("Notepad", "notepad-id"), ("Google Chrome", "chrome-id"), ("Uninstall Chrome", "x")]
+        self.on_window_at = None
+
+    def primary_logical(self):
+        return 1920, 1080
+
+    def screenshot_png(self):
+        from PIL import Image
+
+        out = io.BytesIO()
+        Image.new("RGB", (1920, 1080), "white").save(out, format="PNG")
+        return out.getvalue()
+
+    def window_at(self, x, y):
+        if self.on_window_at:
+            self.on_window_at()
+        return self.at
+
+    def foreground(self):
+        return self.front
+
+    def element_label_at(self, x, y):
+        return self.label
+
+    def focused_element(self):
+        return self.focused
+
+    def vk_for(self, name):
+        from remy_windows import desktop
+
+        return desktop.vk_for(name)
+
+    def move(self, x, y):
+        self.actions.append(("move", x, y))
+
+    def click(self, x, y, button="left", count=1):
+        self.actions.append(("click", x, y, button, count))
+
+    def scroll(self, x, y, dx, dy):
+        self.actions.append(("scroll", x, y, dx, dy))
+
+    def drag(self, points):
+        self.actions.append(("drag", tuple(points)))
+
+    def press(self, keys):
+        self.actions.append(("press", tuple(keys)))
+
+    def type_text(self, text):
+        self.actions.append(("type", text))
+
+    def media(self, key):
+        self.actions.append(("media", key))
+
+    def top_windows(self):
+        return list(self.windows)
+
+    def is_window(self, hwnd):
+        return any(h == hwnd for h, _ in self.windows)
+
+    def window_info(self, hwnd):
+        return next(i for h, i in self.windows if h == hwnd)
+
+    def focus(self, hwnd):
+        self.actions.append(("focus", hwnd))
+        self.front = self.window_info(hwnd)
+        return True
+
+    def start_apps(self):
+        return list(self.apps)
+
+    def launch(self, path):
+        self.actions.append(("launch", path))
+        self.windows.insert(0, (99, WindowInfo(pid=7, process="notepad.exe", title="Untitled - Notepad")))
+
+    def open_url(self, url):
+        self.actions.append(("open_url", url))
+
+
+class ScriptedSurface(Surface):
+    """Answers consent prompts as told: "yes", "no" or "hold" (never answers)."""
+
+    def __init__(self, answer: str = "yes"):
+        self.answer = answer
+        self.asked: list[tuple[str, str]] = []
+        self.closed: list[str] = []
+        self.cursors: list[tuple] = []
+        self.hidden: list[str] = []
+        self.rects: list = []
+        self.states: list[str] = []
+
+    def show_cursor(self, run, slot, label, x, y, action):
+        self.cursors.append((run, slot, label, x, y, action))
+
+    def hide_cursor(self, run):
+        self.hidden.append(run)
+
+    def ask(self, call_id, prompt, label, slot, answer):
+        self.asked.append((call_id, prompt))
+        if self.answer != "hold":
+            answer(self.answer == "yes")
+
+    def close_prompt(self, call_id):
+        self.closed.append(call_id)
+
+    def prompt_rects(self):
+        return list(self.rects)
+
+    def set_state(self, state, detail=""):
+        self.states.append(state)
+
+
+async def direct(fn, *args):
+    return fn(*args)
+
+
+def make_toolbox(surface=None, desktop=None) -> ToolBox:
+    toolbox = ToolBox(surface or ScriptedSurface(), desktop=desktop or FakeDesktop(), own_pid=OWN_PID, run_on=direct)
+    toolbox.GLIDE_S = 0
+    return toolbox
+
+
+def run(coro, timeout: float = 30) -> Any:
+    return asyncio.run(asyncio.wait_for(coro, timeout))
+
+
+desktop_only = pytest.mark.skipif(os.environ.get("REMY_DESKTOP_TESTS") != "1",
+                                  reason="moves the real mouse; set REMY_DESKTOP_TESTS=1")

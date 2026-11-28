@@ -1,0 +1,407 @@
+"""This PC's hands and eyes: Win32 input (SendInput), screen capture, windows
+and UI Automation reads. Coordinates in and out are the primary display's
+logical pixels, the same space the screenshot is in.
+
+Every function here must run on the desktop thread (see tools.DesktopThread):
+UI Automation is COM, and one thread keeps input in order.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import io
+import os
+import time
+from ctypes import wintypes
+
+from .policy import WindowInfo
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+shcore = ctypes.WinDLL("shcore")
+dwmapi = ctypes.WinDLL("dwmapi")
+
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.BringWindowToTop.argtypes = [wintypes.HWND]
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HMONITOR
+user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
+user32.VkKeyScanW.restype = ctypes.c_short
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                ctypes.POINTER(wintypes.DWORD)]
+dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+
+OWN_PID = os.getpid()
+
+
+def make_dpi_aware() -> None:
+    """Per-monitor v2, so Win32 reports physical pixels. Qt asks for the same."""
+    if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+        shcore.SetProcessDpiAwareness(2)
+
+
+# ---------------------------------------------------------------- display
+
+def primary_scale() -> float:
+    monitor = user32.MonitorFromPoint(wintypes.POINT(0, 0), 1)
+    dpi_x, dpi_y = ctypes.c_uint(), ctypes.c_uint()
+    if shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)) != 0:
+        return 1.0
+    return dpi_x.value / 96
+
+
+def primary_physical() -> tuple[int, int]:
+    return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+
+def primary_logical() -> tuple[int, int]:
+    width, height = primary_physical()
+    scale = primary_scale()
+    return round(width / scale), round(height / scale)
+
+
+def to_physical(x: float, y: float) -> tuple[int, int]:
+    scale = primary_scale()
+    width, height = primary_physical()
+    return (min(max(round(x * scale), 0), width - 1), min(max(round(y * scale), 0), height - 1))
+
+
+def screenshot_png() -> bytes:
+    """The primary display at its logical resolution, as PNG. Layered windows
+    (Remy's cursor overlay) aren't captured, and the consent prompt excludes
+    itself from capture, so the brain never sees either."""
+    from PIL import ImageGrab
+
+    width, height = primary_physical()
+    image = ImageGrab.grab(bbox=(0, 0, width, height), all_screens=False)
+    logical = primary_logical()
+    if image.size != logical:
+        image = image.resize(logical)
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
+# ---------------------------------------------------------------- windows
+
+def _text(hwnd: int) -> str:
+    length = user32.GetWindowTextLengthW(hwnd)
+    buffer = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buffer, length + 1)
+    return buffer.value
+
+
+def _class(hwnd: int) -> str:
+    buffer = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buffer, 256)
+    return buffer.value
+
+
+def _pid(hwnd: int) -> int:
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def process_name(pid: int) -> str:
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return ""
+        return os.path.basename(buffer.value)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def window_info(hwnd: int | None) -> WindowInfo | None:
+    if not hwnd:
+        return None
+    pid = _pid(hwnd)
+    return WindowInfo(pid=pid, process=process_name(pid), class_name=_class(hwnd), title=_text(hwnd))
+
+
+def root_window_at(x: float, y: float) -> int | None:
+    px, py = to_physical(x, y)
+    hwnd = user32.WindowFromPoint(wintypes.POINT(px, py))
+    return user32.GetAncestor(hwnd, 2) if hwnd else None
+
+
+def window_at(x: float, y: float) -> WindowInfo | None:
+    return window_info(root_window_at(x, y))
+
+
+def foreground() -> WindowInfo | None:
+    return window_info(user32.GetForegroundWindow())
+
+
+def _cloaked(hwnd: int) -> bool:
+    value = ctypes.c_int(0)
+    dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(value), ctypes.sizeof(value))
+    return value.value != 0
+
+
+def top_windows() -> list[tuple[int, WindowInfo]]:
+    """Visible app windows, front to back, other than Remy's own."""
+    found: list[int] = []
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def collect(hwnd, _):
+        if (user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4) and not _cloaked(hwnd)
+                and not user32.GetWindowLongW(hwnd, -20) & 0x80 and user32.GetWindowTextLengthW(hwnd) > 0):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(callback(collect), 0)
+    windows = []
+    for hwnd in found:
+        info = window_info(hwnd)
+        if info and info.pid != OWN_PID and info.class_name not in ("Progman", "WorkerW"):
+            windows.append((hwnd, info))
+    return windows
+
+
+def is_window(hwnd: int) -> bool:
+    return bool(user32.IsWindow(hwnd))
+
+
+def focus(hwnd: int) -> bool:
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)
+    # Windows lets a process take the foreground right after it sent input; an Alt tap is the usual way.
+    _send(_key(VK["alt"], up=False), _key(VK["alt"], up=True))
+    user32.SetForegroundWindow(hwnd)
+    user32.BringWindowToTop(hwnd)
+    for _ in range(10):
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+# ---------------------------------------------------------------- UI Automation
+
+_LABELLED_PARENTS = {"Button", "Hyperlink", "MenuItem", "SplitButton", "ListItem", "TabItem", "CheckBox"}
+
+
+def element_label_at(x: float, y: float) -> str:
+    """The name of the control under the point: what a click there presses."""
+    from pywinauto.uia_element_info import UIAElementInfo
+
+    px, py = to_physical(x, y)
+    try:
+        element = UIAElementInfo.from_point(px, py)
+        name, kind = (element.name or "").strip(), element.control_type
+        if kind in ("Text", "Image", "Group", "Custom") or not name:
+            parent = element.parent
+            for _ in range(2):
+                if parent is None:
+                    break
+                if parent.control_type in _LABELLED_PARENTS and parent.name:
+                    return parent.name.strip()
+                parent = parent.parent
+        return name
+    except Exception:
+        return ""
+
+
+def focused_element() -> tuple[str, bool]:
+    """The focused control's name and whether it's a password box."""
+    from pywinauto.uia_defines import IUIA
+    from pywinauto.uia_element_info import UIAElementInfo
+
+    try:
+        raw = IUIA().get_focused_element()
+        if raw is None:
+            return "", False
+        element = UIAElementInfo(raw)
+        return (element.name or "").strip(), bool(raw.CurrentIsPassword)
+    except Exception:
+        return "", False
+
+
+# ---------------------------------------------------------------- input
+
+class _MouseInput(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _KeybdInput(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _HardwareInput(ctypes.Structure):
+    _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
+
+
+class _InputUnion(ctypes.Union):
+    _fields_ = [("mi", _MouseInput), ("ki", _KeybdInput), ("hi", _HardwareInput)]
+
+
+class _Input(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _InputUnion)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_Input), ctypes.c_int]
+
+VK = {
+    "backspace": 0x08, "tab": 0x09, "enter": 0x0D, "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "pause": 0x13,
+    "capslock": 0x14, "escape": 0x1B, "space": 0x20, "pageup": 0x21, "pagedown": 0x22, "end": 0x23,
+    "home": 0x24, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "printscreen": 0x2C, "insert": 0x2D,
+    "delete": 0x2E, "win": 0x5B, "apps": 0x5D, "menu": 0x5D,
+    "volume_mute": 0xAD, "volume_down": 0xAE, "volume_up": 0xAF, "media_next": 0xB0, "media_previous": 0xB1,
+    "media_play_pause": 0xB3,
+    **{f"f{n}": 0x6F + n for n in range(1, 25)},
+}
+_EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5D,
+             0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB3}
+
+
+def _key(vk: int, up: bool) -> _Input:
+    flags = (0x2 if up else 0) | (0x1 if vk in _EXTENDED else 0)
+    return _Input(type=1, u=_InputUnion(ki=_KeybdInput(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0)))
+
+
+def _unicode(unit: int, up: bool) -> _Input:
+    return _Input(type=1, u=_InputUnion(ki=_KeybdInput(wVk=0, wScan=unit, dwFlags=0x4 | (0x2 if up else 0),
+                                                       time=0, dwExtraInfo=0)))
+
+
+def _mouse(flags: int, data: int = 0) -> _Input:
+    return _Input(type=0, u=_InputUnion(mi=_MouseInput(dx=0, dy=0, mouseData=data & 0xFFFFFFFF, dwFlags=flags,
+                                                       time=0, dwExtraInfo=0)))
+
+
+def _send(*events: _Input) -> None:
+    array = (_Input * len(events))(*events)
+    if user32.SendInput(len(events), array, ctypes.sizeof(_Input)) != len(events):
+        raise OSError(f"SendInput was blocked (error {ctypes.get_last_error()}).")
+
+
+def vk_for(name: str) -> tuple[int, bool]:
+    """A key name's virtual-key code, and whether a character needs Shift."""
+    if name in VK:
+        return VK[name], False
+    if len(name) == 1:
+        scan = user32.VkKeyScanW(name)
+        if scan != -1:
+            return scan & 0xFF, bool(scan & 0x100)
+    raise ValueError(f"Unknown key {name!r}.")
+
+
+def move(x: float, y: float) -> None:
+    px, py = to_physical(x, y)
+    user32.SetCursorPos(px, py)
+
+
+_BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
+
+
+def click(x: float, y: float, button: str = "left", count: int = 1) -> None:
+    down, up = _BUTTONS.get(button, _BUTTONS["left"])
+    move(x, y)
+    time.sleep(0.03)
+    for _ in range(count):
+        _send(_mouse(down), _mouse(up))
+        time.sleep(0.05)
+
+
+def drag(points: list[tuple[float, float]]) -> None:
+    move(*points[0])
+    time.sleep(0.05)
+    _send(_mouse(0x2))
+    try:
+        for point in points[1:]:
+            time.sleep(0.05)
+            move(*point)
+        time.sleep(0.05)
+    finally:
+        _send(_mouse(0x4))
+
+
+def scroll(x: float, y: float, dx: float, dy: float) -> None:
+    move(x, y)
+    if dy:
+        notches = max(1, min(25, round(abs(dy) / 100) or 1))
+        _send(_mouse(0x800, -120 * notches if dy > 0 else 120 * notches))
+    if dx:
+        notches = max(1, min(25, round(abs(dx) / 100) or 1))
+        _send(_mouse(0x1000, 120 * notches if dx > 0 else -120 * notches))
+
+
+# Apps that read key state as they handle each message (Notepad on Windows 11
+# among them) lose modifiers and repeat characters when a whole chord or word
+# arrives in one SendInput batch, so events go one at a time, a beat apart.
+KEY_GAP_S = 0.012
+
+
+def press(keys: list[str]) -> None:
+    """A chord: each key down in order, then up in reverse."""
+    codes = [vk for vk, _ in (vk_for(k) for k in keys)]
+    for vk in codes:
+        _send(_key(vk, False))
+        time.sleep(KEY_GAP_S)
+    for vk in reversed(codes):
+        _send(_key(vk, True))
+        time.sleep(KEY_GAP_S)
+
+
+def type_text(text: str) -> None:
+    """Each character as Unicode input, so any keyboard layout types it as written."""
+    for char in text.replace("\r\n", "\n"):
+        if char in "\n\t":
+            vk = VK["enter" if char == "\n" else "tab"]
+            _send(_key(vk, False), _key(vk, True))
+        else:
+            encoded = char.encode("utf-16-le")
+            units = [int.from_bytes(encoded[i:i + 2], "little") for i in range(0, len(encoded), 2)]
+            _send(*[_unicode(u, False) for u in units], *[_unicode(u, True) for u in units])
+        time.sleep(KEY_GAP_S)
+
+
+def media(key: str) -> None:
+    vk = VK["volume_" + key.split("_", 1)[1]] if key.startswith("volume_") else VK.get(
+        "volume_mute" if key == "mute" else "media_" + key)
+    if vk is None:
+        raise ValueError(f"Unknown media key {key!r}.")
+    _send(_key(vk, False), _key(vk, True))
+
+
+# ---------------------------------------------------------------- apps
+
+def start_apps() -> list[tuple[str, str]]:
+    """Every Start menu entry as (name, AppUserModelID or path), desktop and Store apps alike."""
+    import win32com.client
+
+    folder = win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder")
+    return [(item.Name, item.Path) for item in folder.Items()]
+
+
+def launch(app_path: str) -> None:
+    os.startfile("shell:AppsFolder\\" + app_path)
+
+
+def open_url(url: str) -> None:
+    os.startfile(url)
