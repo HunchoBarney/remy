@@ -12,6 +12,7 @@
 //   revoke-install <sha256>    unbind one install, the owner's included, revoke it at jarvis-keys and close its socket;
 //                              a unique prefix of the hash will do
 //   owner-code                 a one-time code (15 minutes) that signs one Mac in to the owner's home
+//   bind-owner <sha256>        put one install (its token's full SHA-256) in the owner's home as a developer, without a code
 //   admit [--dry]              the backfill: give every known install its tier at jarvis-keys and read it back
 //   feedback [--limit N]       the newest feedback
 //   crashes [--limit N]        the newest crash and hang reports
@@ -89,6 +90,9 @@ switch (command) {
     console.log(await call("POST", `/admin/installs/${matches[0].install}/revoke`));
     break;
   }
+  case "bind-owner":
+    console.log(await call("POST", `/admin/installs/${encodeURIComponent((rest[0] ?? "").toLowerCase())}/owner`));
+    break;
   case "owner-code": {
     const { code, expires } = await call("POST", "/admin/owner-code");
     console.log(`${code}  (signs one Mac in to the owner's home; good until ${new Date(expires).toISOString()})`);
@@ -119,6 +123,6 @@ switch (command) {
     console.log(JSON.stringify(await call("GET", `/admin/crashes/${encodeURIComponent(rest[0] ?? "")}`), null, 2));
     break;
   default:
-    console.error("Usage: admin.mjs invite [name] [--uses N] | accounts | usage | revoke <id> | installs [home] | revoke-install <sha256> | owner-code | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
+    console.error("Usage: admin.mjs invite [name] [--uses N] | accounts | usage | revoke <id> | installs [home] | revoke-install <sha256> | owner-code | bind-owner <sha256> | admit [--dry] | feedback [--limit N] | crashes [--limit N] | crash <id>");
     process.exit(2);
 }

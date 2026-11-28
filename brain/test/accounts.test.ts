@@ -362,6 +362,35 @@ test("KAR-242: an owner code signs one install in to the owner's home as a devel
   assert.equal(stored.includes(install(1)), false);
 });
 
+test("the owner puts a new Mac of his in his home by its install's hash, with no code to type, and nothing else can be put there that way", async () => {
+  const { deps, call, connect, invite, tier, keys } = brain();
+  const mine = await sha256(install(1));
+  assert.deepEqual(await connect(install(1)), { refused: 403, reason: INVITE_REQUIRED });
+  assert.deepEqual(await call("POST", `/admin/installs/${mine}/owner`, ADMIN), { status: 200, body: { install: mine, home: OWNER, tier: "developer" } });
+  assert.deepEqual(await connect(install(1)), { home: OWNER, install: install(1) });
+  assert.deepEqual(await tier(install(1)), { tier: "developer", revoked: false });
+  assert.equal((await call("POST", "/v1/feedback", install(1), { text: "hi" })).status, 201);
+  assert.equal((await call("POST", `/admin/installs/${mine}/owner`, ADMIN)).status, 200);
+  assert.equal((await call("POST", `/admin/installs/${mine}/owner`, install(1))).status, 401);
+  assert.equal((await call("POST", `/admin/installs/${mine.slice(0, 12)}/owner`, ADMIN)).status, 400);
+  const { code } = await invite();
+  await call("POST", "/v1/account/redeem", install(2), { code });
+  assert.deepEqual(await call("POST", `/admin/installs/${await sha256(install(2))}/owner`, ADMIN), { status: 409, body: { error: "already_bound" } });
+  const anonymous = await sha256(install(3));
+  deps.accounts.bind(anonymous, `install:${anonymous}`);
+  keys.outage(true);
+  assert.deepEqual(await call("POST", `/admin/installs/${anonymous}/owner`, ADMIN), { status: 502, body: { error: "keys_unavailable" } });
+  assert.equal(deps.accounts.home(anonymous), `install:${anonymous}`);
+  keys.outage(false);
+  assert.equal((await call("POST", `/admin/installs/${anonymous}/owner`, ADMIN)).status, 200);
+  assert.equal(deps.accounts.home(anonymous), OWNER);
+  await keys.admin.revoke(install(4));
+  assert.deepEqual(await call("POST", `/admin/installs/${await sha256(install(4))}/owner`, ADMIN), { status: 410, body: { error: "revoked" } });
+  keys.admin.getInstall = async () => ({ ok: false, error: "unknown_install" });
+  assert.deepEqual(await call("POST", `/admin/installs/${await sha256(install(5))}/owner`, ADMIN), { status: 404, body: { error: "unknown_install" } });
+  assert.equal(deps.accounts.home(await sha256(install(5))), null);
+});
+
 test("KAR-236: the backfill puts every known install at its tier, reads each back, changes nothing on a dry run, and can run again", async () => {
   const { deps, call, invite, tier, keys } = brain();
   deps.accounts.bind(await sha256(install(1)), OWNER);
