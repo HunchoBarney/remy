@@ -26,6 +26,14 @@ struct AppConnectionsTests {
         return (apps, brain)
     }
 
+    /// Waits for what the model reaches on its own timer by polling, not a fixed
+    /// sleep, so a loaded Mac running every suite in parallel still sees it.
+    private func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + limit
+        while !condition(), clock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
     private func page(_ apps: AppConnections, _ brain: Brain, _ entries: [[String: Any]], next: String? = nil) {
         var reply: [String: Any] = ["type": "apps.catalog", "id": brain.id("apps.catalog"), "apps": entries, "total": entries.count]
         if let next { reply["next"] = next }
@@ -65,7 +73,7 @@ struct AppConnectionsTests {
         page(apps, brain, [["slug": "zoom", "name": "Zoom", "auth": "managed"]])
         #expect(apps.rest.last?.slug == "zoom")
         apps.query = "zo"
-        try await Task.sleep(for: .milliseconds(400))
+        try await eventually { brain.sent.last?["query"] as? String == "zo" }
         #expect(brain.sent.last?["query"] as? String == "zo")
         #expect(brain.sent.last?["cursor"] == nil)
         page(apps, brain, [["slug": "zoom", "name": "Zoom", "auth": "managed"]])
@@ -76,7 +84,7 @@ struct AppConnectionsTests {
     @Test func aCatalogThatNeverComesSaysSo() async throws {
         let (apps, _) = make(loadPatience: .milliseconds(50))
         apps.refresh()
-        try await Task.sleep(for: .milliseconds(300))
+        try await eventually { apps.catalog == .failed }
         #expect(apps.catalog == .failed)
     }
 
@@ -119,7 +127,7 @@ struct AppConnectionsTests {
         apps.connect("notion")
         apps.fromBrain(["type": "apps.connect", "id": brain.id("apps.connect", slug: "notion"), "url": "https://connect.composio.dev/n"])
         apps.cameBack()
-        try await Task.sleep(for: .milliseconds(300))
+        try await eventually { apps.state("notion") == .idle }
         #expect(apps.state("notion") == .idle)
         #expect(apps.note == "notion didn't finish connecting. Try again any time.")
         apps.fromBrain(["type": "apps", "apps": [["slug": "notion", "status": "connected"]]])
