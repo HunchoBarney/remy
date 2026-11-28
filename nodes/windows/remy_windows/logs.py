@@ -36,5 +36,5 @@ def setup(level: int = logging.INFO, to_file: bool = True) -> None:
     for handler in handlers:
         handler.setFormatter(formatter)
         root.addHandler(handler)
-    for noisy in ("websockets", "comtypes", "PIL"):
+    for noisy in ("websockets", "comtypes", "PIL", "aioice", "aiortc"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

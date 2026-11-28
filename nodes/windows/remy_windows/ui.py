@@ -348,6 +348,8 @@ class QtSurface(QObject, Surface):
         self._on_stop = on_stop
         self._rects: list[Rect] = []
         self._rects_lock = threading.Lock()
+        self.voice_text = ""
+        self.last_state, self.last_detail = "connecting", ""
         self._cursor.connect(self._on_cursor)
         self._hide.connect(self._on_hide)
         self._hide_all.connect(self._on_hide_all)
@@ -474,9 +476,17 @@ class QtSurface(QObject, Surface):
         with self._rects_lock:
             self._rects = rects
 
+    def set_voice(self, text: str) -> None:
+        """Qt thread: the voice state beside the connection state in the tray."""
+        self.voice_text = text
+        self._on_state(self.last_state, self.last_detail)
+
     @Slot(str, str)
     def _on_state(self, state, detail):
+        self.last_state, self.last_detail = state, detail
         text = STATE_TEXT.get(state, state) + (f" · {detail}" if detail else "")
+        if self.voice_text:
+            text += f" · {self.voice_text}"
         self.tray.setIcon(_tray_icon(STATE_COLORS.get(state, "#9a9aa2")))
         self.tray.setToolTip("Remy: " + text)
         self.status_action.setText(text)

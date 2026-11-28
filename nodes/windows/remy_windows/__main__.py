@@ -4,6 +4,7 @@
   fake-demo [--wait-for-answer]       a scripted session against the local fake brain
   register                            register this PC's install token if it has none
   token-hash                          print the token's SHA-256 (never the token)
+  voice-fetch                         download and check the pinned wake-word model
 """
 
 from __future__ import annotations
@@ -35,7 +36,8 @@ def _time_zone() -> str:
         return "UTC"
 
 
-def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = False) -> int:
+def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = False, voice: bool = False,
+             voice_test=None) -> int:
     from PySide6.QtWidgets import QApplication
 
     from . import desktop, token
@@ -66,13 +68,18 @@ def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = Fa
         token.install_token()
         get_token = lambda: token.install_token(register=False)  # noqa: E731
 
-    app = QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     holder: dict[str, Node] = {}
     surface = QtSurface(on_stop=lambda run=None: holder["node"].stop_runs(run), on_quit=app.quit,
                         on_reconnect=lambda: holder["node"].reconnect_now())
     node = holder["node"] = Node(url, get_token, ToolBox(surface), surface, name, _time_zone(),
                                  ssl_context=None if is_loopback(url) else token.tls_context())
+    if voice:
+        from .voice import run as voice_run
+
+        holder["voice"] = voice_run.start(loop, node, surface, lambda: token.install_token(register=False),
+                                          voice_test)
 
     async def main() -> None:
         runner = asyncio.create_task(node.run_forever())
@@ -89,6 +96,8 @@ def run_node(url: str, name: str, demo: bool = False, wait_for_answer: bool = Fa
     thread.start()
     log.info("Remy for Windows is running as %s", name)
     code = app.exec()
+    if "voice" in holder:
+        holder["voice"].close()
     node.shutdown()
     thread.join(timeout=3)
     return code
@@ -102,6 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     run = commands.add_parser("run", help="connect to a brain")
     run.add_argument("--brain", required=True, help="the brain's node endpoint, wss://<host>/v1/node")
     run.add_argument("--name", default=DEFAULT_NAME, help=f"this PC's name in the home (default {DEFAULT_NAME!r})")
+    run.add_argument("--no-voice", action="store_true", help="don't listen for \"Hey Remy\" on this PC")
+    commands.add_parser("voice-fetch", help="download and check the pinned wake-word model")
     demo = commands.add_parser("fake-demo", help="a scripted session against the local fake brain")
     demo.add_argument("--wait-for-answer", action="store_true", help="wait for your answer to the question")
     commands.add_parser("register", help="register this PC's install token if it has none")
@@ -116,9 +127,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "token-hash":
         print(token.sha256_hex(token.install_token(register=False)))
         return 0
+    if args.command == "voice-fetch":
+        from .voice import model
+
+        print(f"The wake-word model is ready in {model.fetch()}.")
+        return 0
     if args.command == "fake-demo":
         return run_node("", DEFAULT_NAME, demo=True, wait_for_answer=args.wait_for_answer)
-    return run_node(args.brain, args.name)
+    return run_node(args.brain, args.name, voice=not args.no_voice)
 
 
 if __name__ == "__main__":
