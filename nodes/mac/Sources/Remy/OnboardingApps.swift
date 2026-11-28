@@ -1,59 +1,94 @@
 import AppKit
 import SwiftUI
 
-/// First run's "Connect your apps" step: each app's state, over the same
-/// brain bridge Home uses. apps.connect answers with a Composio sign-in URL,
-/// which opens in the browser; the brain pushes the fresh app list when the
-/// sign-in lands. A sign-in that fails, is refused or never comes back
-/// returns its tile to Connect with a quiet note, never a stuck spinner.
+/// First run's "Connect your apps" step, over the same brain bridge Home
+/// uses. The tiles are the brain's own catalog with ready set: the apps
+/// Remy can use now, a managed sign-in or none needed. apps.connect answers
+/// with a Composio sign-in URL, which opens in the browser; the brain pushes
+/// the fresh app list when the sign-in lands. A sign-in that fails, is
+/// refused or never comes back returns its tile to Connect with a quiet
+/// note, never a stuck spinner.
 @MainActor
 @Observable
 final class AppConnections {
     enum State: Equatable { case idle, opening, signingIn, connected }
+    enum Catalog: Equatable { case loading, loaded, failed }
 
     struct App: Identifiable, Equatable {
         let slug: String
         let name: String
+        let logo: URL?
+        /// Works without connecting: the brain's catalog marks it as needing no sign-in.
+        let ready: Bool
         var id: String { slug }
-        var logo: URL { URL(string: "https://logos.composio.dev/api/\(slug)")! }
     }
 
-    /// The core apps first, shown largest.
-    static let core = [App(slug: "gmail", name: "Gmail"), App(slug: "googlecalendar", name: "Google Calendar"), App(slug: "slack", name: "Slack")]
-    static let more = [App(slug: "notion", name: "Notion"), App(slug: "linear", name: "Linear"), App(slug: "github", name: "GitHub"),
-                       App(slug: "googledrive", name: "Google Drive"), App(slug: "todoist", name: "Todoist"), App(slug: "spotify", name: "Spotify")]
+    /// Shown first and largest when the brain lists them: the core use.
+    static let featured = ["gmail", "googlecalendar", "slack"]
     /// Request ids this step owns, so Home never acts on its replies.
     static let prefix = "onboarding-apps"
+    static let page = 60
 
+    private(set) var apps: [App] = []
+    /// Every app the catalog holds for the current search.
+    private(set) var total = 0
+    private(set) var catalog = Catalog.loading
+    private(set) var featured: [App] = []
     private(set) var states: [String: State] = [:]
     /// The latest failure, in one quiet line.
     private(set) var note: String?
+    var query = "" {
+        didSet { if query != oldValue { search() } }
+    }
 
     /// Sends a message to the brain; the closure runs when it can't be sent.
     @ObservationIgnored var send: (_ message: [String: Any], _ failed: @escaping () -> Void) -> Void = { _, failed in failed() }
     @ObservationIgnored var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
     @ObservationIgnored private let patience: Duration
     @ObservationIgnored private let grace: Duration
+    @ObservationIgnored private let loadPatience: Duration
     @ObservationIgnored private var pending: [String: String] = [:]
     @ObservationIgnored private var waits: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var asked: String?
+    @ObservationIgnored private var askedFirst = true
+    @ObservationIgnored private var next: String?
+    @ObservationIgnored private var searching: Task<Void, Never>?
+    @ObservationIgnored private var loadWait: Task<Void, Never>?
+    @ObservationIgnored private var count = 0
 
     /// patience bounds a whole sign-in; grace is how long a sign-in may still
-    /// land after the person comes back from the browser.
-    init(patience: Duration = .seconds(180), grace: Duration = .seconds(15)) {
+    /// land after the person comes back from the browser; loadPatience is how
+    /// long the catalog may take before the step says so.
+    init(patience: Duration = .seconds(180), grace: Duration = .seconds(15), loadPatience: Duration = .seconds(12)) {
         self.patience = patience
         self.grace = grace
+        self.loadPatience = loadPatience
     }
 
     func state(_ slug: String) -> State { states[slug] ?? .idle }
 
     var anyConnected: Bool { states.values.contains(.connected) }
 
+    /// The grid under the featured apps.
+    var rest: [App] {
+        let shown = Set(featured.map(\.slug))
+        return apps.filter { !shown.contains($0.slug) }
+    }
+
+    /// Asks for the first page of the catalog again, for the current search.
     func refresh() {
-        send(["type": "apps.list", "id": Self.prefix + "-list"]) {}
+        next = nil
+        load(cursor: nil)
+    }
+
+    /// The next page, once the grid scrolls to its end.
+    func more() {
+        guard let next, asked == nil else { return }
+        load(cursor: next)
     }
 
     func connect(_ slug: String) {
-        guard state(slug) == .idle else { return }
+        guard state(slug) == .idle, !(app(slug)?.ready ?? false) else { return }
         let id = "\(Self.prefix)-\(slug)-\(UUID().uuidString.prefix(8))"
         pending[id] = slug
         states[slug] = .opening
@@ -72,13 +107,23 @@ final class AppConnections {
         case "apps":
             for app in message["apps"] as? [[String: Any]] ?? [] {
                 guard let slug = app["slug"] as? String else { continue }
-                if app["status"] as? String == "connected" {
-                    waits.removeValue(forKey: slug)?.cancel()
-                    states[slug] = .connected
-                } else if states[slug] == .connected {
-                    states[slug] = .idle
-                }
+                status(slug, app["status"] as? String)
             }
+        case "apps.catalog":
+            guard let id, id == asked else { break }
+            asked = nil
+            loadWait?.cancel()
+            let page = (message["apps"] as? [[String: Any]] ?? []).compactMap { entry -> App? in
+                guard let slug = entry["slug"] as? String, let auth = entry["auth"] as? String, auth != "unavailable" else { return nil }
+                status(slug, entry["status"] as? String)
+                return App(slug: slug, name: entry["name"] as? String ?? slug, logo: (entry["logo"] as? String).flatMap(URL.init(string:)), ready: auth == "none")
+            }
+            let first = askedFirst
+            apps = first ? page : apps + page.filter { app in !apps.contains { $0.slug == app.slug } }
+            total = message["total"] as? Int ?? apps.count
+            next = message["next"] as? String
+            if query.isEmpty, first { featured = Self.featured.compactMap { slug in page.first { $0.slug == slug } } }
+            catalog = .loaded
         case "apps.connect":
             guard let id, let slug = pending.removeValue(forKey: id) else { break }
             guard state(slug) == .opening else { return true }
@@ -88,6 +133,10 @@ final class AppConnections {
             } else {
                 fail(slug, refusal(message["error"] as? String, slug))
             }
+        case "error":
+            guard let id, id == asked else { break }
+            asked = nil
+            loadFailed()
         default:
             break
         }
@@ -99,12 +148,61 @@ final class AppConnections {
         for (slug, state) in states where state == .signingIn { wait(slug, grace) }
     }
 
+    func name(_ slug: String) -> String {
+        app(slug)?.name ?? slug
+    }
+
+    private func app(_ slug: String) -> App? {
+        (featured + apps).first { $0.slug == slug }
+    }
+
+    private func status(_ slug: String, _ status: String?) {
+        if status == "connected" {
+            waits.removeValue(forKey: slug)?.cancel()
+            states[slug] = .connected
+        } else if states[slug] == .connected {
+            states[slug] = .idle
+        }
+    }
+
+    private func search() {
+        searching?.cancel()
+        searching = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            self?.refresh()
+        }
+    }
+
+    private func load(cursor: String?) {
+        count += 1
+        let id = "\(Self.prefix)-catalog-\(count)"
+        asked = id
+        askedFirst = cursor == nil
+        if cursor == nil, catalog == .failed { catalog = .loading }
+        var message: [String: Any] = ["type": "apps.catalog", "id": id, "ready": true, "limit": Self.page]
+        if !query.isEmpty { message["query"] = query }
+        if let cursor { message["cursor"] = cursor }
+        loadWait?.cancel()
+        loadWait = Task { [weak self] in
+            try? await Task.sleep(for: self?.loadPatience ?? .seconds(12))
+            guard !Task.isCancelled, let self, self.asked == id else { return }
+            self.asked = nil
+            self.loadFailed()
+        }
+        send(message) {}
+    }
+
+    private func loadFailed() {
+        if apps.isEmpty { catalog = .failed }
+    }
+
     private func wait(_ slug: String, _ duration: Duration) {
         waits[slug]?.cancel()
         waits[slug] = Task { [weak self] in
             try? await Task.sleep(for: duration)
             guard !Task.isCancelled, let self, [.opening, .signingIn].contains(self.state(slug)) else { return }
-            self.fail(slug, "\(Self.name(slug)) didn't finish connecting. Try again any time.")
+            self.fail(slug, "\(self.name(slug)) didn't finish connecting. Try again any time.")
         }
     }
 
@@ -117,31 +215,26 @@ final class AppConnections {
 
     private func refusal(_ error: String?, _ slug: String) -> String {
         switch error {
-        case "no_managed_auth", "no_auth": "\(Self.name(slug)) can't connect from here yet."
         case "unavailable": "Connecting apps isn't available right now."
-        default: "\(Self.name(slug)) didn't connect. Try again."
+        default: "\(name(slug)) didn't connect. Try again."
         }
-    }
-
-    static func name(_ slug: String) -> String {
-        (core + more).first { $0.slug == slug }?.name ?? slug
     }
 }
 
-/// The apps' logos from Composio's logo service, as Home shows them, kept for the session.
+/// The apps' logos, as the brain's catalog names them, kept for the session.
 @MainActor
 @Observable
 final class AppLogos {
     static let shared = AppLogos()
 
-    private(set) var images: [String: NSImage] = [:]
-    @ObservationIgnored private var loading: Set<String> = []
+    private(set) var images: [URL: NSImage] = [:]
+    @ObservationIgnored private var loading: Set<URL> = []
 
-    func load(_ app: AppConnections.App) async {
-        guard images[app.slug] == nil, loading.insert(app.slug).inserted else { return }
-        defer { loading.remove(app.slug) }
-        guard let (data, _) = try? await URLSession.shared.data(from: app.logo), let image = NSImage(data: data) else { return }
-        images[app.slug] = image
+    func load(_ url: URL) async {
+        guard images[url] == nil, loading.insert(url).inserted else { return }
+        defer { loading.remove(url) }
+        guard let (data, _) = try? await URLSession.shared.data(from: url), let image = NSImage(data: data) else { return }
+        images[url] = image
     }
 }
 
@@ -151,7 +244,7 @@ struct AppLogo: View {
 
     var body: some View {
         Group {
-            if let image = AppLogos.shared.images[app.slug] {
+            if let logo = app.logo, let image = AppLogos.shared.images[logo] {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
@@ -167,43 +260,89 @@ struct AppLogo: View {
             }
         }
         .frame(width: size, height: size)
-        .task { await AppLogos.shared.load(app) }
+        .task(id: app.logo) { if let logo = app.logo { await AppLogos.shared.load(logo) } }
     }
 }
 
-/// The step's grid: Gmail, Google Calendar and Slack large, six more small,
-/// and where the rest live. Every tile is a real button; the demo cursor
-/// presses Gmail once and steps aside.
+/// The step's tiles: Gmail, Google Calendar and Slack large, then every
+/// other app the brain supports in a scrolling grid with a search field.
+/// Every tile is a real button; the demo cursor presses Gmail once and steps aside.
 struct AppGrid: View {
     static let width: CGFloat = 456
     /// Gmail's Connect, where the cursor presses.
-    static let target = CGPoint(x: 80, y: 55)
+    static let target = CGPoint(x: 80, y: 51)
 
-    let apps: AppConnections
+    @Bindable var apps: AppConnections
     /// How far the demo cursor has pressed Gmail's Connect.
     let press: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                ForEach(AppConnections.core) { app in large(app) }
+            if apps.catalog != .failed || !apps.featured.isEmpty {
+                HStack(spacing: 8) {
+                    if apps.featured.isEmpty {
+                        ForEach(0..<3, id: \.self) { _ in placeholder }
+                    } else {
+                        ForEach(apps.featured) { app in large(app) }
+                    }
+                }
+                .frame(height: 70)
             }
-            HStack(spacing: 8) {
-                ForEach(AppConnections.more) { app in small(app) }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(apps.total > 0 ? "Search \(apps.total) apps" : "Search apps", text: $apps.query)
+                    .textFieldStyle(.plain)
             }
-            Text("More apps later in Settings.")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .padding(.top, 2)
+            .font(.system(size: 12))
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .modifier(Tile())
+            grid
         }
         .frame(width: Self.width)
+    }
+
+    @ViewBuilder private var grid: some View {
+        switch apps.catalog {
+        case .loading where apps.apps.isEmpty:
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .failed:
+            Text("Remy can't load your apps right now. Connect them later in Home.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        default:
+            if apps.rest.isEmpty {
+                Text("No apps match “\(apps.query)”.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
+                        ForEach(apps.rest) { app in
+                            small(app).onAppear { if app.id == apps.rest.last?.id { apps.more() } }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .scrollIndicators(.automatic)
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0.85), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+            }
+        }
+    }
+
+    private var placeholder: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color.primary.opacity(0.04))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func large(_ app: AppConnections.App) -> some View {
         let state = apps.state(app.slug)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                AppLogo(app: app, size: 24)
+                AppLogo(app: app, size: 22)
                 Text(app.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
             }
             Button { apps.connect(app.slug) } label: {
@@ -216,7 +355,7 @@ struct AppGrid: View {
                     }
                 }
                 .font(.system(size: 11, weight: .medium))
-                .frame(maxWidth: .infinity, minHeight: 22)
+                .frame(maxWidth: .infinity, minHeight: 20)
                 .foregroundStyle(state == .idle ? Color.white : state == .connected ? Color.green : Color.secondary)
                 .background(state == .idle ? Color.accentColor.mix(with: .black, by: app.slug == "gmail" ? 0.2 * min(max(press, 0), 1) : 0) : Color.primary.opacity(0.06), in: Capsule())
                 .contentTransition(.opacity)
@@ -231,27 +370,28 @@ struct AppGrid: View {
 
     private func small(_ app: AppConnections.App) -> some View {
         let state = apps.state(app.slug)
+        let working = app.ready || state == .connected
         return Button { apps.connect(app.slug) } label: {
             VStack(spacing: 5) {
                 AppLogo(app: app, size: 20)
                     .overlay(alignment: .bottomTrailing) {
-                        switch state {
-                        case .connected:
+                        if working {
                             Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(.white, .green).offset(x: 5, y: 4)
-                        case .opening, .signingIn:
+                        } else if state != .idle {
                             ProgressView().controlSize(.mini).offset(x: 6, y: 5)
-                        case .idle:
-                            EmptyView()
                         }
                     }
                 Text(app.name).font(.system(size: 10)).lineLimit(1).minimumScaleFactor(0.8)
             }
+            .padding(.horizontal, 4)
             .frame(maxWidth: .infinity, minHeight: 54)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .allowsHitTesting(!working)
         .modifier(Tile())
-        .accessibilityLabel(state == .connected ? "\(app.name) connected" : "Connect \(app.name)")
+        .help(app.ready ? "\(app.name) works without connecting" : state == .connected ? "\(app.name) is connected" : "Connect \(app.name)")
+        .accessibilityLabel(app.ready ? "\(app.name), works without connecting" : state == .connected ? "\(app.name) connected" : "Connect \(app.name)")
     }
 }
 

@@ -131,7 +131,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { [weak self] in
             let steps = await Onboarding.steps()
             guard let self else { return }
-            if steps.isEmpty { start() } else { self.onboarding.show(steps, start: start) }
+            if steps.isEmpty {
+                UserDefaults.standard.set(true, forKey: Onboarding.doneKey)
+                start()
+            } else { self.onboarding.show(steps, start: start) }
         }
     }
 

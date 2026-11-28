@@ -199,6 +199,8 @@ final class Onboarding {
     }
 
     static let resumeKey = "onboarding.inProgress"
+    /// Set once first run is finished, or was never needed; the brain hears it on hello as onboarded.
+    static let doneKey = "onboarding.done"
 
     var steps: [Step] = []
     var index = 0
@@ -325,6 +327,7 @@ final class Onboarding {
 
     func finish() {
         defaults.removeObject(forKey: Self.resumeKey)
+        defaults.set(true, forKey: Self.doneKey)
         window?.close()
     }
 
@@ -402,7 +405,7 @@ struct OnboardingView: View {
                 .padding(.leading, 34)
             ZStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 0) {
-                    stage.frame(maxWidth: .infinity, minHeight: 200, maxHeight: 200)
+                    stage.frame(maxWidth: .infinity, minHeight: model.step == .apps ? 240 : 200, maxHeight: model.step == .apps ? 240 : 200)
                     copy.padding(.top, 22)
                 }
                 .id(model.index)

@@ -4,19 +4,19 @@ import Testing
 
 @MainActor
 struct AppConnectionsTests {
-    /// A brain that records what it was sent and answers on demand.
+    /// A brain that records what it was sent.
     private final class Brain {
         var sent: [[String: Any]] = []
         var opened: [URL] = []
         var reachable = true
 
-        func id(_ slug: String) -> String {
-            sent.last { $0["slug"] as? String == slug }?["id"] as! String
+        func id(_ type: String, slug: String? = nil) -> String {
+            sent.last { $0["type"] as? String == type && (slug == nil || $0["slug"] as? String == slug) }?["id"] as! String
         }
     }
 
-    private func make(patience: Duration = .seconds(60), grace: Duration = .seconds(60)) -> (AppConnections, Brain) {
-        let apps = AppConnections(patience: patience, grace: grace)
+    private func make(patience: Duration = .seconds(60), grace: Duration = .seconds(60), loadPatience: Duration = .seconds(60)) -> (AppConnections, Brain) {
+        let apps = AppConnections(patience: patience, grace: grace, loadPatience: loadPatience)
         let brain = Brain()
         apps.send = { message, failed in
             brain.sent.append(message)
@@ -26,34 +26,88 @@ struct AppConnectionsTests {
         return (apps, brain)
     }
 
+    private func page(_ apps: AppConnections, _ brain: Brain, _ entries: [[String: Any]], next: String? = nil) {
+        var reply: [String: Any] = ["type": "apps.catalog", "id": brain.id("apps.catalog"), "apps": entries, "total": entries.count]
+        if let next { reply["next"] = next }
+        #expect(apps.fromBrain(reply))
+    }
+
+    private let catalog: [[String: Any]] = [
+        ["slug": "gmail", "name": "Gmail", "auth": "managed", "status": "connected"],
+        ["slug": "notion", "name": "Notion", "auth": "managed"],
+        ["slug": "slack", "name": "Slack", "auth": "managed"],
+        ["slug": "hackernews", "name": "Hacker News", "auth": "none"],
+        ["slug": "salesforce", "name": "Salesforce", "auth": "unavailable"],
+        ["slug": "googlecalendar", "name": "Google Calendar", "auth": "managed"],
+    ]
+
+    @Test func theTilesAreTheBrainsReadyCatalog() {
+        let (apps, brain) = make()
+        apps.refresh()
+        let asked = brain.sent.last!
+        #expect(asked["type"] as? String == "apps.catalog")
+        #expect(asked["ready"] as? Bool == true)
+        #expect(apps.catalog == .loading)
+        page(apps, brain, catalog)
+        #expect(apps.catalog == .loaded)
+        #expect(apps.featured.map(\.slug) == ["gmail", "googlecalendar", "slack"])
+        #expect(apps.rest.map(\.slug) == ["notion", "hackernews"])
+        #expect(apps.state("gmail") == .connected)
+        #expect(apps.apps.first { $0.slug == "hackernews" }?.ready == true)
+    }
+
+    @Test func searchAsksTheBrainAndPagesAppend() async throws {
+        let (apps, brain) = make()
+        apps.refresh()
+        page(apps, brain, catalog, next: "60")
+        apps.more()
+        #expect(brain.sent.last?["cursor"] as? String == "60")
+        page(apps, brain, [["slug": "zoom", "name": "Zoom", "auth": "managed"]])
+        #expect(apps.rest.last?.slug == "zoom")
+        apps.query = "zo"
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(brain.sent.last?["query"] as? String == "zo")
+        #expect(brain.sent.last?["cursor"] == nil)
+        page(apps, brain, [["slug": "zoom", "name": "Zoom", "auth": "managed"]])
+        #expect(apps.rest.map(\.slug) == ["zoom"])
+        #expect(apps.featured.count == 3)
+    }
+
+    @Test func aCatalogThatNeverComesSaysSo() async throws {
+        let (apps, _) = make(loadPatience: .milliseconds(50))
+        apps.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(apps.catalog == .failed)
+    }
+
     @Test func aSignInOpensTheBrowserAndLandsAsConnected() {
         let (apps, brain) = make()
-        apps.connect("gmail")
-        #expect(apps.state("gmail") == .opening)
-        #expect(brain.sent.last?["type"] as? String == "apps.connect")
-        let owned = apps.fromBrain(["type": "apps.connect", "id": brain.id("gmail"), "url": "https://connect.composio.dev/x"])
-        #expect(owned)
-        #expect(apps.state("gmail") == .signingIn)
+        apps.connect("notion")
+        #expect(apps.state("notion") == .opening)
+        #expect(apps.fromBrain(["type": "apps.connect", "id": brain.id("apps.connect", slug: "notion"), "url": "https://connect.composio.dev/x"]))
+        #expect(apps.state("notion") == .signingIn)
         #expect(brain.opened == [URL(string: "https://connect.composio.dev/x")!])
-        let shared = apps.fromBrain(["type": "apps", "apps": [["slug": "gmail", "name": "Gmail", "status": "connected"]]])
-        #expect(!shared)
-        #expect(apps.state("gmail") == .connected)
+        #expect(!apps.fromBrain(["type": "apps", "apps": [["slug": "notion", "name": "Notion", "status": "connected"]]]))
+        #expect(apps.state("notion") == .connected)
         #expect(apps.anyConnected)
-        apps.connect("gmail")
+        apps.connect("notion")
         #expect(brain.sent.count == 1)
     }
 
-    @Test func aRefusalReturnsTheTileWithANote() {
+    @Test func anAppThatNeedsNoSignInIsNeverConnected() {
         let (apps, brain) = make()
-        apps.connect("todoist")
-        apps.fromBrain(["type": "apps.connect", "id": brain.id("todoist"), "error": "no_auth"])
-        #expect(apps.state("todoist") == .idle)
-        #expect(apps.note == "Todoist can't connect from here yet.")
-        #expect(brain.opened.isEmpty)
+        apps.refresh()
+        page(apps, brain, catalog)
+        apps.connect("hackernews")
+        #expect(brain.sent.count == 1)
     }
 
-    @Test func anUnreachableBrainNeverLeavesASpinner() {
+    @Test func aRefusalOrAnUnreachableBrainReturnsTheTileWithANote() {
         let (apps, brain) = make()
+        apps.connect("todoist")
+        apps.fromBrain(["type": "apps.connect", "id": brain.id("apps.connect", slug: "todoist"), "error": "unknown"])
+        #expect(apps.state("todoist") == .idle)
+        #expect(apps.note == "todoist didn't connect. Try again.")
         brain.reachable = false
         apps.connect("slack")
         #expect(apps.state("slack") == .idle)
@@ -63,11 +117,11 @@ struct AppConnectionsTests {
     @Test func aSignInThatNeverLandsLetsGoAfterComingBack() async throws {
         let (apps, brain) = make(grace: .milliseconds(50))
         apps.connect("notion")
-        apps.fromBrain(["type": "apps.connect", "id": brain.id("notion"), "url": "https://connect.composio.dev/n"])
+        apps.fromBrain(["type": "apps.connect", "id": brain.id("apps.connect", slug: "notion"), "url": "https://connect.composio.dev/n"])
         apps.cameBack()
         try await Task.sleep(for: .milliseconds(300))
         #expect(apps.state("notion") == .idle)
-        #expect(apps.note == "Notion didn't finish connecting. Try again any time.")
+        #expect(apps.note == "notion didn't finish connecting. Try again any time.")
         apps.fromBrain(["type": "apps", "apps": [["slug": "notion", "status": "connected"]]])
         #expect(apps.state("notion") == .connected)
     }
@@ -75,7 +129,7 @@ struct AppConnectionsTests {
     @Test func otherRepliesAreLeftForHome() {
         let (apps, _) = make()
         #expect(!apps.fromBrain(["type": "apps.connect", "id": "connect-gmail", "url": "https://x"]))
-        #expect(apps.fromBrain(["type": "apps", "id": AppConnections.prefix + "-list", "apps": []]))
+        #expect(!apps.fromBrain(["type": "apps.catalog", "id": "catalog-1", "apps": []]))
     }
 
     @Test func theAppsStepSitsBetweenPermissionsAndHello() {

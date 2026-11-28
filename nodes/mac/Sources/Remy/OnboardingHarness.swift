@@ -42,24 +42,49 @@ enum OnboardingHarness {
         return model
     }
 
-    /// Plays the brain's side of the apps bridge: each slug's sign-in opens,
-    /// is refused, or lands.
-    private static func apps(_ model: Onboarding, connected: [String] = [], signingIn: [String] = [], opening: [String] = [], refused: [String] = []) {
+    /// Stand-in catalog pages for the stills: real Composio slugs and logos,
+    /// not the brain's live list, which needs its Composio key.
+    private static let catalog: [(String, String, String)] = [
+        ("gmail", "Gmail", "managed"), ("googlecalendar", "Google Calendar", "managed"), ("slack", "Slack", "managed"),
+        ("notion", "Notion", "managed"), ("linear", "Linear", "managed"), ("github", "GitHub", "managed"),
+        ("googledrive", "Google Drive", "managed"), ("todoist", "Todoist", "managed"), ("outlook", "Outlook", "managed"),
+        ("googlesheets", "Google Sheets", "managed"), ("googledocs", "Google Docs", "managed"), ("hackernews", "Hacker News", "none"),
+        ("asana", "Asana", "managed"), ("trello", "Trello", "managed"), ("jira", "Jira", "managed"),
+        ("hubspot", "HubSpot", "managed"), ("dropbox", "Dropbox", "managed"), ("figma", "Figma", "managed"),
+        ("zoom", "Zoom", "managed"), ("airtable", "Airtable", "managed"), ("clickup", "ClickUp", "managed"),
+        ("youtube", "YouTube", "managed"), ("calendly", "Calendly", "managed"), ("discord", "Discord", "managed"),
+    ]
+
+    /// Plays the brain's side of the apps bridge: the catalog, and each
+    /// slug's sign-in opening, refused, or landing.
+    private static func apps(_ model: Onboarding, query: String = "", connected: [String] = [], signingIn: [String] = [], opening: [String] = [], refused: [String] = []) {
         var sent: [String: String] = [:]
-        model.apps.send = { message, _ in
+        let apps = model.apps
+        apps.send = { [weak apps] message, _ in
             if let id = message["id"] as? String, let slug = message["slug"] as? String { sent[slug] = id }
+            guard message["type"] as? String == "apps.catalog", let id = message["id"] as? String else { return }
+            let q = (message["query"] as? String ?? "").lowercased()
+            let matched = catalog.filter { q.isEmpty || $0.1.lowercased().contains(q) }
+            apps?.fromBrain(["type": "apps.catalog", "id": id, "total": matched.count, "apps": matched.map { slug, name, auth in
+                ["slug": slug, "name": name, "auth": auth, "logo": "https://logos.composio.dev/api/\(slug)"] as [String: Any]
+            }])
         }
-        model.apps.open = { _ in }
+        apps.open = { _ in }
+        apps.refresh()
+        if !query.isEmpty {
+            apps.query = query
+            apps.refresh()
+        }
         for slug in signingIn + opening + refused { model.apps.connect(slug) }
         for slug in signingIn { model.apps.fromBrain(["type": "apps.connect", "id": sent[slug]!, "url": "https://example.com/\(slug)"]) }
-        for slug in refused { model.apps.fromBrain(["type": "apps.connect", "id": sent[slug]!, "error": "no_auth"]) }
+        for slug in refused { model.apps.fromBrain(["type": "apps.connect", "id": sent[slug]!, "error": "unknown"]) }
         model.apps.fromBrain(["type": "apps", "apps": connected.map { ["slug": $0, "name": $0, "status": "connected"] }])
     }
 
     private static func logos() {
         var done = false
         Task {
-            for app in AppConnections.core + AppConnections.more { await AppLogos.shared.load(app) }
+            for (slug, _, _) in catalog { await AppLogos.shared.load(URL(string: "https://logos.composio.dev/api/\(slug)")!) }
             done = true
         }
         let deadline = Date().addingTimeInterval(20)
@@ -86,9 +111,11 @@ enum OnboardingHarness {
             ("07-screen-recording-asked", first(onboarding(3) { $0.askedScreen = true }), true),
             ("08-automation", first(onboarding(4)), true),
             ("09-automation-denied", first(onboarding(4, prompts: [])), true),
-            ("10-apps", first(onboarding(5)), true),
+            ("10-apps", first(onboarding(5) { apps($0) }), true),
             ("11-apps-connecting", first(onboarding(5) { apps($0, connected: ["gmail"], signingIn: ["slack"], opening: ["notion"]) }), true),
-            ("12-apps-refused", first(onboarding(5) { apps($0, connected: ["gmail", "googlecalendar", "linear"], refused: ["todoist"]) }), true),
+            ("12-apps-search", first(onboarding(5) { apps($0, query: "goo", connected: ["googlecalendar"]) }), true),
+            ("12b-apps-refused", first(onboarding(5) { apps($0, connected: ["gmail", "googlecalendar", "linear"], refused: ["todoist"]) }), true),
+            ("12c-apps-unavailable", first(onboarding(5) { $0.apps.refresh() }), true),
             ("13-hey-remy", first(onboarding(6)), true),
             ("14-hey-remy-listening", first(onboarding(6) { $0.voice = .listening; $0.level = 0.6 }), true),
             ("15-all-set", first(onboarding(6) { $0.heard = true }), true),
@@ -116,7 +143,7 @@ enum OnboardingHarness {
             (onboarding(2), 2.4),
             (onboarding(3), 2.4),
             (onboarding(4, prompts: []), 2.4),
-            (onboarding(5), 2.6),
+            (onboarding(5) { apps($0) }, 2.6),
             (onboarding(6) { $0.voice = .listening }, 2.4),
         ]
         let frame = Frame(appearance: NSAppearance(named: .aqua)!, chrome: true)
