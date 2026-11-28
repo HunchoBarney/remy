@@ -157,6 +157,15 @@ function home(script: (body: any) => unknown[], env: Record<string, unknown> = {
 const MAC = { device: { kind: "mac", name: "Mac", remote: true }, runs: true, screens: { send: true } };
 const PHONE = { device: { kind: "ios", name: "Karanvir's iPhone", remote: true }, screens: { view: true } };
 const of = (ws: Socket, type: string) => ws.sent.filter((message) => message.type === type);
+/** The sending device answers each screen.ask with yes, or no, as his tap or voice yes would; other messages pass through. */
+function asks(ws: Socket, tell: (ws: Socket, message: Record<string, unknown>) => Promise<void>, yes = true) {
+  const send = ws.send;
+  ws.send = (message: string) => {
+    send(message);
+    const parsed = JSON.parse(message);
+    if (parsed.type === "screen.ask") queueMicrotask(() => tell(ws, { type: "screen.answer", session: parsed.session, yes }));
+  };
+}
 const showOnPhone = (body: any) => (outputs(body).has("c1") ? [say("Showing it.")] : [call("c1", "screens", { action: "show", on: "iphone" })]);
 
 test("his Mac on his iPhone: pairing pins the iPhone's key, show starts both ends with each other's key, and the relay forwards only setup between them", async () => {
@@ -164,6 +173,7 @@ test("his Mac on his iPhone: pairing pins the iPhone's key, show starts both end
   const mac = await connect("a1", MAC, 1);
   const phone = await connect("b2", PHONE, 2);
   const pc = await connect("c3", { device: { kind: "windows", name: "PC", remote: true }, screens: { send: true } }, 3);
+  asks(mac, tell);
   await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
   await settled();
   assert.deepEqual(of(mac, "screen.paired")[0].device, { id: id("b2"), kind: "ios", name: "Karanvir's iPhone", key: KEY("b2") });
@@ -173,6 +183,7 @@ test("his Mac on his iPhone: pairing pins the iPhone's key, show starts both end
   await settled();
   assert.ok(bodies[0].tools.some((t: any) => t.name === "screens"));
   assert.match(outputs(bodies.at(-1)).get("c1")!, /Showing his Mac's screen on his iPhone/);
+  assert.deepEqual(of(mac, "screen.ask")[0].viewer, { id: id("b2"), kind: "ios", name: "Karanvir's iPhone" }, "the Mac said yes before anything started");
   const [start] = of(mac, "screen.start");
   const [view] = of(phone, "screen.view");
   assert.equal(start.session, view.session);
@@ -202,7 +213,7 @@ test("his Mac on his iPhone: pairing pins the iPhone's key, show starts both end
   assert.deepEqual(of(mac, "screen.ended").at(-1), { type: "screen.ended", session: again, reason: "disconnected" });
 });
 
-test("no screen starts without his words, a pairing, the viewer's pinned key or a device key, and SCREENS=on refuses until the approval key exists", async () => {
+test("no screen starts without his words, a pairing, the viewer's pinned key, a device key and a yes on the sending device", async () => {
   {
     const { tell, settled, connect, bodies } = home(() => [say("Done.")]);
     const mac = await connect("a1", MAC, 1);
@@ -241,11 +252,22 @@ test("no screen starts without his words, a pairing, the viewer's pinned key or 
   {
     const { tell, settled, connect, bodies } = home(showOnPhone, { SCREENS: "on" });
     const mac = await connect("a1", MAC, 1);
-    await connect("b2", PHONE, 2);
+    const phone = await connect("b2", PHONE, 2);
     await tell(mac, { type: "screen.pair", id: "p1", device: id("b2") });
+    mac.send = (message: string) => {
+      const parsed = JSON.parse(message);
+      mac.sent.push(parsed);
+      if (parsed.type !== "screen.ask") return;
+      queueMicrotask(async () => {
+        await tell(phone, { type: "screen.answer", session: parsed.session, yes: true });
+        await tell(mac, { type: "screen.answer", session: parsed.session, yes: false });
+      });
+    };
     await tell(mac, { type: "request", id: "r1", text: "show my Mac on my iPhone" });
     await settled();
-    assert.match(outputs(bodies.at(-1)).get("c1")!, /needs his approval/);
+    assert.match(outputs(bodies.at(-1)).get("c1")!, /didn't say yes on his Mac/, "the viewer's yes counts for nothing; the Mac's no ends it");
+    assert.equal(of(mac, "screen.start").length + of(phone, "screen.view").length, 0);
+    assert.deepEqual(of(mac, "screen.ended").map((message) => message.reason), ["declined"]);
   }
   {
     const { tell, settled, connect, bodies } = home(showOnPhone, {});
@@ -271,6 +293,7 @@ test("his Mac on his TV: the Mac launches the receiver, only the paired TV may j
   mac.send = (message: string) => {
     const parsed = JSON.parse(message);
     mac.sent.push(parsed);
+    if (parsed.type === "screen.ask") queueMicrotask(() => tell(mac, { type: "screen.answer", session: parsed.session, yes: true }));
     if (parsed.type === "call" && parsed.tool === "tv_screen") {
       tvCalls.push(parsed.args);
       queueMicrotask(() => tell(mac, { type: "result", id: parsed.id, ok: true, text: "done" }));

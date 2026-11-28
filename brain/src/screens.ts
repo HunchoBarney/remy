@@ -8,13 +8,15 @@ import { KIND, type Kind } from "./devices.ts";
  * the setup between the two installs of a session and never sees a frame.
  */
 
-/** SCREENS: unset or anything else is off. "staging" runs sessions without the approval-key signature, which doesn't exist yet (KAR-286 D-1); "on" requires it, so until then every session is refused. */
-export type ScreensMode = "off" | "staging" | "on";
-export const screensMode = (value: string | undefined): ScreensMode => (value === "staging" ? "staging" : value === "on" ? "on" : "off");
+/** SCREENS: "on" (or "staging", where it's first set) turns screens on; unset or anything else is off. */
+export type ScreensMode = "off" | "on";
+export const screensMode = (value: string | undefined): ScreensMode => (value === "on" || value === "staging" ? "on" : "off");
 
 /** The longest a session lasts, and how long a TV the Mac launched has to join it. */
 export const SESSION_MS = 4 * 60 * 60 * 1000;
 export const JOIN_MS = 30_000;
+/** How long the sending device has to say yes (a tap, or a voice yes under its own rules) before nothing is shown. */
+export const ASK_MS = 60_000;
 /** Setup messages one session may relay (offer, answer, ICE candidates, a renegotiation or two). */
 export const SIGNALS_PER_SESSION = 400;
 export const SDP_CHARS = 16_000;
@@ -38,7 +40,9 @@ export interface Session {
   viewer: Party;
   size: Size;
   corner?: Corner;
-  state: "joining" | "live";
+  state: "asking" | "joining" | "live";
+  /** Settles the sending device's yes or no while the session is asking. */
+  answer?: (yes: boolean) => void;
   started: number;
   expires: number;
   signals: number;

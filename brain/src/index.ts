@@ -35,7 +35,7 @@ import { builtUndo, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, 
 import { type Device, deviceNote, deviceOf, KIND, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
 import type { Cleanup, UndoOffer } from "./tools/inbox.ts";
-import { adjustsScreen, asksScreen, cleanSignal, credentialSeconds, DAILY_MINUTES, type Day, dayRefusal, iceServers, JOIN_MS, type Pairings, revokeTurn, type ScreenOps,
+import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAILY_MINUTES, type Day, dayRefusal, iceServers, JOIN_MS, type Pairings, revokeTurn, type ScreenOps,
   screenEnds, screensMode, screensTool, type Session, SESSION_MS, SIGNALS_PER_SESSION, thisDay, VIEWERS_PER_SOURCE } from "./screens.ts";
 
 setTracingDisabled(true);
@@ -70,7 +70,7 @@ interface Env extends KeysEnv, BrainEnv {
   RUN_LIMITS?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
   DEVICE_KEYS?: string;
-  /** Screens (src/screens.ts): unset is off; "staging" runs sessions before the approval key exists, so set it only on staging. */
+  /** Screens (src/screens.ts): "on" or "staging" turns them on; unset is off. Every session still needs a yes on the sending device. */
   SCREENS?: string;
   /** The home's daily screen minutes, over src/screens.ts's DAILY_MINUTES. */
   SCREENS_DAILY_MINUTES?: string;
@@ -129,6 +129,7 @@ type ScreenMessage =
   | { type: "screen.devices.get"; id: string }
   | { type: "screen.pair" | "screen.unpair"; id: string; device: string }
   | { type: "screen.join"; session: string }
+  | { type: "screen.answer"; session: string; yes: boolean }
   | { type: "screen.signal"; session: string; sdp?: unknown; candidate?: unknown; proof?: unknown }
   | { type: "screen.state"; session: string; state: string; reason?: string }
   | { type: "screen.stop"; session?: string };
@@ -980,6 +981,7 @@ export class Home extends DurableObject<Env> {
       case "screen.pair":
       case "screen.unpair":
       case "screen.join":
+      case "screen.answer":
       case "screen.signal":
       case "screen.state":
       case "screen.stop":
@@ -1715,7 +1717,6 @@ export class Home extends DurableObject<Env> {
         if (!asksScreen(text)) return refused("not_asked", "He didn't ask to see a screen: don't start one.");
         const ends = screenEnds(text, me.kind, { source: sourceArg, on });
         if ("error" in ends) return refused("ends", ends.error);
-        if (screensMode(this.env.SCREENS) === "on") return refused("approval_key_required", "Showing a screen needs his approval on this device, which Remy can't take yet.");
         const mine = attached(ws);
         if (!mine.node || mine.keyed !== true) return refused("requester_unkeyed", "This device hasn't proved its device key, so it can't start a screen.");
         const sockets = this.ctx.getWebSockets().filter((other) => attached(other).kind).sort((a, b) => (attached(a).at ?? 0) - (attached(b).at ?? 0));
@@ -1746,14 +1747,16 @@ export class Home extends DurableObject<Env> {
         await this.ctx.storage.put(SCREEN_DAY, { ...day, starts: day.starts + 1 } satisfies Day);
         const started = Date.now();
         const session: Session = {
-          id: crypto.randomUUID(), size: size ?? "full", state: "joining", started, expires: started + SESSION_MS, signals: 0, turn: [], timers: [],
+          id: crypto.randomUUID(), size: size ?? "full", state: "asking", started, expires: started + SESSION_MS, signals: 0, turn: [], timers: [],
           source: { node: from.node, conn: from.conn, kind: ends.source, name: from.name ?? KIND[ends.source].label, key: sourceKey },
           viewer: { node: viewerNode, conn: to?.conn, kind: ends.viewer, name: pairs[viewerNode].name, key: viewerKey },
         };
         this.screenSessions.set(session.id, session);
         session.timers.push(setTimeout(() => this.screenEnd(session, "expired"), SESSION_MS));
-        console.log(JSON.stringify({ event: "screen_started", session: session.id.slice(0, 8), source: ends.source, viewer: ends.viewer, approval: "staging" }));
         const where = `his ${KIND[ends.source].label}'s screen on his ${KIND[ends.viewer].label}`;
+        if (!(await this.screenAsk(session, me))) return `He didn't say yes on his ${KIND[ends.source].label}, so ${where} isn't showing.`;
+        session.state = "joining";
+        console.log(JSON.stringify({ event: "screen_started", session: session.id.slice(0, 8), source: ends.source, viewer: ends.viewer }));
         if (to) {
           await this.screenBegin(session);
           return this.screenSessions.has(session.id) ? `Showing ${where}.` : `Couldn't show ${where}.`;
@@ -1792,6 +1795,30 @@ export class Home extends DurableObject<Env> {
     };
   }
 
+  /**
+   * The sending device's yes: it gets screen.ask and answers screen.answer from its own key-bound socket, with a tap or a
+   * voice yes under its own rules (JARA-116). A no, no answer in ASK_MS, or the sender leaving ends the session.
+   */
+  private screenAsk(session: Session, requester: Device): Promise<boolean> {
+    const source = this.socketOf(session.source.conn);
+    if (!source) {
+      this.screenEnd(session, "disconnected");
+      return Promise.resolve(false);
+    }
+    return new Promise((settle) => {
+      const timer = setTimeout(() => session.answer?.(false), ASK_MS);
+      session.timers.push(timer);
+      session.answer = (yes) => {
+        session.answer = undefined;
+        clearTimeout(timer);
+        if (!yes) this.screenEnd(session, "declined");
+        settle(yes && this.screenSessions.has(session.id));
+      };
+      source.send(JSON.stringify({ type: "screen.ask", session: session.id, viewer: { id: deviceId(session.viewer.node), kind: session.viewer.kind, name: session.viewer.name },
+        asked_on: { kind: requester.kind, name: requester.name }, expires: Date.now() + ASK_MS }));
+    });
+  }
+
   /** Both ends are connected: each gets its peer and its own TURN credential, and every device hears the screen is showing. */
   private async screenBegin(session: Session): Promise<void> {
     const source = this.socketOf(session.source.conn);
@@ -1816,6 +1843,7 @@ export class Home extends DurableObject<Env> {
   /** A session ends: its timers stop, its TURN credentials are revoked, its time is counted, and every device hears it. */
   private screenEnd(session: Session, reason: string): void {
     if (!this.screenSessions.delete(session.id)) return;
+    session.answer?.(false);
     for (const timer of session.timers) clearTimeout(timer);
     const minutes = (Date.now() - session.started) / 60_000;
     this.ctx.waitUntil((async () => {
@@ -1875,6 +1903,14 @@ export class Home extends DurableObject<Env> {
           if ((session.source.node === me.node && session.viewer.node === node) || (session.source.node === node && session.viewer.node === me.node)) this.screenEnd(session, "unpaired");
         }
         return send({ type: "screen.unpaired", id });
+      }
+      case "screen.answer": {
+        const session = this.screenSessions.get(message.session);
+        if (!session?.answer || !me.conn || session.source.conn !== me.conn || me.keyed !== true) {
+          console.warn(JSON.stringify({ event: "screen_answer_refused" }));
+          return;
+        }
+        return session.answer(message.yes === true);
       }
       case "screen.join": {
         const session = this.screenSessions.get(message.session);

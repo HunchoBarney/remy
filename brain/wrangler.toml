@@ -71,8 +71,8 @@ SERVICE_TIER = "ultrafast"
 # The simple-ask lane (src/simple.ts): one short call for a question the home's own data answers, such as the weather here.
 SIMPLE_MODEL = "gpt-6.2-sol"
 SIMPLE_EFFORT = "low"
-# Screens (src/screens.ts): one device's screen on another, view-only. Unset is off. "staging" runs sessions before the
-# approval key exists, so set it only on remy-brain-staging (wrangler deploy --var SCREENS:staging), never here. Away
+# Screens (src/screens.ts): one device's screen on another, view-only, each session after a yes on the sending device.
+# Unset is off. Set it first on remy-brain-staging only (wrangler deploy --var SCREENS:staging), and here only with the go. Away
 # viewing relays through Cloudflare TURN when the secrets TURN_KEY_ID and TURN_KEY_API_TOKEN are set; SCREENS_DAILY_MINUTES
 # (default 240) caps a home's screen minutes a day.
 # SCREENS = "staging"
