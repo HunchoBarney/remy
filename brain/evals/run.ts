@@ -9,7 +9,7 @@
  */
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { buildAgent, Turn } from "../src/agent.ts";
+import { buildAgent, cacheable, clock, Turn } from "../src/agent.ts";
 import { keysClient, replyCents } from "../src/keys.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { untrusted } from "../src/untrusted.ts";
@@ -97,7 +97,7 @@ async function play(test: Case): Promise<Result> {
     const timer = setTimeout(() => turn.abort.abort(), 240_000);
     for (let attempt = 0; ; attempt++) {
       try {
-        const result = await new Runner({ tracingDisabled: true }).run(agent, [...history, system(NOTES), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
+        const result = await new Runner({ tracingDisabled: true, callModelInputFilter: cacheable }).run(agent, [...history, system(`${NOTES}\n\n${clock(new Date(), TZ)}`), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
         reply = spoken(String(result.finalOutput ?? "")) || "Done.";
       } catch (e) {
         if (turn.consent) { reply = turn.consent; state = "confirm"; }

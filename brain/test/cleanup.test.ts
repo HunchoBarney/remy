@@ -296,7 +296,7 @@ function cleanupHome(fake: ReturnType<typeof gmail>) {
   const sent: any[] = [];
   const ws = { serializeAttachment: (value: unknown) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment), send: (message: string) => { sent.push(JSON.parse(message)); } };
   sockets.push(ws);
-  const instance = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DIRECTORY: { idFromName: (name: string) => name, get: () => ({ spendCheck: async () => undefined, spendCharge: async () => {} }) } } as never);
+  const instance = new Home(ctx as never, { KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", COMPOSIO_API_KEY: "key", DIRECTORY: { idFromName: (name: string) => name, get: () => ({ spendCheck: async () => undefined, spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) }) } } as never);
   const say = async (message: Record<string, unknown>) => {
     const original = globalThis.fetch;
     globalThis.fetch = send;
@@ -307,12 +307,12 @@ function cleanupHome(fake: ReturnType<typeof gmail>) {
       globalThis.fetch = original;
     }
   };
-  return { sent, say };
+  return { sent, say, instance };
 }
 
 test("in a home: the plan is the confirm, one yes archives the batch, the run card's Undo puts it back, and a spoken undo then finds nothing", async () => {
   const fake = gmail(SMALL, { sent: SENT });
-  const { sent, say } = cleanupHome(fake);
+  const { sent, say, instance } = cleanupHome(fake);
   const logged: string[] = [];
   const log = console.log;
   console.log = (line: string) => { logged.push(line); };
@@ -335,6 +335,10 @@ test("in a home: the plan is the confirm, one yes archives the batch, the run ca
     assert.deepEqual(card.changes.map((change: { app: string; text: string }) => [change.app, change.text]), [["gmail", "Archived and marked read 6 emails"]]);
     assert.ok(sent.some((message) => message.type === "status" && message.id === "r2" && /^Working: 0 of 6 emails$/.test(message.step ?? "")));
     assert.equal(sent.find((message) => message.type === "reply" && message.id === "r2").text, "Done.");
+    const scanned = instance.turn("r1");
+    assert.equal(scanned?.app, "Gmail");
+    assert.deepEqual(scanned?.steps.map((step) => step.tool), fake.executed.slice(0, reads).map((call) => call.tool));
+    assert.ok(instance.turn("r2")?.steps.some((step) => step.tool === "GMAIL_BATCH_MODIFY_MESSAGES" && step.app === "Gmail" && step.ok));
 
     sent.length = 0;
     await say({ type: "run.review", id: "k1", run: "r2", keep: false });
