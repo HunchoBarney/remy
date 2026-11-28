@@ -241,7 +241,19 @@ test("a failed check after a press on a Send, Pay or Delete control never retrie
   assert.equal(inputs.length, 1);
   assert.equal(calls.filter((call) => call.tool === "click").length, 1);
   assert.equal(consequentialPress("click", { name: "Delete" }, ""), true);
-  assert.equal(consequentialPress("computer", { action: { type: "click", x: 1, y: 2 } }, "Clicked."), false);
+  assert.equal(consequentialPress("computer", { action: { type: "type", text: "hello" } }, "Typed 5 characters."), false);
   assert.equal(consequentialPress("click", BUTTON, CLICKED.text!), false);
   assert.equal(consequentialPress("type_text", { text: "send me the deck" }, ""), false);
+});
+
+test("a failed check after a computer-tool click never retries: the click names no control, so it could have been an unlabelled Send", async () => {
+  const { node, calls } = mac(true);
+  const turn = new Turn(node, "send it");
+  const { client, bodies } = model({ achieved: false, evidence: "the message still sits in the field" });
+  const { run, inputs } = agent(turn, { steps: [["computer", { action: { type: "click", x: 412, y: 630 } }], ["computer", { action: { type: "screenshot" } }]], reply: "Sent." });
+  assert.equal(await checkedRun(turn, run, [user("send it")], windowCheck(client, "sol", turn, "send it")), UNCONFIRMED);
+  assert.equal(inputs.length, 1);
+  assert.equal(bodies.length, 1);
+  assert.equal(calls.filter((call) => (call.args.action as { type: string }).type === "click").length, 1);
+  assert.equal(consequentialPress("computer", { action: { type: "double_click", x: 1, y: 2 } }, "Clicked."), true);
 });
