@@ -398,6 +398,20 @@ test("a device-key reset closes that install's sockets with 4401, and only its o
   assert.deepEqual([mac.closed, pc.closed], [[], [4401]]);
 });
 
+test("a re-link closes the old socket and rejects an upgrade already authorized by the Worker", async () => {
+  const { instance, connect, sockets } = home(() => []);
+  const token = "jv1_" + "m".repeat(43);
+  const node = await sha256(token);
+  const mac = await connect(node, { device: MAC }, 1);
+  const upgrade = new Request("https://brain/v1/node", {
+    headers: { upgrade: "websocket", "x-remy-billing": token, "x-remy-home": "owner" },
+  });
+  await instance.reverify(node, true);
+  assert.deepEqual(mac.closed, [4401]);
+  assert.equal((await instance.fetch(upgrade)).status, 403);
+  assert.equal(sockets.length, 1);
+});
+
 test("a consent the PC answers with never becomes a Mac confirm", async () => {
   const { tell, settled, connect, bodies } = home((body) => (outputs(body).has("c1") ? [say("Not done.")] : [call("c1", "pc__open_app", { name: "Outlook" })]));
   const mac = await connect("mac-1", { device: MAC, runs: true }, 1);
