@@ -123,6 +123,31 @@ test("device link: a signed-in device mints a code, a new install redeems it and
   assert.equal((await redeem(install(4), { code: minted.code })).status, 410, "a used code is used up");
 });
 
+for (const required of [false, true]) {
+  test(`a device-link poll that overlaps Allow admits the proved key (required=${required})`, async () => {
+    const { accounts, deps, links, asked, redeem } = brain();
+    deps.deviceKeysRequired = required;
+    const mac = await sha256(install(1));
+    const pc = await sha256(install(2));
+    accounts.bind(mac, OWNER);
+    const minted = await links.mint(mac);
+    assert.ok(!("error" in minted));
+    assert.equal((await redeem(install(2), { code: minted.code })).status, 202);
+
+    const [ask] = asked;
+    const check = deps.devices.check.bind(deps.devices);
+    deps.devices.check = async (...args) => {
+      const result = await check(...args);
+      assert.ok("unregistered" in result && result.unregistered);
+      assert.equal(links.decide(ask.link, mac, ask.fingerprint, true)?.install, pc);
+      return result;
+    };
+    assert.deepEqual(await redeem(install(2), { code: minted.code }), {
+      status: 200, body: { account: { id: OWNER }, device_key: "registered" },
+    });
+  });
+}
+
 test("a link has a single immutable claimant, and only the displayed fingerprint can allow it", { timeout: 5_000 }, async () => {
   const { accounts, deps, links } = brain();
   const mac = await sha256(install(1));

@@ -298,11 +298,13 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       if (blocked) return error(blocked.status, blocked.error);
       const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
       const key = checked.unregistered;
-      if (key && !fresh && deps.deviceKeysRequired) return error(401, "device_key_required");
+      const needsRegisteredProof = key !== undefined && !fresh && deps.deviceKeysRequired;
       const code = typeof body.code === "string" ? body.code : "";
       if (deps.links && linkCode(code)) {
+        const deviceKey = checked.keyed ? registeredBeforeProof
+          : key && (fresh || deps.devices.key(install) === key) ? key : null;
+        if (needsRegisteredProof && !deviceKey) return error(401, "device_key_required");
         if (deps.accounts.limited(install)) return error(429, "rate_limited");
-        const deviceKey = checked.keyed ? registeredBeforeProof : (fresh ? checked.unregistered ?? null : null);
         const claimed = await deps.links.claim(install, code, body.device, deviceKey);
         if (claimed) {
           if ("status" in claimed) return error(claimed.status, claimed.error);
@@ -322,6 +324,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
           return json({ account: deps.accounts.account(install) ?? { id: claimed.home }, ...(deps.devices.key(install) ? { device_key: "registered" } : {}) });
         }
       }
+      if (needsRegisteredProof) return error(401, "device_key_required");
       let claimed = false;
       const claim = () => !key || !fresh || (claimed = deps.devices.register(install, key));
       const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim);
