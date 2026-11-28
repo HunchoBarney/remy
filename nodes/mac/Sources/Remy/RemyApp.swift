@@ -310,13 +310,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// command runs here and nothing is said, since he sees it happen. True
     /// when it worked; nil (not one) or false opens Live on the same breath.
     /// A scroll that keeps going goes to Live, which keeps hearing the room
-    /// for his "stop".
+    /// for his "stop". Its id never goes to the brain, so no brain reply
+    /// comes back for it.
     private func runOnMac(id: String, text: String) async -> Bool? {
         guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
         if case .keepScrolling = command { return nil }
-        home.requested(id: id, text: text)
-        local.insert(id)
-        return await runLane(command, id: id, text: text).result.ok
+        let (result, said) = await runLane(command, id: id, text: text, shown: false)
+        home.ranOnMac(id: id, text: text, reply: said, ok: result.ok)
+        return result.ok
     }
 
     /// The one app on this Mac a spoken name means, else nil.
@@ -326,7 +327,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Runs one lane command and returns its result with the words for it.
-    private func runLane(_ command: LaneCommand, id: String, text: String) async -> (result: NodeResult, said: String) {
+    /// `shown`: Home gets its reply here.
+    private func runLane(_ command: LaneCommand, id: String, text: String, shown: Bool = true) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
         var result: NodeResult
         do {
@@ -356,7 +358,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
         let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
-        home.replied(id: id, text: said, state: result.ok ? "done" : "error")
+        if shown { home.replied(id: id, text: said, state: result.ok ? "done" : "error") }
         await tools.endRun()
         return (result, said)
     }
