@@ -72,7 +72,13 @@ final class FakeTV: TVShell {
 
     func screencap() async throws -> Data { FakeTV.png(white: true) }
 
-    func setup(host: String?, promptWait: Duration) async throws -> String {
+    /// The TV at the saved address isn't the one pinned there until a setup replaces it.
+    var pinnedElsewhere = false
+    private(set) var replaced = false
+
+    func setup(host: String?, promptWait: Duration, replacing: Bool) async throws -> String {
+        if pinnedElsewhere, !replacing { throw TVError.notTheTV(host ?? "192.168.1.154") }
+        replaced = replacing
         setupHost = host
         return "the Fire TV at \(host ?? "?") (AFTEU014)"
     }
@@ -451,6 +457,21 @@ struct TVLinkTests {
         #expect(store.string(forKey: "tv.host") == "192.168.1.246")
     }
 
+    @Test func onlyAReplacingSetupRepinsTheTVAtTheSavedAddress() async throws {
+        let name = suite()
+        let store = defaults(name)
+        store.set("192.168.1.246", forKey: "tv.host")
+        store.set("d8:e7:43:4a:81:31", forKey: "tv.mac")
+        let keys = MemoryTVKeys()
+        _ = keys.save(testKey)
+        let link = TVLink(defaults: defaults(name), keys: keys, dial: { _ in FakeADBDevice(trusting: [SecKeyCopyPublicKey(testKey.privateKey)!]) { _ in "ok" } },
+                          discover: { _ in nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in "02:00:00:00:00:01" })
+        await #expect(throws: TVError.notTheTV("192.168.1.246")) { _ = try await link.setup(host: "192.168.1.246", promptWait: .seconds(1)) }
+        #expect(store.string(forKey: "tv.mac") == "d8:e7:43:4a:81:31")
+        #expect(try await link.setup(host: "192.168.1.246", promptWait: .seconds(1), replacing: true) == "the Fire TV at 192.168.1.246 (AFTEU014)")
+        #expect(store.string(forKey: "tv.mac") == "02:00:00:00:00:01")
+    }
+
     @Test func aSavedAddressOffHisNetworkIsNeverDialled() async {
         let name = suite()
         defaults(name).set("8.8.8.8", forKey: "tv.host")
@@ -821,6 +842,18 @@ struct TVToolTests {
         #expect(tv.setupHost == nil)
         #expect(await call(tv, "tv_setup", ["host": "192.168.1.170", "approved": .string(asked.consent!)], tools: tools).ok)
         #expect(tv.setupHost == "192.168.1.170")
+    }
+
+    @Test func aReplacedTVAtTheSameAddressIsSetUpOnlyAfterHisYes() async {
+        let tv = FakeTV()
+        tv.pinnedElsewhere = true
+        let tools = NodeTools()
+        let asked = await call(tv, "tv_setup", ["host": "192.168.1.154"], tools: tools)
+        #expect(asked.consent == "What answers at 192.168.1.154 isn't the Fire TV Remy was set up with. Set it up as your TV now?")
+        #expect(tv.setupHost == nil)
+        #expect(await call(tv, "tv_setup", [:]).error?.hasPrefix("What answers at 192.168.1.154") == true)
+        #expect(await call(tv, "tv_setup", ["host": "192.168.1.154", "approved": .string(asked.consent!)], tools: tools).ok)
+        #expect(tv.setupHost == "192.168.1.154" && tv.replaced)
     }
 
     @Test func setupTakesTheAddressHeSaid() async {

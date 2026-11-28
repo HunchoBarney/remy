@@ -50,10 +50,10 @@ actor TVLink: TVShell {
 
     /// Connects to the TV at `host` (or the saved one) and remembers it. A new address is saved, with the MAC it's
     /// pinned to, only once a Fire TV there has checked Remy's key, so a wrong or failed address changes nothing.
-    func setup(host: String?, promptWait: Duration) async throws -> String {
+    func setup(host: String?, promptWait: Duration, replacing: Bool = false) async throws -> String {
         await drop()
         let session: ADBSession
-        if let host, host != defaults.string(forKey: "tv.host") {
+        if let host, replacing || host != defaults.string(forKey: "tv.host") {
             guard TV.cleanHost(host) == host else { throw TVError.notTheTV(host) }
             let transport: ADBTransport
             do { transport = try await dial(host) } catch { throw TVError(error, host: host) }
