@@ -194,9 +194,12 @@ test("KAR-286 K-05: removing, reissuing and revoking drop the key, the dashboard
   const two = await linked(b, install(2));
   await linked(b, install(3));
   const hash = await sha256(install(3));
+  const reverified: string[] = [];
+  b.deps.reverify = async (home, key) => { reverified.push(`${home}:${key.slice(0, 8)}`); };
   assert.equal((await b.dashboard(`/admin/installs/${hash}/device-key/reset`, "cli")).status, 403);
   assert.deepEqual(await b.dashboard(`/admin/installs/${hash}/device-key/reset`), { status: 200, body: { install: hash, deviceKey: false } });
   assert.equal(await b.keyOf(install(3)), null);
+  assert.deepEqual(reverified, [`${b.deps.accounts.home(hash)}:${hash.slice(0, 8)}`], "its sockets are closed so it proves its key again");
   assert.equal((await b.dashboard(`/admin/installs/${await sha256(install(1))}/revoke`)).status, 200);
   assert.equal(await b.keyOf(install(1)), null);
   assert.equal((await b.dashboard(`/admin/accounts/${two.account.id}/code`)).status, 201);

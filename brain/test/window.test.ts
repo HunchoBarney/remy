@@ -674,7 +674,7 @@ test("feed.send sends exactly the person's words in each item's own thread, push
   }
 });
 
-test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device key sends, RSVPs, invites, archives and undoes nothing from the window", async () => {
+test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device key sends, deletes, disconnects, edits or schedules nothing from the window, and only reads stay open", async () => {
   const executed: any[] = [];
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -689,7 +689,7 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   try {
-    const { sent, say, ws } = home({ COMPOSIO_API_KEY: "key", DEVICE_KEYS: "approvals" });
+    const { instance, sent, say, ws } = home({ COMPOSIO_API_KEY: "key", DEVICE_KEYS: "approvals" });
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
     const refused = [
@@ -698,10 +698,23 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
       { type: "event.rsvp", id: "s3", event: "e1", answer: "yes" },
       { type: "calendar.create", id: "s4", event: { title: "Dinner", attendees: [{ email: "sam@example.com" }] } },
       { type: "run.review", id: "s5", run: "r1", keep: false },
+      { type: "calendar.create", id: "s7", event: { title: "Gym" } },
+      { type: "calendar.delete", id: "s8", event: { id: "e1" } },
+      { type: "apps.disconnect", id: "s9", slug: "gmail" },
+      { type: "memory.forget", id: "s10", ids: "all" },
+      { type: "memory.update", id: "s11", fact: "f1", text: "x" },
+      { type: "history.delete", id: "s12" },
+      { type: "tasks.create", id: "s13", task: { title: "x" } },
+      { type: "tasks.complete", id: "s14", task: { id: "t1" }, done: true },
     ];
     for (const message of refused) await say(message);
+    await (instance as any).window(ws, { type: "something.new", id: "s15" });
     assert.deepEqual(executed, [], "no app was called");
-    assert.deepEqual(sent.filter((message) => message.type === "error").map((message) => [message.id, message.error]), refused.map((message) => [message.id, "device_key_required"]));
+    assert.deepEqual(sent.filter((message) => message.type === "error").map((message) => [message.id, message.error]),
+      [...refused.map((message) => [message.id, "device_key_required"]), ["s15", "device_key_required"]], "a window message not on the open list is refused too");
+    sent.length = 0;
+    for (const message of [{ type: "memory.list", id: "o1" }, { type: "history.get", id: "o2" }, { type: "feed.act", id: "o3", item: "gmail:other", action: "snooze", until: Date.now() + 3_600_000 }]) await say(message);
+    assert.deepEqual(sent.filter((message) => message.error === "device_key_required"), [], "reads and local changes stay open");
     ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
     await say({ type: "feed.send", id: "s6", replies: [{ item: "gmail:m1", text: "On my way" }] });
     assert.ok(executed.includes("GMAIL_REPLY_TO_THREAD"), "a keyed socket still sends");

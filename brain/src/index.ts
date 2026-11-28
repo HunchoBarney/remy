@@ -148,6 +148,16 @@ const NODE_TOOLS = "nodeTools";
 const toolsKey = (node: string | undefined) => (node ? `${NODE_TOOLS}:${node}` : NODE_TOOLS);
 /** The installs that have connected to this home, so a new one is announced to the devices already here. */
 const NODES_SEEN = "nodesSeen";
+/**
+ * The window's messages that only read, open a sign-in page, change a local view or preference, or hand off to a
+ * request whose yes is checked there (V-04). Every other window message (a send, delete, disconnect, edit, schedule,
+ * and anything added later) needs a socket that proved its device key once DEVICE_KEYS asks for it.
+ */
+const OPEN_WINDOW = new Set<string>([
+  "history.get", "apps.list", "apps.catalog", "apps.connect", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
+  "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
+  "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings",
+]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 /** He hands the request to an agent: the Mac then shows the agent cursor while it works. */
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -382,6 +392,7 @@ export class Directory extends DurableObject<Env> {
       admission: this.env.KEYS_ADMIN,
       signOut: (home) => this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(),
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
+      reverify: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install),
       setPlan: (id, plan) => {
         if (!this.accounts.list().some((account) => account.id === id)) return false;
         this.spend.setPlan(id, plan);
@@ -693,6 +704,15 @@ export class Home extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "signed out");
   }
 
+  /** An install's device key was reset: its sockets close at once, so none stays marked as keyed without a key. */
+  async reverify(node: string): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (attached(ws).node !== node) continue;
+      this.dropped(ws);
+      ws.close(4401, "re-verify");
+    }
+  }
+
   /**
    * Its account was removed: signs it out and deletes everything it holds, its Composio accounts and Supermemory
    * namespace first and then all of its storage (conversation, facts, feed, calendar, settings). Throws, with the
@@ -976,13 +996,12 @@ export class Home extends DurableObject<Env> {
   private async window(ws: WebSocket, message: Exclude<Inbound, { type: "hello" | "request" | "result" | "stop" }>): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-    const invites = (event: Record<string, unknown>) => [event.attendees, event.guests].some((list) => Array.isArray(list) && list.length > 0);
-    const acts = message.type === "feed.send" || message.type === "event.rsvp" || (message.type === "feed.act" && message.action === "done")
-      || (message.type === "run.review" && message.keep === false)
-      || ((message.type === "calendar.create" || message.type === "calendar.update") && invites(message.event ?? {}));
-    if (acts && !this.mayApprove(ws)) {
+    const open = OPEN_WINDOW.has(message.type)
+      || (message.type === "feed.act" && message.action !== "done")
+      || (message.type === "run.review" && message.keep !== false);
+    if (!open && !this.mayApprove(ws)) {
       console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
-      return send({ type: "error", id: message.id, error: "device_key_required" });
+      return send({ type: "error", id: (message as { id?: unknown }).id, error: "device_key_required" });
     }
     switch (message.type) {
       case "history.get":

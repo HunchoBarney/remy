@@ -27,6 +27,8 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Tells a home that bind-owner added an install to it, of the kind it was registered as if any. */
   added?(home: string, install: string, kind: Kind | null): Promise<void>;
+  /** Closes an install's sockets in its home after its device key was reset, so it connects again with a proof. */
+  reverify?(home: string, install: string): Promise<void>;
   /** Puts an account on a paid plan (src/plans.ts), or back on the beta's caps with null; false when there's no such account. */
   setPlan?(id: string, plan: Plan | null): boolean;
   /** The plan an account is on (src/spend.ts), which its installs carry at jarvis-keys; null on no plan. */
@@ -375,6 +377,8 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "POST" && reset) {
     if (!HASH.test(reset[1])) return error(400, "invalid");
     deps.devices.forget([reset[1]]);
+    const home = deps.accounts.home(reset[1]);
+    if (home) await Promise.resolve(deps.reverify?.(home, reset[1])).catch(() => console.error(JSON.stringify({ event: "reverify_failed" })));
     console.log(JSON.stringify({ event: "device_key_reset", install: reset[1].slice(0, 12) }));
     return json({ install: reset[1], deviceKey: false });
   }

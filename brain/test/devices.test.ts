@@ -384,6 +384,14 @@ test("bind-owner's notice: the devices online hear a device was added, and its f
   assert.equal((stored.get("nodesSeen") as any)[node].name, "Desk PC", "its own name replaces the placeholder");
 });
 
+test("a device-key reset closes that install's sockets with 4401, and only its own", async () => {
+  const { instance, connect } = home(() => []);
+  const mac = await connect("mac-1", { device: MAC }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" } }, 2);
+  await (instance as any).reverify("pc-1".padEnd(64, "0"));
+  assert.deepEqual([mac.closed, pc.closed], [[], [4401]]);
+});
+
 test("a consent the PC answers with never becomes a Mac confirm", async () => {
   const { tell, settled, connect, bodies } = home((body) => (outputs(body).has("c1") ? [say("Not done.")] : [call("c1", "pc__open_app", { name: "Outlook" })]));
   const mac = await connect("mac-1", { device: MAC, runs: true }, 1);
