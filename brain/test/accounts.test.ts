@@ -432,6 +432,19 @@ test("JARA-147-25: a Mac that signs in to an account while bind-owner waits on j
   assert.equal(deps.accounts.home(mac), account.id);
 });
 
+test("JARA-147-25: when bind-owner loses that race, jarvis-keys keeps the Mac at the account's member tier, not developer", async () => {
+  const { call, invite, keys, tier } = brain();
+  const mac = await sha256(install(1));
+  const { code } = await invite();
+  const getInstall = keys.admin.getInstall;
+  keys.admin.getInstall = async (ref) => {
+    await call("POST", "/v1/account/redeem", install(1), { code });
+    return getInstall(ref);
+  };
+  assert.equal((await call("POST", `/admin/installs/${mac}/owner`, ADMIN)).status, 409);
+  assert.equal((await tier(install(1))).tier, "member");
+});
+
 test("KAR-236: the backfill puts every known install at its tier, reads each back, changes nothing on a dry run, and can run again", async () => {
   const { deps, call, invite, tier, keys } = brain();
   deps.accounts.bind(await sha256(install(1)), OWNER);
