@@ -381,6 +381,18 @@ final class LocalConsentTests: XCTestCase {
         XCTAssertFalse(consent.spoke("typed-run"))
     }
 
+    /// KAR-308 voice rule: a fuller transcript of the same request that turns out not to be quiet takes back the yes its
+    /// first part gave, and the question stays open for his own yes.
+    func testANoisyFullerTranscriptTakesBackItsYes() {
+        let consent = LocalConsent()
+        let key = consent.ask(send, step: step)
+        consent.heard("yes", run: "yes-run", spoken: true, quiet: true)
+        consent.heard("yes, send it", run: "yes-run", spoken: true, quiet: false)
+        XCTAssertFalse(consent.approves(key, question: send, step: step, run: "yes-run"), "the trailing words were heard over sound")
+        consent.heard("yes, send it", run: "again-run", spoken: true, quiet: true)
+        XCTAssertTrue(consent.approves(key, question: send, step: step, run: "again-run"), "the question stayed open")
+    }
+
     /// KAR-308 voice rule: a spoken command never names one that fetches or installs code, and a question names nothing.
     func testASpokenCommandNeverFetchesCodeOrAnswersAQuestion() {
         XCTAssertTrue(CodeSurfaces.named("ls -la", in: "run ls -la", spoken: true))

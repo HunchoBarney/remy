@@ -49,11 +49,15 @@ final class LocalConsent {
     /// wasn't `quiet` (another app playing sound, or Remy talking over them)
     /// could be a video or a call: they never name a command, and their yes
     /// approves nothing and leaves the question open (KAR-308 voice rule).
+    /// A fuller transcript that wasn't quiet takes back the yes its first part gave.
     func heard(_ text: String, run: String, spoken: Bool = false, quiet: Bool = true) {
         let trusted = !spoken || quiet
         words = (words.filter { $0.run != run } + (trusted ? [(run, text, spoken)] : [])).suffix(16)
         guard Self.isYes(text) else { return clear() }
-        guard trusted else { return }
+        guard trusted else {
+            for (token, ask) in open where ask.yes?.run == run { open[token]?.yes = nil }
+            return
+        }
         approve(run: run)
     }
 
