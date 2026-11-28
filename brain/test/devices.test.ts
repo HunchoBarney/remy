@@ -594,7 +594,7 @@ test("a final quiet Mac-local voice yes keeps the existing cloud approval path",
   assert.match(outputs(bodies.at(-1)).get("y1")!, /Cloud apps aren't available/);
 });
 
-test("remote allowance counts approvals over a rolling hour and permits one daily push", () => {
+test("remote allowance counts approvals over a rolling hour", () => {
   const usage = new RemoteUsage(memorySql());
   const now = Date.UTC(2026, 0, 2);
   for (let i = 0; i < 10; i++) assert.equal(usage.record("first", false, now), true);
@@ -603,9 +603,27 @@ test("remote allowance counts approvals over a rolling hour and permits one dail
   assert.equal(usage.record("first", true, now), true, "a verified biometric step can exceed the ordinary limit");
   assert.equal(usage.record("second", false, now), true, "the quota belongs to the requester");
   assert.equal(usage.record("first", false, now + 3_600_000), true);
-  assert.equal(usage.firstPush(now), true);
-  assert.equal(usage.firstPush(now + 3_600_000), false);
-  assert.equal(usage.firstPush(now + 86_400_000), true);
+});
+
+test("daily remote notices count successful sends per requester and allow retry after failure", async () => {
+  const sql = memorySql();
+  const usage = new RemoteUsage(sql);
+  const now = Date.UTC(2026, 0, 2);
+  const stalled = Promise.withResolvers<boolean>();
+  const first = usage.pushOnce("first", now, () => stalled.promise);
+  await usage.pushOnce("first", now, async () => assert.fail("a notice is already in flight"));
+  let sent = 0;
+  const send = async () => { sent++; return true; };
+  await usage.pushOnce("second", now, send);
+  stalled.resolve(false);
+  await first;
+  await usage.pushOnce("first", now, send);
+  assert.equal(sent, 2, "a second requester has its own notice and failure doesn't consume the first");
+  const reloaded = new RemoteUsage(sql);
+  await reloaded.pushOnce("first", now + 3_600_000, async () => assert.fail("already sent today"));
+  await reloaded.pushOnce("second", now + 3_600_000, async () => assert.fail("already sent today"));
+  await reloaded.pushOnce("first", now + 86_400_000, send);
+  assert.equal(sent, 3, "the next UTC day can notify again");
 });
 
 test("a Windows request that omits remote:true still gets action-bound cloud consent; a pay step stays closed", async () => {

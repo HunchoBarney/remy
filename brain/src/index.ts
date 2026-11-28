@@ -2145,19 +2145,21 @@ export class Home extends DurableObject<Env> {
       if (!attached(other).kind || other.readyState >= 2) continue;
       try { this.activity(other, item); } catch {}
     }
-    this.ctx.waitUntil(this.remoteDayPush(step.home, run, now).catch(() => {}));
+    if (this.env.APNS_KEY && this.env.APNS_KEY_ID && this.env.APNS_TEAM_ID) {
+      this.ctx.waitUntil(this.remoteUsage.pushOnce(step.requester, now, () => this.remoteDayPush(step.home, run, now)).catch(() => {}));
+    }
   }
 
-  private async remoteDayPush(home: string, run: string, now: number): Promise<void> {
-    if (!this.env.APNS_KEY || !this.env.APNS_KEY_ID || !this.env.APNS_TEAM_ID || !this.remoteUsage.firstPush(now)) return;
+  private async remoteDayPush(home: string, run: string, now: number): Promise<boolean> {
     for (const [key, to] of await this.ctx.storage.list<Registration>({ prefix: "push:" })) {
       const install = key.slice("push:".length);
       if (!(await this.directory().remotePushAllowed(home, install).catch(() => false))) continue;
       if (!(await this.pushAllowed(install))) continue;
       const outcome = await this.push.send(to, install, remotePush(run, now + ASKING_MS));
-      if (outcome === "sent") return;
+      if (outcome === "sent") return true;
       if (outcome === "gone" && (await this.ctx.storage.get<Registration>(key))?.token === to.token) await this.ctx.storage.delete(key);
     }
+    return false;
   }
 
   private remoteLive(hold: RemoteHold): boolean {

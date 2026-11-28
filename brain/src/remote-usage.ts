@@ -4,10 +4,12 @@ export const REMOTE_CONSEQUENTIAL_PER_HOUR = 10;
 const HOUR = 60 * 60 * 1000;
 
 export class RemoteUsage {
+  private readonly pushing = new Set<string>();
+
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS remote_yes_usage (install TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE INDEX IF NOT EXISTS remote_yes_by_install ON remote_yes_usage (install, at)");
-    sql.exec("CREATE TABLE IF NOT EXISTS remote_yes_push (day TEXT PRIMARY KEY)");
+    sql.exec("CREATE TABLE IF NOT EXISTS remote_yes_push_sent (install TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (install, day))");
   }
 
   atLimit(install: string, now = Date.now()): boolean {
@@ -22,9 +24,18 @@ export class RemoteUsage {
     return true;
   }
 
-  firstPush(now: number): boolean {
+  async pushOnce(install: string, now: number, send: () => Promise<boolean>): Promise<void> {
     const day = new Date(now).toISOString().slice(0, 10);
-    this.sql.exec("DELETE FROM remote_yes_push WHERE day < ?", day);
-    return this.sql.exec("INSERT OR IGNORE INTO remote_yes_push (day) VALUES (?) RETURNING day", day).toArray().length === 1;
+    const key = install + ":" + day;
+    if (this.pushing.has(key) || this.sql.exec("SELECT 1 FROM remote_yes_push_sent WHERE install = ? AND day = ?", install, day).toArray().length > 0) return;
+    this.pushing.add(key);
+    try {
+      if (await send()) {
+        this.sql.exec("DELETE FROM remote_yes_push_sent WHERE day < ?", day);
+        this.sql.exec("INSERT OR IGNORE INTO remote_yes_push_sent (install, day) VALUES (?, ?)", install, day);
+      }
+    } finally {
+      this.pushing.delete(key);
+    }
   }
 }
