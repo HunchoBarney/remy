@@ -107,15 +107,27 @@ async function rootApproval(deps: ApiDeps, install: string, home: string, nonce:
 async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<ReturnType<Accounts["relinking"]>>>, key: string | undefined): Promise<Response> {
   if (key !== code.key) return error(401, "device_proof_invalid");
   if (!deps.admission || !deps.reverify) return error(503, "unavailable");
+  let source: InstallState | null = null;
+  if (code.movedTo === null) {
+    if (!relinkOpen(deps.deviceRelinkUntil, deps.deviceKeysRequired)) return error(403, "relink_closed");
+    if (code.expires < Date.now()) return error(410, "used_up");
+    try {
+      source = await deps.admission.getInstall({ tokenHash: code.install });
+    } catch {
+      console.error(JSON.stringify({ event: "relink_source_check_failed" }));
+    }
+    const current = deps.accounts.relinkByHash(code.hash);
+    if (!current) return error(410, "used_up");
+    code = current;
+  }
   if (code.movedTo !== install) {
     if (!relinkOpen(deps.deviceRelinkUntil, deps.deviceKeysRequired)) return error(403, "relink_closed");
     if (code.movedTo !== null || code.expires < Date.now()) return error(410, "used_up");
+    if (!source) return error(503, "unavailable");
+    if (!source.ok || source.revoked || deps.devices.key(code.install) !== null) return error(410, "used_up");
     if (deps.accounts.home(install) || deps.accounts.everSignedIn(install)) return error(409, "already_bound");
-    if (!deps.devices.register(install, key)) return error(401, "device_proof_invalid");
-    if (!deps.accounts.relink(code.install, install)) {
-      deps.devices.forget([install]);
-      return error(410, "used_up");
-    }
+    const moved = deps.accounts.relink(code.install, install, () => deps.devices.register(install, key));
+    if (moved !== "moved") return error(moved === "used_up" ? 410 : 401, moved);
   }
   if (deps.accounts.home(install) !== code.home || !deps.accounts.account(install)) return error(410, "used_up");
   if (!code.finished) {

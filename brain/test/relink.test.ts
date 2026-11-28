@@ -28,6 +28,9 @@ function brain() {
   const closed: string[] = [];
   let canRevoke = true;
   const admission = {
+    getInstall: async ({ tokenHash }: { tokenHash: string }) => ({
+      ok: true, installID: tokenHash, tier: null, plan: null, revoked: revoked.has(tokenHash), trialEndsAt: null,
+    }),
     revoke: async ({ tokenHash }: { tokenHash: string }) => {
       calls.push(`revoke ${tokenHash.slice(0, 6)}`);
       if (!canRevoke) return { ok: false, error: "unavailable" };
@@ -62,7 +65,7 @@ function brain() {
     return call("/v1/account/redeem", sent, { body: { code }, headers: { [DEVICE_KEY]: key.header, [DEVICE_PROOF]: proof } });
   };
   return { deps, call, redeem, calls, notices, closed, revoked,
-    age: (install: string) => sql.exec("UPDATE homes SET at = ? WHERE install = ?", Date.now() - 2 * 86_400_000, install),
+    age: (install: string) => sql.exec("UPDATE homes SET at = ?, kind = COALESCE(kind, 'mac') WHERE install = ?", Date.now() - 2 * 86_400_000, install),
     allowRevoke: (allowed: boolean) => { canRevoke = allowed; } };
 }
 
@@ -174,9 +177,50 @@ test("self re-link is off by default, stops at the deadline or required mode, an
   assert.deepEqual(notices, []);
   allowRevoke(true);
   deps.deviceRelinkUntil = undefined;
+  deps.admission!.getInstall = async () => { throw new Error("source admission unreachable"); };
   assert.equal((await redeem(token(2), issued.code, mac)).status, 200, "an already-started move is recoverable across the cutoff");
   assert.equal((await redeem(token(2), issued.code, mac)).status, 200, "the success response can be retried");
   assert.equal(notices.length, 1);
+});
+
+test("an initial re-link requires current source admission and revalidates the source binding afterwards", async () => {
+  const { deps, redeem, calls, age } = brain();
+  const sam = await deps.accounts.invite({});
+  assert.equal((await redeem(token(1), sam.code)).status, 200);
+  const old = await sha256(token(1));
+  const fresh = await sha256(token(2));
+  age(old);
+  const mac = await enclave();
+  const issued = await deps.accounts.relinkCode(old, mac.header);
+  assert.ok("code" in issued);
+  const admission = deps.admission!;
+  const read = admission.getInstall;
+  calls.length = 0;
+  admission.getInstall = async (ref) => {
+    assert.deepEqual(ref, { tokenHash: old });
+    return { ok: false, error: "unknown_install" };
+  };
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 410);
+  admission.getInstall = async (ref) => {
+    const state = await read(ref);
+    assert.ok(state.ok);
+    return { ...state, revoked: true };
+  };
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 410);
+  admission.getInstall = async () => { throw new Error("offline"); };
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 503);
+  assert.equal(deps.accounts.home(old), sam.account.id);
+  admission.getInstall = async (ref) => {
+    const state = await read(ref);
+    deps.accounts.unbind(old);
+    deps.accounts.join(old, sam.account.id, "mac");
+    return state;
+  };
+  assert.equal((await redeem(token(2), issued.code, mac)).status, 410, "a new binding must age again");
+  assert.equal(deps.accounts.home(old), sam.account.id);
+  assert.equal(deps.accounts.home(fresh), null);
+  assert.equal(deps.devices.key(fresh), null);
+  assert.deepEqual(calls, []);
 });
 
 test("a re-link needs revocation and socket closure support, and can retry a failed socket closure", async () => {

@@ -19,8 +19,10 @@ const HOUR = 60 * 60 * 1000;
 export const OWNER_CODE_MS = 15 * 60 * 1000;
 /** How long a re-link code stays good. */
 export const RELINK_MS = 10 * 60 * 1000;
+const RELINK_MIN_AGE_MS = 24 * HOUR;
 
 export interface Account { id: string; name?: string }
+interface Relinking { hash: string; install: string; home: string; key: string; expires: number; movedTo: string | null; finished: boolean }
 export type Redeemed = { account: Account } | { status: 400 | 401 | 409 | 410 | 429; error: "invalid" | "device_proof_invalid" | "already_bound" | "used_up" | "rate_limited" };
 
 /** The 8 characters of an invite code, however it was typed: any case, spaces, dashes, the REMY prefix, O for 0 and I or L for 1. */
@@ -235,7 +237,7 @@ export class Accounts {
     const home = this.home(install);
     if (!home || (home !== OWNER && !this.account(install))) return { error: "no_account" };
     const bound = this.sql.exec("SELECT at FROM homes WHERE install = ?", install).toArray()[0];
-    if (!bound || Number(bound.at) + 86_400_000 > now) return { error: "too_recent" };
+    if (!bound || Number(bound.at) + RELINK_MIN_AGE_MS > now) return { error: "too_recent" };
     const hour = Math.floor(now / HOUR);
     if (Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", install, hour).toArray()[0]?.count ?? 0) >= TRIES_PER_HOUR) return { error: "rate_limited" };
     this.sql.exec("INSERT INTO redeem_tries (install, hour, count) VALUES (?, ?, 1) ON CONFLICT (install, hour) DO UPDATE SET count = count + 1", install, hour);
@@ -249,34 +251,37 @@ export class Accounts {
   }
 
   /** The re-link a code is for, if it's one: the old install, its home and the key it must be redeemed with. */
-  async relinking(code: string): Promise<{ install: string; home: string; key: string; expires: number; movedTo: string | null; finished: boolean } | null> {
+  async relinking(code: string): Promise<Relinking | null> {
     const plain = normalizeCode(code);
-    if (!plain) return null;
-    const row = this.sql.exec("SELECT install, home, key, expires, moved_to, finished_at FROM relinks WHERE code = ?", await sha256(plain)).toArray()[0];
-    return row ? { install: String(row.install), home: String(row.home), key: String(row.key), expires: Number(row.expires), movedTo: (row.moved_to as string | null) ?? null, finished: row.finished_at !== null } : null;
+    return plain ? this.relinkByHash(await sha256(plain)) : null;
+  }
+
+  relinkByHash(hash: string): Relinking | null {
+    const row = this.sql.exec("SELECT install, home, key, expires, moved_to, finished_at FROM relinks WHERE code = ?", hash).toArray()[0];
+    return row ? { hash, install: String(row.install), home: String(row.home), key: String(row.key), expires: Number(row.expires), movedTo: (row.moved_to as string | null) ?? null, finished: row.finished_at !== null } : null;
   }
 
   /**
    * Moves a re-link's home from the old install to `install`, the new token on the same Mac: its kind and name, its
-   * account's Mac and sign-in go with it. False when the code ran out, the old install left its home, the new one is
-   * bound, or another install took the code; true again for the install that took it.
+   * account's Mac and sign-in go with it. Claims its device key only after validating both bindings.
    */
-  relink(old: string, install: string, now = Date.now()): boolean {
+  relink(old: string, install: string, claim: () => boolean, now = Date.now()): "moved" | "used_up" | "device_proof_invalid" {
     const row = this.sql.exec("SELECT home, expires, moved_to FROM relinks WHERE install = ?", old).toArray()[0];
-    if (!row) return false;
-    if (row.moved_to !== null) return row.moved_to === install;
+    if (!row || row.moved_to !== null) return "used_up";
     const home = String(row.home);
-    if (Number(row.expires) < now || this.home(old) !== home || this.home(install)) return false;
-    const device = this.device(old);
+    const device = this.sql.exec("SELECT at, kind, name FROM homes WHERE install = ? AND home = ?", old, home).toArray()[0];
+    if (Number(row.expires) < now || device?.kind !== "mac" || Number(device.at) + RELINK_MIN_AGE_MS > now ||
+        this.account(old)?.id !== home || this.home(install)) return "used_up";
+    if (!claim()) return "device_proof_invalid";
     this.sql.exec("DELETE FROM homes WHERE install = ?", old);
-    this.sql.exec("INSERT INTO homes (install, home, at, kind, name) VALUES (?, ?, ?, ?, ?)", install, home, now, device.kind, device.name);
+    this.sql.exec("INSERT INTO homes (install, home, at, kind, name) VALUES (?, ?, ?, ?, ?)", install, home, now, device.kind, device.name as string | null);
     if (home !== OWNER) {
       this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ? AND code_install = ?", install, home, old);
       this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
     }
     this.sql.exec("UPDATE relinks SET moved_to = ?, at = ? WHERE install = ?", install, now, old);
     console.log(JSON.stringify({ event: "relinked", from: old.slice(0, 12), to: install.slice(0, 12), owner: home === OWNER }));
-    return true;
+    return "moved";
   }
 
   /** Whether an install re-linked to a new token, so it was signed out on purpose. */
