@@ -79,8 +79,7 @@ const CLOUD_TOOLKIT = /(^|_)(AWS|AMAZON_WEB_SERVICES|GCP|GOOGLE_CLOUD|GOOGLECLOU
  * The consequence label the brain gives its own cloud step (a Composio tool run for another device's request), which no
  * target labels (JARA-116 R-3): money, commerce, booking, ride and subscription toolkits and pay words are pay, then
  * delete, archive and remove are delete, any other action on a cloud platform that bills is pay, send, reply, post and
- * invite are send, ordinary writes are other, and any
- * tool the map doesn't name is pay. Pass it as the step's `said`.
+ * invite are send, ordinary writes are other, and any tool the map doesn't name is pay. Pass it as the step's `said`.
  */
 export function cloudLabel(name: string): "pay" | "send" | "delete" | "other" {
   const tool = slug(name.replace(/__/g, "_"));
