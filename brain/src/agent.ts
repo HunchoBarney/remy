@@ -93,10 +93,10 @@ export const macAction = (tool: string, args: Record<string, unknown>, step: str
  * agent cursor or keep its steps out of the Mac's request log, so they're dropped from whatever the model passes. */
 export const RESERVED_ARGS = ["approved", "approval", "agent", "private"] as const;
 
-/** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 /** Facts and a topic the person is asked to confirm forgetting. */
 export interface ForgetTarget { ids: number[]; about?: string }
 
+/** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   readonly abort = new AbortController();
   consent?: string;

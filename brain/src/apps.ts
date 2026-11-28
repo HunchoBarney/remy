@@ -192,11 +192,14 @@ const READ = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
 const WRITE = new RegExp(`_(${[
   "SEND", "POST", "REPLY", "FORWARD", "DELETE", "TRASH", "REMOVE", "CREATE", "UPDATE", "PATCH", "MODIFY", "INSERT", "ADD", "MOVE", "ARCHIVE", "SHARE", "INVITE",
   "ACCEPT", "DECLINE", "CANCEL", "UPLOAD", "SET", "PAY", "DUPLICATE", "RENAME", "MARK", "STAR", "PIN", "JOIN", "LEAVE", "KICK", "CLEAR",
-  "MERGE", "APPROVE", "SUBMIT", "TRANSFER", "PUBLISH", "RUN", "RERUN", "EXECUTE", "TRIGGER", "DISPATCH", "DEPLOY", "SUBSCRIBE", "UNSUBSCRIBE", "FOLLOW", "UNFOLLOW",
-  "ASSIGN", "UNASSIGN", "CLOSE", "REOPEN", "RESOLVE", "COMPLETE", "RESTORE", "EDIT", "REPLACE", "PUT", "RESET", "ENABLE", "DISABLE", "START", "STOP", "LOCK", "UNLOCK",
-  "COMMENT", "REACT", "SAVE", "LIKE", "UNLIKE", "BLOCK", "UNBLOCK", "GRANT", "REVOKE", "SCHEDULE", "RESCHEDULE", "SNOOZE", "MUTE", "UNMUTE", "RSVP", "RESPOND",
-  "IMPORT", "CONNECT", "DISCONNECT", "EMPTY", "PURGE", "DESTROY", "DROP", "WRITE", "APPEND", "QUEUE", "PLAY", "REPORT", "NOTIFY",
+  "MERGE", "APPROVE", "SUBMIT", "TRANSFER", "PUBLISH", "RERUN", "EXECUTE", "TRIGGER", "DISPATCH", "SUBSCRIBE", "UNSUBSCRIBE", "FOLLOW", "UNFOLLOW",
+  "ASSIGN", "UNASSIGN", "CLOSE", "REOPEN", "RESOLVE", "COMPLETE", "RESTORE", "EDIT", "REPLACE", "PUT", "RESET", "ENABLE", "DISABLE", "STOP", "UNLOCK",
+  "REACT", "SAVE", "LIKE", "UNLIKE", "UNBLOCK", "GRANT", "REVOKE", "RESCHEDULE", "SNOOZE", "MUTE", "UNMUTE", "RSVP", "RESPOND",
+  "CONNECT", "DISCONNECT", "EMPTY", "PURGE", "DESTROY", "DROP", "WRITE", "APPEND", "NOTIFY",
 ].join("|")})(_|$)`);
+/** Write verbs that real reads also use as nouns (NOTION_FETCH_BLOCK_CONTENTS, GITHUB_GET_A_WORKFLOW_RUN): a write only as the first word or after AND or THEN. */
+const NOUN_VERBS = "RUN|BLOCK|COMMENT|QUEUE|START|REPORT|SCHEDULE|LOCK|DEPLOY|IMPORT|PLAY";
+const WRITE_TOO = new RegExp(`^[A-Z0-9]+_(${NOUN_VERBS})(_|$)|_(AND|THEN)_(${NOUN_VERBS})(_|$)`);
 
 /** Reads whose names carry no read verb. */
 const READ_TOO = /_WHO_AM_I$/;
@@ -219,7 +222,7 @@ export function asksFirst(tool: string, args: Record<string, unknown> = {}): boo
     const query = String(args.query ?? "");
     return !/^\s*(query\b|\{)/.test(query) || /\bmutation\b/i.test(query);
   }
-  return !READ_TOO.test(tool) && !PLAYBACK.test(tool) && (!READ.test(tool) || WRITE.test(tool));
+  return !READ_TOO.test(tool) && !PLAYBACK.test(tool) && (!READ.test(tool) || WRITE.test(tool) || WRITE_TOO.test(tool));
 }
 
 /** Who an action reaches or what access it grants; these come first in the question, wherever they sit in the arguments. */
