@@ -3,7 +3,7 @@ import { FINAL, type Turn } from "../agent.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
 import { untrusted } from "../untrusted.ts";
 
-export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. "What do you remember about me" is recall, then say the facts in a sentence or two. Never remember passwords, codes or card numbers.`;
+export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. Forget asks the person first; when they say "yes, forget it", call forget again and what they confirmed is forgotten. "What do you remember about me" is recall, then say the facts in a sentence or two. Never remember passwords, codes or card numbers.`;
 
 const kinds = (fact: Fact) => `#${fact.id} ${fact.kind}: ${fact.text}`;
 
@@ -14,6 +14,10 @@ const ASKED = /\b(remember|memori[sz]e|don['’]?t forget|do not forget|make a n
 const FORGET = /\b(?<!(?:n['’]?t|\bnot|\bnever)\s+)(?:forget|unlearn)\b|\b(?:erase|wipe|delete|remove|clear|drop)\b(?:\s+\S+){0,4}?\s+(?:memor(?:y|ies)|facts?|(?:what|everything|all) you (?:know|remember|learned))\b/i;
 /** The person's own words confirm forgetting everything, as the question asked them to. */
 const FORGET_ALL_YES = /^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|confirm(?:ed)?)\b[\s,.!-]*(?:please\s+)?(?:forget|erase|wipe|delete)\s+(?:it\s+all|everything|all\s+of\s+it)(?:\s+(?:now|please))?[\s.!]*$/i;
+/** The person's own words confirm forgetting what Remy just asked about. */
+const FORGET_YES = /^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|confirm(?:ed)?)\b[\s,.!-]*(?:please\s+)?(?:forget|erase|delete)\s+(?:it|that|them|those)(?:\s+(?:now|please))?[\s.!]*$/i;
+/** What Remy asks before forgetting a fact or a topic. */
+export const forgetQuestion = (what: string) => `Forget ${what}? Say "yes, forget it" to go ahead.`;
 /** What Remy asks before forgetting everything. */
 export const FORGET_ALL_QUESTION = "That erases everything I remember about you and our conversation, for good. Say \"yes, forget everything\" to go ahead.";
 
@@ -49,7 +53,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
     }),
     tool({
       name: "forget",
-      description: "Forget facts by id, what you know about a topic, or everything (every fact and the conversation so far) when the person asks to forget everything. Everything is forgotten only after the person confirms with \"yes, forget everything\"; the first call asks them.",
+      description: "Forget facts by id, what you know about a topic, or everything (every fact and the conversation so far) when the person asks to forget everything. Nothing is forgotten until the person confirms (\"yes, forget it\", or \"yes, forget everything\" for everything); the first call asks them.",
       parameters: {
         type: "object",
         properties: {
@@ -63,23 +67,35 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       strict: false,
       execute: async (args: any) => {
         const all = args.all === true;
-        const confirmed = all && turn.forgetAllAsked && FORGET_ALL_YES.test(turn.request ?? "");
-        if (!confirmed && !FORGET.test(turn.request ?? "")) return "Not forgotten: the person didn't ask you to forget anything. Forget only when their own words ask you to.";
+        const request = turn.request ?? "";
+        const confirmed = all ? turn.forgetAllAsked && FORGET_ALL_YES.test(request) : turn.forgetAsked !== undefined && FORGET_YES.test(request);
+        if (!confirmed && !FORGET.test(request)) return "Not forgotten: the person didn't ask you to forget anything. Forget only when their own words ask you to.";
         if (all && !confirmed) {
           turn.asksForgetAll = true;
           turn.finalText = FORGET_ALL_QUESTION;
           return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${FORGET_ALL_QUESTION}`;
         }
-        const gone = await memory.forget(all ? "all" : (Array.isArray(args.ids) ? args.ids.map(Number) : []));
+        if (!confirmed) {
+          const ids: number[] = Array.isArray(args.ids) ? args.ids.map(Number) : [];
+          const topic = typeof args.about === "string" && args.about.trim() ? args.about.trim() : undefined;
+          const facts = ids.length ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => ids.includes(fact.id)) : [];
+          if (!facts.length && !topic) return "Nothing matched. Call recall to find the fact first.";
+          const question = forgetQuestion([...facts.map((fact) => `“${fact.text}”`), ...(topic ? [`everything I know about ${topic}`] : [])].join(" and "));
+          turn.asksForget = { ids: facts.map((fact) => fact.id), ...(topic ? { about: topic } : {}) };
+          turn.finalText = question;
+          return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${question}`;
+        }
+        const target = all ? undefined : turn.forgetAsked;
+        const gone = await memory.forget(target ? target.ids : "all");
         if (all) turn.forgotAll = true;
         if (all && !gone.length) {
           if (args.final === true) turn.finalText = "Done, I've forgotten everything.";
           return "There were no facts; the conversation history is cleared.";
         }
-        const about = !all && typeof args.about === "string" && args.about.trim() ? await memory.forgetAbout(args.about.trim()) : [];
-        if (about.length) {
-          turn.forgotten.push(args.about.trim(), ...about);
-          turn.actions.push(`forgot what was about ${args.about.trim()}`);
+        const about = target?.about ? await memory.forgetAbout(target.about) : [];
+        if (target?.about && about.length) {
+          turn.forgotten.push(target.about, ...about);
+          turn.actions.push(`forgot what was about ${target.about}`);
         }
         if (!gone.length && !about.length) return "Nothing matched. Call recall to find the fact first.";
         turn.forgotten.push(...gone.map((fact) => fact.text));

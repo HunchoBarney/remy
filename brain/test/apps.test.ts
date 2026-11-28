@@ -8,6 +8,17 @@ import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { memorySql } from "./sqlite.ts";
 
+test("JARA-174 gap 11: a read-named slug in a known app that also merges, approves, submits, transfers, publishes, runs or subscribes asks first", () => {
+  for (const write of ["GITHUB_GET_AND_MERGE_PULL_REQUEST", "GITHUB_FIND_AND_APPROVE_REVIEW", "GOOGLEDRIVE_FIND_FILE_AND_TRANSFER_OWNERSHIP", "NOTION_FETCH_AND_PUBLISH_PAGE",
+    "GITHUB_LIST_AND_RUN_WORKFLOW", "GITHUB_GET_WORKFLOW_AND_EXECUTE", "GITHUB_FIND_WORKFLOW_TRIGGER", "SLACK_SEARCH_AND_SUBSCRIBE", "ASANA_GET_TASK_SUBMIT",
+    "GITHUB_GET_AND_RERUN_WORKFLOW", "LINEAR_FETCH_AND_CLOSE_ISSUE", "GITHUB_GET_AND_DISPATCH_WORKFLOW", "GMAIL_FETCH_AND_UNSUBSCRIBE"]) {
+    assert.equal(asksFirst(write), true, write);
+  }
+  for (const read of ["GITHUB_LIST_WORKFLOW_RUNS", "GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", "SPOTIFY_GET_USER_S_SAVED_TRACKS", "TODOIST_GET_COMPLETED_TASKS"]) {
+    assert.equal(asksFirst(read), false, read);
+  }
+});
+
 test("reads run at once; sends, posts, deletes and every other change ask first", () => {
   for (const read of ["GMAIL_FETCH_EMAILS", "GMAIL_LIST_THREADS", "GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_FIND_EVENT", "SLACK_SEARCH_MESSAGES", "NOTION_FETCH_DATA", "SLACK_WHO_AM_I",
     "SPOTIFY_START_RESUME_PLAYBACK", "SPOTIFY_PAUSE_PLAYBACK", "SPOTIFY_SKIP_TO_NEXT", "SPOTIFY_SKIP_USER_S_PLAYBACK_TO_NEXT_TRACK"]) {

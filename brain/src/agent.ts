@@ -94,6 +94,9 @@ export const macAction = (tool: string, args: Record<string, unknown>, step: str
 export const RESERVED_ARGS = ["approved", "approval", "agent", "private"] as const;
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
+/** Facts and a topic the person is asked to confirm forgetting. */
+export interface ForgetTarget { ids: number[]; about?: string }
+
 export class Turn {
   readonly abort = new AbortController();
   consent?: string;
@@ -124,6 +127,10 @@ export class Turn {
   forgetAllAsked = false;
   /** This turn asked the person to confirm forgetting everything. */
   asksForgetAll = false;
+  /** What Remy asked the person, in the last few minutes, to confirm forgetting. */
+  forgetAsked?: ForgetTarget;
+  /** What this turn asked the person to confirm forgetting. */
+  asksForget?: ForgetTarget;
   /** A direct tool's report that answers the whole request; the run ends on it without another model call. */
   finalText?: string;
   /** He handed this request to an agent, so the Mac shows the agent cursor while it works. */
