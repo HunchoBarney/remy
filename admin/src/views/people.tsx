@@ -90,6 +90,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
       setConfirm(undefined);
     } catch (error) {
       toast.error(describe(error));
+      onChanged();
     } finally {
       setBusy(false);
     }
@@ -135,8 +136,8 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         <div className="mt-5 flex justify-end gap-2 border-t border-line px-6 py-4">
           {person.owner ? (
             <Button variant="primary" disabled={busy} onClick={() => run(async () => (setIssued(await post<Issued>("/api/owner-code")), "Code ready"))}>Add a Mac</Button>
-          ) : !person.revoked && (
-            <Button variant="danger" onClick={() => setConfirm("revoke")}>Revoke and delete data</Button>
+          ) : (
+            <Button variant="danger" onClick={() => setConfirm("revoke")}>{person.revoked ? "Revoke again" : "Revoke and delete data"}</Button>
           )}
         </div>
       </Sheet>
@@ -151,7 +152,7 @@ function PersonCard({ person, cap, onClose, onChanged }: { person: Person; cap: 
         busy={busy}
         onConfirm={() => run(async () => {
           const done = await post<{ installs: number; failed: number }>(`/api/accounts/${person.id}/revoke`);
-          if (done.failed) throw new ApiError(502, "wipe_failed");
+          if (done.failed) throw new ApiError(502, "revoke_incomplete");
           return `${person.name} revoked`;
         })}
       />
