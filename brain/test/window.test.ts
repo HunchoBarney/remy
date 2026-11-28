@@ -818,6 +818,34 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
   }
 });
 
+test("opening billing requires a keyed Mac on the staging allowlist even when device keys are optional", async () => {
+  const opened: string[] = [];
+  const url = "https://billing.stripe.com/p/session/fixture";
+  const { say, sent, ws } = home({
+    ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_TEST_ACCOUNTS: TESTER,
+    KEYS_URL: "https://keys.example.test", KEYS: { fetch: async () => Response.json({}) },
+    DIRECTORY: { idFromName: () => "", get: () => ({
+      home: async () => TESTER,
+      openBilling: async (install: string) => { opened.push(install); return { url }; },
+    }) },
+  });
+  const install = "jv1_" + "a".repeat(43);
+  const portal = { type: "billing.open", id: "portal", action: "portal" };
+  ws.serializeAttachment({ home: TESTER, install, kind: "mac" });
+  await say(portal);
+  assert.equal(sent.pop()?.error, "device_key_required");
+  for (const attachment of [{ home: PAID_PRO, kind: "mac" }, { home: TESTER, kind: "ios" }]) {
+    ws.serializeAttachment({ ...attachment, install, keyed: true });
+    await say(portal);
+    assert.equal(sent.pop()?.type, "error");
+  }
+  assert.deepEqual(opened, []);
+  ws.serializeAttachment({ home: TESTER, install, kind: "mac", keyed: true });
+  await say(portal);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(sent.pop(), { type: "billing.url", id: "portal", action: "portal", url });
+});
+
 test("feed.send sends one reply once however fast Send is tapped, and a send the app calls unsuccessful is failed, not hidden", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const executed: any[] = [];
