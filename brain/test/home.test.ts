@@ -166,6 +166,20 @@ test("a wipe waits for the Supermemory writes still running before it erases the
   }
 });
 
+test("a request still ending after its home's wipe can't write its row back", async () => {
+  const { turnRow } = await import("../src/requests.ts");
+  const sql = memorySql();
+  const ctx = {
+    storage: { sql, get: async () => undefined, put: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => {} },
+    getWebSockets: () => [], waitUntil: () => {},
+  };
+  const name = `acct_${"2".repeat(20)}`;
+  const home = new Home(ctx as never, {} as never);
+  await home.wipe(name);
+  (home as any).recordTurn(name, turnRow("late", Date.now() - 100, [], "ok", undefined, 0));
+  assert.equal(Number(sql.exec("SELECT COUNT(*) AS n FROM turns").toArray()[0].n), 0);
+});
+
 test("a revoke whose Composio account outlives its delete answers 502 wipe_failed through a real Home.wipe, with the home's storage kept", async () => {
   const { api } = await import("../src/api.ts");
   const { Accounts } = await import("../src/accounts.ts");
