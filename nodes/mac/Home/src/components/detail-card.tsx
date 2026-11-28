@@ -11,7 +11,7 @@ const morph = { type: "spring", duration: 0.42, bounce: 0.1 } as const
 const fade = { duration: 0.18, ease: [0.23, 1, 0.32, 1] } as const
 
 /** The one detail surface: a card centred over a dimmed, blurred window that grows out of the row that opened it. Esc or a click outside closes it. */
-export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, title, info, children, aside, footer }: {
+export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, title, info, children, aside, footer, size }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   container: HTMLElement | null
@@ -22,6 +22,8 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
   children?: ReactNode
   aside?: ReactNode
   footer?: ReactNode
+  /** sm: a card for a short flow rather than a document. */
+  size?: "sm"
 }) {
   const reduce = useReducedMotion()
   const card = useRef<HTMLDivElement>(null)
@@ -75,7 +77,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                   tabIndex={-1}
                   className={cn(
                     "pointer-events-auto flex max-h-full w-full flex-col overflow-hidden border bg-popover text-popover-foreground shadow-[0_24px_80px_-20px_rgb(0_0_0/0.35),0_2px_8px_-2px_rgb(0_0_0/0.08)] outline-none",
-                    aside ? "max-w-[820px]" : "max-w-[600px]"
+                    aside ? "max-w-[820px]" : size === "sm" ? "max-w-[560px]" : "max-w-[600px]"
                   )}
                 >
                   <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { ...fade, delay: grows ? 0.08 : 0 } }} exit={{ opacity: 0, transition: { duration: 0.08 } }} className="flex min-h-0 flex-1 flex-col">

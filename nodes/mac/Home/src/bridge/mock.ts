@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn } from "./types"
+import type { Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline"
 
@@ -182,6 +182,7 @@ function seed(now: number) {
     ],
     liveMinutes: { used: 212, total: 600 },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
+    tv: { on: false },
   }
 
   const logo = (slug: string) => `https://logos.composio.dev/api/${slug}`
@@ -408,6 +409,7 @@ export class MockBrain implements Bridge {
   private paused = false
   private used = 0
   failWrites = false
+  private tvRun = 0
 
   subscribe(listener: (message: Inbound) => void) {
     this.listeners.add(listener)
@@ -463,7 +465,7 @@ export class MockBrain implements Bridge {
       this.pendingBoot.push(message)
       return
     }
-    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete"]
+    const writes = ["reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "tv.settings", "tv.forget"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
       const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
@@ -564,6 +566,43 @@ export class MockBrain implements Bridge {
         this.emit({ type: "settings", settings: d.settings }, 1600)
         return this.emit({ type: "ok", id: message.id }, 1600)
       }
+      case "tv.settings":
+        d.settings = { ...d.settings, tv: { ...d.settings.tv, on: message.on } }
+        this.emit({ type: "settings", settings: d.settings }, 120)
+        return this.emit({ type: "ok", id: message.id }, 120)
+      case "tv.forget":
+        d.settings = { ...d.settings, tv: { on: d.settings.tv?.on ?? false } }
+        this.emit({ type: "settings", settings: d.settings }, 160)
+        return this.emit({ type: "ok", id: message.id }, 160)
+      case "tv.scan": {
+        const run = ++this.tvRun
+        const count = Number(new URLSearchParams(globalThis.location?.search).get("tvs") ?? 2)
+        const tvs = [{ name: "Living Room TV", host: "192.168.1.246" }, { name: "Bedroom Fire TV", host: "192.168.1.154" }].slice(0, count)
+        const found = (n: number, done: boolean, delay: number) => this.later(() => run === this.tvRun && this.emit({ type: "tv.found", tvs: tvs.slice(0, n), done }, 0), delay)
+        tvs.forEach((_, i) => found(i + 1, false, 550 * (i + 1)))
+        return found(tvs.length, true, 1500)
+      }
+      case "tv.pair": {
+        const { host } = message
+        const run = ++this.tvRun
+        const step = (state: TvPairState, delay: number, text?: string) => this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", host, state, message: text }, 0), delay)
+        const known = ({ "192.168.1.246": "Living Room TV", "192.168.1.154": "Bedroom Fire TV" } as Record<string, string>)[host]
+        step("connecting", 60)
+        if (!known) return step("failed", 1400, `Nothing answers at ${host}.`)
+        const bedroom = host === "192.168.1.154"
+        const allowAt = bedroom ? 1300 + 6000 : 1100
+        if (bedroom) step("needs_debugging", 1300)
+        step("waiting_for_allow", allowAt)
+        step("connected", allowAt + 3000)
+        return this.later(() => {
+          if (run !== this.tvRun) return
+          d.settings = { ...d.settings, tv: { on: true, tv: { name: message.name ?? known, host } } }
+          this.emit({ type: "settings", settings: d.settings }, 0)
+        }, allowAt + 3000)
+      }
+      case "tv.cancel":
+        this.tvRun++
+        return
       case "suggestions.settings": {
         const { kinds, unmute, on, brief_at } = message
         d.proactive = { ...d.proactive, on: on ?? d.proactive.on, brief_at: brief_at ?? d.proactive.brief_at, kinds: { ...d.proactive.kinds, ...kinds }, muted: d.proactive.muted.filter((m) => m.id !== unmute) }
