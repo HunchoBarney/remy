@@ -366,11 +366,15 @@ export class Tasks {
     }
     const app = await this.reachable(listed, apps, run, false);
     if (!id.startsWith(`${app}:`)) throw new Refusal("That task isn't in that list.");
+    const cachePrefix = `tasks:${app}:tasks:`;
     await TASK_APPS[app].complete(run!, native(listed), native(id), done);
-    this.cache.drop(`tasks:${app}:tasks:`);
+    this.cache.drop(cachePrefix);
     if (typeof task === "string") {
       const updated = (await this.get([app], run, timeZone)).tasks.find((candidate) => candidate.id === id && candidate.list === listed);
-      if (!updated || Boolean(updated.done) !== done) throw new Refusal("Couldn't confirm the task change. Refresh your tasks.");
+      if (!updated || Boolean(updated.done) !== done) {
+        this.cache.drop(cachePrefix);
+        throw new Refusal("Couldn't confirm the task change. Refresh your tasks.");
+      }
     }
     console.log(JSON.stringify({ event: "task_write", app, op: done ? "complete" : "reopen" }));
     const said = `${done ? "Checked off" : "Reopened"} "${text(given.title, 300) ?? "that task"}"`;
