@@ -49,6 +49,7 @@ import {
   EVENT_DETAIL_TEXT_CLASS,
   EventDetailDivider,
   EventDetailGroup,
+  HomeEventDetails,
   closeMenuOnEscape,
   stopEscapePropagation,
 } from "./event-detail-parts";
@@ -70,8 +71,6 @@ import type {
   EventDetailClock,
   EventKind,
 } from "./week-view-types";
-
-export const HomeEventDetails = React.createContext(false);
 
 /**
  * Props for EventDetailPanel. `TEvent` is the app's event type; detail fields
@@ -509,7 +508,7 @@ export function EventDetailPanel<
                 className={cn("min-w-[180px]", EVENT_DETAIL_MENU_CLASS)}
                 onKeyDown={stopEscapePropagation}
               >
-                <DropdownMenuItem
+                {!isHome && <DropdownMenuItem
                   disabled={!onCut}
                   aria-keyshortcuts={EVENT_ACTION_KEYS.cut.aria}
                   className={EVENT_DETAIL_MENU_ITEM_CLASS}
@@ -523,7 +522,7 @@ export function EventDetailPanel<
                   >
                     {EVENT_ACTION_KEYS.cut.label}
                   </DropdownMenuShortcut>
-                </DropdownMenuItem>
+                </DropdownMenuItem>}
                 <DropdownMenuItem
                   disabled={!onCopy}
                   aria-keyshortcuts={EVENT_ACTION_KEYS.copy.aria}
@@ -557,7 +556,7 @@ export function EventDetailPanel<
                 <DropdownMenuSeparator className="bg-calendar-menu-border" />
                 <DropdownMenuItem
                   disabled={!onDelete}
-                  aria-keyshortcuts={EVENT_ACTION_KEYS.delete.aria}
+                  aria-keyshortcuts={isHome ? undefined : EVENT_ACTION_KEYS.delete.aria}
                   className={cn(
                     "text-xs focus:[&>[data-slot=dropdown-menu-shortcut]]:!text-calendar-danger-foreground",
                     EVENT_DETAIL_MENU_DANGER_CLASS,
@@ -566,7 +565,7 @@ export function EventDetailPanel<
                 >
                   <Trash2 className="size-3.5 text-calendar-danger" />
                   Delete
-                  <DropdownMenuShortcut
+                  {!isHome && <DropdownMenuShortcut
                     aria-hidden
                     className={cn(
                       EVENT_DETAIL_MENU_SHORTCUT_CLASS,
@@ -574,7 +573,7 @@ export function EventDetailPanel<
                     )}
                   >
                     {EVENT_ACTION_KEYS.delete.label}
-                  </DropdownMenuShortcut>
+                  </DropdownMenuShortcut>}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

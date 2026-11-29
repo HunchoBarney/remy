@@ -1,7 +1,7 @@
 import { useMemo } from "react"
 import { CalendarProvider, useCalendar } from "@/components/calendar-provider"
 import { CalendarShortcuts } from "@/components/calendar"
-import { HomeEventDetails } from "@/components/event-detail-panel"
+import { HomeEventDetails } from "@/components/event-detail-parts"
 import { CalendarNavigation, CalendarPeriodLabel, CalendarViewSwitcher } from "@/components/calendar-header"
 import { TimeGrid } from "@/components/time-grid"
 import { MonthView } from "@/components/month-view"
@@ -76,6 +76,10 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     leaveBy: e.leave_by ? new Date(e.leave_by) : undefined,
     travel: e.travel,
   }))
+  const requestDelete = (id: string) => {
+    const event = byId.get(id)
+    if (event) client.send({ type: "calendar.delete", event: eventDeletion(event) }, "calendar-edit")
+  }
   return (
     <SidebarProvider className="!min-h-0 h-full" style={{ "--sidebar-width": "232px" } as React.CSSProperties}>
       <CalendarProvider
@@ -86,9 +90,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onVisibleRangeChange={(r) => client.loadCalendar(r.start.getTime(), r.end.getTime())}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
-        onEventDelete={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.delete", event: eventDeletion(was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={true}>
+        <HomeEventDetails.Provider value={{ requestDelete }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border bg-background focus-visible:outline-ring">
             <Sidebar rail={rail} />
