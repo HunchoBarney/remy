@@ -1,11 +1,15 @@
+import { useState } from "react"
+import { AppBrowser } from "@/components/app-browser"
 import { NeedsYou } from "@/components/needs-you"
 import { Proactive } from "@/components/proactive"
 
 export function Inbox() {
+  const [adding, setAdding] = useState(false)
   return (
     <div className="mx-auto w-full max-w-[720px] space-y-8 px-5 pt-1 pb-12">
-      <NeedsYou title="Waiting on you" limit={100} full />
+      <NeedsYou title="Waiting on you" limit={100} full onConnect={() => setAdding(true)} />
       <Proactive limit={8} />
+      <AppBrowser open={adding} onOpenChange={setAdding} />
     </div>
   )
 }

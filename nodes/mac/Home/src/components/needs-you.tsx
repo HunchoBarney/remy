@@ -309,13 +309,13 @@ function useTriageKeys(on: boolean) {
 
 const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
-export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; full?: boolean; cards?: boolean }) {
+export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean }) {
   const client = useClient()
   const { feed, apps, confirms, loaded, partial, connection, errors } = useRemyState()
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const stale = apps.filter((a) => a.status !== "connected")
   const [tab, setTab] = useState<"you" | "waiting">("you")
-  const ranked = feed.filter((f) => f.kind !== "due" && f.kind !== "invite").sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
+  const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite")).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
   const waiting = ranked.filter(theirs)
   const items = tab === "waiting" && waiting.length ? waiting : ranked.filter((f) => !theirs(f))
   const bundle = items.filter((f) => f.bundle)
@@ -323,6 +323,8 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards
   const top = cards ? main.slice(0, 2) : []
   const rows = main.slice(top.length, limit)
   const count = ranked.filter((f) => !theirs(f)).length + confirms.length
+  const empty = items.length === 0 && confirms.length === 0
+  const checkingApps = Boolean(onConnect) && empty && !loaded.apps
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && (i.app === "gmail" || i.app === "slack"))
   const [review, setReview] = useState(false)
   const unasked = top.filter((i) => draftable(i) && i.draft === undefined && !asked.has(i.id)).map((i) => i.id)
@@ -365,12 +367,17 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards
             ))}
           </AnimatePresence>
         )}
-        {connection === "offline" ? (
+        {connection === "offline" && empty ? (
           <Empty>Offline</Empty>
-        ) : !loaded.feed ? (
-          <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
-        ) : items.length === 0 && confirms.length === 0 ? (
-          <Empty>Nothing is waiting on you</Empty>
+        ) : !loaded.feed || checkingApps ? (
+          !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
+        ) : empty ? (
+          tab === "you" && onConnect && apps.length === 0 ? (
+            <div className="flex flex-col items-start gap-2 px-3 py-3">
+              <p className="text-small text-muted-foreground">No connected apps</p>
+              <Button size="xs" variant="outline" className="rounded-full" onClick={onConnect}>Connect an app</Button>
+            </div>
+          ) : <Empty>{tab === "waiting" ? "Nothing waiting on others" : "Nothing is waiting on you"}</Empty>
         ) : (
           <div>
             {top.length > 0 && (
@@ -395,6 +402,8 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, full, cards
             {main.length > limit && onSeeAll && <Button size="xs" variant="ghost" className="ml-1.5 rounded-full text-muted-foreground" onClick={onSeeAll}>{main.length - limit} more in Inbox</Button>}
           </div>
         )}
+        {connection !== "offline" && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}
+        {connection !== "offline" && checkingApps && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
         {full && (partial.length > 0 || stale.length > 0) && (
           <div className="space-y-1 pt-1">
             {partial.map((slug) => (
