@@ -61,4 +61,17 @@ struct BrainLinkSettlementTests {
         #expect(ended == ["replaced"])
         #expect(replies.isEmpty)
     }
+
+    @Test func pauseSettlesAStopThatTheServerHasNotAnswered() {
+        let link = BrainLink(tools: NodeTools())
+        var replies: [String] = []
+        link.onReply = { id, _, _, _, _, _ in replies.append(id) }
+
+        link.recordRequest("still-stopping")
+        link.stopRun("still-stopping")
+        #expect(replies.isEmpty)
+        link.stop(pausing: true)
+
+        #expect(replies == ["still-stopping"])
+    }
 }

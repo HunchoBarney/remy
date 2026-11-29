@@ -203,10 +203,7 @@ final class BrainLink {
     /// Stops one agent run, or all of them, including requests whose first tool call hasn't arrived yet.
     func stopRun(_ run: String? = nil) {
         let stopping = run.map { Set([$0]) } ?? Set(sentAt.keys).union(runs.keys)
-        for id in stopping {
-            sentAt[id] = nil
-            finish(id, keepQuestion: false)
-        }
+        for id in stopping { finish(id, keepQuestion: false) }
         send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
     }
 
