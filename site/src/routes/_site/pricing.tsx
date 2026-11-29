@@ -16,17 +16,18 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     id: "remy",
     name: "Remy",
     tagline: "For everyday life on your Mac.",
-    price: { monthly: remyPrices.remy.monthly, yearly: remyYearlyPrice / 12 },
+    price: { monthly: remyPrices.remy.monthly, yearly: remyYearlyPrice },
     yearly: {
       total: remyYearlyPrice,
-      billed: `Billed $${remyYearlyPrice} yearly`,
+      billed: "Billed yearly",
       badge: "2 months free",
     },
     popular: true,
     features: [
-      "Say \u201cHey Remy\u201d and talk, hands\u2011free",
-      "Real work on your Mac: at least 60 big jobs a month",
+      "200 Live voice minutes a month",
+      "At least 60 big jobs a month",
       "Up to 4 things at once",
+      "Say \u201cHey Remy\u201d and talk, hands\u2011free",
     ],
   },
   {
@@ -35,10 +36,11 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     tagline: "For people who hand Remy most of their day.",
     price: { monthly: remyPrices.pro.monthly, yearly: remyPrices.pro.monthly },
     features: [
-      "About 4\u00d7 Remy",
+      "700 Live voice minutes a month",
       "At least 300 big jobs a month",
-      "Up to 6 at once",
-      "Faster replies when you\u2019re waiting",
+      "Up to 6 things at once",
+      "About 4\u00d7 Remy",
+      "More room for faster replies while you wait",
     ],
   },
   {
@@ -47,10 +49,11 @@ const plans: Array<Plan & { yearly?: { total: number } }> = [
     tagline: "For running Remy all day.",
     price: { monthly: remyPrices.max.monthly, yearly: remyPrices.max.monthly },
     features: [
-      "About 8\u00d7 Remy",
+      "1,200 Live voice minutes a month",
       "At least 600 big jobs a month",
-      "Up to 8 at once",
-      "More room for faster replies while waiting",
+      "Up to 8 things at once",
+      "About 8\u00d7 Remy",
+      "The most room for faster replies while you wait",
     ],
   },
 ];

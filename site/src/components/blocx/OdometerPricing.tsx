@@ -180,26 +180,36 @@ function DigitWheel({ digit, delay }: { digit: number; delay: number }) {
   );
 }
 
+/** The price as plain text first (for readers, search and a page without
+ * script); the odometer wheels take over once the page is interactive. */
 function Price({ plan, billing }: { plan: Plan; billing: Billing }) {
   const value = plan.price[billing];
   const digits = String(value).split("").map(Number);
+  const period = billing === "yearly" && plan.yearly ? "a year" : "a month";
   const note =
     billing === "yearly" ? (plan.yearly?.billed ?? "Monthly only") : null;
+  const [rolls, setRolls] = useState(false);
+  useEffect(() => setRolls(true), []);
   return (
     <p className="op-plan__price">
-      <span
-        className="op-plan__amount"
-        role="text"
-        aria-label={`${value} a month${note ? `, ${note.toLowerCase()}` : ""}`}
-      >
+      <span className="op-plan__amount">
+        <span className="sr-only">
+          {`$${value} ${period}${note ? `, ${note.toLowerCase()}` : ""}`}
+        </span>
         <span className="op-plan__currency" aria-hidden>
           $
         </span>
         <span className="op-roll" aria-hidden>
-          {digits.map((d, i) => (
-            // keyed by place value so each wheel persists and rolls between prices
-            <DigitWheel key={digits.length - i} digit={d} delay={i * 0.06} />
-          ))}
+          {rolls
+            ? digits.map((d, i) => (
+                // keyed by place value so each wheel persists and rolls between prices
+                <DigitWheel
+                  key={digits.length - i}
+                  digit={d}
+                  delay={i * 0.06}
+                />
+              ))
+            : value}
         </span>
       </span>
       <span className="op-plan__per" aria-hidden>
@@ -226,7 +236,7 @@ function Price({ plan, billing }: { plan: Plan; billing: Billing }) {
             </motion.span>
           )}
         </AnimatePresence>
-        <span>a month</span>
+        <span>{period}</span>
       </span>
     </p>
   );
