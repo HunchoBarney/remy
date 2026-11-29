@@ -14,7 +14,7 @@ import { InlineError } from "./inline-error"
 
 export function Composer({ autoFocus, className }: { autoFocus?: boolean; className?: string }) {
   const client = useClient()
-  const { voice, errors, turns, feed } = useRemyState()
+  const { voice, errors, turns, feed, settings } = useRemyState()
   const { event } = useNextEvent()
   const [text, setText] = useState("")
   const [open, setOpen] = useState(false)
@@ -86,7 +86,7 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
           />
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="Talk to Remy" aria-pressed={listening} onClick={() => client.send({ type: "voice.start" }, "composer")} className={cn("rounded-full", listening && "bg-coral/12 text-coral hover:bg-coral/16")}>
+                <Button variant="ghost" size="icon-sm" aria-label="Talk to Remy" aria-pressed={listening} disabled={settings?.wake?.on === false} onClick={() => client.send({ type: "voice.start" }, "composer")} className={cn("rounded-full", listening && "bg-coral/12 text-coral hover:bg-coral/16")}>
                   <Mic />
                 </Button>
               </TooltipTrigger>

@@ -81,9 +81,9 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
         let end = AVAudioTime.seconds(forHostTime: host) + Double(frames) / heard.format.sampleRate
         self.channelMeter.withLock { $0.add(buffers, frames: Int(frames)) }
         let relayed = self.resampler.map { Self.resample(heard, with: $0.converter, into: $0.out) } ?? heard
-        self.relay.write(UnsafeBufferPointer(start: relayed.floatChannelData![0], count: Int(relayed.frameLength)),
-                         endingAt: end)
-        self.onInput?(heard, AVAudioTime(hostTime: host))
+        if self.relay.write(UnsafeBufferPointer(start: relayed.floatChannelData![0], count: Int(relayed.frameLength)), endingAt: end) {
+            self.onInput?(heard, AVAudioTime(hostTime: host))
+        }
         return noErr
     }
 
@@ -177,12 +177,13 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
         #endif
         let status = module.initAndStartRecording()
         guard status == 0 else { throw VoiceError("Couldn't start the microphone (\(status)).") }
+        if !running { relay.beginInput(at: ProcessInfo.processInfo.systemUptime) }
         running = true
     }
 
     func stop() {
         running = false
-        relay.stop()
+        relay.forget()
         _ = module.stopRecording()
     }
 

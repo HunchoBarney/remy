@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import EventKit
 
 /// What the Home window says and hears. Brain messages pass through
@@ -28,6 +29,9 @@ final class HomeLink {
     var stop: ((String?) -> Void)?
     var listen: (() -> Void)?
     var pause: ((Bool) -> Void)?
+    /// Listen for "Hey Remy" on this Mac, and its switch.
+    var wake: (() -> Bool)?
+    var setWake: ((Bool) -> Void)?
     /// Eye tracking's settings, its one toggle and its calibration.
     var eyes: (() -> [String: Any]?)?
     var setEyes: ((Bool) -> Void)?
@@ -255,6 +259,11 @@ final class HomeLink {
             setEyes?(message["on"] as? Bool ?? false)
             settingsChanged()
             ok(id)
+        case "wake.settings":
+            guard let on = Self.wakeSetting(message["on"]) else { return }
+            setWake?(on)
+            settingsChanged()
+            ok(id)
         case "eyes.calibrate":
             calibrateEyes?()
             ok(id)
@@ -351,6 +360,11 @@ final class HomeLink {
         window.send(["type": "ok", "id": id])
     }
 
+    static func wakeSetting(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
     private var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
 
     private func turn(id: String, who: String, text: String, at: Int, via: String? = nil, conversation: String = "mac") -> [String: Any] {
@@ -406,6 +420,7 @@ final class HomeLink {
         var settings: [String: Any] = [
             "hotkey": "⌃⌥Space",
             "apps": apps,
+            "wake": ["on": wake?() ?? true],
         ]
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
         if let tv = tv?() ?? nil { settings["tv"] = tv }
