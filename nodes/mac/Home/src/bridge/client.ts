@@ -231,6 +231,9 @@ export class RemyClient {
     const id = "write-" + nextId()
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
+        if (response?.type === "run" && response.state === "failed" && message.type === "request") {
+          response = { type: "error", id, error: "Remy didn't accept the request. Your draft is still here." }
+        }
         if (response && response.type !== "error" && response.type !== reply) return
         if (response?.type === "memory" && message.type === "memory.forget" && typeof response.forgotten !== "number") return
         if (response?.type === "run.reviewed" && (message.type !== "run.review" || response.run !== message.run)) return
@@ -350,6 +353,14 @@ export class RemyClient {
     this.set({ composerDraft })
   }
 
+  async submitDraft(value = this.state.composerDraft) {
+    const text = value.trim()
+    if (!text) return
+    const fromDraft = value === this.state.composerDraft
+    const result = await this.write({ type: "request", text, via: "typed", receipt: true }, "composer-request", "ok")
+    if (result && fromDraft && this.state.composerDraft === value) this.setComposerDraft("")
+  }
+
   /** Searches memory on the brain, which ranks by meaning; an empty query ends the search. */
   searchMemory(query: string) {
     const q = query.trim()
@@ -437,9 +448,6 @@ export class RemyClient {
   private receive(message: Inbound) {
     this.apply(message)
     if ("id" in message && message.id) this.writes.get(message.id)?.(message)
-    if (message.type === "turn" && message.turn?.who === "you" && message.turn.via === "typed") {
-      this.writes.get(message.turn.id)?.({ type: "ok", id: message.turn.id })
-    }
   }
 
   private apply(message: Inbound) {

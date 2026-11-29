@@ -1699,6 +1699,25 @@ test("a yes from the window whose action gets no answer from Composio says to ch
   }
 });
 
+test("a typed draft gets a matching acceptance only after the request passes admission", async () => {
+  let calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: "A fixture reply.", annotations: [] }] }] });
+  } };
+  const { sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const draft = { type: "request", via: "typed", receipt: true, text: "A fixture draft" };
+  await say({ ...draft, id: "accepted" });
+  assert.deepEqual(sent.find((message) => message.id === "accepted"), { type: "ok", id: "accepted" });
+  for (let i = 0; i < 9; i++) await say({ ...draft, text: " ", id: `blank-${i}` });
+  assert.deepEqual(sent.find((message) => message.id === "blank-0"), { type: "error", id: "blank-0", error: "Write a request first." });
+  await say({ ...draft, id: "refused" });
+  assert.deepEqual(sent.find((message) => message.id === "refused"), { type: "error", id: "refused", error: "Too many requests at once. Try again in a moment." });
+  assert.equal(calls, 1);
+});
+
 test("a burst that jarvis-keys refuses with rate_limited is answered as too many requests, not a plain failure", async () => {
   let calls = 0;
   const KEYS = { fetch: async () => {

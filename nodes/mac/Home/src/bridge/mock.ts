@@ -973,6 +973,7 @@ export class MockBrain implements Bridge {
       case "usage.get":
         return this.emit({ type: "usage", id: message.id, usage: this.usage }, 180)
       case "request":
+        if (message.receipt && message.via === "typed") this.emit({ type: "ok", id: message.id }, 100)
         return this.answer(message.id, message.text, "typed")
       case "open":
       case "window.close":

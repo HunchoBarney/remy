@@ -18,6 +18,30 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe("RemyClient", () => {
+  it("clears a composer draft only after a matching acceptance, never on a rejected local turn", async () => {
+    const { client, push, outbound } = harness()
+    client.setComposerDraft("Saved draft")
+    const rejected = client.submitDraft()
+    const id = outbound.at(-1)!.id
+    push({ type: "ok", id: "unrelated" })
+    push({ type: "turn", turn: { id, who: "you", via: "typed", text: "Saved draft", conversation: "mac-local-id", at: 1 } })
+    expect(client.state.writing["composer-request"]).toBe(true)
+    push({ type: "run", id, state: "failed" })
+    await rejected
+    expect(client.state.composerDraft).toBe("Saved draft")
+    expect(client.state.errors["composer-request"]).toContain("didn't accept")
+    const pending = client.submitDraft()
+    client.setComposerDraft("A newer draft")
+    push({ type: "ok", id: outbound.at(-1)!.id })
+    await pending
+    expect(client.state.composerDraft).toBe("A newer draft")
+    const accepted = client.submitDraft()
+    expect(outbound.at(-1)).toMatchObject({ type: "request", text: "A newer draft", receipt: true })
+    push({ type: "ok", id: outbound.at(-1)!.id })
+    await accepted
+    expect(client.state.composerDraft).toBe("")
+  })
+
   it("clears only confirmed edits and keeps stale snapshots from undoing send outcomes", async () => {
     const { client, push, outbound } = harness()
     const items = ["sent", "failed", "unsure"].map(reply)

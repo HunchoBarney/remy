@@ -148,7 +148,7 @@ export type NodeIn =
 export type Inbound = BrainIn | NodeIn
 
 export type BrainOut =
-  | { type: "request"; id: string; text: string; via: Via }
+  | { type: "request"; id: string; text: string; via: Via; receipt?: true }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }

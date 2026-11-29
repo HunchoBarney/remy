@@ -42,13 +42,7 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
   const pick = (run: () => void) => { setOpen(false); run() }
 
   const sending = writing["composer-request"]
-  const send = async (value = text) => {
-    const trimmed = value.trim()
-    if (!trimmed || sending) return
-    const fromDraft = value === text
-    const result = await client.write({ type: "request", text: trimmed, via: "typed" }, "composer-request", "ok")
-    if (result && fromDraft && client.state.composerDraft === value) client.setComposerDraft("")
-  }
+  const send = (value = text) => client.submitDraft(value)
 
   return (
     <Command loop shouldFilter={false} className={cn("h-auto overflow-visible rounded-none bg-transparent text-foreground", className)}>

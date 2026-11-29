@@ -127,7 +127,7 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
 /** Node → brain. */
 type Inbound =
   | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
-  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
+  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
   | Asking
@@ -1372,9 +1372,18 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "request": {
+        const receipt = message.receipt === true && message.via === "typed";
         if (!(await this.allow("request"))) {
+          if (receipt) ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [], history: false }));
           break;
+        }
+        if (receipt) {
+          if (typeof message.text !== "string" || !message.text.trim()) {
+            ws.send(JSON.stringify({ type: "error", id: message.id, error: "Write a request first." }));
+            break;
+          }
+          ws.send(JSON.stringify({ type: "ok", id: message.id }));
         }
         const answering = !this.pending || this.pendingNode !== attached(ws).node;
         const devicePlace = attached(ws).kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
