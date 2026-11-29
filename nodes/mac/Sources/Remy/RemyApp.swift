@@ -101,7 +101,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         wireOnboarding()
         deviceJoins.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
-        remoteConfirmations.send = { [weak self] message in self?.brain.forward(message) {} }
+        remoteConfirmations.send = { [weak self] message, failed in
+            guard let self else { return failed() }
+            self.brain.forward(message, failed: failed)
+        }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }
