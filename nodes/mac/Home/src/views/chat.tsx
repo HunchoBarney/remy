@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import { Ellipsis, Keyboard, Mic } from "lucide-react"
 import { toast } from "sonner"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -19,6 +19,7 @@ import { spring, useClient, useRemyState } from "@/state"
 export function Chat() {
   const client = useClient()
   const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection } = useRemyState()
+  const reduce = useReducedMotionConfig()
   const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
   const anchor = useRef<{ top: number; height: number } | null>(null)
@@ -36,8 +37,8 @@ export function Chat() {
 
   useEffect(() => {
     const el = scroller.current
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: loaded.history ? "smooth" : "auto" })
-  }, [last, voice.state, loaded.history])
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: loaded.history && !reduce ? "smooth" : "auto" })
+  }, [last, voice.state, loaded.history, reduce])
 
   const earlier = () => {
     const el = scroller.current

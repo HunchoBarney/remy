@@ -29,7 +29,9 @@ function NativeApp() {
   const client = useClientFor(() => new RemyClient(nativeBridge()), [])
   return (
     <RemyProvider client={client}>
-      <div className="h-dvh"><Shell native /></div>
+      <MotionConfig reducedMotion="user">
+        <div className="h-dvh"><Shell native /></div>
+      </MotionConfig>
     </RemyProvider>
   )
 }
@@ -73,7 +75,7 @@ function PreviewApp() {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false} disableTransitionOnChange>
+    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <TooltipProvider delayDuration={500}>
         {isNative() ? <NativeApp /> : <PreviewApp />}
         <Toaster position="bottom-center" closeButton={false} />
