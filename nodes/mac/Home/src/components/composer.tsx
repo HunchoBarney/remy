@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { openDetail } from "@/lib/detail"
+import { DRAFT_BATCH } from "@/bridge/client"
 import { clock } from "@/lib/clock"
 import { useNextEvent } from "./next-up"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -13,12 +14,10 @@ import { InlineError } from "./inline-error"
 
 export function Composer({ autoFocus, className }: { autoFocus?: boolean; className?: string }) {
   const client = useClient()
-  const { voice, errors, turns, feed, settings } = useRemyState()
+  const { voice, errors, turns, feed, settings, writing, composerDraft: text } = useRemyState()
   const { event } = useNextEvent()
-  const [text, setText] = useState("")
   const [open, setOpen] = useState(false)
   const field = useRef<HTMLDivElement>(null)
-  const [lastSent, setLastSent] = useState("")
   const area = useRef<HTMLTextAreaElement>(null)
   const listening = voice.state === "listening"
 
@@ -30,24 +29,19 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
   }, [text])
 
   const replies = feed.filter((f) => (f.kind === "reply" || f.kind === "mention") && f.from).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50))
-  const drafts = replies.filter((f) => f.app === "gmail" || f.app === "slack")
+  const drafts = feed.filter((f) => (f.kind === "reply" || f.kind === "mention") && (f.app === "gmail" || f.app === "slack") && !f.maybe_sent)
   const held = ([
     replies[0] && { id: "reply", label: `Reply to ${replies[0].from!.name.split(" ")[0]}`, Icon: Reply, run: () => openDetail({ kind: "feed", id: replies[0].id }) },
     event?.link && event.start - clock() < 2 * 3_600_000 && { id: "join", label: `Join ${event.title}`, Icon: Video, run: () => client.send({ type: "open", target: event.link! }) },
-    drafts.length > 1 && { id: "drafts", label: `Draft all ${drafts.length} replies`, Icon: PenLine, run: () => window.dispatchEvent(new Event("remy:draft-all")) },
+    !autoFocus && drafts.length > 1 && { id: "drafts", label: `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`, Icon: PenLine, run: () => window.dispatchEvent(new Event("remy:draft-all")) },
   ].filter(Boolean) as { id: string; label: string; Icon: LucideIcon; run: () => void }[])
   const recents = [...new Set(turns.filter((t) => t.who === "you").map((t) => t.text).reverse())].slice(0, 4)
   const starts = held.length || recents.length ? [] : ["Tidy my windows", "Start a 25-minute focus timer", "Play focus music"]
   const show = open && !text && !listening && held.length + recents.length + starts.length > 0
   const pick = (run: () => void) => { setOpen(false); run() }
 
-  const send = (value = text) => {
-    const trimmed = value.trim()
-    if (!trimmed) return
-    client.ask(trimmed)
-    setLastSent(trimmed)
-    setText("")
-  }
+  const sending = writing["composer-request"]
+  const send = (value = text) => client.submitDraft(value)
 
   return (
     <Command loop shouldFilter={false} className={cn("h-auto overflow-visible rounded-none bg-transparent text-foreground", className)}>
@@ -69,7 +63,7 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
             rows={1}
             value={listening ? voice.partial : text}
             readOnly={listening}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => client.setComposerDraft(e.target.value)}
             onFocus={() => setOpen(true)}
             onClick={() => setOpen(true)}
             onKeyDown={(e) => {
@@ -91,7 +85,7 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
               </TooltipTrigger>
               <TooltipContent>Talk to Remy</TooltipContent>
             </Tooltip>
-            <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || listening} onClick={() => send()} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
+            <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || listening || sending} onClick={() => send()} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
               <ArrowUp />
             </Button>
           </div>
@@ -117,7 +111,8 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
         </CommandList>
       </PopoverContent>
       </Popover>
-      <InlineError message={errors.composer} onRetry={lastSent ? () => send(lastSent) : undefined} onDismiss={() => client.clearError("composer")} />
+      <InlineError message={errors.composer} onDismiss={() => client.clearError("composer")} />
+      <InlineError message={errors["composer-request"]} onDismiss={() => client.clearError("composer-request")} />
     </Command>
   )
 }

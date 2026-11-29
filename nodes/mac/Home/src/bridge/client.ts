@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, Settings, Suggestion, Turn, VoiceState, Tv, TvBrand, TvPairState } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
+export const DRAFT_BATCH = 10
 
 export interface RemyState {
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean }
@@ -51,6 +52,9 @@ export interface RemyState {
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
+  writing: Record<string, boolean>
+  composerDraft: string
+  replyEdits: Record<string, string>
   /** When each target's latest write was answered with ok. */
   sent: Record<string, number>
 }
@@ -94,6 +98,9 @@ const initial: RemyState = {
   planEvent: null,
   features: [],
   errors: {},
+  writing: {},
+  composerDraft: "",
+  replyEdits: {},
   sent: {},
 }
 
@@ -106,6 +113,7 @@ const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 const CONNECT_MS = 5_000
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
+const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
 
 function billingUrl(action: BillingAction, url: string): boolean {
   try {
@@ -120,10 +128,18 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private writes = new Map<string, (message?: Inbound) => void>()
+  private sending = new Set<string>()
+  private sentReplies = new Set<string>()
+  private unsureReplies = new Set<string>()
+  private reviewed = new Set<string>()
+  private reviewRequests = new Map<string, string>()
+  private reviewReceipts = new Map<string, { remaining?: Set<string>; retryable: boolean }>()
   private billingPending = new Map<string, BillingAction>()
   private awaitingHello = false
   private connectionTimer?: ReturnType<typeof setTimeout>
   private historyUpdates?: Set<string>
+  private deletedTurns = new Set<string>()
   private search?: { id: string; query: string }
   private browsing?: string
   private tvAsk?: string
@@ -172,7 +188,7 @@ export class RemyClient {
 
   loadMemory() {
     this.cancelReads("load-memory")
-    this.send({ type: "memory.list" }, "load-memory")
+    this.send({ type: "memory.list", id: "memory-load-" + nextId() }, "load-memory")
   }
 
   loadApps() {
@@ -208,6 +224,87 @@ export class RemyClient {
   private set(patch: Partial<RemyState>) {
     this.state = { ...this.state, ...patch }
     this.listeners.forEach((listener) => listener())
+  }
+
+  write<T extends Inbound["type"]>(message: Write, target: string, reply: T, timeout = ANSWER_MS): Promise<Extract<Inbound, { type: T }> | undefined> {
+    if (this.state.writing[target]) return Promise.resolve(undefined)
+    const id = "write-" + nextId()
+    return new Promise((resolve) => {
+      const finish = (response?: Inbound) => {
+        if (response?.type === "run" && response.state === "failed" && message.type === "request") {
+          response = { type: "error", id, error: "Remy didn't accept the request. Your draft is still here." }
+        }
+        if (response && response.type !== "error" && response.type !== reply) return
+        if (response?.type === "memory" && message.type === "memory.forget" && typeof response.forgotten !== "number") return
+        if (response?.type === "run.reviewed" && (message.type !== "run.review" || response.run !== message.run)) return
+        clearTimeout(timer)
+        this.writes.delete(id)
+        if (response?.type === "error") this.reviewRequests.delete(id)
+        const timedOutSend = !response && message.type === "feed.send"
+        if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
+        const error = response?.type === "error" ? response.error : !response ? timedOutSend
+          ? SEND_UNCONFIRMED
+          : "Remy didn't confirm the change. Try again in a moment." : undefined
+        this.set({
+          writing: { ...this.state.writing, [target]: false },
+          ...(timedOutSend ? { feed: this.feedWithReceipts(this.state.feed) } : {}),
+          ...(error ? { errors: { ...this.state.errors, [target]: error } } : {}),
+        })
+        resolve(response?.type === reply ? response as Extract<Inbound, { type: T }> : undefined)
+      }
+      const timer = setTimeout(() => finish(), timeout)
+      this.writes.set(id, finish)
+      if (message.type === "run.review" && message.receipt) this.reviewRequests.set(id, message.run)
+      const { [target]: _cleared, ...errors } = this.state.errors
+      this.set({ writing: { ...this.state.writing, [target]: true }, errors })
+      this.send({ ...message, id })
+    })
+  }
+
+  async sendReplies(replies: Extract<Write, { type: "feed.send" }>["replies"], target: string) {
+    if (this.state.writing[target]) return
+    if (replies.some((reply) => this.sentReplies.has(reply.item))) {
+      this.fail(target, "A reply was already sent.")
+      return
+    }
+    if (replies.some((reply) => this.sending.has(reply.item))) {
+      this.fail(target, "A reply is already being sent.")
+      return
+    }
+    for (const reply of replies) this.sending.add(reply.item)
+    const result = await this.write({ type: "feed.send", replies }, target, "feed", 60_000 * replies.length + 15_000)
+    for (const reply of replies) this.sending.delete(reply.item)
+    if (!result) return
+    const sent = new Set(result.sent ?? [])
+    const confirmed = replies.filter((reply) => sent.has(reply.item)).length
+    if (confirmed) toast.success(confirmed === 1 ? "Sent 1 reply" : `Sent ${confirmed} replies`)
+    if (confirmed !== replies.length) this.fail(target, result.failed?.[0]?.error ?? SEND_UNCONFIRMED)
+    return result
+  }
+
+  setReplyDraft(id: string, text: string) {
+    if (this.sending.has(id) || this.sentReplies.has(id)) return
+    this.set({ replyEdits: { ...this.state.replyEdits, [id]: text } })
+  }
+
+  private feedWithReceipts(items: FeedItem[]) {
+    return items.filter((item) => !this.sentReplies.has(item.id)).map((item) => this.unsureReplies.has(item.id) ? { ...item, maybe_sent: true as const } : item)
+  }
+
+  finishReview(run: string) {
+    this.reviewed.add(run)
+    for (const [id, pendingRun] of this.reviewRequests) if (pendingRun === run) this.reviewRequests.delete(id)
+    this.reviewReceipts.delete(run)
+    const { [`review-${run}`]: _cleared, ...errors } = this.state.errors
+    this.set({ runs: this.state.runs.map((row) => row.id === run ? this.withReviewReceipt(row) : row), errors })
+  }
+
+  private withReviewReceipt(run: Run): Run {
+    if (this.reviewed.has(run.id)) return { ...run, changes: [] }
+    const receipt = this.reviewReceipts.get(run.id)
+    if (!receipt) return run
+    const { remaining, retryable } = receipt
+    return { ...run, undoRetryable: retryable, changes: remaining ? run.changes?.filter((change) => !change.activity || remaining.has(change.activity)) : run.changes }
   }
 
   send(message: Write, target?: string) {
@@ -252,14 +349,29 @@ export class RemyClient {
     this.send({ type: "request", text, via: "typed" }, "composer")
   }
 
+  setComposerDraft(composerDraft: string) {
+    this.set({ composerDraft })
+  }
+
+  async submitDraft(value = this.state.composerDraft) {
+    const text = value.trim()
+    if (!text) return
+    const fromDraft = value === this.state.composerDraft
+    const result = await this.write({ type: "request", text, via: "typed", receipt: true }, "composer-request", "ok")
+    if (result && fromDraft && this.state.composerDraft === value) this.setComposerDraft("")
+  }
+
   /** Searches memory on the brain, which ranks by meaning; an empty query ends the search. */
   searchMemory(query: string) {
     const q = query.trim()
+    this.cancelReads("memory-search")
     if (!q) {
       this.search = undefined
       return this.set({ memorySearch: null })
     }
-    this.search = { id: this.send({ type: "memory.list", query: q }), query: q }
+    const id = "memory-search-" + nextId()
+    this.search = { id, query: q }
+    this.send({ type: "memory.list", id, query: q }, "memory-search")
   }
 
   completeTask(task: string, done: boolean) {
@@ -334,6 +446,11 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    this.apply(message)
+    if ("id" in message && message.id) this.writes.get(message.id)?.(message)
+  }
+
+  private apply(message: Inbound) {
     const s = this.state
     switch (message.type) {
       case "connection": {
@@ -379,7 +496,7 @@ export class RemyClient {
         if ((target !== "load-history" && target !== "load-earlier") || !Array.isArray(message.turns)) return
         this.pending.delete(message.id)
         const first = target === "load-history"
-        const page = message.turns
+        const page = message.turns.filter((turn) => !this.deletedTurns.has(turn.id))
         const known = new Set(page.map((turn) => turn.id))
         const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || this.historyUpdates?.has(turn.id)))
         if (first) this.historyUpdates = undefined
@@ -387,15 +504,28 @@ export class RemyClient {
         return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })
       }
       case "turn": {
-        if (!message.turn) return
+        if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
         const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
         return this.set({ turns: [...rest, message.turn] })
       }
-      case "memory":
-        if (message.id) this.pending.delete(message.id)
-        if (message.id && message.id === this.search?.id) return this.set({ memorySearch: { query: this.search.query, facts: list(message.facts, []) }, learning: message.learning })
-        return this.set({ facts: list(message.facts, s.facts), learning: message.learning ?? s.learning, loaded: { ...s.loaded, memory: s.loaded.memory || Array.isArray(message.facts) } })
+      case "memory": {
+        const pending = message.id ? this.pending.delete(message.id) : false
+        if (message.id?.startsWith("memory-load-") && !pending) return
+        if (message.id?.startsWith("memory-search-")) {
+          if (!pending || message.id !== this.search?.id) return
+          return this.set({ memorySearch: { query: this.search.query, facts: list(message.facts, []) } })
+        }
+        const forgotten = typeof message.forgotten === "number"
+        const query = forgotten ? this.search?.query : undefined
+        if (forgotten) {
+          this.cancelReads("load-memory", "memory-search")
+          this.search = undefined
+        }
+        this.set({ facts: list(message.facts, s.facts), learning: message.learning ?? s.learning, loaded: { ...s.loaded, memory: s.loaded.memory || Array.isArray(message.facts) }, ...(forgotten ? { memorySearch: null } : {}) })
+        if (query) this.searchMemory(query)
+        return
+      }
       case "confirm": {
         const { type: _type, ...confirm } = message
         return this.set({ confirms: [...s.confirms.filter((c) => c.id !== confirm.id), confirm] })
@@ -403,9 +533,24 @@ export class RemyClient {
       case "confirm.cleared":
         return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
       case "run": {
-        const { type: _type, ...run } = message
+        const { type: _type, ...source } = message
+        const run = this.withReviewReceipt(source)
         const exists = s.runs.some((r) => r.id === run.id)
         return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
+      }
+      case "run.reviewed": {
+        if (this.reviewRequests.get(message.id) !== message.run) return
+        this.reviewRequests.delete(message.id)
+        if (message.undone.length && !message.remaining.length) return this.finishReview(message.run)
+        const prior = this.reviewReceipts.get(message.run)?.remaining
+        const remaining = message.remaining.length ? new Set(message.remaining.filter((id) => !prior || prior.has(id))) : prior
+        this.reviewReceipts.set(message.run, { remaining, retryable: message.retryable })
+        const error = !message.remaining.length ? "Remy can't confirm an undo for this run."
+          : message.retryable ? "Some changes couldn't be undone. Try again." : "Remy can't undo the remaining changes."
+        return this.set({
+          runs: s.runs.map((run) => run.id === message.run ? this.withReviewReceipt(run) : run),
+          errors: { ...s.errors, [`review-${message.run}`]: error },
+        })
       }
       case "agenda":
         return this.set({ agenda: list(message.items, s.agenda), loaded: { ...s.loaded, node: true } })
@@ -510,7 +655,8 @@ export class RemyClient {
       }
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ turns: s.turns.filter((turn) => !list(message.turns, []).includes(turn.id)) })
+        for (const id of list(message.turns, [])) this.deletedTurns.add(id)
+        return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
       case "apps":
         if (message.id) this.pending.delete(message.id)
         return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
@@ -527,9 +673,24 @@ export class RemyClient {
         this.pending.delete(message.id)
         if (message.url) this.send({ type: "open", target: message.url })
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
-      case "feed":
+      case "feed": {
         if (message.id) this.pending.delete(message.id)
-        return this.set({ feed: list(message.items, s.feed), partial: list(message.partial, []), loaded: { ...s.loaded, feed: s.loaded.feed || Array.isArray(message.items) }, errors: message.failed?.length ? { ...s.errors, drafts: `Couldn't send ${message.failed.length === 1 ? "one reply" : `${message.failed.length} replies`}: ${message.failed[0].error}` } : s.errors })
+        const replyEdits = { ...s.replyEdits }
+        for (const id of message.sent ?? []) {
+          this.sentReplies.add(id)
+          this.unsureReplies.delete(id)
+          delete replyEdits[id]
+        }
+        for (const failure of message.failed ?? []) {
+          if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
+        }
+        return this.set({
+          feed: this.feedWithReceipts(list(message.items, s.feed)),
+          replyEdits,
+          partial: list(message.partial, message.items ? [] : s.partial),
+          loaded: { ...s.loaded, feed: s.loaded.feed || Array.isArray(message.items) },
+        })
+      }
       case "place": {
         const { type: _type, ...place } = message
         return this.set({ place, loaded: { ...s.loaded, place: true } })
@@ -547,6 +708,7 @@ export class RemyClient {
         return
       }
       case "error": {
+        if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)

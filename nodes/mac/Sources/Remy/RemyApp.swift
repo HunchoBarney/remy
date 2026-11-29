@@ -150,7 +150,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
         buddy.onClick = { [weak self] in self?.home.window.show() }
         buddy.show()
-        home.ask = { [weak self] id, text in self?.route(id: id, text: text) }
+        home.ask = { [weak self] id, text, receipt in self?.route(id: id, text: text, receipt: receipt) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
             guard let self else { return }
@@ -526,18 +526,19 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// A short command (scroll, Back, sleep, open an app) runs here at once;
     /// anything else goes to the brain.
-    private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil) {
+    private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
         home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
-            brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside, speech: speech)
+            brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside, speech: speech, receipt: receipt)
             return
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }
         local.insert(id)
         let typed = home.isTyped(id)
+        if receipt { home.ok(id) }
         Task {
             let (result, said) = await runLane(command, id: id, text: text)
             if !typed { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }

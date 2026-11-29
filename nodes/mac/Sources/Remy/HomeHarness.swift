@@ -20,8 +20,9 @@ enum HomeHarness {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let home = HomeLink(brain: BrainLink(tools: NodeTools()))
-        home.ask = { id, text in
+        home.ask = { id, text, receipt in
             home.requested(id: id, text: text)
+            if receipt { home.ok(id) }
             Task {
                 try? await Task.sleep(for: .seconds(1.5))
                 if text.contains("Alex") {
