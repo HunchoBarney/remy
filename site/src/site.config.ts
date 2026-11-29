@@ -13,6 +13,7 @@ export const COMPANY = "Karanvir Kang";
 
 /** Canonical URLs, the sitemap and social tags use the domain. */
 const servedAt = `https://${DOMAIN}`;
+const windowsInstaller = "RemySetup-0.1.2.exe";
 
 export const siteConfig = {
   name: "Remy",
@@ -39,8 +40,10 @@ export const siteConfig = {
   /** The Windows beta installer (REMA-1, path confirmed by JARA-102), from
    * the same bucket as the DMG. Set `ready` once it serves a real build. */
   windowsDownload: {
-    url: "https://updates.heyremy.net/RemySetup.exe",
-    ready: false,
+    url: `https://updates.heyremy.net/windows/${windowsInstaller}`,
+    filename: windowsInstaller,
+    sha256: "0f50e7c62577bfe49ca0ba0fd09cf4404cf939e333890400a11dea071507f66b",
+    ready: true,
   },
   nav: [
     { label: "Features", href: "/features" },
