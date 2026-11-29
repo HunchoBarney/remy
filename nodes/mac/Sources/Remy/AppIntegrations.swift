@@ -66,6 +66,7 @@ struct AppIntegrations: Sendable {
         process.standardError = errors
         let (finished, done) = AsyncStream<Void>.makeStream()
         process.terminationHandler = { _ in done.finish() }
+        guard !Task.isCancelled else { return .failed }
         do { try process.run() } catch { return .failed }
         let reading = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
         let pid = process.processIdentifier
@@ -148,6 +149,7 @@ struct AppIntegrations: Sendable {
     }
 
     static func store(for type: EKEntityType) async -> EKEventStore? {
+        guard !Task.isCancelled else { return nil }
         let store = EKEventStore()
         switch EKEventStore.authorizationStatus(for: type) {
         case .fullAccess: return store
@@ -159,8 +161,18 @@ struct AppIntegrations: Sendable {
         }
     }
 
+    static func withWriteAccess<Access>(_ load: () async -> Access?, write: (Access) -> Saved) async -> Saved {
+        guard !Task.isCancelled else { return .failed }
+        guard let access = await load() else { return .denied }
+        guard !Task.isCancelled else { return .failed }
+        return write(access)
+    }
+
     static func saveEvent(_ new: NewEvent) async -> Saved {
-        guard let store = await store(for: .event) else { return .denied }
+        await withWriteAccess({ await store(for: .event) }) { store in saveEvent(new, in: store) }
+    }
+
+    private static func saveEvent(_ new: NewEvent, in store: EKEventStore) -> Saved {
         guard let calendar = store.defaultCalendarForNewEvents else { return .failed }
         let title = new.title.trimmingCharacters(in: .whitespaces)
         let there = store.events(matching: store.predicateForEvents(withStart: new.start, end: new.end, calendars: [calendar]))
@@ -175,13 +187,17 @@ struct AppIntegrations: Sendable {
         event.location = new.place
         event.notes = new.notes
         event.calendar = calendar
-        guard (try? store.save(event, span: .thisEvent, commit: true)) != nil,
+        guard !Task.isCancelled,
+              (try? store.save(event, span: .thisEvent, commit: true)) != nil,
               let id = event.eventIdentifier, store.event(withIdentifier: id) != nil else { return .failed }
         return .saved
     }
 
     static func saveReminder(title: String, due: Date?, list: String? = nil) async -> Saved {
-        guard let store = await store(for: .reminder) else { return .denied }
+        await withWriteAccess({ await store(for: .reminder) }) { store in saveReminder(title: title, due: due, list: list, in: store) }
+    }
+
+    private static func saveReminder(title: String, due: Date?, list: String?, in store: EKEventStore) -> Saved {
         let reminder = EKReminder(eventStore: store)
         reminder.title = title
         reminder.calendar = list.flatMap { name in store.calendars(for: .reminder).first { $0.title == name } }
@@ -190,7 +206,8 @@ struct AppIntegrations: Sendable {
             reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: due)
             reminder.addAlarm(EKAlarm(absoluteDate: due))
         }
-        guard (try? store.save(reminder, commit: true)) != nil,
+        guard !Task.isCancelled,
+              (try? store.save(reminder, commit: true)) != nil,
               store.calendarItem(withIdentifier: reminder.calendarItemIdentifier) != nil else { return .failed }
         return .saved
     }

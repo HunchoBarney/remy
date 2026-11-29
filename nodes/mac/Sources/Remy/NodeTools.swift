@@ -1554,6 +1554,7 @@ final class NodeTools {
         guard await open([uri]), let app = NSRunningApplication.runningApplications(withBundleIdentifier: spotify.bundleID).first else {
             return .failed("Spotify didn't open its search.")
         }
+        guard !Task.isCancelled else { return .failed("The Spotify request was stopped.") }
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetAttributeValue(element, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         var results: [(name: String, element: AXUIElement)] = []
@@ -1561,7 +1562,7 @@ final class NodeTools {
             results = Self.spotifyPlayButtons(element)
             guard results.isEmpty else { break }
             if attempt == 16 { _ = await open([uri]) }
-            try? await Task.sleep(for: .milliseconds(250))
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return .failed("The Spotify request was stopped.") }
         }
         let shown = results.prefix(8).map(\.name).joined(separator: "; ")
         guard !results.isEmpty else { return .failed("Spotify searched for “\(query)” but showed no results.") }
@@ -1569,15 +1570,26 @@ final class NodeTools {
         guard let chosen = results.first(where: { Self.plain($0.name).hasPrefix(title) }) else {
             return .failed("No result is titled “\(track)”, so nothing played. Results: \(shown).")
         }
-        let before = await spotify.state(integrations)
-        AXUIElementPerformAction(chosen.element, kAXPressAction as CFString)
+        let before: PlayerScript.State?
+        do {
+            before = try await Self.pressSpotifyResult(state: { await spotify.state(integrations) }) {
+                _ = AXUIElementPerformAction(chosen.element, kAXPressAction as CFString)
+            }
+        } catch { return .failed("The Spotify request was stopped.") }
         for _ in 0..<24 {
             if let now = await spotify.state(integrations), now.playing, now.trackID != before?.trackID || before?.playing == false {
                 return NodeResult(text: Self.verdict(now, track: track) + " Other results: \(shown).")
             }
-            try? await Task.sleep(for: .milliseconds(250))
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return .failed("The Spotify request was stopped.") }
         }
         return .failed("I pressed Play on “\(chosen.name)”, but Spotify didn't start it.")
+    }
+
+    static func pressSpotifyResult(state: () async -> PlayerScript.State?, press: () -> Void) async throws -> PlayerScript.State? {
+        let before = await state()
+        try Task.checkCancellation()
+        press()
+        return before
     }
 
     /// The Play buttons inside Spotify's search results, without their "Play " prefix.
