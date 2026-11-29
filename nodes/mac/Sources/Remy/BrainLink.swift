@@ -37,7 +37,7 @@ final class BrainLink {
     var onRefused: (() -> Void)?
     private(set) var connected = false
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
-    private var relinking: CheckedContinuation<String?, Never>?
+    private var relinking: CheckedContinuation<Relink.Code, Never>?
 
     private let tools: NodeTools
     private var socket: URLSessionWebSocketTask?
@@ -122,7 +122,7 @@ final class BrainLink {
         connected = false
         for call in calls.values { call.cancel() }
         calls.removeAll()
-        answerRelink(nil)
+        answerRelink(.retry)
         acting = nil
         for run in Array(runs.keys) { finish(run, keepQuestion: false) }
         askers.removeAll()
@@ -173,21 +173,21 @@ final class BrainLink {
     }
 
     /// A one-time re-link code from the brain for this keyless install (`Relink`), bound to the key this socket proved;
-    /// nil when the brain refuses or doesn't answer within 10 seconds.
-    func relinkCode() async -> String? {
-        guard connected, relinking == nil else { return nil }
+    /// a missing answer after ten seconds is retryable, not a refusal.
+    func relinkCode() async -> Relink.Code {
+        guard connected, relinking == nil else { return .retry }
         let timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(10))
-            if !Task.isCancelled { self?.answerRelink(nil) }
+            if !Task.isCancelled { self?.answerRelink(.retry) }
         }
         defer { timeout.cancel() }
         return await withCheckedContinuation { continuation in
             relinking = continuation
-            send(["type": "device.relink"]) { [weak self] in self?.answerRelink(nil) }
+            send(["type": "device.relink"]) { [weak self] in self?.answerRelink(.retry) }
         }
     }
 
-    private func answerRelink(_ code: String?) {
+    private func answerRelink(_ code: Relink.Code) {
         relinking?.resume(returning: code)
         relinking = nil
     }
@@ -342,7 +342,14 @@ final class BrainLink {
             finish(id)
             onRunEnded?(id)
         case "device.relink":
-            answerRelink(message["code"]?.string)
+            if let code = message["code"]?.string, !code.isEmpty {
+                answerRelink(.code(code))
+            } else {
+                switch message["error"]?.string {
+                case "already_relinked", "no_account": answerRelink(.refused)
+                default: answerRelink(.retry)
+                }
+            }
         case "features":
             onFeatures?((message["types"]?.array ?? []).compactMap(\.string))
             onHome?(message)

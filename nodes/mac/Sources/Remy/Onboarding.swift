@@ -226,7 +226,7 @@ enum Account {
             }
         }
     }
-    enum RelinkResult { case registered, retry, refused }
+    enum RelinkResult { case registered, retry, usedUp, refused }
 
     enum RedeemError: Error {
         case invalid, usedUp, otherAccount, rateLimited, unreachable, replacementExpired, needsKey
@@ -308,10 +308,17 @@ enum Account {
         }
     }
 
-    /// Whether this install is signed in without a registered device key, so it should re-link (`Relink`); false when unsure.
-    static func keyless(token: String? = nil) async -> Bool {
-        guard let (status, reply) = await call("v1/account", method: "GET", token: token) else { return false }
-        return status == 200 && reply["device_key"] as? String == "none"
+    /// Whether this install needs a device key; nil if the account check was inconclusive.
+    static func keyless() async -> Bool? {
+        guard let (status, reply) = await call("v1/account", method: "GET") else { return nil }
+        if status == 404, reply["error"] as? String == "no_account" { return false }
+        if status == 410, reply["error"] as? String == "moved" { return false }
+        guard status == 200 else { return nil }
+        switch reply["device_key"] as? String {
+        case "none": return true
+        case "registered": return false
+        default: return nil
+        }
     }
 
     static func redeemReplacement(_ code: String, token: String) async throws(RedeemError) {
@@ -340,6 +347,7 @@ enum Account {
               let body = try? JSONSerialization.data(withJSONObject: ["code": code]),
               let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: proof, token: token) else { return .retry }
         if status == 200 && reply["device_key"] as? String == "registered" { return .registered }
+        if status == 410 && reply["error"] as? String == "used_up" { return .usedUp }
         return status >= 500 || status == 429 ? .retry : .refused
     }
 

@@ -4,7 +4,7 @@ import SwiftUI
 /// What the buddy shows beside the mark.
 enum BuddyCard: Equatable {
     case acting(device: String, app: String, step: String)
-    case confirm(prompt: String)
+    case confirm(prompt: String, id: String)
     case error(String)
 }
 
@@ -45,9 +45,10 @@ final class BuddyModel {
     private(set) var cardHangsDown = false
     var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
-    @ObservationIgnored var onApprove: (() -> Void)?
-    @ObservationIgnored var onDecline: (() -> Void)?
-    @ObservationIgnored var onStop: (() -> Void)?
+    @ObservationIgnored var onApprove: ((String) -> Void)?
+    @ObservationIgnored var onDecline: ((String) -> Void)?
+    @ObservationIgnored var onStop: ((String?) -> Void)?
+    @ObservationIgnored var onOpenHome: (() -> Void)?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var blinker: Task<Void, Never>?
 
@@ -69,7 +70,7 @@ final class BuddyModel {
         }
         let nextCard: BuddyCard? = switch state {
         case let .acting(device, app, step): .acting(device: device, app: app, step: step)
-        case let .confirm(prompt): .confirm(prompt: prompt)
+        case let .confirm(prompt, id): .confirm(prompt: prompt, id: id)
         case let .error(message?): .error(message)
         default: nil
         }
