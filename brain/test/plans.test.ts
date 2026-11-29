@@ -620,7 +620,8 @@ test("an RSVP from a feed invite skips that read when the calendar Remy holds al
   });
 });
 
-test("an RSVP from an all-day feed invite reads the day the invite is on, though the feed dates it at UTC midnight", async () => {
+test("an RSVP from an all-day feed invite reads the day the invite is on, though the feed dates it at UTC midnight", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const date = new Date(NOW + 3 * DAY).toISOString().slice(0, 10);
   const next = new Date(NOW + 4 * DAY).toISOString().slice(0, 10);
   const fake = composio({
