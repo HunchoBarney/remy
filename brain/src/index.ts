@@ -309,7 +309,7 @@ const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perM
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
-const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
+const DIRECTORY_ROUTES = /^\/v1\/(account(?:\/(?:redeem|sign-out))?|device\/challenge|feedback|crash-reports)$/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
 export function limitKey(ip: string): string {
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);

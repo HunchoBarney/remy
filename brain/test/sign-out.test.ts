@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
 import { api, type ApiDeps } from "../src/api.ts";
@@ -8,6 +9,14 @@ import { sha256 } from "../src/homes.ts";
 import { Inbox } from "../src/inbox.ts";
 import { OwnerPasskeys } from "../src/passkeys.ts";
 import { memorySql } from "./sqlite.ts";
+
+const WORKERS = "export class DurableObject {} export class WorkerEntrypoint {}";
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: "data:text/javascript," + encodeURIComponent(WORKERS), shortCircuit: true }
+    : next(specifier, context),
+});
+const { default: worker } = await import("../src/index.ts");
 
 const b64url = (data: ArrayBuffer | Uint8Array) => Buffer.from(data instanceof Uint8Array ? data : new Uint8Array(data)).toString("base64url");
 const token = (n: number) => `jv1_${String(n).repeat(43).slice(0, 43)}`;
@@ -67,6 +76,16 @@ function brain() {
     allowRevoke: (allowed: boolean) => { canRevoke = allowed; },
     failClose: (fails: boolean) => { closeFails = fails; } };
 }
+
+test("the public Worker forwards sign-out to the Directory", async () => {
+  const request = new Request("https://brain/v1/account/sign-out", { method: "POST" });
+  const { deps } = brain();
+  const response = await worker.fetch(request, {
+    DIRECTORY: { idFromName: () => "directory", get: () => ({ fetch: (request: Request) => api(request, deps) }) },
+  } as never);
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "unknown_install" });
+});
 
 test("a Mac signs itself out and no other device: the install comes from its token, never the body", async () => {
   const { sql, deps, call, redeem, signOut, calls, closed } = brain();
