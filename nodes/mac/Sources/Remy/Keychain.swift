@@ -125,7 +125,7 @@ enum Keychain {
         guard status == errSecSuccess else { return status }
         let disabled = SecKeychainSetUserInteractionAllowed(false)
         guard disabled == errSecSuccess else { return disabled }
-        defer { SecKeychainSetUserInteractionAllowed(allowed) }
+        defer { SecKeychainSetUserInteractionAllowed(allowed.boolValue) }
         return operation()
     }
 
