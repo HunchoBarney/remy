@@ -163,8 +163,9 @@ struct AppIntegrations: Sendable {
 
     static func withWriteAccess<Access>(_ load: () async -> Access?, write: (Access) -> Saved) async -> Saved {
         guard !Task.isCancelled else { return .failed }
-        guard let access = await load() else { return .denied }
+        let access = await load()
         guard !Task.isCancelled else { return .failed }
+        guard let access else { return .denied }
         return write(access)
     }
 

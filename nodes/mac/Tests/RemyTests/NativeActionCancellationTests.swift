@@ -39,4 +39,32 @@ struct NativeActionCancellationTests {
         #expect(cancelled)
         #expect(!pressed)
     }
+
+    @Test(arguments: ["move_event", "delete_event"])
+    func calendarEditCancelledDuringStoreLoadIsStopped(_ tool: String) async {
+        let task = Task {
+            await CalendarTool.run(tool, [:], loadStore: {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return nil
+            }, confirm: { _ in
+                Issue.record("A cancelled Calendar request reached consent.")
+                return nil
+            })
+        }
+
+        let result = await task.value
+        #expect(result.error == "This request was stopped.")
+    }
+
+    @Test func reminderCompletionCancelledDuringStoreLoadIsStopped() async {
+        let task = Task {
+            await RemindersTool.run("complete_reminder", [:], .live, loadStore: {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return nil
+            })
+        }
+
+        let result = await task.value
+        #expect(result.error == "This request was stopped.")
+    }
 }
