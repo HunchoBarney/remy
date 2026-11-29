@@ -67,7 +67,7 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
             onFocus={() => setOpen(true)}
             onClick={() => setOpen(true)}
             onKeyDown={(e) => {
-              if (!show) e.stopPropagation()
+              if (!show && !e.metaKey) e.stopPropagation()
               else if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") return
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
