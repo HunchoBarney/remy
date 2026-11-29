@@ -1,4 +1,8 @@
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
+import { PanelLeftOpen } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { CalendarProvider, useCalendar } from "@/components/calendar-provider"
 import { CalendarShortcuts } from "@/components/calendar"
 import { HomeEventDetails } from "@/components/event-detail-parts"
@@ -19,27 +23,56 @@ import type { ReactNode } from "react"
 const NO_DAYS: Date[] = []
 const NO_EVENT_COLORS = [] as const
 
-function Sidebar({ rail }: { rail: ReactNode }) {
+/** The mini calendar and today's rail: a column beside the grid, or a popover from the header when the window is too narrow for both. */
+function Today({ rail, onPick }: { rail: ReactNode; onPick?: () => void }) {
   const { view, currentDate, displayMonth, visibleDays, weekStartsOn, numberOfDays, viewSettings, goToDate } = useCalendar()
   return (
-    <aside className="flex w-[232px] shrink-0 flex-col gap-3 overflow-y-auto border-r px-2 max-[900px]:hidden" aria-label="Today">
+    <>
       <MiniCalendar
-        onDateSelect={(date) => goToDate(getPeriodStart(date, view, weekStartsOn, numberOfDays))}
+        onDateSelect={(date) => { goToDate(getPeriodStart(date, view, weekStartsOn, numberOfDays)); onPick?.() }}
         currentDate={view === "month" && displayMonth ? displayMonth : currentDate}
         visibleDays={view === "month" || view === "agenda" ? NO_DAYS : visibleDays}
         weekStartsOn={weekStartsOn}
         showWeekNumber={viewSettings.showWeekNumbers}
       />
       {rail}
+    </>
+  )
+}
+
+function Sidebar({ rail }: { rail: ReactNode }) {
+  return (
+    <aside className="flex w-[232px] shrink-0 flex-col gap-3 overflow-y-auto border-r px-2 max-[900px]:hidden" aria-label="Today">
+      <Today rail={rail} />
     </aside>
   )
 }
 
-function Body({ filter }: { filter: ReactNode }) {
+function TodayPopover({ rail }: { rail: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="Show mini calendar and today" className="-ml-1 shrink-0 text-muted-foreground min-[900px]:hidden"><PanelLeftOpen /></Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Mini calendar and today</TooltipContent>
+      </Tooltip>
+      <PopoverContent align="start" sideOffset={6} aria-label="Today" className="flex max-h-[min(600px,var(--radix-popover-content-available-height))] w-[248px] flex-col gap-3 overflow-y-auto p-2">
+        <Today rail={rail} onPick={() => setOpen(false)} />
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
   const { view, monthName, year } = useCalendar()
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="@container/header flex h-12 shrink-0 items-center gap-2 border-b px-3">
+        <TodayPopover rail={rail} />
         <h2 className="min-w-0 flex-1 truncate text-base">
           <span className="font-semibold">{monthName} {year}</span>
           <CalendarPeriodLabel className="ml-2 hidden text-xs text-muted-foreground @lg/header:inline" />
@@ -95,7 +128,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border bg-background focus-visible:outline-ring">
             <Sidebar rail={rail} />
-            <Body filter={filter} />
+            <Body filter={filter} rail={rail} />
           </div>
         </HomeEventDetails.Provider>
       </CalendarProvider>
