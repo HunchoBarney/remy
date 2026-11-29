@@ -8,7 +8,7 @@ import { useUndo } from "./home"
 import { LogRow, useLogMotion } from "@/vendor/boardui/agent-log"
 
 export function Activity() {
-  const { activity, loaded } = useRemyState()
+  const { activity, loaded, connection } = useRemyState()
   const [filter, setFilter] = useState("all")
   const undo = useUndo()
   const reduce = useLogMotion()
@@ -23,7 +23,9 @@ export function Activity() {
         </ToggleGroup>
       </div>
       <div className="mt-6">
-        {!loaded.node ? (
+        {activity.length === 0 && connection === "offline" && !loaded.activity ? (
+          <Empty>Offline</Empty>
+        ) : !loaded.activity ? (
           <div className="space-y-1.5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-10 rounded-lg" />)}</div>
         ) : items.length === 0 ? (
           <Empty>{filter === "undo" ? "Nothing to undo" : "No activity yet"}</Empty>

@@ -106,7 +106,7 @@ export function Memory() {
     })
   }
 
-  const offline = connection === "offline" || (!loaded.memory && Boolean(errors.global))
+  const offline = connection === "offline"
 
   return (
     <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-10">
@@ -119,7 +119,7 @@ export function Memory() {
           </p>
           <InlineError message={errors.learning} onDismiss={() => client.clearError("learning")} />
         </div>
-        <Switch id="learning" checked={learning} disabled={!loaded.memory} onCheckedChange={(on) => client.send({ type: "memory.learning", on }, "learning")} />
+        <Switch id="learning" checked={learning} disabled={!loaded.memory || offline} onCheckedChange={(on) => client.send({ type: "memory.learning", on }, "learning")} />
       </div>
 
       <div className="relative mt-5">
@@ -128,10 +128,10 @@ export function Memory() {
       </div>
 
       <div className="mt-6">
-        {offline ? (
+        {offline && facts.length === 0 ? (
           <Empty>Offline</Empty>
         ) : !loaded.memory ? (
-          <div className="space-y-2">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-10 rounded-lg" />)}</div>
+          !errors["load-memory"] && <div className="space-y-2">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-10 rounded-lg" />)}</div>
         ) : facts.length === 0 ? (
           <Empty>Nothing yet</Empty>
         ) : visible.length === 0 ? (
@@ -160,6 +160,7 @@ export function Memory() {
             })}
           </div>
         )}
+        {!offline && <InlineError message={errors["load-memory"]} onRetry={() => client.loadMemory()} />}
       </div>
 
       {loaded.memory && facts.length > 0 && (

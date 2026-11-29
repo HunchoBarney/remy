@@ -49,10 +49,10 @@ export function Chat() {
     <div className="flex h-full min-h-0 flex-col">
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
-          {!loaded.history && turns.length === 0 ? (
-            connection === "offline" || errors.global ? (
-              <div className="py-24 text-center text-[13px] text-muted-foreground">Offline</div>
-            ) : (
+          {turns.length === 0 && connection === "offline" ? (
+            <div className="py-24 text-center text-[13px] text-muted-foreground">Offline</div>
+          ) : !loaded.history && turns.length === 0 ? (
+            !errors["load-history"] && (
               <div className="space-y-5 py-4">
                 <Skeleton className="ml-auto h-9 w-56 rounded-2xl" />
                 <Skeleton className="h-12 w-96" />
@@ -139,6 +139,8 @@ export function Chat() {
               </ol>
             </>
           )}
+          {connection !== "offline" && <InlineError message={errors["load-history"]} onRetry={() => client.loadHistory()} />}
+          {connection !== "offline" && <InlineError message={errors["load-earlier"]} onRetry={earlier} />}
           <InlineError message={loaded.history ? errors.global : undefined} onDismiss={() => client.clearError("global")} />
         </div>
       </div>
