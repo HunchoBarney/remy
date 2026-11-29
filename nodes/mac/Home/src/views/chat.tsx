@@ -107,7 +107,7 @@ export function Chat() {
                       <motion.li initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
                         {turn.who === "you" ? (
                           <div className="flex flex-col items-end">
-                            <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] text-pretty">{turn.text}</p>
+                            <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] text-pretty wrap-anywhere">{turn.text}</p>
                             <p className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-faint">
                               {turn.via === "voice" ? <Mic className="size-3" /> : <Keyboard className="size-3" />}
                               {turn.via === "voice" ? "Said" : "Typed"} · <span className="tabular">{clock(turn.at)}</span>
@@ -117,7 +117,7 @@ export function Chat() {
                           <div className="flex gap-2.5">
                             <RemyMark size={22} blink={false} className="mt-px shrink-0" />
                             <div className="min-w-0 flex-1">
-                              <p className="text-[13.5px] leading-[20px] text-pretty">{turn.text}</p>
+                              <p className="text-[13.5px] leading-[20px] text-pretty wrap-anywhere">{turn.text}</p>
                               {turn.actions && turn.actions.length > 0 && (
                                 <div className="mt-2 flex flex-wrap gap-1.5">
                                   {turn.actions.map((a, j) => (
