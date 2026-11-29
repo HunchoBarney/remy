@@ -1,13 +1,15 @@
 import type { AgendaItem, Weather } from "@/bridge/types"
 
 const KEY = "remy.weather"
+/** Older than this, a cached forecast's "now" is no longer now, so Home waits for a fresh one instead. */
+export const WEATHER_MAX_AGE_MS = 3 * 3_600_000
 
 /** The last forecast the brain pushed, so Home draws weather on open without waiting for the socket. */
-export function cachedWeather(): Weather | null {
+export function cachedWeather(now = Date.now()): Weather | null {
   try {
     const raw = localStorage.getItem(KEY)
     const w = raw ? (JSON.parse(raw) as Weather) : null
-    return w?.credit && Array.isArray(w.hours) ? w : null
+    return w?.credit && Array.isArray(w.hours) && typeof w.at === "number" && now - w.at < WEATHER_MAX_AGE_MS ? w : null
   } catch {
     return null
   }

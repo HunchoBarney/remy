@@ -12,7 +12,14 @@ const tints = [
   "bg-[#E3F4F4] text-[#1F7A7A] dark:bg-[#1F7A7A]/35 dark:text-[#A6E0E0]",
 ]
 const tint = (name: string) => tints[[...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % tints.length]
-const initials = (name: string, n: number) => name.replace(/^[#@]/, "").split(/\s+/).map((w) => w[0]).join("").slice(0, n).toUpperCase()
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+const lettered = /[\p{L}\p{N}]/u
+/** The first letter of each word, a whole grapheme at a time, so an emoji or a supplementary-plane letter is never split in half. */
+export function initials(name: string, n: number) {
+  const words = name.replace(/^[#@]/, "").trim().split(/\s+/).filter(Boolean).map((w) => [...graphemes.segment(w)].map((g) => g.segment))
+  const firsts = words.map((w) => w.find((g) => lettered.test(g))).filter((g): g is string => Boolean(g))
+  return (firsts.length ? firsts : words.map((w) => w[0]).filter(Boolean)).slice(0, n).join("").toUpperCase()
+}
 export const logoOf = (app: string) => `https://logos.composio.dev/api/${app}`
 
 /** A person's face: their photo when the app gives one, else their initials on a tint. An app badge sits on the corner when given. */

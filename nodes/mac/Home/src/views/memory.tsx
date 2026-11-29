@@ -52,7 +52,7 @@ function FactRow({ fact, onForget }: { fact: Fact; onForget: (fact: Fact) => voi
       ) : (
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
-            <p className="text-[13px] leading-[18px] text-pretty">{fact.text}</p>
+            <p className="text-[13px] leading-[18px] text-pretty wrap-anywhere">{fact.text}</p>
             <p className="mt-0.5 text-[11px] text-faint">{ago(fact.at)}</p>
           </div>
           <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
