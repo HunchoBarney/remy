@@ -58,7 +58,7 @@ const RESPONSES_FIELDS_ALLOWED = new Set([
  * interpreter, MCP, shell, image generation) are refused.
  */
 const RESPONSES_TOOL_TYPES = new Set(["function", "computer", "web_search"]);
-const MAX_RESPONSES_TOOLS = 64;
+const MAX_RESPONSES_TOOLS = 128;
 const RESPONSES_TOOL_CHOICES = new Set(["auto", "none", "required"]);
 /** With `store: false` forced, reasoning carries over between turns only encrypted. */
 const RESPONSES_INCLUDES = new Set(["reasoning.encrypted_content"]);
