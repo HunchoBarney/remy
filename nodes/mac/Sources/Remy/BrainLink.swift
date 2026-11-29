@@ -75,19 +75,49 @@ final class BrainLink {
 
     func stop(pausing: Bool = false) {
         let wasActive = running || connected || socket != nil
-        if pausing { send(["type": "stop"]) }
+        let socket = self.socket
+        let connecting = self.connecting
         running = false
         generation += 1
-        connecting?.cancel()
-        connecting = nil
+        self.connecting = nil
         disconnect(
             message: pausing ? "Remy paused before this request finished." : Self.disconnectedMessage,
-            wasActive: wasActive
+            wasActive: wasActive,
+            closeSocket: !pausing
         )
+        guard pausing, let socket else {
+            connecting?.cancel()
+            return
+        }
+        Self.closeAfterStop(send: { frame, done in socket.send(.string(frame), completionHandler: done) }, close: {
+            socket.cancel(with: .goingAway, reason: nil)
+            connecting?.cancel()
+        })
     }
 
-    private func disconnect(message: String, wasActive: Bool = true) {
-        socket?.cancel(with: .goingAway, reason: nil)
+    static func closeAfterStop(send: (String, @escaping @Sendable (Error?) -> Void) -> Void,
+                               close: @escaping @Sendable () -> Void, grace: Duration = .seconds(1)) {
+        let closing = OSAllocatedUnfairLock(initialState: false)
+        let finish: @Sendable () -> Void = {
+            let first = closing.withLock { closed in
+                if closed { return false }
+                closed = true
+                return true
+            }
+            if first { close() }
+        }
+        let deadline = Task {
+            do { try await Task.sleep(for: grace) } catch { return }
+            finish()
+        }
+        send(#"{"type":"stop"}"#) { _ in
+            deadline.cancel()
+            finish()
+        }
+    }
+
+    private func disconnect(message: String, wasActive: Bool = true, closeSocket: Bool = true) {
+        if closeSocket { socket?.cancel(with: .goingAway, reason: nil) }
         socket = nil
         connected = false
         for call in calls.values { call.cancel() }

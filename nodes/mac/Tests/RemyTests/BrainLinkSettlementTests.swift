@@ -1,8 +1,36 @@
+import os
 import Testing
 @testable import Remy
 
 @MainActor
 struct BrainLinkSettlementTests {
+    @Test func pauseSendsStopBeforeClosingTheSocket() throws {
+        let closed = OSAllocatedUnfairLock(initialState: 0)
+        var sent: String?
+        var complete: (@Sendable (Error?) -> Void)?
+        BrainLink.closeAfterStop(send: { frame, done in
+            sent = frame
+            complete = done
+        }, close: { closed.withLock { $0 += 1 } })
+
+        #expect(sent == #"{"type":"stop"}"#)
+        #expect(closed.withLock { $0 } == 0)
+        let finish = try #require(complete)
+        finish(nil)
+        #expect(closed.withLock { $0 } == 1)
+    }
+
+    @Test func pauseClosesEvenIfTheStopSendNeverCompletes() async {
+        let (closes, closed) = AsyncStream<Bool>.makeStream()
+        BrainLink.closeAfterStop(send: { _, _ in }, close: {
+            closed.yield(true)
+            closed.finish()
+        }, grace: .zero)
+
+        var events = closes.makeAsyncIterator()
+        #expect(await events.next() == true)
+    }
+
     @Test func pauseSettlesUnansweredRequestsOnceWithoutServerHistory() {
         let link = BrainLink(tools: NodeTools())
         var events: [String] = []
