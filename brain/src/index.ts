@@ -1373,7 +1373,7 @@ export class Home extends DurableObject<Env> {
       }
       case "request": {
         if (!(await this.allow("request"))) {
-          ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [] }));
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [], history: false }));
           break;
         }
         const answering = !this.pending || this.pendingNode !== attached(ws).node;

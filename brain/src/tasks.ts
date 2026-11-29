@@ -347,22 +347,29 @@ export class Tasks {
 
   /** Checks a task off, or back on; a list that can't be written to can still be completed. */
   async complete(apps: string[], run: Execute | undefined, task: unknown, done: boolean, timeZone: string): Promise<ActivityItem> {
-    const given = (task && typeof task === "object" ? task : {}) as Partial<Task>;
+    let given = (typeof task === "string" ? { id: task } : task && typeof task === "object" ? task : {}) as Partial<Task>;
     const id = String(given.id ?? "");
+    if (typeof task === "string") {
+      const source = id.split(":", 1)[0];
+      if (Object.hasOwn(TASK_APPS, source)) {
+        const found = (await this.get(apps.filter((app) => app === source), run, timeZone)).tasks.find((candidate) => candidate.id === id);
+        if (!found) throw new Refusal("That task has gone; refresh your tasks.");
+        given = found;
+      }
+    }
     const listed = String(given.list || REMY);
-    const title = text(given.title, 300) ?? "that task";
-    const said = done ? `Checked off "${title}"` : `Reopened "${title}"`;
     if (listed === REMY) {
-      if (!this.sql.exec("SELECT id FROM remy_tasks WHERE id = ?", id).toArray().length) throw new Refusal("That task has gone; refresh your tasks.");
-      this.sql.exec("UPDATE remy_tasks SET done_at = ? WHERE id = ?", done ? this.now() : null, id);
+      const [saved] = this.sql.exec("UPDATE remy_tasks SET done_at = ? WHERE id = ? RETURNING title", done ? this.now() : null, id).toArray();
+      if (!saved) throw new Refusal("That task has gone; refresh your tasks.");
       console.log(JSON.stringify({ event: "task_write", app: REMY, op: done ? "complete" : "reopen" }));
-      return activity({ app: REMY, text: said, undoable: false, verified: true });
+      return activity({ app: REMY, text: `${done ? "Checked off" : "Reopened"} "${saved.title}"`, undoable: false, verified: true });
     }
     const app = await this.reachable(listed, apps, run, false);
     if (!id.startsWith(`${app}:`)) throw new Refusal("That task isn't in that list.");
     await TASK_APPS[app].complete(run!, native(listed), native(id), done);
     this.cache.drop(`tasks:${app}:tasks:`);
     console.log(JSON.stringify({ event: "task_write", app, op: done ? "complete" : "reopen" }));
+    const said = `${done ? "Checked off" : "Reopened"} "${text(given.title, 300) ?? "that task"}"`;
     return activity({ app, text: said, undoable: false, ...receipt(app, given.url) });
   }
 

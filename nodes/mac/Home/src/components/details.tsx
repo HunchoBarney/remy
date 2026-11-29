@@ -292,7 +292,7 @@ function TaskDetail({ task, container, open }: { task: Task } & CardProps) {
 
 function EventDetail({ id, container, go, open }: { id: string; go: (view: View) => void } & CardProps) {
   const client = useClient()
-  const { calendar, agenda } = useRemyState()
+  const { calendar, agenda, features } = useRemyState()
   const full = calendar?.events.find((e) => e.id === id)
   const brief = agenda.find((a) => a.id === id)
   const e: CalEvent | undefined = full ?? (brief && { id, calendar: "", title: brief.title, start: brief.at, end: brief.end ?? brief.at, place: brief.place, link: brief.link })
@@ -300,7 +300,6 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
   const cal = calendar?.calendars.find((c) => c.id === e.calendar)
   const virtual = Boolean(e.link)
   const attendees = e.attendees ?? []
-  const { features } = useRemyState()
   const pending = attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   return (

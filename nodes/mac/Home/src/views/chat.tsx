@@ -49,7 +49,7 @@ export function Chat() {
     <div className="flex h-full min-h-0 flex-col">
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
-          {!loaded.history ? (
+          {!loaded.history && turns.length === 0 ? (
             connection === "offline" || errors.global ? (
               <div className="py-24 text-center text-[13px] text-muted-foreground">Offline</div>
             ) : (
@@ -67,7 +67,7 @@ export function Chat() {
             </div>
           ) : (
             <>
-              <div className="flex h-10 items-center justify-center">
+              {loaded.history && <div className="flex h-10 items-center justify-center">
                 {moreHistory ? (
                   <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={earlier} disabled={loadingHistory}>
                     {loadingHistory ? <TextShimmer as="span" duration={1.4}>Loading earlier</TextShimmer> : "Load earlier"}
@@ -75,7 +75,7 @@ export function Chat() {
                 ) : (
                   <span className="text-[11.5px] text-faint">Start of your history</span>
                 )}
-              </div>
+              </div>}
               <ol className="space-y-4">
                 {turns.map((turn, i) => {
                   const newDay = i === 0 || dayLabel(turns[i - 1].at) !== dayLabel(turn.at)
@@ -84,7 +84,7 @@ export function Chat() {
                     <Fragment key={turn.id}>
                       {newConversation && (
                         <li className="group/conv flex items-center justify-center gap-1 pt-2 pb-1 text-[11.5px] font-medium text-faint">
-                          <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}</span>
+                          <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}{turn.conversation.startsWith("mac-local-") ? " · This session" : ""}</span>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button size="icon-xs" variant="ghost" aria-label="Conversation options" className="size-5 rounded-full text-faint opacity-0 transition-opacity group-hover/conv:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><Ellipsis /></Button>
@@ -147,11 +147,15 @@ export function Chat() {
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this conversation?</AlertDialogTitle>
-            <AlertDialogDescription>Remy also forgets what it learned from it.</AlertDialogDescription>
+            <AlertDialogDescription>{doomed?.startsWith("mac-local-") ? "This conversation is only on this Mac." : "Remy also forgets what it learned from it."}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => { if (doomed) client.send({ type: "history.delete", conversation: doomed }, "global"); toast("Conversation deleted") }}>Delete</AlertDialogAction>
+            <AlertDialogAction variant="destructive" onClick={() => {
+              if (!doomed) return
+              client.send({ type: "history.delete", conversation: doomed }, "global")
+              if (!doomed.startsWith("mac-local-")) toast("Conversation deleted")
+            }}>Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
