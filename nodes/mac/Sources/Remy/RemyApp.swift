@@ -104,6 +104,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.paused(paused)
         buildMenu()
         nextEvent.openHome = { [weak self] in self?.home.window.show() }
+        nextEvent.paused = paused
         nextEvent.start()
         SystemControls.resumeWifiRestore()
         brain.onStatus = { [weak self] state in self?.show(state) }
@@ -670,6 +671,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.
     @objc private func togglePause() {
         paused.toggle()
+        nextEvent.paused = paused
         UserDefaults.standard.set(paused, forKey: Self.pausedKey)
         refreshPauseMenu()
         home.paused(paused)
