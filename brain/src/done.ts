@@ -34,6 +34,25 @@ export function consequentialPress(tool: string, args: Record<string, unknown>, 
 export interface Write {
   tool: string;
   args: Record<string, unknown>;
+  observed?: string;
+}
+
+export function batchObservation(args: Record<string, unknown>, text: string | undefined): string | undefined {
+  const { pid, window_id, steps, observe } = args;
+  if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(window_id) || !Array.isArray(steps) || steps.length !== 1
+    || !observe || typeof observe !== "object" || !text) return undefined;
+  const [header, action, marker, ...body] = text.split("\n");
+  if (header !== "run_steps: 1/1 steps ok" || !action?.startsWith("1. click ok") || (marker !== "observation: full read (no usable earlier read of this window to diff against) (below)"
+    && marker !== "observation: get_window_state ok (below)")) return undefined;
+  const step = steps[0];
+  if (!step || typeof step !== "object") return undefined;
+  const click = step.tool === "click" ? step.args : step.click;
+  if (!click || typeof click !== "object") return undefined;
+  const sameWindow = (target: Record<string, unknown>) =>
+    (target.pid === undefined || target.pid === pid) && (target.window_id === undefined || target.window_id === window_id)
+    && target.window === undefined && target.target === undefined && target.app === undefined && target.bundle_id === undefined;
+  if (!sameWindow(args) || !sameWindow(click) || !sameWindow(observe as Record<string, unknown>)) return undefined;
+  return body.join("\n").trim() || undefined;
 }
 
 export interface Verdict {
@@ -98,6 +117,10 @@ const CHECK = "You check whether a task on a Mac is finished. achieved is true o
 export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: string): Check {
   return async (write) => {
     try {
+      if (write.observed && !turn.consequential) {
+        const verdict = await judge({ text: write.observed });
+        if (verdict?.achieved) return verdict;
+      }
       return await look(write);
     } catch (error) {
       if (turn.abort.signal.aborted) throw error;
@@ -109,9 +132,13 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
   async function look(write: Write): Promise<Verdict | undefined> {
     const { pid, window_id } = write.args;
     const looked = write.tool !== "computer" && pid !== undefined && window_id !== undefined
-      ? await turn.call("get_window_state", { pid, window_id }, "Checking it worked")
+      ? await turn.call("get_window_state", { pid, window_id, include_screenshot: false }, "Checking it worked")
       : turn.node.screen ? await turn.call("computer", { action: { type: "screenshot" } }, "Checking it worked") : undefined;
     if (!looked?.ok || (!looked.text && !looked.image)) return undefined;
+    return judge(looked);
+  }
+
+  async function judge(looked: { text?: string; image?: string }): Promise<Verdict | undefined> {
     const content: any[] = [{ type: "input_text", text: `The person asked: ${goal}\n\nThe window now:\n${untrusted(turn.node.device, (looked.text ?? "(a screenshot)").slice(0, 12_000))}` }];
     if (looked.image) content.push({ type: "input_image", image_url: `data:image/png;base64,${looked.image}`, detail: "low" });
     const response = await client.responses.create({

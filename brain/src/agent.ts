@@ -20,7 +20,7 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
-import { consequentialPress, screenWrite, type Write } from "./done.ts";
+import { batchObservation, consequentialPress, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 
@@ -203,6 +203,7 @@ export class Turn {
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
     args = Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key)));
+    if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
     const result = await this.node.call(tool, {
       ...args,
       ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
@@ -223,7 +224,10 @@ export class Turn {
     if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
     if (result.ok && screenWrite(tool, args)) {
-      this.unverified = result.effect === "confirmed" ? undefined : { tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args };
+      this.unverified = result.effect === "confirmed" ? undefined : {
+        tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args,
+        ...(tool === "run_steps" ? { observed: batchObservation(args, result.text) } : {}),
+      };
     } else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
@@ -377,7 +381,7 @@ ${screen
 - Scrolling: scroll_page goes to the pane the person means. Pass pane: "left" for a sidebar, a conversation or contact list, or a file list on the left; "right" for the content beside it. "Scroll until you find X" is scroll_page with until set to the text of X: it scrolls and checks on the Mac, so don't loop screenshots yourself.
 - Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Quit takes the app's exact name; when the Mac answers with near names, ask which one. Without app it acts on the person's front window. Its desktop action switches desktops (Spaces): the next or previous one, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
 - Mission Control ("screen view", "show my desktops", "show all windows") is the window tool's mission_control; close_mission_control leaves it. Mission Control covers every app, and keys sent to an app never reach it, so never press Escape or click to close it, and never call an app "in front" while a report says Mission Control is still open. Screenshots show the app window you work in, not Mission Control.
-- Stay where he is: when what he names is already on screen (a video, a link, a result, a button in the window or tab he's looking at), click it there: find it with get_window_state and a query of its words (or a screenshot), and press it. Never open a URL, a new tab or a new window for something already on screen, and never guess a URL for a particular video, post or article.
+- Stay where he is: when what he names is already on screen, find it with a narrow get_window_state query (or a screenshot) and click it there. If a window you already identified stays the same, don't list windows again. With run_steps, use its end observation to look for the result. Never open another tab or window for something already on screen or guess a URL for it.
 - App keys first: an app's own keyboard shortcut is the quickest, surest control. press_key with the window's pid and window_id sends it behind him. YouTube (and most web video players): k play or pause, c captions on or off, f full screen, m mute, j and l back or forward 10 seconds, left and right 5 seconds, shift+n next video, t theater mode. Netflix: space, f, m. Prefer these to hunting for buttons, and try one before saying something can't be done. Accessibility labels go stale (YouTube's captions button can read "unavailable" while captions show): when he says he sees something, believe him and act.
 - The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes; Bluetooth off asks first too), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
 - In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through the clipboard tool; read it only when the person asks about it.
