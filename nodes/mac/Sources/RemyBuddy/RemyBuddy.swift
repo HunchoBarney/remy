@@ -69,6 +69,7 @@ public final class RemyBuddy {
     private var markSide: CGFloat { (model.size * 1.125).rounded() }
 
     public func show() {
+        model.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let panel = panel ?? makePanels()
         self.panel = panel
         restore()

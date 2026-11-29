@@ -18,6 +18,23 @@ struct HomeLinkTests {
         #expect(home.features == nil)
     }
 
+    @Test func keepsRecentReceiptsWhileHomeIsClosedAndForgetsThemOnAccountChange() {
+        let home = home()
+        home.held = { true }
+        func receipt(_ id: Int, at: Int) {
+            home.fromBrain(.object(["type": .string("activity"), "item": .object([
+                "id": .string("receipt-\(id)"), "at": .number(Double(at)),
+            ])]))
+        }
+        for id in 0...200 { receipt(id, at: id) }
+        receipt(200, at: 201)
+        receipt(201, at: 0)
+        #expect(home.activity.compactMap { $0["id"] as? String } == (1...200).reversed().map { "receipt-\($0)" })
+        #expect(home.activity.first?["at"] as? Double == 201)
+        home.accountChanged()
+        #expect(home.activity.isEmpty)
+    }
+
     @Test func aCommandThatWorkedOnTheMacShowsOnce() {
         let home = home()
         home.ranOnMac(id: "mac-1", text: "Open Messages", reply: "Messages is in front.", ok: true)

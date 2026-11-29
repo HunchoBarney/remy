@@ -23,7 +23,7 @@ final class BuddyModel {
     var level = 0.0 {
         didSet {
             let rising = level > shownLevel
-            withAnimation(.spring(response: rising ? 0.08 : 0.28, dampingFraction: 1)) { shownLevel = level }
+            withAnimation(reduceMotion ? nil : .spring(response: rising ? 0.08 : 0.28, dampingFraction: 1)) { shownLevel = level }
         }
     }
     /// The voice level with a fast attack and a slower release, as drawn.
@@ -43,7 +43,28 @@ final class BuddyModel {
     private(set) var landings = 0
     private(set) var cardOnLeading = false
     private(set) var cardHangsDown = false
-    var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        didSet {
+            guard reduceMotion != oldValue else { return }
+            waving = state == .thinking && !reduceMotion ? 1 : 0
+            if reduceMotion {
+                presses = [0, 0, 0, 0]
+                tilt = 0
+            }
+            switch state {
+            case .idle:
+                loop?.cancel()
+                loop = nil
+                pose(.rest, Self.glance)
+                glanceNowAndThen()
+            case .acting:
+                loop?.cancel()
+                loop = nil
+                actNowAndThen(delay: 60)
+            default: break
+            }
+        }
+    }
 
     @ObservationIgnored var onApprove: ((String) -> Void)?
     @ObservationIgnored var onDecline: ((String) -> Void)?
@@ -65,8 +86,8 @@ final class BuddyModel {
     private func apply(from old: BuddyState) {
         loop?.cancel()
         loop = nil
-        if case .error = old, presses != [0, 0, 0, 0] {
-            withAnimation(.spring(duration: 0.4, bounce: 0)) { presses = [0, 0, 0, 0] }
+        if presses != [0, 0, 0, 0] {
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0)) { presses = [0, 0, 0, 0] }
         }
         let nextCard: BuddyCard? = switch state {
         case let .acting(device, app, step): .acting(device: device, app: app, step: step)
@@ -75,11 +96,13 @@ final class BuddyModel {
         default: nil
         }
         if nextCard != card {
-            withAnimation(Self.cardMotion) { card = nextCard }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : Self.cardMotion) { card = nextCard }
         }
         if case let .acting(_, app, _) = state {
             let icon = Self.icon(for: app)
-            if icon !== appIcon { withAnimation(.spring(duration: 0.3, bounce: 0.2)) { appIcon = icon } }
+            if icon !== appIcon {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.2)) { appIcon = icon }
+            }
         } else if appIcon != nil {
             withAnimation(.easeOut(duration: 0.15)) { appIcon = nil }
         }
@@ -106,14 +129,7 @@ final class BuddyModel {
             if !wasActing {
                 pose(.working(leading: cardOnLeading), Self.glance)
             }
-            let arm: Arm = cardOnLeading ? .left : .right
-            loop = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(wasActing ? 0 : 60))
-                while !Task.isCancelled {
-                    await self?.press(arm, depth: 3)
-                    try? await Task.sleep(for: .milliseconds(1600))
-                }
-            }
+            actNowAndThen(delay: wasActing ? 0 : 60)
         case .confirm:
             pose(.looking(cardOnLeading ? -2.4 : 2.4), Self.glance)
         case .done:
@@ -154,11 +170,24 @@ final class BuddyModel {
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(Int.random(in: 9000...16000)))
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, !self.reduceMotion else { return }
                 self.pose(.looking(Bool.random() ? -2.6 : 2.6), Self.glance)
                 try? await Task.sleep(for: .milliseconds(Int.random(in: 600...1100)))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !self.reduceMotion else { return }
                 self.pose(.rest, Self.glance)
+            }
+        }
+    }
+
+    private func actNowAndThen(delay: Int) {
+        guard !reduceMotion else { return }
+        let arm: Arm = cardOnLeading ? .left : .right
+        loop = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delay))
+            while !Task.isCancelled {
+                guard let self, !self.reduceMotion else { return }
+                await self.press(arm, depth: 3)
+                try? await Task.sleep(for: .milliseconds(1600))
             }
         }
     }
@@ -198,9 +227,10 @@ final class BuddyModel {
     }
 
     private func press(_ arm: Arm, depth: Double) async {
-        guard !reduceMotion else { return }
+        guard !reduceMotion, !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.12)) { presses[arm.rawValue] = depth }
-        try? await Task.sleep(for: .milliseconds(120))
+        do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+        guard !reduceMotion, !Task.isCancelled else { return }
         withAnimation(.easeOut(duration: 0.16)) { presses[arm.rawValue] = 0 }
     }
 

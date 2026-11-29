@@ -9,6 +9,9 @@ import EventKit
 final class NextEventItem: NSObject {
     static let hiddenKey = "nextEvent.hidden"
     var openHome: (() -> Void)?
+    var paused = false {
+        didSet { if paused != oldValue { refresh() } }
+    }
 
     /// Off keeps it hidden: Home's Settings → Next event in the menu bar, for sharing a screen.
     var on: Bool {
@@ -50,7 +53,7 @@ final class NextEventItem: NSObject {
 
     private func refresh() {
         let now = Date()
-        guard on, EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return hide() }
+        guard !paused, on, EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return hide() }
         let midnight = Calendar.current.startOfDay(for: now).addingTimeInterval(86_400)
         let today = store.events(matching: store.predicateForEvents(withStart: now, end: midnight, calendars: nil))
             .filter { !$0.isAllDay && $0.endDate > now }
