@@ -228,6 +228,11 @@ function Permissions() {
   const { settings } = useRemyState()
   const [asked, setAsked] = useState<string[]>([])
   useEffect(() => setAsked([]), [settings])
+  useEffect(() => {
+    const clear = () => setAsked([])
+    window.addEventListener("focus", clear)
+    return () => window.removeEventListener("focus", clear)
+  }, [])
   if (!settings) return null
   const list = [...settings.apps, ...(settings.eyes?.on ? [{ app: "Camera", granted: settings.eyes.camera === "allowed" }] : [])]
   const missing = list.filter((p) => !p.granted).length

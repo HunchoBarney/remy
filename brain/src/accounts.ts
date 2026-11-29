@@ -190,7 +190,13 @@ export class Accounts {
     const code = row.rearm_code as string | null;
     const current = code !== null && this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND code = ? AND code_install = ? AND revoked_at IS NULL", home, code, install).toArray().length > 0;
     if (current) this.sql.exec("INSERT OR REPLACE INTO sign_out_rearms (account, code, key, expires) VALUES (?, ?, ?, ?)", home, code, String(row.rearm_key), now + SIGN_OUT_REARM_MS);
-    this.sql.exec("UPDATE sign_outs SET left_home = 1 WHERE install = ?", install);
+    this.sql.exec("UPDATE sign_outs SET left_home = 1, rearm_code = NULL, rearm_key = NULL WHERE install = ?", install);
+    this.purgeRearms(now);
+  }
+
+  /** Drops re-arms that lapsed or whose invite the account no longer has. */
+  private purgeRearms(now: number): void {
+    this.sql.exec("DELETE FROM sign_out_rearms WHERE expires < ? OR NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.id = sign_out_rearms.account AND accounts.code = sign_out_rearms.code AND accounts.revoked_at IS NULL)", now);
   }
 
   /** A sign-out finished: its home has closed the install's sockets. The install stays retired. */
@@ -246,6 +252,7 @@ export class Accounts {
     if (!row) return null;
     const plain = newCode();
     this.sql.exec("UPDATE accounts SET code = ?, code_install = NULL WHERE id = ?", await sha256(plain), id);
+    this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", id);
     return { code: shown(plain), account: { id, ...(row.name ? { name: row.name as string } : {}) } };
   }
 
@@ -416,6 +423,7 @@ export class Accounts {
     if (!this.sql.exec("SELECT id FROM accounts WHERE id = ?", id).toArray().length) return false;
     this.sql.exec("UPDATE accounts SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", now, id);
     this.sql.exec("DELETE FROM homes WHERE home = ?", id);
+    this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", id);
     return true;
   }
 

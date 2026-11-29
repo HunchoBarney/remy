@@ -208,6 +208,40 @@ test("an Allow cannot bind an install whose registered key changed while its cla
   assert.equal(deps.devices.key(pc), "other-key");
 });
 
+test("an install that signed out after claiming a code is never linked: an Allow registers no key, binds nothing and reports nothing", async () => {
+  const { accounts, deps, links, sql } = brain();
+  const mac = await sha256(install(1));
+  const pc = await sha256(install(2));
+  accounts.bind(mac, OWNER);
+  const minted = await links.mint(mac);
+  assert.ok(!("error" in minted));
+  const claim = await links.claim(pc, minted.code, undefined, "pc-key");
+  assert.ok(claim && "waiting" in claim && claim.ask);
+  sql.exec("INSERT INTO sign_outs (install, home, at, left_home, finished_at) VALUES (?, ?, ?, 1, ?)", pc, "acct_0123456789abcdef0123", Date.now(), Date.now());
+  assert.equal(links.decide(claim.ask.link, mac, claim.ask.fingerprint, true), null, "no success to report or endorse");
+  assert.equal(deps.devices.key(pc), null, "no key registered");
+  assert.equal(accounts.home(pc), null, "nothing bound");
+  assert.deepEqual(links.asks(mac), [], "the join is closed");
+  assert.deepEqual(await links.claim(pc, minted.code, undefined, "pc-key"), { status: 410, error: "used_up" });
+});
+
+test("a minting device that signed out can't mint, and its pending join can't be claimed or allowed", async () => {
+  const { accounts, deps, links, sql } = brain();
+  const mac = await sha256(install(1));
+  const pc = await sha256(install(2));
+  accounts.bind(mac, OWNER);
+  const minted = await links.mint(mac);
+  assert.ok(!("error" in minted));
+  const claim = await links.claim(pc, minted.code, undefined, "pc-key");
+  assert.ok(claim && "waiting" in claim && claim.ask);
+  sql.exec("INSERT INTO sign_outs (install, home, at) VALUES (?, ?, ?)", mac, OWNER, Date.now());
+  assert.deepEqual(await links.mint(mac), { error: "no_account" });
+  assert.deepEqual(await links.claim(pc, minted.code, undefined, "pc-key"), { status: 410, error: "used_up" });
+  assert.equal(links.decide(claim.ask.link, mac, claim.ask.fingerprint, true), null);
+  assert.equal(deps.devices.key(pc), null);
+  assert.equal(accounts.home(pc), null);
+});
+
 test("device link: a Deny binds nothing, an expired code is used up, a new code replaces the unused one, and minting is limited per hour", async () => {
   const { accounts, deps, links, asked, redeem } = brain();
   const mac = await sha256(install(1));
@@ -519,6 +553,17 @@ test("device.remove takes another device out and closes it, and its push registr
   assert.deepEqual(last(mac, "devices"), { type: "devices", id: "r1", devices: [{ id: MAC, kind: "mac", name: "Mac", linked_at: 1, online: true, this: true }] });
   await tell(mac, { type: "device.remove", id: "r2", device: PC });
   assert.deepEqual(last(mac, "error"), { type: "error", id: "r2", error: "not_found" });
+});
+
+test("a signed-out install is retired at the home's door: an upgrade the Worker already let through is refused", async () => {
+  const { instance, connect } = home();
+  const token = install(1);
+  const node = await sha256(token);
+  const ws = await connect(node, { kind: "mac", name: "Mac" });
+  await instance.installSignedOut(node);
+  assert.deepEqual(ws.closed, [4003]);
+  const late = await instance.fetch(new Request("https://home/", { headers: { upgrade: "websocket", "x-remy-billing": token } }));
+  assert.equal(late.status, 403);
 });
 
 test("minting a code, answering a join and removing a device need a keyed socket, with DEVICE_KEYS unset too; the list stays open", async () => {

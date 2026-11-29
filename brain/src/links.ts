@@ -46,7 +46,7 @@ export class Links {
   /** A new code for the device `by` to show, bound to its home; it replaces that device's unused code. */
   async mint(by: string, now = Date.now()): Promise<{ code: string; expires: number } | { error: "no_account" | "rate_limited" }> {
     const home = this.accounts.home(by);
-    if (!home || !this.accounts.account(by)) return { error: "no_account" };
+    if (!home || !this.accounts.account(by) || this.accounts.retired(by)) return { error: "no_account" };
     this.sql.exec("DELETE FROM link_codes WHERE at < ? AND expires < ?", now - HOUR, now);
     const minted = Number(this.sql.exec("SELECT COUNT(*) AS n FROM link_codes WHERE by_install = ? AND at > ?", by, now - HOUR).toArray()[0]?.n ?? 0);
     if (minted >= LINKS_PER_HOUR) return { error: "rate_limited" };
@@ -73,6 +73,7 @@ export class Links {
     if (blocked) return blocked;
     const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, device_key FROM link_codes WHERE code = ?", hash).toArray()[0];
     if (!row) return undefined;
+    if (this.accounts.retired(install) || this.accounts.retired(row.by_install as string)) return { status: 410, error: "used_up" };
     const home = row.home as string;
     const bound = this.accounts.home(install);
     const registered = this.devices.key(install);
@@ -113,7 +114,7 @@ export class Links {
     const install = row.claimed_by as string;
     if (this.accounts.relinkRefusal(install)) return null;
     const bound = this.accounts.home(install);
-    if ((bound && !bound.startsWith("install:")) || (allowed && !this.devices.register(install, row.device_key as string, now))) {
+    if (this.accounts.retired(install) || this.accounts.retired(by) || (bound && !bound.startsWith("install:")) || (allowed && !this.devices.register(install, row.device_key as string, now))) {
       this.sql.exec("UPDATE link_codes SET decided = 'denied' WHERE code = ?", link);
       return null;
     }

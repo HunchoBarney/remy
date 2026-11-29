@@ -1082,10 +1082,12 @@ export class Home extends DurableObject<Env> {
   }
 
   /**
-   * One of the home's installs signed itself out (POST /v1/account/sign-out): its sockets close with 4003, its runs stop,
-   * and its push token, tools and last-seen entry go, as when another device removes it.
+   * One of the home's installs signed itself out (POST /v1/account/sign-out): it's retired at this home's door first, so an
+   * upgrade the Worker already let through is refused, then its sockets close with 4003, its runs stop, and its push
+   * token, tools and last-seen entry go, as when another device removes it.
    */
   async installSignedOut(node: string): Promise<void> {
+    await this.ctx.storage.put(`retiredNode:${node}`, true);
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
       this.dropped(ws);

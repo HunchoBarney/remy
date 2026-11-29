@@ -308,6 +308,19 @@ test("the signed-out Mac redeems its spent invite again from a new token with th
   assert.ok(!calls.includes(`tier ${peer.slice(0, 6)} none`), "and its grant");
 });
 
+test("a finished sign-out keeps only the token fence: the re-arm lives in its own row, and a reissued invite drops it", async () => {
+  const { sql, deps, redeem, signOut } = brain();
+  const sam = await deps.accounts.invite({});
+  const mac = await enclave();
+  await redeem(token(1), sam.code, mac);
+  assert.equal((await signOut(token(1), mac)).status, 200);
+  assert.deepEqual(sql.exec("SELECT rearm_code, rearm_key FROM sign_outs").toArray().map((row) => [row.rearm_code, row.rearm_key]), [[null, null]]);
+  assert.ok(deps.accounts.retired(await sha256(token(1))));
+  assert.equal(sql.exec("SELECT COUNT(*) AS n FROM sign_out_rearms").toArray()[0]?.n, 1);
+  await deps.accounts.reissue(sam.account.id);
+  assert.equal(sql.exec("SELECT COUNT(*) AS n FROM sign_out_rearms").toArray()[0]?.n, 0);
+});
+
 test("the re-armed invite lapses after 24 hours", async () => {
   const { sql, deps, redeem, signOut } = brain();
   const sam = await deps.accounts.invite({});
