@@ -89,12 +89,12 @@ function seed(now: number) {
   ]
 
   const activity: ActivityItem[] = [
-    { id: "a6", at: now - 38 * MIN, app: "Safari", text: "Put Safari and Notes side by side", undoable: true, verified: true },
+    { id: "a6", at: now - 38 * MIN, app: "Safari", text: "Put Safari and Notes side by side", undoable: false, verified: true },
     { id: "a5", at: now - 95 * MIN, app: "Messages", text: "Sent “Running 10 late, sorry!” to Maya", undoable: false, afterYes: true, verified: true, proof: { label: "View in Messages", url: "messages://maya" } },
-    { id: "a4", at: now - 130 * MIN, app: "Remy", text: "Remembered you prefer window seats", undoable: true, verified: true, proof: { label: "Edit", url: "remy://memory" } },
-    { id: "a3", at: now - 170 * MIN, app: "Reminders", text: "Added “Renew passport photos” for Saturday", undoable: true, verified: false },
+    { id: "a4", at: now - 130 * MIN, app: "Remy", text: "Remembered you prefer window seats", undoable: false, verified: true, proof: { label: "Edit", url: "remy://memory" } },
+    { id: "a3", at: now - 170 * MIN, app: "Reminders", text: "Added “Renew passport photos” for Saturday", undoable: false, verified: false },
     { id: "a2", at: now - 200 * MIN, app: "Spotify", text: "Played Focus", undoable: false, verified: true },
-    { id: "a1", at: now - 228 * MIN, app: "Calendar", text: "Moved 1:1 with Priya to 3:30 PM", undoable: true, verified: true, proof: { label: "Open event", url: "https://calendar.google.com" } },
+    { id: "a1", at: now - 228 * MIN, app: "Calendar", text: "Moved 1:1 with Priya to 3:30 PM", undoable: false, verified: true, proof: { label: "Open event", url: "https://calendar.google.com" } },
   ]
 
   const runs: Run[] = [
@@ -525,7 +525,7 @@ export class MockBrain implements Bridge {
     this.states = homeStates()
     if (mode === "empty") {
       this.devices = this.devices.filter((x) => x.this)
-      this.states = { mac: this.states.mac }
+      this.states = { mac: { ...this.states.mac, playing: undefined } }
       this.data.settings = { ...this.data.settings, tv: { on: false }, login: "approval", apps: this.data.settings.apps.map((a) => ({ ...a, granted: a.app === "Microphone" || a.app === "Accessibility" })) }
       this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
@@ -584,7 +584,7 @@ export class MockBrain implements Bridge {
     switch (message.type) {
       case "hello":
         if (this.mode === "offline") {
-          this.emit({ type: "connection", state: "offline" }, 300)
+          this.emit({ type: "connection", state: "connecting" }, 300)
           this.emit({ type: "settings", settings: d.settings }, 0)
           this.emit({ type: "agenda", items: d.agenda }, 0)
           this.emit({ type: "activity", items: d.activity }, 0)
@@ -592,7 +592,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["suggestion.feedback", "event.rsvp", "run.review", "usage.get", "devices.link", "device.control"] }, 0)
+        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link"] }, 0)
         this.locate()
         this.emit({ type: "settings", settings: d.settings }, 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -612,7 +612,6 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
       case "devices.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Remy can't reach its home to check your devices." }, 400)
-        this.emit({ type: "device.state", states: Object.values(this.states) }, 200)
         return this.emit({ type: "devices", id: message.id, devices: this.devices }, 200)
       case "device.control": {
         const cur = this.states[message.device_id] ?? { device_id: message.device_id }
@@ -668,10 +667,7 @@ export class MockBrain implements Bridge {
         const s = d.suggestions.find((x) => x.id === message.suggestion)
         d.suggestions = d.suggestions.filter((x) => x.id !== message.suggestion)
         if (s && message.action === "accept" && s.offer) this.answer(message.id, s.offer.request, "typed")
-        if (s?.rule && message.action === "never") {
-          d.proactive = { ...d.proactive, muted: [...d.proactive.muted, s.rule] }
-          this.emit({ type: "suggestions.settings", ...d.proactive }, 120)
-        }
+        if (s?.rule && message.action === "never") d.proactive = { ...d.proactive, muted: [...d.proactive.muted, s.rule] }
         return this.emit({ type: "suggestions", id: message.id, suggestions: d.suggestions, used: this.used }, 160)
       }
       case "suggestion.feedback": {
@@ -786,7 +782,7 @@ export class MockBrain implements Bridge {
         const task: Task = { ...message.task, id: `task-${clock()}` }
         d.tasks = [...d.tasks, task]
         const list = d.lists.find((l) => l.id === task.list)
-        this.addActivity({ id: `a-${task.id}`, at: clock(), app: list?.source === "mac" ? "Reminders" : "Remy", text: `Added “${task.title}” to ${list?.name ?? "your tasks"}`, undoable: true, verified: true })
+        this.addActivity({ id: `a-${task.id}`, at: clock(), app: list?.source === "mac" ? "Reminders" : "Remy", text: `Added “${task.title}” to ${list?.name ?? "your tasks"}`, undoable: false, verified: true })
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 260)
       }
       case "tasks.update":
@@ -807,7 +803,7 @@ export class MockBrain implements Bridge {
       case "calendar.create": {
         const event: CalEvent = { ...message.event, id: `${message.event.calendar.startsWith("mac:") ? "mac:" : ""}ev-${clock()}` }
         d.events = [...d.events, event]
-        this.addActivity({ id: `a-${event.id}`, at: clock(), app: d.calendars.find((c) => c.id === event.calendar)?.source === "mac" ? "Calendar" : "Remy", text: `Added “${event.title}” to your calendar`, undoable: true, verified: true })
+        this.addActivity({ id: `a-${event.id}`, at: clock(), app: d.calendars.find((c) => c.id === event.calendar)?.source === "mac" ? "Calendar" : "Remy", text: `Added “${event.title}” to your calendar`, undoable: false, verified: true })
         return this.emitCalendar(message.id)
       }
       case "calendar.update":
@@ -963,13 +959,11 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "ok", id: message.id }, 120)
       }
       case "undo":
-        d.activity = d.activity.map((a) => (a.id === message.activity ? { ...a, undone: true } : a))
-        this.emit({ type: "activity", items: d.activity }, 280)
-        return this.emit({ type: "ok", id: message.id }, 280)
+        return this.emit({ type: "error", id: message.id, error: "Remy can't undo that yet." }, 280)
       case "reminder.complete":
         d.agenda = d.agenda.filter((a) => a.id !== message.reminder)
         this.emit({ type: "agenda", items: d.agenda }, 200)
-        return this.addActivity({ id: `a-${message.reminder}-${clock()}`, at: clock(), app: "Reminders", text: "Completed a reminder", undoable: true })
+        return this.addActivity({ id: `a-${message.reminder}-${clock()}`, at: clock(), app: "Reminders", text: "Completed a reminder", undoable: false })
       case "permission.request":
         d.settings = { ...d.settings, apps: d.settings.apps.map((a) => (a.app === message.app ? { ...a, granted: true } : a)) }
         return this.emit({ type: "settings", settings: d.settings }, 1100)
@@ -1038,7 +1032,7 @@ export class MockBrain implements Bridge {
     if (!run || run.state !== "running") return
     const activity = `a-desk-${clock()}`
     this.updateRun("run-desk", { state: "done", step: "Saved to Notes", progress: 1, stage: { n: deskSteps.length, of: deskSteps.length }, changes: [{ app: "Notes", text: "Created “Standing desks under $600” with 3 picks", activity }, { app: "Safari", text: "Opened 4 tabs: Wirecutter, Uplift, Fully, Flexispot" }] })
-    this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: true })
+    this.addActivity({ id: activity, at: clock(), app: "Notes", text: "Saved “Standing desks under $600” with 3 picks", undoable: false })
     this.emit({ type: "turn", turn: { id: "r-305:remy:done", conversation: "c-live", at: clock(), who: "remy", text: "Your note is ready: Uplift V2 ($599), Fully Jarvis ($579) and Flexispot E7 ($449). The Uplift wins on stability.", actions: [{ tool: "notes.create", app: "Notes", summary: "Created “Standing desks under $600”" }] } }, 500)
   }
 
@@ -1089,7 +1083,7 @@ export class MockBrain implements Bridge {
     let reply: Turn = { id: `${id}:remy`, conversation: "c-live", at: now + 1500, who: "remy", text: `I looked into “${text}”. Nothing on your Mac needs to change, so here's the short answer: you're clear until the design review in a few minutes.` }
     if (lower.includes("remind")) {
       reply = { ...reply, text: "Done. I'll remind you to call Mom at 6:00 PM.", actions: [{ tool: "reminders.add", app: "Reminders", summary: "Added “Call Mom” for 6:00 PM" }] }
-      this.later(() => this.addActivity({ id: `a-${id}`, at: clock(), app: "Reminders", text: "Added “Call Mom” for 6:00 PM", undoable: true }), 1500)
+      this.later(() => this.addActivity({ id: `a-${id}`, at: clock(), app: "Reminders", text: "Added “Call Mom” for 6:00 PM", undoable: false }), 1500)
     } else if (lower.includes("play") || lower.includes("music")) {
       reply = { ...reply, text: "Playing Focus on Spotify.", actions: [{ tool: "spotify.play", app: "Spotify", summary: "Played Focus" }] }
     } else if (lower.includes("brief me")) {
