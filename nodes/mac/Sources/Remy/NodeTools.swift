@@ -191,7 +191,9 @@ final class NodeTools {
         args.removeValue(forKey: "approved")
         let approval = args.removeValue(forKey: "approval")?.string
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval) }
-        if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
+        if tool != "run_steps", Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) {
+            await showAgentCursor(agent)
+        }
         do {
             switch tool {
             case "computer": return try await computer(args["action"] ?? .null, approval: approval)
@@ -266,7 +268,7 @@ final class NodeTools {
                 }
                 if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
-            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval)
+            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval, agent: agent)
             default: return .failed("This Mac has no tool called \(tool).")
             }
         } catch let taken as AppTaken {
@@ -285,7 +287,7 @@ final class NodeTools {
     func targetApp(_ tool: String, _ args: [String: JSONValue]) -> String? {
         func named(_ pid: Int32?) -> String? { pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } }
         if let pid = args["pid"]?.integer ?? args["steps"]?.array?.lazy.compactMap({ Self.batchStep($0)?.1["pid"]?.integer }).first {
-            return named(Int32(pid))
+            return named(Int32(exactly: pid))
         }
         switch tool {
         case "window": return try? Windows.application(named: args["app"]?.string).get().localizedName
@@ -1129,7 +1131,7 @@ final class NodeTools {
         return (scope, steps, observe, args["delay_ms"]?.integer ?? 0)
     }
 
-    private func runSteps(_ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
+    private func runSteps(_ args: [String: JSONValue], approval: String?, agent: Bool) async throws -> NodeResult {
         let plan = try boundBatch(args)
         let pid = Int32(plan.target.pid)
         if pid == ProcessInfo.processInfo.processIdentifier { return .failed(Self.ownWindowRefusal) }
@@ -1173,6 +1175,7 @@ final class NodeTools {
         if let originalConnection, driver !== originalConnection {
             return try await reobserve("run_steps", targetArgs, code: "stale_revision", driver: driver)
         }
+        await showAgentCursor(agent)
         for step in plan.steps {
             if let name = step["tool"]?.string, let action = step["args"]?.object {
                 try await verifyReadSocket(name, action, driver: driver)
@@ -1238,14 +1241,17 @@ final class NodeTools {
         guard result.structured["ok"] == .bool(true) else { throw DriverConnectionError.refused("The batch's \(key) check did not hold.") }
     }
 
-    private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?) async throws -> NodeResult {
+    private func passthrough(_ tool: String, _ args: [String: JSONValue], approval: String?, agent: Bool) async throws -> NodeResult {
         var args = Self.inBackground(args)
         adoptGazeRead(args)
         if let system = await systemKeys(tool, args) { return system }
-        if tool == "run_steps" { return try await runSteps(args, approval: approval) }
+        if tool == "run_steps" { return try await runSteps(args, approval: approval, agent: agent) }
         let originalConnection = connection
         args["session"] = .string(session)
         if let stop = Self.takesThePointer(args) { return stop }
+        if let pid = args["pid"], pid.integer.flatMap(Int32.init(exactly:)) == nil { return .failed("pid must be an exact process ID.") }
+        if let window = args["window_id"], window.integer.flatMap(UInt32.init(exactly:)) == nil { return .failed("window_id must be an exact window ID.") }
+        if args["screenshot_out_file"] != nil { return .failed("A window read cannot write a screenshot to a chosen path.") }
         if let foreign = foreignToken(args) { return foreign }
         if args["element_index"] != nil { return .failed("Use a full element_token from get_window_state, not an element index.") }
         args = try bindRead(tool, args)
@@ -1539,7 +1545,7 @@ final class NodeTools {
         guard let token = args["element_token"]?.string, let field = fields[token] else { return nil }
         let text = args["text"]?.string ?? ""
         let window: [String: JSONValue] = ["pid": .number(Double(field.pid)), "window_id": .number(Double(field.window)), "session": .string(session)]
-        var focus: [String: JSONValue] = ["element_token": .string(token), "session": .string(session)]
+        var focus: [String: JSONValue] = window.merging(["element_token": .string(token)]) { $1 }
         var center = CGPoint(x: field.rect.midX, y: field.rect.midY)
         let pixels = CGPreflightScreenCaptureAccess()
         if pixels {
@@ -1552,6 +1558,7 @@ final class NodeTools {
                                     "y": .number((center.y - top) * pixelsHigh / height)]) { $1 }
         }
         if field.secure || Self.secureField(pid: field.pid, at: center) { return .failed("Refused: I never type passwords.") }
+        focus["ui_tree_revision"] = args["ui_tree_revision"]
         if pixels {
             do {
                 return try await cuaCall("type_text", focus.merging(["text": .string(text)]) { $1 })

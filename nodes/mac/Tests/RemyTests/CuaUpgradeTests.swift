@@ -5,12 +5,12 @@ import Testing
 struct CuaUpgradeTests {
     private let token = JSONValue.string("s00000001:2")
 
-    private func sawWindow(_ tools: NodeTools, session: String = "remy") {
+    private func sawWindow(_ tools: NodeTools, session: String = "remy", socket: String? = nil) {
         tools.remember(.object([
             "pid": .number(17), "window_id": .number(19), "snapshot_id": .string("s00000001"),
             "ui_tree_revision": .number(42),
             "elements": .array([.object(["element_token": token, "title": .string("Send")])]),
-        ]), pid: 17, window: 19, readSession: session)
+        ]), pid: 17, window: 19, readSession: session, socket: socket)
     }
 
     @Test func bindsAnElementAndItsRevisionToItsOriginalWindow() throws {
@@ -33,7 +33,7 @@ struct CuaUpgradeTests {
 
     @Test func neverBorrowsARevisionFromAnotherSessionOrTarget() throws {
         let tools = NodeTools()
-        sawWindow(tools, session: "gaze")
+        sawWindow(tools, session: "gaze", socket: "test-socket")
         #expect(try tools.bindRead("click", ["element_token": token])["ui_tree_revision"] == nil)
         #expect(throws: DriverConnectionError.self) {
             try tools.bindRead("click", ["pid": .number(17), "window_id": .number(19), "ui_tree_revision": .number(42)])

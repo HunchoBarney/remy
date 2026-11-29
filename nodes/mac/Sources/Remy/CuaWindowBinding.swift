@@ -42,6 +42,9 @@ struct CuaReadBinding {
 
     func bind(_ tool: String, _ input: [String: JSONValue], session: String) throws -> [String: JSONValue] {
         var args = try target.bind(input)
+        guard self.session == session || socket != nil else {
+            throw DriverConnectionError.toolRefused(tool: tool, code: "stale_element_token", detail: "")
+        }
         if let revision = args["ui_tree_revision"],
            self.session != session || !Self.revisionTools.contains(tool) || revision != self.revision {
             throw DriverConnectionError.toolRefused(tool: tool, code: "stale_revision", detail: "")
