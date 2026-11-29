@@ -106,6 +106,7 @@ enum LaneCommand: Equatable {
 
     static func couldRestoreMinimized(_ heard: String) -> Bool {
         let words = normalized(heard)
+        if ["can", "could", "actually can", "actually could"].contains(words) { return true }
         return restores.contains { $0.hasPrefix(words) || ("actually " + $0).hasPrefix(words) }
     }
 

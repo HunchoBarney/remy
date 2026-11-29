@@ -77,7 +77,7 @@ struct AddressedTests {
     @MainActor @Test func aPossibleRestoreWaitsForTheFullLiveTranscript() {
         let queue = VoiceRequestQueue()
         let deadline = ContinuousClock.now + .milliseconds(600)
-        for (index, example) in [("Restore it", " on desktop two", false), ("Actually, can you pull it", " back up?", true)].enumerated() {
+        for (index, example) in [("Restore it", " on desktop two", false), ("Actually, can", " you pull it back up?", true)].enumerated() {
             let offset = index * 2000
             let id = String(index)
             queue.append(VoiceRequest(id: id, offsetMs: offset + 1000, fragments: heard([(example.0, offset + 100, offset + 300)]),
