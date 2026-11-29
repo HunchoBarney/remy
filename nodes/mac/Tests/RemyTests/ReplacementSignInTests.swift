@@ -17,7 +17,7 @@ final class ReplacementSignInTests: XCTestCase {
         let recovery = ReplacementSignIn(
             read: { items[$0] },
             write: { items[$0] = $1; return true },
-            isMoved: { $0 == "retired" },
+            needsReplacement: { $0 == "retired" },
             mint: { minted += 1; return "jv1_candidate" },
             redeem: { (code, token) async throws(Account.RedeemError) in
                 XCTAssertEqual(code, "23056119")
@@ -51,7 +51,7 @@ final class ReplacementSignInTests: XCTestCase {
         let recovery = ReplacementSignIn(
             read: { items[$0] },
             write: { items[$0] = $1; return true },
-            isMoved: { _ in true },
+            needsReplacement: { _ in true },
             mint: { minted += 1; return "jv1_candidate\(minted)" },
             redeem: { (code, token) async throws(Account.RedeemError) in
                 XCTAssertEqual(items["install-token"], "retired")
@@ -81,7 +81,7 @@ final class ReplacementSignInTests: XCTestCase {
         let recovery = ReplacementSignIn(
             read: { items[$0] },
             write: { items[$0] = $1; return true },
-            isMoved: { _ in true },
+            needsReplacement: { _ in true },
             mint: { minted += 1; return "jv1_candidate\(minted)" },
             redeem: { (code, token) async throws(Account.RedeemError) in
                 attempts.append((code, token))
@@ -111,7 +111,7 @@ final class ReplacementSignInTests: XCTestCase {
         let recovery = ReplacementSignIn(
             read: { $0 == "install-token" ? "retired" : nil },
             write: { _, _ in false },
-            isMoved: { _ in true },
+            needsReplacement: { _ in true },
             mint: { minted += 1; return "jv1_candidate" },
             redeem: { _, _ in XCTFail("An unrecorded attempt can't send a redeem") }
         )
@@ -122,5 +122,22 @@ final class ReplacementSignInTests: XCTestCase {
             } catch {}
         }
         XCTAssertEqual(minted, 1)
+    }
+
+    @MainActor
+    func testAServiceOutageDoesNotRetireAnActiveToken() async {
+        let recovery = ReplacementSignIn(
+            read: { $0 == "install-token" ? "fixture-current" : nil },
+            write: { _, _ in XCTFail("Outage cannot change a saved token"); return false },
+            needsReplacement: { _ in Account.accountStatus(503, reply: ["error": "unavailable"]).needsReplacement },
+            mint: { XCTFail("Outage cannot start replacement"); return "jv1_fixture" },
+            redeem: { _, _ in XCTFail("Outage cannot spend the invite") }
+        )
+        do {
+            try await recovery.signIn("REMY-2345-6789")
+            XCTFail("Outage was accepted as a refusal")
+        } catch {
+            guard case .unreachable = error else { return XCTFail("Unexpected recovery error") }
+        }
     }
 }
