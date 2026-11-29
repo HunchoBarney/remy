@@ -410,16 +410,19 @@ private struct TVPanel: View {
                     Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.green)
                 }
                 Button("Done", action: done).controlSize(.small)
-            case .notFound:
+            case .notFound, .failed(nil, _):
                 title("No TV found")
                 Button("Search again") { tv.start() }.controlSize(.small)
                 addressField
-            case .failed(let found, let why):
-                title(found?.name ?? "TV")
+                if case .failed(nil, let why) = tv.state {
+                    Text(why).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            case .failed(let found?, let why):
+                title(found.name)
                 Text(why).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Button("Try again") { if let found { tv.pick(found) } else { tv.start() } }
-                    Button("Back to the list") { tv.start() }
+                    Button("Try again") { tv.pick(found) }
+                    Button("Search again") { tv.start() }
                 }
                 .controlSize(.small)
             }
@@ -457,6 +460,7 @@ private struct TVPanel: View {
         HStack(spacing: 6) {
             Text("Address").font(.system(size: 11)).foregroundStyle(.secondary)
             TextField("192.168.1.20", text: $address)
+                .accessibilityLabel("TV address")
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11, design: .monospaced))
                 .frame(width: 120)
