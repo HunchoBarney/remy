@@ -425,11 +425,27 @@ test("scan reads every page and filters it; bulk asks once with the count, and n
   const worded = new Turn(node([]), "close them");
   await (appsTool(apps, worded, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1", "t2"], noun: "tasks", verb: "closed", plan: "Two tasks are overdue. Close both?" }));
   assert.equal(worded.consent, "Two tasks are overdue. Close both? (Todoist: close task, 2 tasks)");
-  for (const plan of ["Close the twelve overdue tasks?", "Close the one task left?"]) {
+  assert.deepEqual(worded.consentAction?.arguments.ids, ["t1", "t2"]);
+  assert.equal(worded.abort.signal.aborted, true);
+  for (const plan of [
+    "Close the twelve overdue tasks?",
+    "Close the one task left?",
+    "Close the twenty-two tasks?",
+    "Close the twenty two tasks?",
+    "Close the two hundred tasks?",
+    "In two days, close the three tasks?",
+  ]) {
     const wrong = new Turn(node([]), "close them");
     await (appsTool(apps, wrong, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1", "t2"], noun: "tasks", verb: "closed", plan }));
     assert.equal(wrong.consent, "Should I go ahead? (Todoist: close task, 2 tasks)", plan);
   }
+  const twelve = new Turn(node([]), "close them");
+  await (appsTool(apps, twelve, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: Array.from({ length: 12 }, (_, n) => `t${n}`), noun: "overdue tasks", verb: "closed", plan: "Close all twelve overdue tasks?" }));
+  assert.equal(twelve.consent, "Close all twelve overdue tasks? (Todoist: close task, 12 overdue tasks)");
+  const single = new Turn(node([]), "close it");
+  await (appsTool(apps, single, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_CLOSE_TASK_V1", id_arg: "task_id", ids: ["t1"], noun: "task", verb: "closed", plan: "Close the one task left?" }));
+  assert.equal(single.consent, "Should I go ahead? (Todoist: close task, 1 task)");
+  assert.equal(calls.some((call) => call.tool === "TODOIST_CLOSE_TASK_V1"), false);
   const reading = new Turn(node([]), "x");
   assert.match(await (appsTool(apps, reading, async () => "") as any).invoke({}, JSON.stringify({ action: "bulk", tool: "TODOIST_GET_ALL_TASKS", id_arg: "id", ids: ["t1"] })), /only reads/);
 });
