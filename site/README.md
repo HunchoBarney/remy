@@ -8,14 +8,14 @@ Live: https://heyremy.net once this deploys (the Worker also answers at https://
 
 Run from this folder with Node 22+ and pnpm through Corepack (`corepack pnpm …`).
 
-| Command                                                | Does                                                                                                                                     |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm dev`                                             | Dev server on http://localhost:3000 with Turnstile's test key. Run `pnpm wrangler d1 migrations apply remy-waitlist --local` once first. |
-| `pnpm check`                                           | Content types, Worker binding types, `tsc`, Prettier.                                                                                    |
-| `pnpm build`                                           | Prerenders every page to `dist/client` and writes the sitemap.                                                                           |
-| `pnpm format`                                          | Prettier, write mode.                                                                                                                    |
-| `pnpm run deploy`                                      | Build, then `wrangler deploy` as the `remy-website` Worker.                                                                              |
-| `pnpm wrangler versions upload --preview-alias <name>` | A preview at `<name>-remy-website.gokayakusa.workers.dev` without touching the live site.                                                |
+| Command                                  | Does                                                                                                                                                                                                     |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                               | Dev server on http://localhost:3000 with Turnstile's test key. Run `pnpm wrangler d1 migrations apply remy-waitlist --local` once first.                                                                 |
+| `pnpm check`                             | Content types, Worker binding types, `tsc`, Prettier.                                                                                                                                                    |
+| `pnpm build`                             | Prerenders every page to `dist/client` and writes the sitemap.                                                                                                                                           |
+| `pnpm format`                            | Prettier, write mode.                                                                                                                                                                                    |
+| `pnpm run deploy`                        | Build, then `wrangler deploy` as the `remy-website` Worker.                                                                                                                                              |
+| `node scripts/upload-preview.mjs <name>` | After `pnpm build`, a preview at `<name>-remy-website.gokayakusa.workers.dev` without touching the live site. Its forms write to the test databases remy-waitlist-preview and remy-reservations-preview. |
 
 ## Where things live
 
