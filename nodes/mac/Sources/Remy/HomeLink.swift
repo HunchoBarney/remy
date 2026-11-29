@@ -43,7 +43,7 @@ final class HomeLink {
     var tvRequest: ((_ type: String, _ message: [String: Any]) -> Void)?
     /// Settings' native part (SettingsSnapshot), and its switches.
     var native: (() -> SettingsSnapshot)?
-    var setNative: ((SettingsSnapshot.Key, Bool) -> Void)?
+    var setNative: ((SettingsSnapshot.Key, Bool) throws -> Void)?
     /// Sparkle's Check for Updates; false when this build has no update feed.
     var checkUpdates: (() -> Bool)?
     var exportLogs: (() -> Void)?
@@ -286,7 +286,12 @@ final class HomeLink {
             guard let key = (message["key"] as? String).flatMap(SettingsSnapshot.Key.init(rawValue:)), let on = Self.wakeSetting(message["on"]) else {
                 return window.send(["type": "error", "id": id, "error": "Remy can't change that on this Mac."])
             }
-            setNative?(key, on)
+            do {
+                try setNative?(key, on)
+            } catch {
+                settingsChanged()
+                return window.send(["type": "error", "id": id, "error": "Couldn't change that: " + error.localizedDescription])
+            }
             settingsChanged()
             ok(id)
         case "update.check":

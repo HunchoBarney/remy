@@ -345,8 +345,8 @@ function Privacy({ go }: { go?: (view: View) => void }) {
         <Row label="What Remy remembers" hint={facts.length ? facts.length + (facts.length === 1 ? " fact" : " facts") + ". See, edit or forget each one." : "See, edit or forget each fact."}>
           {go && <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => go("memory")}>Open Memory</Button>}
         </Row>
-        <Row label="Forget everything" hint="Deletes every fact and your whole chat history. You can't undo this.">
-          <Confirm label="Forget…" title="Forget everything?" text="Remy forgets every fact and deletes your whole chat history. You can't undo this." action="Forget Everything" onConfirm={() => client.send({ type: "memory.forget", ids: "all" }, "settings")} />
+        <Row label="Forget everything" hint="Deletes every fact and your saved chat history. You can't undo this.">
+          <Confirm label="Forget…" title="Forget everything?" text="Remy forgets every fact and deletes your saved chat history. You can't undo this." action="Forget Everything" onConfirm={() => client.send({ type: "memory.forget", ids: "all" }, "settings")} />
         </Row>
       </Group>
       <Group title="Diagnostics">
@@ -401,11 +401,11 @@ function General() {
         </div>
       </Group>
       <Group title="Startup">
-        <Row label="Open at login" hint={login === "approval" ? "Waiting for your OK in System Settings → General → Login Items." : undefined}>
+        <Row label="Open at login" hint={login === "approval" ? "Waiting for your OK in System Settings → General → Login Items." : login === "unavailable" ? "This copy of Remy can't open at login." : undefined}>
           {login === "approval" ? (
             <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => set("login", true)}>Open Login Items…</Button>
           ) : (
-            <Switch checked={login === "on"} onCheckedChange={(on) => set("login", on)} aria-label="Open at login" />
+            <Switch checked={login === "on"} disabled={login === "unavailable"} onCheckedChange={(on) => set("login", on)} aria-label="Open at login" />
           )}
         </Row>
       </Group>

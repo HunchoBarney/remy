@@ -86,8 +86,8 @@ export interface Account { name: string; home: string; mac: string }
 /** The installed build and the last update check. */
 export interface AppVersion { version: string; build: string }
 export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events"
-/** login is "approval" while macOS still waits for the person's OK in Login Items. */
-export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean }
+/** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
+export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"

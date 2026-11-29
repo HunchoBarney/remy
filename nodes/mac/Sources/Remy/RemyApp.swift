@@ -246,7 +246,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             switch key {
             case .login:
-                if OpenAtLogin.state == .approvalRequired { OpenAtLogin.openApprovalSettings() } else { try? OpenAtLogin.set(on) }
+                if OpenAtLogin.state == .approvalRequired { OpenAtLogin.openApprovalSettings() } else { try OpenAtLogin.set(on) }
             case .crashReports: self.setCrashReports(on)
             case .floating:
                 UserDefaults.standard.set(!on, forKey: Self.buddyHiddenKey)

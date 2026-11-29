@@ -21,7 +21,7 @@ struct SettingsSnapshotTests {
         let snapshot = SettingsSnapshot(mac: "Mac", version: nil, login: .unavailable, crashReports: true, floating: false, menuEvents: true)
         #expect(snapshot.fields["account"] == nil)
         #expect(snapshot.fields["version"] == nil)
-        #expect(snapshot.fields["login"] as? String == "off")
+        #expect(snapshot.fields["login"] as? String == "unavailable")
     }
 
     @Test func theAccountIsNamedForHome() {

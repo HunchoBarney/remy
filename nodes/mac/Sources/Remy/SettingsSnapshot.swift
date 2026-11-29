@@ -27,7 +27,7 @@ struct SettingsSnapshot {
 
     var fields: [String: Any] {
         var fields: [String: Any] = [
-            "login": login == .on ? "on" : login == .approvalRequired ? "approval" : "off",
+            "login": login == .on ? "on" : login == .approvalRequired ? "approval" : login == .unavailable ? "unavailable" : "off",
             "crash_reports": crashReports,
             "floating": floating,
             "menu_events": menuEvents,
