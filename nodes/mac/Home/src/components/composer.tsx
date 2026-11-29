@@ -7,7 +7,6 @@ import { openDetail } from "@/lib/detail"
 import { clock } from "@/lib/clock"
 import { useNextEvent } from "./next-up"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { Kbd } from "@/components/ui/kbd"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { InlineError } from "./inline-error"
@@ -90,7 +89,7 @@ export function Composer({ autoFocus, className }: { autoFocus?: boolean; classN
                   <Mic />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Talk <Kbd>⌃⌥Space</Kbd></TooltipContent>
+              <TooltipContent>Talk to Remy</TooltipContent>
             </Tooltip>
             <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || listening} onClick={() => send()} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
               <ArrowUp />
