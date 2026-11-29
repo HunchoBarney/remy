@@ -221,10 +221,12 @@ export class Turn {
       throw new Error("needs consent");
     }
     const consented = this.approved !== undefined && gated(tool, args);
-    if (result.ok && screenWrite(tool, args) && (consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
-    if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
+    const incompleteBatch = tool === "run_steps" && !result.ok && (result.effect === "partial" || result.effect === "indeterminate");
+    const wrote = screenWrite(tool, args) && (result.ok || incompleteBatch);
+    if (wrote && (incompleteBatch || consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
+    if (consented && (result.ok || incompleteBatch)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
-    if (result.ok && screenWrite(tool, args)) {
+    if (wrote) {
       this.unverified = result.effect === "confirmed" ? undefined : {
         tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args,
         ...(tool === "run_steps" ? { observed: batchObservation(args, result.text) } : {}),
@@ -386,7 +388,7 @@ ${screen
 - If a window you already identified stays the same, don't list windows again. With run_steps, use its end observation to look for the result.
 - App keys first: an app's own keyboard shortcut is the quickest, surest control. press_key with the window's pid and window_id sends it behind him. YouTube (and most web video players): k play or pause, c captions on or off, f full screen, m mute, j and l back or forward 10 seconds, left and right 5 seconds, shift+n next video, t theater mode. Netflix: space, f, m. Prefer these to hunting for buttons, and try one before saying something can't be done. Accessibility labels go stale (YouTube's captions button can read "unavailable" while captions show): when he says he sees something, believe him and act.
 - The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes; Bluetooth off asks first too), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
-- In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one exact window can go in one run_steps call; use full element tokens from your read in nested {tool, args} steps. If a step fails, inspect the window before taking another action, and don't repeat the batch. Copy and paste through the clipboard tool; read it only when the person asks about it.
+- In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Batch known actions in one exact window; use full element tokens from your read in nested {tool, args} steps. If a step changes the UI, put it last with observe: {} so the next action can use fresh tokens. If a batch reports the new window you need, read its exact pid and window_id rather than listing windows again. If a step fails, inspect the observation before taking another action, and don't repeat the batch. Copy and paste through the clipboard tool; read it only when the person asks about it.
 - Typing in apps built on web pages (Capy, Slack, Discord, VS Code, Notion) and in a browser page: type_text with the field's element_token, in its own call. The Mac clicks the field where it sits and types there, and pastes if keys don't land. set_value doesn't reach those apps.
 - media plays and pauses Spotify or Music. A video in a browser tab pauses with its k key or its own Pause button.
 - App names: each request lists the Mac's open apps by their exact names. Speech often mangles a name ("Cappie" or "Kappy AI" for Capy), so pass the open app it means, spelled as listed. When it could be two of them, ask which. If a tool answers with names to ask about, ask him which one in a short question.
@@ -687,7 +689,11 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 export function cacheable({ modelData }: { modelData: { input: AgentInputItem[]; instructions?: string } }) {
   // An empty string, not undefined: undefined makes the SDK fall back to the agent's instructions.
   const { instructions, input } = modelData;
-  return { ...modelData, instructions: "", input: [...(instructions ? [system(instructions)] : []), ...trimScreenshots(input)] };
+  const replay = input.flatMap((item) => item.type === "computer_call_result" && item.output.data === ""
+    ? [{ ...item, output: { ...item.output, data: BLANK } },
+      system("The preceding computer call returned no usable screenshot; the image is a placeholder. Its actions may have partially run. Don't replay them or assume they worked. Get a fresh observation before acting again.")]
+    : [item]);
+  return { ...modelData, instructions: "", input: [...(instructions ? [system(instructions)] : []), ...trimScreenshots(replay)] };
 }
 
 /**

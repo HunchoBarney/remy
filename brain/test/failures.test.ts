@@ -25,7 +25,7 @@ const SHOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAA
  * One request on a Mac with the screen allowed: the model answers its nth call with model(n), an output or a status to
  * fail with, and the node answers each tool call with node(tool, args).
  */
-async function request(text: string, model: (n: number) => unknown[] | number, node: (tool: string, args: any) => Record<string, unknown>, prepare?: (home: InstanceType<typeof Home>) => void) {
+async function request(text: string, model: (n: number, body: any) => unknown[] | number, node: (tool: string, args: any) => Record<string, unknown>, prepare?: (home: InstanceType<typeof Home>) => void) {
   const stored = new Map<string, unknown>();
   const work: Promise<unknown>[] = [];
   const ctx = {
@@ -43,14 +43,15 @@ async function request(text: string, model: (n: number) => unknown[] | number, n
   };
   const bodies: any[] = [];
   const KEYS = { fetch: async (request: Request) => {
-    bodies.push(await request.json());
-    const output = model(bodies.length);
+    const body = await request.json();
+    bodies.push(body);
+    const output = model(bodies.length, body);
     if (typeof output === "number") return Response.json({ error: { message: "upstream exploded at keys.internal:8443" } }, { status: output });
     return Response.json({ id: `r${bodies.length}`, object: "response", status: "completed", output, usage });
   } };
   const directory = { spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }) };
   const home = new Home(ctx as never, {
-    KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test",
+    KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-6.2-sol",
     DIRECTORY: { idFromName: () => "directory", get: () => directory },
   } as never);
   prepare?.(home);
@@ -125,6 +126,58 @@ test("KAR-320: a click that misses, or an app another run holds, isn't a broken 
     assert.deepEqual([reply.text, reply.state], ["I couldn't click it.", "done"]);
   }
 });
+
+for (const mode of ["valid", "action failed", "screenshot missing"]) {
+  test(`KAR-355: a computer fallback with ${mode} sends paired, usable Responses outputs`, async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4z8AARAAI/gH/xp559wAAAABJRU5ErkJggg==";
+    const ax = [{ type: "function_call", id: "fc_ax", call_id: "call_ax", name: "click",
+      arguments: JSON.stringify({ pid: 1, window_id: 2, element_token: "fixture-token" }), status: "completed" }];
+    const actions = [
+      { type: "move", x: 1, y: 0 },
+      { type: "scroll", x: 1, y: 0, scroll_x: 0, scroll_y: 100 },
+      { type: "click", x: 1, y: 0, button: "left" },
+    ];
+    const batch = [{ type: "computer_call", id: "cc_batch", call_id: "call_batch", actions, pending_safety_checks: [], status: "completed" }];
+    let captures = 0;
+    const { reply, bodies, calls } = await request("click the button in the window", (n, body) => {
+      if (body.input.some((item: any) => item.type === "computer_call_output" && !URL.canParse(item.output.image_url))) return 400;
+      return [ax, look, batch][n - 1] ?? said(mode === "screenshot missing" && n === 5 ? "I couldn't use the screen just now. Try again in a moment." : "I couldn't confirm it.");
+    }, (tool, args) => {
+      if (tool === "click") return { ok: false, error: "The AX target changed." };
+      if (args.action?.type === "click" && mode === "action failed") return { ok: false, error: "No target at that point." };
+      if (args.action?.type === "screenshot") return ++captures > 1 && mode === "screenshot missing" ? { ok: true } : { ok: true, image: png };
+      return { ok: true };
+    }, (home) => void home["ctx"].storage.put("nodeTools", [{
+      name: "click", description: "Click an exact AX element",
+      input_schema: { type: "object", properties: { pid: { type: "integer" }, window_id: { type: "integer" }, element_token: { type: "string" } } },
+    }]));
+    const input = bodies[3].input as any[];
+    const pairs = input.filter((item) => /^(computer|function)_call(_output)?$/.test(item.type))
+      .map((item) => [item.type, item.call_id]);
+    assert.deepEqual(pairs, [
+      ["function_call", "call_ax"], ["function_call_output", "call_ax"],
+      ["computer_call", "cc1"], ["computer_call_output", "cc1"],
+      ["computer_call", "call_batch"], ["computer_call_output", "call_batch"],
+    ]);
+    const batchCall = input.find((item) => item.type === "computer_call" && item.call_id === "call_batch");
+    assert.deepEqual(batchCall.actions, actions);
+    assert.equal(batchCall.action, undefined);
+    const urls = input.filter((item) => item.type === "computer_call_output").map((item) => item.output.image_url);
+    assert.deepEqual(urls, [png, mode === "valid" ? png : SHOT].map((image) => `data:image/png;base64,${image}`));
+    const failureNote = (item: any) => item.role === "developer" && JSON.stringify(item.content).includes("the image is a placeholder");
+    assert.equal(input.some(failureNote), mode !== "valid");
+    assert.deepEqual(calls.map(([tool, args]) => tool === "computer" ? args.action.type : tool), [
+      "click", "screenshot", "move", "scroll", "click",
+      ...(mode === "action failed" ? [] : mode === "screenshot missing" ? ["screenshot", "screenshot"] : ["screenshot"]),
+    ]);
+    assert.equal(reply.state, "done");
+    assert.equal(bodies.length, mode === "screenshot missing" ? 5 : 4);
+    if (mode === "screenshot missing") {
+      assert.equal(screenOffered(bodies[4]), false);
+      assert.ok(bodies[4].input.every((item: any) => !/^(computer|function)_call/.test(item.type)));
+    }
+  });
+}
 
 test("KAR-320: a screenshot of an app another run holds isn't retried or taken for a broken screen", async () => {
   const { reply, bodies, calls } = await request("what's in Mail", (n) => (n === 1 ? look : said("Mail is busy with another run.")),

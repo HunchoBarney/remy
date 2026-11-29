@@ -105,6 +105,102 @@ struct CuaUpgradeTests {
         #expect(plan.observe?["window_id"] == .number(19))
     }
 
+    @Test(arguments: [false, true])
+    func batchDoesNotRebindOrReplayWritesWhenACheckAdvancesTheRevision(changed: Bool) async throws {
+        let tools = NodeTools()
+        sawWindow(tools)
+        let plan = try tools.boundBatch(["steps": .array([
+            .object(["click": .object(["element_token": token]),
+                     "expect": .object(["text": .string("ready")])]),
+            .object(["click": .object(["element_token": token])]),
+        ])])
+        var calls: [String] = []
+        var revision = 42
+        var delivered = 0
+        let result = try await tools.executeBatch(plan) { name, args, _ in
+            calls.append(name)
+            #expect(CuaWindowBinding(args) == plan.target)
+            let reply: JSONValue
+            switch name {
+            case "run_steps":
+                #expect(args["session"] == nil)
+                #expect(args["steps"]?.array?.first?["expect"]?.array?.first?["window_id"] == .number(19))
+                if changed { revision = 43 }
+                reply = .object(["structuredContent": .object(["ok": .bool(true)])])
+            case "get_window_state":
+                #expect(args["session"] == .string("remy"))
+                #expect(args["include_screenshot"] == .bool(false))
+                reply = .object([
+                    "structuredContent": .object(["pid": .number(17), "window_id": .number(19), "ui_tree_revision": .number(43)]),
+                    "content": .array([.object(["type": .string("text"), "text": .string("new tree")])]),
+                ])
+            default:
+                #expect(name == "click")
+                #expect(args["session"] == .string("remy"))
+                #expect(args["element_token"] == token)
+                #expect(args["ui_tree_revision"] == .number(42))
+                if args["ui_tree_revision"]?.integer == revision {
+                    delivered += 1
+                    reply = .object(["structuredContent": .object(["effect": .string("confirmed")])])
+                } else {
+                    reply = .object(["isError": .bool(true), "structuredContent": .object([
+                        "status": .string("refused"), "refusal": .object(["code": .string("stale_revision")]),
+                    ])])
+                }
+            }
+            return try CuaConnection.decodeToolResult(name, arguments: args, value: reply)
+        }
+        #expect(calls == (changed ? ["click", "run_steps", "click", "get_window_state"] : ["click", "run_steps", "click"]))
+        #expect(delivered == (changed ? 1 : 2))
+        #expect(result.ok == !changed)
+        #expect(result.errorCode == (changed ? "stale_revision" : nil))
+        #expect(result.effect == (changed ? "partial" : nil))
+        if changed {
+            #expect(result.text == "new tree")
+            #expect(result.error?.contains("1 action(s) already returned successfully") == true)
+            #expect(result.error?.contains("Do not repeat the batch") == true)
+        }
+    }
+
+    @Test func batchReportsNewWindowWithoutChangingItsTarget() async throws {
+        let tools = NodeTools()
+        sawWindow(tools)
+        let plan = try tools.boundBatch([
+            "steps": .array([.object(["click": .object(["element_token": token])])]),
+            "observe": .bool(true),
+        ])
+        var calls: [String] = []
+        let result = try await tools.executeBatch(plan) { name, args, _ in
+            calls.append(name)
+            #expect(CuaWindowBinding(args) == plan.target)
+            if name == "click" {
+                return CuaToolResult(structured: .object(["new_windows": .array([
+                    .object(["pid": .number(23), "window_id": .number(25), "title": .string("Private title")]),
+                    .object(["pid": .number(17), "window_id": .number(19)]),
+                    .object(["window_id": .number(26)]),
+                ])]), content: [])
+            }
+            return CuaToolResult(structured: .object(["pid": .number(17), "window_id": .number(19)]), content: [])
+        }
+        #expect(calls == ["click", "get_window_state"])
+        #expect(result.text == "run_steps: 1/1 steps ok\n1. click ok; possible new window: pid=23 window_id=25\nobservation: get_window_state ok (below)")
+    }
+
+    @Test func batchMarksLostWriteReplyWithoutRetrying() async throws {
+        let tools = NodeTools()
+        sawWindow(tools)
+        let click = JSONValue.object(["click": .object(["element_token": token])])
+        let plan = try tools.boundBatch(["steps": .array([click, click])])
+        var calls: [String] = []
+        let result = try await tools.executeBatch(plan) { name, _, _ in
+            calls.append(name)
+            throw DriverConnectionError.timedOut
+        }
+        #expect(calls == ["click"])
+        #expect(!result.ok)
+        #expect(result.effect == "indeterminate")
+    }
+
     @Test func rejectsFlatOrDynamicActionsAndCrossWindowTargetsBeforeAnyDispatch() throws {
         let tools = NodeTools()
         sawWindow(tools)

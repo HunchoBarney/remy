@@ -42,7 +42,7 @@ export function batchObservation(args: Record<string, unknown>, text: string | u
   if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(window_id) || !Array.isArray(steps) || steps.length !== 1
     || !observe || typeof observe !== "object" || !text) return undefined;
   const [header, action, marker, ...body] = text.split("\n");
-  if (header !== "run_steps: 1/1 steps ok" || !action?.startsWith("1. click ok") || (marker !== "observation: full read (no usable earlier read of this window to diff against) (below)"
+  if (header !== "run_steps: 1/1 steps ok" || !action?.startsWith("1. click ok") || action.includes("; possible new window:") || (marker !== "observation: full read (no usable earlier read of this window to diff against) (below)"
     && marker !== "observation: get_window_state ok (below)")) return undefined;
   const step = steps[0];
   if (!step || typeof step !== "object" || step.wait_for != null) return undefined;

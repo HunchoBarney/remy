@@ -1095,7 +1095,14 @@ final class NodeTools {
 
     private static let batchDescription = "Run ordered {tool, args} actions in one exact window and optionally read it afterwards with observe: {}. Pass pid and window_id on the batch or first step, or use a full element_token from get_window_state. Use wait_for or expect for checks; actions stop on the first failure and are never replayed."
 
-    func boundBatch(_ args: [String: JSONValue]) throws -> (target: CuaWindowBinding, steps: [[String: JSONValue]], observe: [String: JSONValue]?, delay: Int) {
+    struct BatchPlan {
+        let target: CuaWindowBinding
+        let steps: [[String: JSONValue]]
+        let observe: [String: JSONValue]?
+        let delay: Int
+    }
+
+    func boundBatch(_ args: [String: JSONValue]) throws -> BatchPlan {
         let invalid = DriverConnectionError.refused("Use 1–64 nested {tool, args} steps or checks targeting one exact window. For element actions, use a full element_token from get_window_state.")
         guard Set(args.keys).isSubset(of: ["steps", "pid", "window_id", "delivery_mode", "delay_ms", "observe"]),
               let list = args["steps"]?.array, (1...64).contains(list.count),
@@ -1143,7 +1150,7 @@ final class NodeTools {
             bound["tree_format"] = .string("both")
             observe = bound
         }
-        return (scope, steps, observe, args["delay_ms"]?.integer ?? 0)
+        return BatchPlan(target: scope, steps: steps, observe: observe, delay: args["delay_ms"]?.integer ?? 0)
     }
 
     private func runSteps(_ args: [String: JSONValue], approval: String?, agent: Bool) async throws -> NodeResult {
@@ -1188,7 +1195,7 @@ final class NodeTools {
         let driver = try await cua()
         let targetArgs = try plan.target.bind(["session": .string(session)])
         if let originalConnection, driver !== originalConnection {
-            return try await reobserve("run_steps", targetArgs, code: "stale_revision", driver: driver)
+            return try await reobserve("run_steps", targetArgs, code: "stale_revision", call: driver.callResult)
         }
         await showAgentCursor(agent)
         for step in plan.steps {
@@ -1200,52 +1207,71 @@ final class NodeTools {
         if finished { throw RunEnded() }
         dispatching = true
         workingPID = pid
+        return try await executeBatch(plan, isCurrent: { connection === driver }, call: driver.callResult)
+    }
+
+    func executeBatch(_ plan: BatchPlan, isCurrent: () -> Bool = { true },
+                      call: (String, [String: JSONValue], TimeInterval) async throws -> CuaToolResult) async throws -> NodeResult {
+        let targetArgs = try plan.target.bind(["session": .string(session)])
         let deadline = ContinuousClock.now + .seconds(60)
         var report = ["run_steps: \(plan.steps.count)/\(plan.steps.count) steps ok"]
         var writes = 0
         for (index, step) in plan.steps.enumerated() {
             if index > 0, plan.delay > 0 { try await Task.sleep(for: .milliseconds(plan.delay)) }
+            var pendingWrite = false
+            var windows: [String] = []
             do {
                 try Task.checkCancellation()
-                guard !finished, connection === driver else { throw RunEnded() }
+                guard !finished, isCurrent() else { throw RunEnded() }
                 guard ContinuousClock.now < deadline else { throw DriverConnectionError.timedOut }
                 if let wait = step["wait_for"] {
                     try await Self.runBatchCheck("wait_for", wait, target: plan.target) {
-                        try await driver.callResult("run_steps", arguments: $0)
+                        try await call("run_steps", $0, 30)
                     }
                 }
                 let name = step["tool"]?.string
                 if let name, let action = step["args"]?.object {
                     try Task.checkCancellation()
-                    guard !finished, connection === driver else { throw RunEnded() }
-                    _ = try await driver.callResult(name, arguments: action.merging(targetArgs) { _, target in target })
+                    guard !finished, isCurrent() else { throw RunEnded() }
+                    pendingWrite = true
+                    let result = try await call(name, action.merging(targetArgs) { _, target in target }, 30)
+                    pendingWrite = false
                     writes += 1
+                    for item in (result.structured["new_windows"]?.array ?? []).prefix(4) {
+                        guard let opened = CuaWindowBinding(pid: item["pid"]?.integer, window: item["window_id"]?.integer),
+                              opened != plan.target else { continue }
+                        windows.append("pid=\(opened.pid) window_id=\(opened.window)")
+                    }
                 }
                 if let expect = step["expect"] {
                     try await Self.runBatchCheck("expect", expect, target: plan.target) {
-                        try await driver.callResult("run_steps", arguments: $0)
+                        try await call("run_steps", $0, 30)
                     }
                 }
-                report.append("\(index + 1). \(name ?? "check") ok")
+                let hint = windows.isEmpty ? "" : "; possible new window: " + windows.joined(separator: ", ")
+                report.append("\(index + 1). \(name ?? "check") ok\(hint)")
             } catch {
                 if error is CancellationError || finished { throw error }
                 var failed: NodeResult
                 if let error = error as? DriverConnectionError, case .toolRefused(_, let code, _) = error,
                    CuaReadBinding.reobserveCodes.contains(code) {
-                    failed = try await reobserve("run_steps", targetArgs, code: code, driver: driver)
+                    if code == "stale_revision" || code == "stale_element_token" { pendingWrite = false }
+                    failed = try await reobserve("run_steps", targetArgs, code: code, call: call)
                 } else if let error = error as? DriverConnectionError {
                     failed = Self.driverFailure(error)
                 } else {
                     failed = .failed(error.localizedDescription)
                 }
+                if pendingWrite { failed.effect = "indeterminate" }
+                else if writes > 0 { failed.effect = "partial" }
                 failed.error = "Step \(index + 1) failed; \(writes) action(s) already returned successfully. \(failed.error ?? "") Do not repeat the batch; inspect the window."
                 return failed
             }
         }
         if let observe = plan.observe {
             try Task.checkCancellation()
-            guard !finished, connection === driver else { throw RunEnded() }
-            if let read = try? await driver.callResult("get_window_state", arguments: Self.readArguments(observe.merging(targetArgs) { _, target in target }), timeout: 10),
+            guard !finished, isCurrent() else { throw RunEnded() }
+            if let read = try? await call("get_window_state", Self.readArguments(observe.merging(targetArgs) { _, target in target }), 10),
                CuaWindowBinding(pid: read.structured["pid"]?.integer, window: read.structured["window_id"]?.integer) == plan.target {
                 if observe["include_accessibility_tree"] != .bool(false) {
                     remember(read.structured, pid: plan.target.pid, window: plan.target.window)
@@ -1308,7 +1334,7 @@ final class NodeTools {
         let driver = try await cua()
         if args["element_token"] != nil || args["ui_tree_revision"] != nil {
             guard originalConnection == nil || driver === originalConnection else {
-                return try await reobserve(tool, args, code: "stale_revision", driver: driver)
+                return try await reobserve(tool, args, code: "stale_revision", call: driver.callResult)
             }
             try await verifyReadSocket(tool, args, driver: driver)
         }
@@ -1318,7 +1344,7 @@ final class NodeTools {
             result = try await driver.callResult(tool, arguments: args)
         } catch let error as DriverConnectionError {
             if case .toolRefused(_, let code, _) = error, CuaReadBinding.reobserveCodes.contains(code) {
-                return try await reobserve(tool, args, code: code, driver: driver)
+                return try await reobserve(tool, args, code: code, call: driver.callResult)
             }
             guard tool == "type_text", case .toolRefused(_, "background_unavailable", _) = error,
                   let typed = try await typeAtField(args) else { throw error }
@@ -1352,14 +1378,15 @@ final class NodeTools {
         return args
     }
 
-    private func reobserve(_ tool: String, _ args: [String: JSONValue], code: String, driver: CuaConnection) async throws -> NodeResult {
+    private func reobserve(_ tool: String, _ args: [String: JSONValue], code: String,
+                           call: (String, [String: JSONValue], TimeInterval) async throws -> CuaToolResult) async throws -> NodeResult {
         try Task.checkCancellation()
         guard !finished else { throw RunEnded() }
         var failed = NodeResult(ok: false, error: "Cua refused \(tool) (\(code)). Inspect the exact window before planning a new action.", errorCode: code)
         guard let scope = CuaWindowBinding(args), let target = try? scope.bind([:]),
-              let read = try? await driver.callResult("get_window_state", arguments: target.merging([
+              let read = try? await call("get_window_state", target.merging([
                 "session": .string(session), "include_screenshot": .bool(false),
-              ]) { $1 }, timeout: 5),
+              ]) { $1 }, 5),
               CuaWindowBinding(pid: read.structured["pid"]?.integer, window: read.structured["window_id"]?.integer) == scope else { return failed }
         remember(read.structured, pid: scope.pid, window: scope.window)
         failed.text = String(read.content.compactMap { $0["text"]?.string }.joined(separator: "\n").prefix(20_000))
