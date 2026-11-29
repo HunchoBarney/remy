@@ -42,11 +42,22 @@ final class RemyInstall: NSObject, NSApplicationDelegate {
         guard Self.needsInstall(bundle.bundleURL) else { return }
         let name = bundle.bundleURL.lastPathComponent
         for folder in [Self.systemApps, Self.userApps] {
-            if Self.fileManager.fileExists(atPath: folder.appending(component: name).path) {
-                Self.show("Remy is already in Applications",
-                          "Open the installed copy, or use Finder to replace it with this one.\n\n\(Self.finderRecovery)")
-                return
+            let existing = folder.appending(component: name)
+            guard Self.fileManager.fileExists(atPath: existing.path) else { continue }
+            let verified = Self.matchesInstalledCopy(existing, of: bundle.bundleURL, identifier: bundle.bundleIdentifier)
+            NSApp.activate()
+            let choice = Self.installedAlert(canOpen: verified).runModal()
+            if verified && choice == .alertFirstButtonReturn {
+                do {
+                    try await Self.openInstalledCopy(existing)
+                } catch {
+                    Self.log.error("Opening installed Remy failed: \(error.localizedDescription, privacy: .private)")
+                    Self.show("Couldn’t open installed Remy", "Open Remy from Applications in Finder. If macOS blocks it, check Privacy & Security in System Settings.\n\n\(Self.finderRecovery)")
+                }
+            } else if choice == (verified ? .alertSecondButtonReturn : .alertFirstButtonReturn) {
+                NSWorkspace.shared.activateFileViewerSelecting([existing])
             }
+            return
         }
         let folder = Self.fileManager.isWritableFile(atPath: Self.systemApps.path) ? Self.systemApps : Self.userApps
         let folderName = folder == Self.userApps ? "Applications in your home folder" : "Applications"
@@ -85,6 +96,34 @@ final class RemyInstall: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Move & Open")
         alert.addButton(withTitle: "Quit").keyEquivalent = "\u{1b}"
         return alert
+    }
+
+    static func installedAlert(canOpen: Bool) -> NSAlert {
+        let alert = NSAlert()
+        alert.icon = NSWorkspace.shared.icon(forFile: systemApps.path)
+        alert.messageText = "Remy is already in Applications"
+        alert.informativeText = canOpen
+            ? "Open the installed copy or find it in Applications. This installer won’t replace it."
+            : "Remy couldn’t verify the app already there. You can locate it in Finder. This installer won’t open or replace it."
+        if canOpen { alert.addButton(withTitle: "Open Installed Remy") }
+        let finder = alert.addButton(withTitle: "Show in Finder")
+        if !canOpen { finder.keyEquivalent = "" }
+        alert.addButton(withTitle: "Quit").keyEquivalent = "\u{1b}"
+        return alert
+    }
+
+    static func matchesInstalledCopy(_ destination: URL, of source: URL, identifier: String?) -> Bool {
+        guard let identifier,
+              canonicalPath(destination) == destination.standardizedFileURL.path,
+              Bundle(url: destination)?.bundleIdentifier == identifier else { return false }
+        var original: SecStaticCode?
+        var copy: SecStaticCode?
+        var requirement: SecRequirement?
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode)
+        guard SecStaticCodeCreateWithPath(source as CFURL, [], &original) == errSecSuccess, let original,
+              SecCodeCopyDesignatedRequirement(original, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCreateWithPath(destination as CFURL, [], &copy) == errSecSuccess, let copy else { return false }
+        return SecStaticCodeCheckValidity(copy, flags, requirement) == errSecSuccess
     }
 
     private static func show(_ title: String, _ message: String) {

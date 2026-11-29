@@ -7,16 +7,33 @@ import SwiftUI
 enum Feedback {
     struct Failed: Error {}
 
+    static let limit = 4_000
+    static let support = URL(string: "https://remy-website.gokayakusa.workers.dev/support")!
+
+    enum Rejection: LocalizedError {
+        case length, signIn, rateLimited
+
+        var errorDescription: String? {
+            switch self {
+            case .length: "Keep your feedback to 4,000 characters or fewer."
+            case .signIn: "Sign in to send feedback, or open Remy Support."
+            case .rateLimited: "Feedback limit reached. Try again tomorrow or open Remy Support."
+            }
+        }
+    }
+
     /// The eye tracker's diagnostics (flags and counts, never frames, gaze
     /// points or screen text), set by the app and sent with each report.
     static var gaze: () -> [String: Any] = { [:] }
 
     @MainActor
     static func send(_ text: String) async throws {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failed() }
+        guard text.utf16.count <= limit else { throw Rejection.length }
         let token = try await Services.installToken()
         let info = Bundle.main.infoDictionary ?? [:]
         let body: [String: Any] = [
-            "text": String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000)),
+            "text": text,
             "requests": RequestLog.shared.recentRequests(),
             "app": ["version": info["CFBundleShortVersionString"] as? String ?? "", "build": info["CFBundleVersion"] as? String ?? ""],
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
@@ -29,7 +46,13 @@ enum Feedback {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (_, response) = try await URLSession.shared.data(for: request)
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { throw Failed() }
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw Failed() }
+        switch status {
+        case 200..<300: return
+        case 401, 403, 410: throw Rejection.signIn
+        case 429: throw Rejection.rateLimited
+        default: throw Failed()
+        }
     }
 }
 
@@ -47,7 +70,10 @@ final class FeedbackForm {
         self.send = send
     }
 
-    var canSend: Bool { !sending && !sent && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var count: Int { text.utf16.count }
+    var canSend: Bool {
+        !sending && !sent && count <= Feedback.limit && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     func submit() async {
         guard canSend else { return }
@@ -59,6 +85,8 @@ final class FeedbackForm {
             sent = true
             try? await Task.sleep(for: .milliseconds(900))
             close?()
+        } catch let rejection as Feedback.Rejection {
+            error = rejection.errorDescription
         } catch {
             self.error = "Couldn't send. Try again."
         }
@@ -75,7 +103,7 @@ final class FeedbackWindow {
         NSApp.activate()
         if let window { return window.makeKeyAndOrderFront(nil) }
         let form = FeedbackForm()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 260),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 280),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Send Feedback"
         window.isReleasedWhenClosed = false
@@ -104,6 +132,7 @@ struct FeedbackView: View {
         VStack(alignment: .leading, spacing: 12) {
             TextEditor(text: $form.text)
                 .font(.body)
+                .accessibilityLabel("Feedback")
                 .scrollContentBackground(.hidden)
                 .focused($focused)
                 .padding(8)
@@ -114,31 +143,44 @@ struct FeedbackView: View {
                         Text("What happened?").foregroundStyle(.tertiary).padding(.horizontal, 13).padding(.vertical, 8).allowsHitTesting(false)
                     }
                 }
-                .disabled(form.sent)
-            Text("Sent with your name so the Remy team can follow up.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, -6)
+                .disabled(form.sending || form.sent)
+                .onChange(of: form.text) { form.error = nil }
+            HStack(alignment: .top) {
+                Text("Sent with your name so the Remy team can follow up.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(form.count.formatted()) / \(Feedback.limit.formatted())")
+                    .monospacedDigit()
+                    .foregroundStyle(form.count > Feedback.limit ? Color.red : .secondary)
+                    .accessibilityLabel("\(form.count) of \(Feedback.limit) characters")
+            }
+            .font(.caption)
+            .padding(.top, -6)
+            if let error = form.error {
+                Text(error).font(.callout).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Text(form.error ?? " ").font(.callout).foregroundStyle(.red).opacity(form.error == nil ? 0 : 1)
+                Link("Remy Support", destination: Feedback.support)
+                    .help("Opens the support site. Doesn't send your draft.")
                 Spacer()
                 Button {
                     Task { await form.submit() }
                 } label: {
                     HStack(spacing: 5) {
                         if form.sent { Image(systemName: "checkmark").transition(.opacity) }
-                        Text(form.sent ? "Sent" : "Send")
+                        Text(form.sent ? "Sent" : form.sending ? "Sending…" : "Send")
                     }
                     .frame(minWidth: 56)
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!form.canSend && !form.sent)
+                .disabled(!form.canSend)
                 .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0), value: form.sent)
             }
         }
         .padding(16)
-        .frame(width: 420, height: 260)
+        .frame(width: 420, height: 280)
         .onAppear { focused = true }
     }
 }

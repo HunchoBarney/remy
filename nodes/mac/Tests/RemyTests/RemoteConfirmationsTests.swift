@@ -17,7 +17,7 @@ final class RemoteConfirmationsTests: XCTestCase {
         confirmations.presents = false
         confirmations.now = { Date(timeIntervalSince1970: 1) }
         var answers = [[String: Any]]()
-        confirmations.send = { answers.append($0) }
+        confirmations.send = { message, _ in answers.append(message) }
 
         XCTAssertTrue(confirmations.fromBrain(card()))
         XCTAssertEqual(confirmations.current?.prompt, "Demo PC: Click Send?")
@@ -33,6 +33,16 @@ final class RemoteConfirmationsTests: XCTestCase {
         XCTAssertEqual(answers[0]["source"] as? String, "tap")
         XCTAssertEqual(answers[0]["yes"] as? Bool, true)
         XCTAssertTrue(confirmations.fromBrain(card()))
+        XCTAssertEqual(confirmations.current?.id, "step")
+        XCTAssertNotNil(confirmations.status)
+        confirmations.answer("step", yes: true)
+        confirmations.answer("step", yes: false)
+        XCTAssertEqual(answers.count, 1)
+        XCTAssertFalse(confirmations.fromBrain(["type": "confirm.cleared", "id": "other", "outcome": "yes"]))
+        XCTAssertTrue(confirmations.fromBrain(["type": "confirm.cleared", "id": "step", "outcome": "unknown"]))
+        XCTAssertEqual(confirmations.current?.id, "step")
+        XCTAssertTrue(confirmations.fromBrain(["type": "confirm.cleared", "id": "step", "outcome": "yes"]))
+        XCTAssertTrue(confirmations.fromBrain(card()))
         XCTAssertNil(confirmations.current)
     }
 
@@ -41,7 +51,7 @@ final class RemoteConfirmationsTests: XCTestCase {
         confirmations.presents = false
         var time = Date(timeIntervalSince1970: 1)
         confirmations.now = { time }
-        confirmations.send = { _ in XCTFail("An unavailable card cannot be answered") }
+        confirmations.send = { _, _ in XCTFail("An unavailable card cannot be answered") }
 
         XCTAssertTrue(confirmations.fromBrain(card(tier: "payment")))
         XCTAssertNil(confirmations.current)
@@ -51,6 +61,8 @@ final class RemoteConfirmationsTests: XCTestCase {
         time = Date(timeIntervalSince1970: 61)
         confirmations.answer("step", yes: true)
         XCTAssertNil(confirmations.current)
+        XCTAssertNotNil(confirmations.notice)
+        confirmations.dismissNotice()
         XCTAssertTrue(confirmations.fromBrain(card("second", expires: 120_000)))
         confirmations.disconnected()
         confirmations.answer("second", yes: true)
@@ -72,5 +84,54 @@ final class RemoteConfirmationsTests: XCTestCase {
         confirmations.answer("cloud", yes: true)
         XCTAssertFalse(confirmations.fromBrain(["type": "confirm.cleared", "id": "cloud", "outcome": "yes"]))
         XCTAssertNil(confirmations.current)
+    }
+
+    func testFailedDeliveryDoesNotResendAndOnlyTheMatchingReceiptSettlesTheFirstCard() {
+        let confirmations = RemoteConfirmations(isTap: { _ in true })
+        confirmations.presents = false
+        confirmations.now = { Date(timeIntervalSince1970: 1) }
+        var failed: (() -> Void)?
+        var sends = 0
+        confirmations.send = { _, callback in
+            sends += 1
+            failed = callback
+        }
+
+        XCTAssertTrue(confirmations.fromBrain(card("first")))
+        XCTAssertTrue(confirmations.fromBrain(card("second")))
+        confirmations.answer("first", yes: true)
+        failed?()
+        XCTAssertTrue(confirmations.status?.contains("couldn’t confirm delivery") == true)
+        confirmations.answer("first", yes: true)
+        confirmations.answer("first", yes: false)
+        XCTAssertEqual(sends, 1)
+        XCTAssertTrue(confirmations.fromBrain(["type": "confirm.cleared", "id": "second", "outcome": "no"]))
+        XCTAssertNotNil(confirmations.status)
+        XCTAssertEqual(confirmations.current?.id, "first")
+        XCTAssertTrue(confirmations.fromBrain(["type": "confirm.cleared", "id": "first", "outcome": "refused"]))
+        XCTAssertNil(confirmations.current)
+        XCTAssertNil(confirmations.status)
+        XCTAssertNotNil(confirmations.notice)
+        failed?()
+        XCTAssertNil(confirmations.status)
+    }
+
+    func testDisconnectClearsQueuedApprovalsWithoutResendingAnUnconfirmedAnswer() {
+        let confirmations = RemoteConfirmations(isTap: { _ in true })
+        confirmations.presents = false
+        confirmations.now = { Date(timeIntervalSince1970: 1) }
+        var sends = 0
+        confirmations.send = { _, _ in sends += 1 }
+
+        XCTAssertTrue(confirmations.fromBrain(card("pending")))
+        XCTAssertTrue(confirmations.fromBrain(card("queued")))
+        confirmations.answer("pending", yes: true)
+        confirmations.disconnected()
+        XCTAssertNil(confirmations.current)
+        XCTAssertTrue(confirmations.notice?.contains("before it could confirm your answer") == true)
+        confirmations.dismissNotice()
+        XCTAssertTrue(confirmations.fromBrain(card("pending")))
+        XCTAssertNil(confirmations.current)
+        XCTAssertEqual(sends, 1)
     }
 }
