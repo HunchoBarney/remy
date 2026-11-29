@@ -47,6 +47,7 @@ struct SignOutIntentTests {
     @Test func theOwnersMacIsRefusedForCertainEvenOnARetry() async {
         let defaults = store()
         var replies: [(Int, [String: Any])?] = [nil, (409, ["error": "owner_home"])]
+        defer { #expect(Account.signOutResult((404, ["error": "not_found"]), retrying: true) == .failed, "a brain with sign-out off releases the Mac") }
         let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst(), retrying: $0) }
         #expect(await intent.begin() == .unconfirmed)
         #expect(await intent.finish() == .ownerHome)

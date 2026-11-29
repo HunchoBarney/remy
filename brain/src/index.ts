@@ -72,6 +72,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv {
   ADMIN_RATE?: { limit(options: { key: string }): Promise<{ success: boolean }> };
   /** "on" lets the dashboard put a Mac in the owner's home (owner-code, bind-owner); set it only for that, then unset it. */
   ADMIN_OWNER_GRANT?: string;
+  /** "on" lets a Mac sign itself out (POST /v1/account/sign-out) and shows Sign Out in its Settings; off by default. */
+  ACCOUNT_SIGN_OUT?: string;
   /** "on" lets a locked owner's home with no passkey add one, for 30 minutes from the first add (src/approval-keys.ts). */
   APPROVAL_RECOVERY?: string;
   /** Eye tracking for testers: unset (owner only), "windows", or "buttons". */
@@ -685,6 +687,7 @@ export class Directory extends DurableObject<Env> {
       inbox: this.inbox,
       cliToken: this.env.CLI_TOKEN,
       ownerGrant: this.env.ADMIN_OWNER_GRANT === "on",
+      signOutEnabled: this.env.ACCOUNT_SIGN_OUT === "on",
       approvalRecovery: this.env.APPROVAL_RECOVERY === "on",
       usage: () => this.spend.usage(caps(this.env)),
       admission: this.env.KEYS_ADMIN,
@@ -1314,7 +1317,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready" }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));

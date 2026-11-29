@@ -93,7 +93,7 @@ function useSet() {
 
 function Account() {
   const client = useClient()
-  const { settings } = useRemyState()
+  const { settings, features } = useRemyState()
   const a = settings?.account
   if (!a) return (
     <Group title="Account">
@@ -111,14 +111,14 @@ function Account() {
       <Group title="Home">
         <Row label={a.home} hint={a.mac + " is signed in to this home."}><span /></Row>
       </Group>
-      <Group title="Switch or sign out">
+      {features.includes("account.sign_out") && <Group title="Switch or sign out">
         <Row label="Use a different invite" hint="Move this Mac to another home with a new invite code.">
           <Confirm label="Use Invite…" destructive={false} title="Use a different invite?" text={"This Mac leaves " + a.home + " and Remy asks for a new invite code. Your memory and apps stay with " + a.home + "."} action="Continue" onConfirm={() => client.send({ type: "account.sign_out", invite: true }, "settings")} />
         </Row>
         <Row label="Sign out" hint="Remy stops listening and working on this Mac until you sign in again. Your memory and connected apps stay with your home.">
           <Confirm label="Sign Out…" title="Sign out of Remy?" text="Remy stops on this Mac until you sign in again with an invite code." action="Sign Out" onConfirm={() => client.send({ type: "account.sign_out" }, "settings")} />
         </Row>
-      </Group>
+      </Group>}
     </>
   )
 }

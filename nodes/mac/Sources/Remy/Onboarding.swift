@@ -301,6 +301,7 @@ enum Account {
         case (200, _), (401, "unknown_install"), (403, "no_account"): return .signedOut
         case (502, "keys_unavailable"): return .failed
         case (409, "owner_home"): return .ownerHome
+        case (404, "not_found"): return .failed
         case _ where retrying: return .unconfirmed
         case (409, "signing_out"), (500..., _): return .unconfirmed
         default: return .failed

@@ -296,6 +296,7 @@ final class HomeLink {
             exportLogs?()
             ok(id)
         case "account.sign_out":
+            guard features?.contains("account.sign_out") == true else { return window.send(["type": "error", "id": id, "error": "Signing out isn't available yet."]) }
             Task {
                 switch await signOut?() ?? .failed {
                 case .signedOut, .unconfirmed:

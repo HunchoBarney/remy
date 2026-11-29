@@ -47,7 +47,7 @@ function brain() {
   const deps: ApiDeps = {
     checkInstall: async (sent) => (revoked.has(await sha256(sent)) ? 401 : 200), accounts: new Accounts(sql), devices: new DeviceKeys(sql),
     approvals: new ApprovalKeys(sql), passkeys: new OwnerPasskeys(sql), inbox: new Inbox(sql), admission: admission as never,
-    deviceRelinkUntil: new Date(Date.now() + 60_000).toISOString(),
+    deviceRelinkUntil: new Date(Date.now() + 60_000).toISOString(), signOutEnabled: true,
     installSignedOut: async (home, install) => {
       if (closeFails) throw new Error("home unreachable");
       closed.push([home, install]);
@@ -111,6 +111,20 @@ test("a Mac signs itself out and no other device: the install comes from its tok
   assert.deepEqual(await call("GET", "/v1/account", token(1)), { status: 401, body: { error: "unknown_install" } });
   assert.deepEqual(calls, []);
   assert.equal(deps.accounts.home(other), sam.account.id);
+});
+
+test("while ACCOUNT_SIGN_OUT is off, the route signs nothing out", async () => {
+  const { deps, redeem, signOut, calls, closed } = brain();
+  deps.signOutEnabled = false;
+  const sam = await deps.accounts.invite({});
+  const mac = await enclave();
+  await redeem(token(1), sam.code, mac);
+  const install = await sha256(token(1));
+  assert.deepEqual(await signOut(token(1), mac), { status: 404, body: { error: "not_found" } });
+  assert.equal(deps.accounts.home(install), sam.account.id);
+  assert.equal(deps.accounts.retired(install), false);
+  assert.ok(!calls.some((call) => call.startsWith("revoke")));
+  assert.deepEqual(closed, []);
 });
 
 test("a sign-out needs a fresh sign_out proof by the key the install registered", async () => {

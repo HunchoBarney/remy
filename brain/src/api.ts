@@ -35,6 +35,8 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Closes one install's sockets in its home (4003) after it signed itself out, and drops its push token and tools there. */
   installSignedOut?(home: string, install: string): Promise<void>;
+  /** Whether a Mac may sign itself out (ACCOUNT_SIGN_OUT = "on"); off, the route signs nothing out. */
+  signOutEnabled?: boolean;
   /** Has the Directory's alarm finish sign-outs that are still pending (finishSignOut) in a minute. */
   retrySignOuts?(): Promise<void>;
   /** Tells a home that bind-owner added an install to it, of the kind it was registered as if any. */
@@ -335,6 +337,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       return account ? json({ account, device_key: deps.devices.key(install) ? "registered" : "none" }) : error(404, "no_account");
     }
     case "POST /v1/account/sign-out": {
+      if (!deps.signOutEnabled) return error(404, "not_found");
       if (!deps.admission || !deps.retrySignOuts) return error(503, "unavailable");
       if (deps.accounts.signingOut(install)) return error(409, "signing_out");
       const home = deps.accounts.home(install);
