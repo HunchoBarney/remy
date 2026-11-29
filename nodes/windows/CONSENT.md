@@ -52,6 +52,8 @@ As the target, nothing changes: the PC runs a held remote step only on a top-lev
 
 For PC-local payment-tier input, a tap alone never releases the action. Until the brain advertises `approval.local` and issues a valid challenge for the held call, the node declines with "Needs Windows Hello". Even after Hello signs, the action stays held until the brain verifies the signature and returns a matching approval for that call.
 
+An unnamed local control still needs its ordinary hardware tap. Its `asking` carries `kind: "other"` without a Hello marker; explicit local payment holds carry `kind: "pay", approval: "windows_hello"`. Inbound remote kinds are unchanged.
+
 ## Adding a device to the home (device links, #172)
 
 When another install redeems a link code this PC made, the brain sends `devices.join {join, device: {id, kind?, name, fingerprint}, expires_at}`. The PC shows "Allow <name> to join your home?" on the consent prompt itself, with the same protections: it takes only the person's own hardware input (injected input, UI Automation Invoke and Remy's own input never answer it, and the agent can't act on Remy's windows), ignores everything for its first 0.7 s, never takes focus on its own, shows one question at a time and is left out of screen captures. The name is cleaned like a prompt and cut to 30 characters, and the kind is shown only as Mac, Windows PC, iPhone or TV (anything else is "device").

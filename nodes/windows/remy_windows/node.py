@@ -688,7 +688,10 @@ class Node:
         def answer(yes: bool) -> None:
             loop.call_soon_threadsafe(lambda: answered.done() or answered.set_result(yes))
 
-        await self._send({"type": "asking", "id": call.id, **asking_fields(question)})
+        fields = asking_fields(question)
+        if fields["kind"] == "pay":
+            fields["kind"] = "other"
+        await self._send({"type": "asking", "id": call.id, **fields})
         log.info("call %s asking", call.tool)
         self.asking_calls.add(call.id)
         self.surface.ask(call.id, question, call.label or "Remy", call.slot or 0, answer)

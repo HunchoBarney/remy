@@ -152,6 +152,31 @@ def test_local_payment_never_executes_until_the_matching_verified_ack(ack):
     run(body())
 
 
+@pytest.mark.parametrize("label,origin,kind,marker", [
+    ("", None, "other", None),
+    ("Checkout", None, "pay", "windows_hello"),
+    ("Checkout", "Mac", "pay", None),
+    ("Grant", "Mac", "pay", None),
+    ("Send", "Mac", "send", None),
+])
+def test_wire_kind_distinguishes_ordinary_local_consent_from_payment(label, origin, kind, marker):
+    async def body():
+        desktop = FakeDesktop()
+        desktop.label = label
+        async with session("hold", desktop) as (brain, node, surface, _):
+            use_hello(node)
+            await brain.send({"type": "features", "types": ["approval.local"]})
+            call = await brain.call("computer", CLICK, origin=origin)
+            asking = await brain.asking(call)
+            assert asking["kind"] == kind and asking.get("approval") == marker
+            if not label:
+                assert surface.asked and not desktop.actions
+            else:
+                assert not surface.asked
+            await brain.send({"type": "cancel", "id": call})
+    run(body())
+
+
 def test_local_payment_ignores_a_challenge_and_ack_after_the_hold_times_out(monkeypatch):
     monkeypatch.setattr(node_module, "LOCAL_CHALLENGE_TIMEOUT_S", 0.1)
 
