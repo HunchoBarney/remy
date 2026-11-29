@@ -72,6 +72,9 @@ const executor = (apps: Apps): Execute => (tool, args) => apps.execute ? apps.ex
 });
 
 /** connect, connected, find and run over the home's cloud apps. */
+/** A count a plan may say in words; one is left out, since "one" turns up in plans that don't mean a count. */
+const COUNT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+
 export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: string) => Promise<UndoOffer>): Tool {
   const scans: { tool: string; app: App; items: unknown[]; idField: string }[] = [];
   return tool({
@@ -269,7 +272,8 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       ...(grouped ? { groups: parts.map((part) => ({ args: part.args, ids: part.ids, ...(part.label ? { label: part.label } : {}) })) } : {}), ...(steps ? { undo: steps } : {}),
     };
     const said = String(args.plan ?? "").trim();
-    const counted = new RegExp(`(?<![\\d,.:/-])(?:${fmt(ids.length)}|${ids.length})(?![,.:/-]?\\d)`).test(said);
+    const counted = new RegExp(`(?<![\\d,.:/-])(?:${fmt(ids.length)}|${ids.length})(?![,.:/-]?\\d)`).test(said)
+      || (ids.length >= 2 && ids.length < COUNT_WORDS.length && new RegExp(`\\b${COUNT_WORDS[ids.length]}\\b`, "i").test(said));
     const ask = counted ? (/\?$/.test(said) ? said : `${said} Should I go ahead?`) : "Should I go ahead?";
     turn.actions.push(`${app.name}: asked to ${tool} ${ids.length} ${noun}`);
     return askBulk(turn, app.name, ask, plan);
