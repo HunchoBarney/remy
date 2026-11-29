@@ -179,12 +179,18 @@ test("the signed-out Mac redeems its spent invite again from a new token with th
   const sam = await deps.accounts.invite({ name: "Sam" });
   const mac = await enclave();
   await redeem(token(1), sam.code, mac);
+  const other = await sha256(token(6));
+  const otherKey = await enclave();
+  deps.accounts.join(other, sam.account.id, "ios");
+  assert.ok(deps.devices.register(other, otherKey.header));
   assert.equal((await signOut(token(1), mac)).status, 200);
   assert.deepEqual(await redeem(token(2), sam.code), { status: 410, body: { error: "used_up" } }, "no proof");
   assert.deepEqual(await redeem(token(3), sam.code, await enclave()), { status: 410, body: { error: "used_up" } }, "a leaked code on another device");
   const back = await redeem(token(4), sam.code, mac);
   assert.deepEqual([back.status, back.body.account?.id, back.body.device_key], [200, sam.account.id, "registered"]);
   assert.equal(deps.accounts.home(await sha256(token(4))), sam.account.id);
+  assert.equal(deps.accounts.home(other), sam.account.id, "the rejoining Mac doesn't remove another device");
+  assert.equal(deps.devices.key(other), otherKey.header);
   assert.deepEqual(await redeem(token(5), sam.code, mac), { status: 410, body: { error: "used_up" } }, "spent again once it's used");
   assert.equal(sql.exec("SELECT COUNT(*) AS n FROM sign_out_rearms").toArray()[0]?.n, 0);
 });

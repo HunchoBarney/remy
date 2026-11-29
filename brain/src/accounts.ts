@@ -209,7 +209,7 @@ export class Accounts {
    * that redeems it; that install redeeming it again changes nothing. Wrong codes are limited per install and for
    * every install together, since installs are free. `claim` runs in the same synchronous step that spends the code, just
    * before it does (D-03): the redeem registers the device's key there, and false refuses without spending anything.
-   * `key` is the device key this redeem proved, which lets a Mac that signed itself out spend its invite again (signOut).
+   * `key` is the device key this redeem proved, which lets a Mac that signed itself out rejoin alongside its other devices.
    */
   async redeem(install: string, code: string, now = Date.now(), claim: () => boolean = () => true, key?: string): Promise<Redeemed> {
     const plain = normalizeCode(code);
@@ -244,11 +244,12 @@ export class Accounts {
     if (row.revoked_at !== null || (row.code_install !== null && row.code_install !== install && !rearmed)) return { status: 410, error: "used_up" };
     const bound = this.home(install);
     if (bound === account.id && row.code_install === install) return { account };
+    if (rearmed && (bound || this.everSignedIn(install))) return { status: 410, error: "used_up" };
     if (bound && bound !== account.id && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
     if (!claim()) return { status: 401, error: "device_proof_invalid" };
     this.sql.exec("UPDATE accounts SET code_install = ? WHERE id = ?", install, account.id);
     this.sql.exec("DELETE FROM sign_out_rearms WHERE account = ?", account.id);
-    this.sql.exec("DELETE FROM homes WHERE home = ?", account.id);
+    if (!rearmed) this.sql.exec("DELETE FROM homes WHERE home = ?", account.id);
     this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at) VALUES (?, ?, ?)", install, account.id, now);
     this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", account.id, install);
     return { account };
