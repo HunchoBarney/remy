@@ -8,6 +8,7 @@ import { ComposioApps } from "../src/apps.ts";
 import type { NodeLink, NodeResult, Status } from "../src/agent.ts";
 
 export const TZ = "America/Los_Angeles";
+export const EVAL_NOW = Date.parse("2026-11-26T13:30:00-08:00");
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 
