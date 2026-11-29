@@ -715,14 +715,23 @@ describe("Responses proxy", () => {
     }
   });
 
-  it("refuses hosted tools, more than 32 tools and any other include", async () => {
+  it.each([33, 64])("forwards %i function tools", async (count) => {
+    const h = harness();
+    const { token } = await h.signedIn();
+    const tools = Array.from({ length: count }, (_, i) => ({ type: "function", name: `tool_${i}`, parameters: {} }));
+    expect((await h.request("/v1/responses", { token, body: { ...sol, tools } })).status).toBe(200);
+    expect(h.calls[0].body.tools).toEqual(tools);
+  });
+
+  it("refuses hosted tools, more than 64 tools and any other include", async () => {
     const h = harness();
     const { token } = await h.signedIn();
     const hosted = ["web_search_preview", "file_search", "code_interpreter", "mcp", "shell", "local_shell",
       "image_generation", "computer_use_preview"];
     for (const request of [
       ...hosted.map((type) => ({ ...sol, tools: [{ type: "computer" }, { type }] })),
-      { ...sol, tools: Array.from({ length: 33 }, (_, i) => ({ type: "function", name: `tool_${i}` })) },
+      { ...sol, tools: Array.from({ length: 65 }, (_, i) => ({ type: "function", name: `tool_${i}` })) },
+      { ...sol, tools: [...Array.from({ length: 32 }, (_, i) => ({ type: "function", name: `tool_${i}` })), { type: "file_search" }] },
       { ...sol, tools: { type: "computer" } },
       { ...sol, tools: [null] },
       { ...sol, tools: [{ name: "untyped" }] },
