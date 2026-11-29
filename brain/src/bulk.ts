@@ -62,7 +62,7 @@ const transient = (error: unknown) => (error instanceof ComposioError ? error.st
  */
 export async function scanAll<T>(run: Execute, source: Source<T>, options: {
   signal?: AbortSignal; progress?: (scanned: number, total?: number) => void; limits?: { items: number; ms: number };
-  clock?: () => number; key?: (item: T) => string | undefined; sleep?: (ms: number) => Promise<void>;
+  maxPages?: number; clock?: () => number; key?: (item: T) => string | undefined; sleep?: (ms: number) => Promise<void>;
 } = {}): Promise<Scanned<T>> {
   const clock = options.clock ?? Date.now;
   const limits = options.limits ?? SCAN_LIMITS;
@@ -73,10 +73,11 @@ export async function scanAll<T>(run: Execute, source: Source<T>, options: {
   let cursor: string | number | undefined;
   do {
     options.signal?.throwIfAborted();
-    if (result.items.length >= limits.items) { result.stopped = "limit"; break; }
+    if (result.items.length >= limits.items || result.pages >= (options.maxPages ?? Infinity)) { result.stopped = "limit"; break; }
     if (clock() - started >= limits.ms) { result.stopped = "time"; break; }
     let page: unknown;
     for (let attempt = 0; ; attempt++) {
+      options.signal?.throwIfAborted();
       try {
         page = await run(source.tool, { ...source.args, ...(cursor !== undefined ? { [source.cursor]: cursor } : {}) });
         break;

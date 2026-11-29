@@ -132,7 +132,7 @@ test("scanAll pages to the end, skips repeats, retries a rate limit and keeps wh
 test("a cleanup scan says how far it got when it stopped early", async () => {
   const messages = Array.from({ length: 1200 }, (_, n) => mail(`m${n}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
   const scan = await scanInbox(gmail(messages).run, { now: NOW, limits: { items: 1000, ms: 60_000 } });
-  assert.match(cleanupPlan(scan).text, /^Your inbox has 1,200 emails, 1,200 unread\. I read the newest 1,000 before I reached my limit, so this covers those\. Of those, 1,000 are promotions from 1 sender\. They're all from Brand \(1,000\)\./);
+  assert.match(cleanupPlan(scan).text, /^Your inbox has 1,200 emails, 1,200 unread\. I read 1,000 before I reached my limit, so this only covers those\. Of those, 1,000 are promotions from 1 sender\. They're all from Brand \(1,000\)\./);
 });
 
 test("one yes archives in batches of 1,000, and undo puts them back in the inbox, unread only where they were", async () => {
@@ -182,15 +182,15 @@ test("a bulk change that fails part way keeps an undo for every batch it sent, a
 
 const node = { device: "mac", tools: [], screen: false, status() {}, async call() { return { ok: true }; } } as unknown as NodeLink;
 
-test("inbox_cleanup reads the whole inbox without asking, then asks once with the plan; nothing changes before the yes", async () => {
+test("inbox_cleanup reads a small inbox without asking, then asks once with the plan; nothing changes before the yes", async () => {
   const fake = gmail(SMALL, { sent: SENT });
   const turn = new Turn(node, "can you manage my gmail i have a bunch of spam emails");
   const steps: string[] = [];
   turn.node.status = (status) => { if (status.state === "acting") steps.push(status.step); };
-  const tool = inboxTool({ scan: (progress, signal) => scanInbox(fake.run, { progress, signal, now: NOW }), undo: async () => "" }, turn) as any;
+  const tool = inboxTool({ scan: (progress, signal, scope) => scanInbox(fake.run, { progress, signal, scope, now: NOW }), undo: async () => "" }, turn) as any;
   await tool.invoke({}, JSON.stringify({ action: "plan" }));
   assert.deepEqual(fake.executed.map((call) => call.tool), ["GMAIL_GET_LABEL", "GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS"]);
-  assert.deepEqual(steps, ["Reading your inbox", "Reading your inbox: 14 of 14"]);
+  assert.deepEqual(steps, ["Checking the first page of your Gmail inbox", "Checked 14 inbox emails on the first page"]);
   assert.match(turn.consent ?? "", /^Your inbox has 14 emails, 11 unread\. .* Archive those 6 and mark them read\? \(Gmail: batch modify messages, removeLabelIds INBOX,UNREAD, 6 emails\)$/);
   assert.equal(turn.consentApp, "Gmail");
   assert.equal(turn.consentAction?.tool, REMY_BULK);
@@ -202,8 +202,8 @@ test("a stopped run stops reading between pages, asks nothing and changes nothin
   const messages = Array.from({ length: 2000 }, (_, n) => mail(`m${n}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS", "UNREAD"]));
   const turn = new Turn(node, "clean up my inbox");
   const fake = gmail(messages, { fail: (tool, args) => { if (args.page_token === "1000") turn.abort.abort(); return undefined; } });
-  const tool = inboxTool({ scan: (progress, signal) => scanInbox(fake.run, { progress, signal, now: NOW }), undo: async () => "" }, turn) as any;
-  await tool.invoke({}, JSON.stringify({ action: "plan" })).catch(() => undefined);
+  const tool = inboxTool({ scan: (progress, signal, scope) => scanInbox(fake.run, { progress, signal, scope, now: NOW }), undo: async () => "" }, turn) as any;
+  await tool.invoke({}, JSON.stringify({ action: "plan", scope: "full" })).catch(() => undefined);
   assert.equal(turn.consent, undefined);
   assert.deepEqual(fake.executed.filter((call) => call.args.query === "in:inbox").map((call) => call.args.page_token), [undefined, "500", "1000"]);
   assert.equal(fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"), false);
@@ -248,6 +248,94 @@ test("the plan for a realistic 15,000-email inbox", async () => {
   assert.equal(new Set(plan.bulk!.ids).size, plan.bulk!.ids.length);
 });
 
+test("a quick plan stops at the first inbox page even if Gmail skipped metadata, and only offers the returned IDs", async () => {
+  const fake = gmail(realistic(), { sent: SENT });
+  const scan = await scanInbox(async (tool, args) => {
+    const page = await fake.run(tool, args) as any;
+    return args.query === "in:inbox" ? { ...page, messages: page.messages.slice(0, 73) } : page;
+  }, { now: NOW, scope: "preview" });
+  const reads = fake.executed.filter((call) => call.args.query === "in:inbox");
+  assert.deepEqual(reads.map((call) => [call.args.max_results, call.args.page_token]), [[100, undefined]]);
+  assert.equal(scan.scanned, 73);
+  const plan = cleanupPlan(scan);
+  assert.match(plan.text, /first page.*73 emails.*rest of the inbox wasn't checked/);
+  const ids = plan.bulk!.ids;
+  assert.match(plan.text, new RegExp(`Archive those ${ids.length} and mark them read\\?`));
+  assert.ok(ids.every((id) => Number(String(id).slice(1)) < 73));
+  assert.ok(!fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"));
+});
+
+test("no candidate on the first page isn't a clean inbox", async () => {
+  const protectedMail = Array.from({ length: 100 }, (_, i) => mail(`keep-${i}`, "Person <person@gmail.com>", ["CATEGORY_PROMOTIONS"]));
+  const fake = gmail([...protectedMail, mail("older", "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"], 200)]);
+  const plan = cleanupPlan(await scanInbox(fake.run, { now: NOW, scope: "preview" }));
+  assert.match(plan.text, /I didn't find any clutter in the emails I checked/);
+  assert.match(plan.text, /full inbox scan/);
+  assert.equal(plan.bulk, undefined);
+});
+
+test("a missing page of metadata is reported even when Gmail returns no cursor", async () => {
+  const scan = await scanInbox(async (tool, args) => {
+    if (tool === "GMAIL_GET_LABEL") return { messagesTotal: 50, messagesUnread: 50 };
+    if (args.query === "in:sent") return { messages: [] };
+    return { messages: [] };
+  }, { now: NOW, scope: "preview" });
+  const plan = cleanupPlan(scan);
+  assert.match(plan.text, /couldn't check any emails/);
+  assert.doesNotMatch(plan.text, /no clutter|all 50/);
+  assert.equal(plan.bulk, undefined);
+});
+
+test("when Gmail can't check sent mail, inbox cleanup does not offer an archive", async () => {
+  const fake = gmail(SMALL, { fail: (_tool, args) => args.query === "in:sent" ? new ComposioError(400, "/execute", "Fixture") : undefined });
+  const turn = new Turn(node, "cleanup");
+  const tool = inboxTool({ scan: (progress, signal, scope) => scanInbox(fake.run, { progress, signal, scope, now: NOW }), undo: async () => "" }, turn) as any;
+  await tool.invoke({}, JSON.stringify({ action: "plan" }));
+  assert.match(turn.finalText ?? "", /couldn't finish checking your sent mail/);
+  assert.equal(turn.consentAction, undefined);
+  assert.ok(!fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"));
+});
+
+test("a completed sent-mail response must contain metadata or report zero results before cleanup asks for approval", async () => {
+  const fake = gmail([mail("candidate", "Priya <priya@acme.com>", ["CATEGORY_PROMOTIONS"])]);
+  for (const sent of [{ resultSizeEstimate: 1 }, { resultSizeEstimate: 0 }]) {
+    const turn = new Turn(node, "cleanup");
+    const tool = inboxTool({
+      scan: (progress, signal, scope) => scanInbox((name, args) =>
+        args.query === "in:sent" ? Promise.resolve(sent) : fake.run(name, args), { progress, signal, scope, now: NOW }),
+      undo: async () => "",
+    }, turn) as any;
+    await tool.invoke({}, JSON.stringify({ action: "plan" }));
+    if (sent.resultSizeEstimate) {
+      assert.match(turn.finalText ?? "", /couldn't finish checking your sent mail/);
+      assert.equal(turn.consentAction, undefined);
+    } else {
+      assert.equal(turn.consentAction?.tool, REMY_BULK);
+    }
+  }
+});
+
+test("a slow preview returns an honest timeout without a confirm or a late progress update", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const turn = new Turn(node, "cleanup");
+  const entered = Promise.withResolvers<AbortSignal>();
+  const late = Promise.withResolvers<Awaited<ReturnType<typeof scanInbox>>>();
+  const steps: string[] = [];
+  turn.node.status = (status) => { if (status.state === "acting") steps.push(status.step); };
+  let progress: ((step: string) => void) | undefined;
+  const tool = inboxTool({ scan: (step, signal) => { progress = step; entered.resolve(signal); return late.promise; }, undo: async () => "" }, turn) as any;
+  const work = tool.invoke({}, JSON.stringify({ action: "plan" }));
+  const signal = await entered.promise;
+  t.mock.timers.tick(20_000);
+  await work;
+  assert.equal(signal.aborted, true);
+  assert.match(turn.finalText ?? "", /Gmail took too long.*No emails were changed/);
+  progress?.("late result");
+  assert.ok(!steps.includes("late result"));
+  late.resolve(await scanInbox(gmail(SMALL).run, { now: NOW }));
+  assert.equal(turn.consentAction, undefined);
+});
+
 const PLAN_15K = "Your inbox has 15,000 emails, 14,764 unread. Of those, 9,395 are promotions from 120 senders, 2,112 are social notifications, "
   + "1,273 are updates older than a month and 155 are forum emails. The biggest senders are Facebook (1,152), Hulu (969) and Chase (778). "
   + "Mail from real people (1,017), starred and important mail and the rest of Primary stay put. "
@@ -267,6 +355,7 @@ function cleanupHome(fake: Pick<ReturnType<typeof gmail>, "run">, options: { rea
     const call = (name: string, args: unknown) => ({ type: "function_call", id: `fc${++made}`, call_id: `c${made}`, name, arguments: JSON.stringify(args), status: "completed" });
     const text = (text: string) => [{ type: "message", id: `m${++made}`, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }];
     const output = answered ? text("Done.")
+      : /full inbox/.test(said) ? [call("inbox_cleanup", { action: "plan", scope: "full" })]
       : /clean (?:it )?up/.test(said) ? [call("inbox_cleanup", { action: "plan" })]
       : said.includes("yes") ? options.reask ? text("Just to confirm, should I archive the emails?") : [call("confirm_pending", {})]
       : [call("inbox_cleanup", { action: "undo" })];
@@ -343,7 +432,7 @@ test("a typed yes with a mistyped count approves the saved 12,974-email plan onc
   const fake = gmail([...eligible, ...protectedMail]);
   const home = cleanupHome(fake, { reask: true, requireKey: true, keyed: true });
   await home.say({ type: "hello", device: "mac", tools: [] });
-  await home.say({ type: "request", id: "big-plan", text: "clean up my Gmail", via: "typed" });
+  await home.say({ type: "request", id: "big-plan", text: "scan my full inbox for Gmail clutter", via: "typed" });
   const confirm = home.sent.find((message) => message.type === "confirm");
   assert.match(confirm.prompt, /Archive those 12,974/);
   const reads = fake.executed.length;
@@ -366,6 +455,45 @@ test("a typed yes with a mistyped count approves the saved 12,974-email plan onc
   home.restart();
   await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap" });
   assert.equal(fake.executed.length, reads + 13);
+});
+
+test("an inbox preview asks to archive only first-page IDs, even when hidden clutter remains", async () => {
+  const messages = [
+    ...Array.from({ length: 98 }, (_, i) => mail(`kept-${i}`, "Person <person@gmail.com>", ["CATEGORY_PROMOTIONS"])),
+    mail("offer-a", "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"]),
+    mail("offer-b", "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"]),
+    mail("older", "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"], 200),
+  ];
+  const fake = gmail(messages);
+  const home = cleanupHome(fake);
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "preview", text: "clean up my Gmail", via: "typed" });
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  assert.match(confirm.prompt, /first page.*100 emails.*rest of the inbox wasn't checked.*Archive those 2/);
+  assert.deepEqual(fake.executed.filter((call) => call.args.query === "in:inbox").map((call) => call.args.max_results), [100]);
+  assert.ok(!fake.executed.some((call) => call.args.removeLabelIds));
+  await home.say({ type: "request", id: "approve-preview", text: "yes", via: "typed" });
+  assert.deepEqual(fake.executed.filter((call) => call.args.removeLabelIds).map((call) => call.args.messageIds), [["offer-a", "offer-b"]]);
+  assert.match(home.sent.find((message) => message.type === "reply" && message.id === "approve-preview").text, /^Archived and marked read 2 emails\./);
+});
+
+test("a full inbox follow-up doesn't reuse the preview or inherit its approval", async () => {
+  const fake = gmail(Array.from({ length: 510 }, (_, i) => mail(`m-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"])));
+  const home = cleanupHome(fake);
+  await home.say({ type: "hello", device: "mac", tools: [] });
+  await home.say({ type: "request", id: "preview", text: "clean up my Gmail", via: "typed" });
+  const first = home.sent.find((message) => message.type === "confirm");
+  assert.match(first.prompt, /Archive those 100/);
+  home.sent.length = 0;
+  await home.say({ type: "request", id: "full", text: "scan my full inbox", via: "typed" });
+  const full = home.sent.find((message) => message.type === "confirm");
+  assert.notEqual(full.id, first.id);
+  assert.match(full.prompt, /Archive those 510/);
+  assert.deepEqual(fake.executed.filter((call) => call.args.query === "in:inbox").map((call) => [call.args.max_results, call.args.page_token]),
+    [[100, undefined], [500, undefined], [500, "500"]]);
+  assert.ok(home.sent.some((message) => message.id === "full" && message.step === "Scanning your full inbox: 500 of 510"));
+  await home.say({ type: "confirm.answer", id: first.id, yes: true, source: "tap" });
+  assert.ok(!fake.executed.some((call) => call.args.removeLabelIds));
 });
 
 test("the promotional inbox eval exercises the production Home approval after eviction", async () => {
@@ -446,6 +574,21 @@ test("a remote cleanup requires the signed card even for a clear typed approval"
     assert.ok(home.sent.some((message) => message.type === "confirm.cleared" && message.outcome === (signed ? "yes" : "refused")));
     assert.equal(fake.executed.length, reads + Number(signed));
   }
+});
+
+test("a remote first-page cleanup fits the signed card and archives only the preview", async () => {
+  const messages = Array.from({ length: 101 }, (_, i) => mail(`promo-${i}`, "Brand <news@brand.com>", ["CATEGORY_PROMOTIONS"]));
+  const fake = gmail(messages);
+  const home = cleanupHome(fake, { remote: true, requireKey: true, keyed: true });
+  await home.say({ type: "request", id: "remote-preview", text: "clean up my Gmail", via: "typed" });
+  const confirm = home.sent.find((message) => message.type === "confirm");
+  assert.ok(confirm?.approval, home.sent.find((message) => message.type === "reply")?.text);
+  assert.ok([...confirm.prompt].length <= 300);
+  assert.match(confirm.prompt, /100 emails on Gmail's first page only.*Archive and mark read 100 emails.*promotions/);
+  assert.ok(!fake.executed.some((call) => call.args.removeLabelIds));
+  await home.say({ type: "confirm.answer", id: confirm.id, yes: true, source: "tap", action: confirm.action, signature: "fixture-signature" });
+  assert.deepEqual(fake.executed.filter((call) => call.args.removeLabelIds).map((call) => call.args.messageIds),
+    [messages.slice(0, 100).map((message) => message.messageId)]);
 });
 
 test("durable archive approval refuses another device or a missing device key", async () => {
@@ -536,7 +679,7 @@ test("the card reports confirmed, refused and untried counts, then undoes only t
   } });
   const home = cleanupHome(fake, { reask: true });
   await home.say({ type: "hello", device: "mac", tools: [] });
-  await home.say({ type: "request", id: "partial-plan", text: "clean up my Gmail", via: "typed" });
+  await home.say({ type: "request", id: "partial-plan", text: "scan my full inbox for Gmail clutter", via: "typed" });
   const confirm = home.sent.find((message) => message.type === "confirm");
   await home.say({ type: "confirm.answer", id: confirm.id, request: "partial-archive", yes: true, source: "tap" });
   const calls = fake.executed.filter((call) => call.args.removeLabelIds);
@@ -566,7 +709,7 @@ test("a replaced cleanup keeps its partial undo but does not reply over the repl
     return fake.run(tool, args);
   } });
   await home.say({ type: "hello", device: "mac", tools: [] });
-  await home.say({ type: "request", id: "replace-plan", text: "clean up my Gmail", via: "typed" });
+  await home.say({ type: "request", id: "replace-plan", text: "scan my full inbox for Gmail clutter", via: "typed" });
   const archived = home.say({ type: "request", id: "replaced-archive", text: "yes", via: "typed" });
   try {
     await firstBatch.promise;
