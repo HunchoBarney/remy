@@ -110,7 +110,7 @@ Copy-Item -Recurse (Join-Path $Cache $ModelName) $Model
 Step "Bundle check: no tests, and everything imports"
 Run $Python @("-I", "-B", (Join-Path $PSScriptRoot "check_bundle.py"), "--strip-wheel-tests", (Join-Path $App "Lib/site-packages"))
 Run $Python @("-I", "-B", "-c", "import remy_windows.app, remy_windows.devicelink, remy_windows.voice.run, remy_windows.voice.voice, PySide6.QtWidgets, vosk, aiortc, livekit, sounddevice, numpy, cryptography, win32cred, pywinauto; print('imports ok')")
-Run uv @("run", "--project", $Root, "python", "-I", (Join-Path $PSScriptRoot "check_bundle.py"), $App, $Model)
+Run $Python @("-I", "-B", (Join-Path $PSScriptRoot "check_bundle.py"), $App, $Model)
 
 Step "BUNDLE.sha256"
 $lines = Get-ChildItem -LiteralPath $App -Recurse -File | Sort-Object FullName | ForEach-Object {
