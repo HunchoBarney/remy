@@ -119,7 +119,13 @@ export async function scanInbox(run: Execute, options: { scope?: InboxScope; sig
       const unread = count(label?.messagesUnread ?? label?.messages_unread);
       if (total !== undefined && unread !== undefined) inbox = { total, unread };
     }).catch(() => {}),
-    scanAll(run, SENT, { signal: options.signal, limits: SENT_LIMITS }),
+    scanAll(async (tool, args) => {
+      const page = await run(tool, args) as { messages?: unknown; resultSizeEstimate?: unknown; result_size_estimate?: unknown } | undefined;
+      if (!Array.isArray(page?.messages) && (page?.messages != null || (page?.resultSizeEstimate ?? page?.result_size_estimate) !== 0 || SENT.next(page))) {
+        throw new Error("Gmail did not return sent-mail metadata");
+      }
+      return page;
+    }, SENT, { signal: options.signal, limits: SENT_LIMITS }),
     scanAll(run, preview ? { ...INBOX, args: { ...INBOX.args, max_results: PREVIEW_PAGE } } : INBOX, {
       signal: options.signal, limits: options.limits, maxPages: preview ? 1 : undefined, clock: options.clock,
       key: (message) => String(message.messageId ?? message.id ?? "") || undefined,

@@ -296,6 +296,25 @@ test("when Gmail can't check sent mail, inbox cleanup does not offer an archive"
   assert.ok(!fake.executed.some((call) => call.tool === "GMAIL_BATCH_MODIFY_MESSAGES"));
 });
 
+test("a completed sent-mail response must contain metadata or report zero results before cleanup asks for approval", async () => {
+  const fake = gmail([mail("candidate", "Priya <priya@acme.com>", ["CATEGORY_PROMOTIONS"])]);
+  for (const sent of [{ resultSizeEstimate: 1 }, { resultSizeEstimate: 0 }]) {
+    const turn = new Turn(node, "cleanup");
+    const tool = inboxTool({
+      scan: (progress, signal, scope) => scanInbox((name, args) =>
+        args.query === "in:sent" ? Promise.resolve(sent) : fake.run(name, args), { progress, signal, scope, now: NOW }),
+      undo: async () => "",
+    }, turn) as any;
+    await tool.invoke({}, JSON.stringify({ action: "plan" }));
+    if (sent.resultSizeEstimate) {
+      assert.match(turn.finalText ?? "", /couldn't finish checking your sent mail/);
+      assert.equal(turn.consentAction, undefined);
+    } else {
+      assert.equal(turn.consentAction?.tool, REMY_BULK);
+    }
+  }
+});
+
 test("a slow preview returns an honest timeout without a confirm or a late progress update", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const turn = new Turn(node, "cleanup");
