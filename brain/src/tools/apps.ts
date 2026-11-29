@@ -71,6 +71,8 @@ const executor = (apps: Apps): Execute => (tool, args) => apps.execute ? apps.ex
   return data && typeof data === "object" && "successful" in data && "data" in data ? data.data : data;
 });
 
+const COUNT_WORDS = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+
 /** connect, connected, find and run over the home's cloud apps. */
 export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: string) => Promise<UndoOffer>): Tool {
   const scans: { tool: string; app: App; items: unknown[]; idField: string }[] = [];
@@ -95,7 +97,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         batch: { type: "integer", description: "For bulk: how many ids one call takes when id_arg is a list (GMAIL_BATCH_MODIFY_MESSAGES takes 1,000). Leave it off for one id per call." },
         noun: { type: "string", description: "For bulk: what the items are, plural, such as \"overdue tasks\" or \"DoorDash emails\"." },
         verb: { type: "string", description: "For bulk: what the change does, past tense, such as closed, accepted, archived." },
-        plan: { type: "string", description: "For bulk: the one question he hears, with the count and what stays, ending in a yes-or-no question, such as \"41 tasks are overdue, the oldest from October. Mark all 41 done?\"" },
+        plan: { type: "string", description: "For bulk: the one question he hears, with the count and what stays, ending in a yes-or-no question, such as \"41 tasks are overdue, the oldest from October. Mark all 41 done?\" If you spell out the count (two through twelve), put it right before the same noun you passed." },
         groups: {
           type: "array",
           items: { type: "object", properties: { label: { type: "string", description: "What the group is, as he'd say it, such as ENG." }, where: { type: "array", items: { type: "object" } }, ids: { type: "array", items: { type: ["string", "number"] } }, arguments: { type: "object" } } },
@@ -269,7 +271,10 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       ...(grouped ? { groups: parts.map((part) => ({ args: part.args, ids: part.ids, ...(part.label ? { label: part.label } : {}) })) } : {}), ...(steps ? { undo: steps } : {}),
     };
     const said = String(args.plan ?? "").trim();
-    const counted = new RegExp(`(?<![\\d,.:/-])(?:${fmt(ids.length)}|${ids.length})(?![,.:/-]?\\d)`).test(said);
+    const countWord = COUNT_WORDS[ids.length - 2];
+    const statedNoun = noun.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+    const counted = new RegExp(`(?<![\\d,.:/-])(?:${fmt(ids.length)}|${ids.length})(?![,.:/-]?\\d)`).test(said)
+      || (countWord !== undefined && new RegExp(`(?<![\\p{L}\\p{N}\\p{Pd}])(?<!\\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|point)\\s+(?:and\\s+)?)${countWord}\\s+${statedNoun}(?![\\p{L}\\p{N}\\p{Pd}])`, "iu").test(said));
     const ask = counted ? (/\?$/.test(said) ? said : `${said} Should I go ahead?`) : "Should I go ahead?";
     turn.actions.push(`${app.name}: asked to ${tool} ${ids.length} ${noun}`);
     return askBulk(turn, app.name, ask, plan);

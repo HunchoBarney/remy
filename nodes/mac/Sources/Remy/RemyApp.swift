@@ -43,11 +43,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Other devices asking to join with this Mac's code.
     private let deviceJoins = DeviceJoins()
     private let remoteConfirmations = RemoteConfirmations()
-    /// Sign-in reopens at most once a launch, so closing it doesn't loop.
-    private var askedToSignIn = false
-    private var movedSignInMessage: String?
+    private var checkingSignIn = false
+    private var signInProblem: Account.Status?
+    private var signInMessage: String? { signInProblem?.signInMessage }
     private lazy var recoveryOnboarding = Onboarding(tv: tvPairing)
-    private lazy var recoveryItem = menuItem("Recover sign-in…", #selector(recoverSignIn))
+    private lazy var recoveryItem = menuItem("Sign In…", #selector(recoverSignIn))
     private let feedback = FeedbackWindow()
     private var started = false
     private lazy var brain = BrainLink(tools: tools)
@@ -67,7 +67,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private let connectionLine = NSMenuItem(title: "Connecting…", action: nil, keyEquivalent: "")
     private var hasConnected = false
-    private var needsSignIn = false
     private var standbyIssue: String?
     private lazy var pauseItem = NSMenuItem(title: "Pause Remy", action: #selector(togglePause), keyEquivalent: "")
     private let wake = ListenForWake()
@@ -90,7 +89,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onConnected = { [weak self] up in
             if up {
                 self?.hasConnected = true
-                self?.needsSignIn = false
             }
             self?.refreshMenuStatus()
             self?.home.connected(up)
@@ -140,9 +138,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 place.requestPermission()
             }
         }
-        voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
+        voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
+        voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
+        voice.onConfirmedWake = { [weak self] in self?.onboarding.confirmedWake() }
         voice.onLevel = { [weak self] level in
             guard let self else { return }
             self.buddy.level = self.buddy.state == .listening ? level : 0
@@ -214,23 +214,42 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.togglePause()
         }
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
-        let start = { [weak self] in
-            guard let self, !self.started else { return }
-            self.started = true
-            self.startServices()
-        }
         Task { [weak self] in
-            let steps = await Onboarding.steps()
-            guard let self else { return }
-            if steps.isEmpty {
-                UserDefaults.standard.set(true, forKey: Onboarding.doneKey)
-                start()
-            } else { self.onboarding.show(steps, start: start) }
+            var account = await Account.status()
+            guard let self, self.signInProblem == nil else { return }
+            if account.needsReplacement {
+                switch await Relink.recover() {
+                case .adopted: account = .signedIn
+                case .retry: account = .unknown
+                case .none:
+                    self.requireSignIn(account)
+                    return
+                }
+            }
+            if account == .signedOut { self.markSignInProblem(account) }
+            self.showSetup(account: account)
         }
     }
 
+    private func showSetup(account: Account.Status) {
+        let steps = Onboarding.steps(account: account)
+        if steps.isEmpty {
+            UserDefaults.standard.set(true, forKey: Onboarding.doneKey)
+            startAfterSetup()
+        } else {
+            onboarding.wakeEnabled = wake.on
+            onboarding.onSignedIn = { [weak self] in self?.clearSignInProblem() }
+            onboarding.show(steps) { [weak self] in self?.startAfterSetup() }
+        }
+    }
+
+    private func startAfterSetup() {
+        started = true
+        startServices()
+    }
+
     private func startServices() {
-        guard started, !paused, movedSignInMessage == nil else { return }
+        guard started, !paused, signInProblem == nil else { return }
         brain.start()
         startVoice()
     }
@@ -239,6 +258,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func wireOnboarding() {
         onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        recoveryOnboarding.onInstallRejected = { [weak self] in self?.requireSignIn($0) }
+        onboarding.onInstallRejected = recoveryOnboarding.onInstallRejected
     }
 
     /// A keyless install moves onto a token its device key signed in (`Relink`), then reconnects with it.
@@ -246,61 +267,59 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             guard await Relink.runIfNeeded(code: { [weak self] in await self?.brain.relinkCode() }) else { return }
             brain.stop()
-            if !paused { brain.start() }
+            if !paused, signInProblem == nil { brain.start() }
         }
     }
 
-    /// The brain stopped taking this Mac (its account was signed in on
-    /// another Mac): stop retrying and show the right sign-in step for its account status.
     private func signInAgain() {
-        guard !askedToSignIn else { return }
+        guard signInProblem == nil, !checkingSignIn else { return }
+        checkingSignIn = true
         Task {
+            defer { checkingSignIn = false }
             switch await Relink.recover() {
             case .adopted:
                 brain.stop()
-                if !paused { brain.start() }
+                if !paused, signInProblem == nil { brain.start() }
                 return
             case .retry: return
             case .none: break
             }
             let status = await Account.status()
-            if case .moved(let at) = status, !askedToSignIn {
-                askedToSignIn = true
-                brain.stop()
-                voice.disarm()
-                let time = at.map { " at " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
-                let message = "Your sign-in moved to another device\(time). Contact the Remy team for a new invite code."
-                movedSignInMessage = message
-                recoveryItem.isHidden = false
-                show(.error(message))
-                recoverSignIn()
-                return
-            }
-            guard status == .signedOut, !askedToSignIn else { return }
-            askedToSignIn = true
-            needsSignIn = true
-            onboarding.finish()
-            brain.stop()
-            onboarding = Onboarding(tv: tvPairing)
-            wireOnboarding()
-            onboarding.show([.signIn]) { [weak self] in
-                guard let self, !self.paused else { return }
-                self.brain.start()
-            }
+            guard signInProblem == nil, status.signInMessage != nil else { return }
+            requireSignIn(status)
         }
     }
 
+    private func markSignInProblem(_ status: Account.Status) {
+        guard let message = status.signInMessage else { return }
+        signInProblem = status
+        recoveryItem.isHidden = false
+        show(.error(message))
+    }
+
+    private func requireSignIn(_ status: Account.Status) {
+        markSignInProblem(status)
+        brain.stop()
+        voice.disarm()
+        onboarding.suspend()
+        recoverSignIn()
+    }
+
+    private func clearSignInProblem() {
+        signInProblem = nil
+        recoveryItem.isHidden = true
+        show(.idle)
+    }
+
     @objc private func recoverSignIn() {
-        guard let message = movedSignInMessage else { return }
-        recoveryOnboarding.showRecovery(message) { [weak self] in
+        guard let status = signInProblem, let message = status.signInMessage, !onboarding.focusSignIn() else { return }
+        recoveryOnboarding.showRecovery(message, requiresInvite: status.needsReplacement) { [weak self] in
             guard let self else { return }
-            self.movedSignInMessage = nil
-            self.recoveryItem.isHidden = true
-            self.askedToSignIn = false
-            self.show(.idle)
-            if !self.paused {
-                self.brain.start()
-                self.startVoice()
+            self.clearSignInProblem()
+            if self.started, !UserDefaults.standard.bool(forKey: Onboarding.resumeKey) {
+                self.startServices()
+            } else {
+                self.showSetup(account: .signedIn)
             }
         }
     }
@@ -308,7 +327,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The one place the microphone opens: never while paused, signed out of
     /// this Mac, or with Listen for "Hey Remy" off.
     private func startVoice() {
-        guard !paused, movedSignInMessage == nil else { return }
+        guard !paused, signInMessage == nil else { return }
         guard wake.on else { return show(.idle) }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             standbyIssue = "Microphone access needed"
@@ -337,12 +356,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let state = buddy.state
         let standby = if !wake.on { "Not listening" } else if let standbyIssue { standbyIssue } else if started { "Say “Hey Remy”" } else { "Starting…" }
         statusLine.title = if paused { "Paused" }
-            else if movedSignInMessage != nil || needsSignIn { "Sign-in needed" }
+            else if signInProblem != nil { "Sign-in needed" }
             else if case .idle = state { standby }
             else if case .error = state, wake.on, let standbyIssue { standbyIssue }
             else { state.menuLine }
         connectionLine.title = hasConnected ? "Reconnecting…" : "Connecting…"
-        connectionLine.isHidden = paused || !started || brain.connected || movedSignInMessage != nil || needsSignIn
+        connectionLine.isHidden = paused || !started || brain.connected || signInProblem != nil
     }
 
     private func buildMenu() {
@@ -467,6 +486,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             eyes.pause()
             LocalConsent.shared.clear()
             laneGeneration += 1
+            windowLaneGeneration &+= 1
+            minimizedWindow = nil
             let pending = laneTasks
             laneTasks.removeAll()
             for (id, lane) in pending {
@@ -478,7 +499,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sentToBrain.removeAll()
             local.removeAll()
             show(.idle)
-        } else if let message = movedSignInMessage {
+        } else if let message = signInMessage {
             show(.error(message))
             recoverSignIn()
         } else {
@@ -499,6 +520,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setListening(_ on: Bool) {
         guard on != wake.on else { return }
         wake.on = on
+        onboarding.wakeEnabled = on
         showListen()
         home.settingsChanged()
         if on {
@@ -506,7 +528,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         voice.disarm()
-        if movedSignInMessage == nil { show(.idle) }
+        if signInMessage == nil { show(.idle) }
     }
 
     /// The subtitle says why the mic dot is on, or how to reach Remy without it.
@@ -534,6 +556,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sentToBrain: Set<String> = []
     private var laneTasks: [String: Task<Void, Never>] = [:]
     private var laneGeneration = 0
+    private var windowLaneGeneration = 0
+    private var minimizedWindow: (target: Windows.MinimizedWindow, at: ContinuousClock.Instant)?
+
+    private var restorableWindow: Windows.MinimizedWindow? {
+        guard let minimizedWindow, ContinuousClock.now - minimizedWindow.at < .seconds(20) else { return nil }
+        return minimizedWindow.target
+    }
 
     /// A spoken request. While numbered badges are up, "next" steps through
     /// them here and a number goes to the brain as the target he picked;
@@ -559,7 +588,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
         guard !paused else { return }
         home.requested(id: id, text: text)
-        guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
+        guard let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
+            windowLaneGeneration &+= 1
+            minimizedWindow = nil
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
@@ -571,10 +602,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard laneTasks[id] == nil else { return }
         let typed = home.isTyped(id)
         if receipt { home.ok(id) }
+        let window = beginWindowLane()
         let generation = laneGeneration
         laneTasks[id] = Task {
             guard !Task.isCancelled else { return }
-            let (result, said) = await runLane(command, id: id, text: text)
+            let (result, said) = await runLane(command, id: id, text: text, window: window)
             guard !Task.isCancelled, laneGeneration == generation else { return }
             if !typed { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
             if command == .sleep {
@@ -585,19 +617,31 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func beginWindowLane() -> (target: Windows.MinimizedWindow?, generation: Int) {
+        let target = restorableWindow
+        minimizedWindow = nil
+        windowLaneGeneration &+= 1
+        return (target, windowLaneGeneration)
+    }
+
     /// Words the Mac heard after "Hey Remy" with no session open: one exact
-    /// command runs here and nothing is said, since he sees it happen. True
-    /// when it worked; nil (not one) or false opens Live on the same breath.
+    /// command runs here and nothing is said, since he sees it happen.
     /// A scroll that keeps going goes to Live, which keeps hearing the room
     /// for his "stop". Its id never goes to the brain, so no brain reply
     /// comes back for it.
-    private func runOnMac(id: String, text: String) async -> Bool? {
-        guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
-        if case .keepScrolling = command { return nil }
-        let (result, said) = await runLane(command, id: id, text: text, shown: false)
-        guard !Task.isCancelled, !paused else { return nil }
+    private func runOnMac(id: String, text: String) async -> LocalVoiceResult {
+        guard !Task.isCancelled, !paused,
+              let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else { return .retryInLive }
+        if case .keepScrolling = command { return .retryInLive }
+        let (result, said) = await runLane(command, id: id, text: text, window: beginWindowLane(), shown: false)
+        guard !Task.isCancelled, !paused else { return .retryInLive }
+        if !result.ok, command == .restoreMinimized {
+            home.requested(id: id, text: text)
+            home.replied(id: id, text: said, state: "error", onMac: true)
+            return .failed(said)
+        }
         home.ranOnMac(id: id, text: text, reply: said, ok: result.ok)
-        return result.ok
+        return result.ok ? .done : .retryInLive
     }
 
     /// The one app on this Mac a spoken name means, else nil.
@@ -608,7 +652,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Runs one lane command and returns its result with the words for it.
     /// `shown`: Home gets its reply here.
-    private func runLane(_ command: LaneCommand, id: String, text: String, shown: Bool = true) async -> (result: NodeResult, said: String) {
+    private func runLane(_ command: LaneCommand, id: String, text: String, window: (target: Windows.MinimizedWindow?, generation: Int), shown: Bool = true) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
         var result: NodeResult
         do {
@@ -627,7 +671,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
             case .desktop(let to): result = await Desktops.go(to: to)
             case .open(let name): result = await tools.run("open_app", ["name": .string(name)])
-            case .window(let action, let app): result = await tools.run("window", ["action": .string(action), "app": .string(app)])
+            case .window(let action, let app):
+                result = await tools.run("window", ["action": .string(action), "app": .string(app)]) { [weak self] target in
+                    guard let self, !Task.isCancelled, !self.paused, self.windowLaneGeneration == window.generation else { return }
+                    self.minimizedWindow = (target, .now)
+                }
+            case .restoreMinimized:
+                let target = !Task.isCancelled && !paused && windowLaneGeneration == window.generation ? window.target : nil
+                result = target?.restore() ?? .failed("I can't find the window I just minimized.")
             case .timer(let seconds): result = await tools.run("set_timer", ["seconds": .number(Double(seconds))])
             }
         } catch {

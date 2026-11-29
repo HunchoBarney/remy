@@ -271,6 +271,7 @@ struct CursorLayer: View {
             .scaleEffect(frame.press, anchor: AgentCursor.tip)
             .offset(x: frame.x - AgentCursor.tip.x * size, y: frame.y - AgentCursor.tip.y * size)
             .opacity(frame.shown)
+            .accessibilityHidden(true)
             .allowsHitTesting(false)
     }
 }

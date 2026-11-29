@@ -63,10 +63,13 @@ final class DeviceLinks {
     }
 
     func mint() {
+        guard asked == nil else { return }
+        renew?.cancel()
+        renew = nil
         count += 1
         let id = "\(Self.prefix)-link-\(count)"
         asked = id
-        answerWait?.cancel()
+        note = nil
         answerWait = Task { [weak self] in
             try? await Task.sleep(for: self?.patience ?? .seconds(12))
             guard !Task.isCancelled, let self, self.asked == id else { return }
@@ -74,7 +77,7 @@ final class DeviceLinks {
         }
         send(["type": "devices.link", "id": id]) { [weak self] in
             guard let self, self.asked == id else { return }
-            self.noCode("Remy can't reach its home. A code appears once it's back.")
+            self.noCode("Remy can't reach its home.")
         }
     }
 
@@ -125,20 +128,20 @@ final class DeviceLinks {
             }
         case "devices.link":
             guard let id, id == asked else { break }
-            asked = nil
-            answerWait?.cancel()
             if let code = message["code"] as? String, let page = (message["url"] as? String).flatMap(URL.init(string:)), page.scheme == "https", page.host?.isEmpty == false {
+                asked = nil
+                answerWait?.cancel()
                 let expires = (message["expires_at"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? now().addingTimeInterval(600)
                 link = Link(code: code, url: page, expires: expires)
                 note = nil
                 schedule(expires)
             } else {
-                link = nil
-                note = switch message["error"] as? String {
-                case "rate_limited": "Too many codes for now. Try again in a few minutes."
+                let why = switch message["error"] as? String {
+                case "rate_limited": "Too many codes requested. Try again later."
                 case "no_account": "Sign in first, then add your devices."
                 default: "Codes aren't available right now. Add devices later in Home."
                 }
+                noCode(why)
             }
         case "error":
             guard let id, id == asked else { break }
@@ -337,7 +340,10 @@ struct DevicesStage: View {
                 }
             }
         } else if let note = links.note {
-            Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+                Button("Get a new code") { links.mint() }.controlSize(.small)
+            }
         } else {
             ProgressView().controlSize(.small)
         }

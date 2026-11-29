@@ -14,6 +14,12 @@ struct ListenForWake {
     }
 }
 
+enum LocalVoiceResult {
+    case done
+    case failed(String)
+    case retryInLive
+}
+
 /// The voice front end: Vosk hears "Hey Remy" on the Mac, then Apple's
 /// transcriber hears the rest of the breath on the Mac until the pause. One
 /// exact command ("open Safari") runs there with no session and nothing said
@@ -47,13 +53,13 @@ final class Voice {
     var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)?
     var onSettledRequest: ((_ id: String, _ text: String?, _ quiet: Bool) -> Void)?
     var onState: ((RemyState) -> Void)?
+    var onConfirmedWake: (() -> Void)?
     var onLevel: ((Double) -> Void)?
     /// True while something on the Mac still needs the person's voice, like a
     /// running scroll they'll say "stop" to: the session keeps hearing the room.
     var holdOpen: (() -> Bool)?
-    /// Runs what the Mac heard with no session: true when it ran, false when
-    /// it failed, nil when it isn't one exact command. Nil or false opens Live.
-    var runOnMac: (@MainActor (_ id: String, _ text: String) async -> Bool?)?
+    var canRestoreMinimizedWindow: (() -> Bool)?
+    var runOnMac: (@MainActor (_ id: String, _ text: String) async -> LocalVoiceResult)?
 
     private let microphone = LiveMicrophone()
     private let wakeWord = VoskWakeWordDetector()
@@ -214,7 +220,7 @@ final class Voice {
             case .confirmed(let moment):
                 self.countWake(confirmed: true)
                 self.deafChecks = 0
-                self.wake(at: moment)
+                self.wake(at: moment, confirmed: true)
             }
         }
     }
@@ -251,8 +257,9 @@ final class Voice {
         }
     }
 
-    private func wake(at moment: TimeInterval) {
+    private func wake(at moment: TimeInterval, confirmed: Bool = false) {
         guard armed else { return }
+        if confirmed { onConfirmedWake?() }
         Self.log.notice("wake warm=\(self.session != nil, privacy: .public)")
         wakeWord.stop()
         awaitingConfirm = false
@@ -300,7 +307,10 @@ final class Voice {
                 let fresh = relay.captured(from: fed)
                 fed += fresh.count
                 transcript.hear(fresh)
-                if !LaneCommand.couldBegin(transcript.soFar) { reason = "conversation"; break }
+                if !LaneCommand.couldBegin(transcript.soFar, canRestoreMinimized: self?.canRestoreMinimizedWindow?() == true) {
+                    reason = "conversation"
+                    break
+                }
                 let stats = relay.stats
                 if stats.spoken > 0, stats.quiet >= Self.settle { reason = "settled"; break }
                 if stats.overflowed || stats.behind >= relay.maxBehind - Self.connectAllowance { reason = "full"; break }
@@ -328,14 +338,20 @@ final class Voice {
             let decided = ProcessInfo.processInfo.systemUptime
             self.turns.decidedOnMac(at: decided)
             let id = "mac-" + UUID().uuidString
-            let ran = if let text { await self.runOnMac?(id, text) } else { Bool?.none }
+            let ran = if let text { await self.runOnMac?(id, text) ?? .retryInLive } else { LocalVoiceResult.retryInLive }
             guard !Task.isCancelled else { return }
-            Self.log.notice("mac_heard reason=\(reason, privacy: .public) listened=\(self.since(began), privacy: .public)s decide=\(self.since(decided), privacy: .public)s words=\(text?.split(separator: " ").count ?? 0, privacy: .public) confidence=\(words?.confidence ?? 0, privacy: .public) ran=\(ran.map { String($0) } ?? "no", privacy: .public)")
+            let state: RemyState?
+            switch ran {
+            case .done: state = .done
+            case .failed(let error): state = .error(error)
+            case .retryInLive: state = nil
+            }
+            Self.log.notice("mac_heard reason=\(reason, privacy: .public) listened=\(self.since(began), privacy: .public)s decide=\(self.since(decided), privacy: .public)s words=\(text?.split(separator: " ").count ?? 0, privacy: .public) confidence=\(words?.confidence ?? 0, privacy: .public) handled=\(state != nil, privacy: .public)")
             self.onMac = nil
-            guard ran == true else { return self.openLive() }
+            guard let state else { return self.openLive() }
             self.record(self.turns.ranOnMac(id, speechEnded: speechEnded, at: ProcessInfo.processInfo.systemUptime))
             self.ended(closing: self.session)
-            self.onState?(.done)
+            self.onState?(state)
         }
     }
 
@@ -369,8 +385,7 @@ final class Voice {
             } catch {
                 Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
                 guard let self, self.session === session else { return }
-                self.onState?(.error("Remy's voice couldn't connect."))
-                self.ended()
+                self.ended(closing: session, state: .error("Remy's voice couldn't connect. Try again."))
             }
         }
     }
@@ -434,15 +449,17 @@ final class Voice {
             Self.log.error("live_error \(error.type, privacy: .public) \(error.message, privacy: .public)")
         case .usage(let usage):
             logUsage(usage, closed: nil)
-        case .closed:
-            ended()
+        case .closed(let reason, _):
+            ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated))
         case .started, .paused:
             break
         }
     }
 
     private func dispatchEarly(_ id: String, fragments: Int? = nil) {
-        requests.dispatchEarly(id, fragments: fragments) { text, aside in
+        requests.dispatchEarly(id, fragments: fragments, deferIf: { text in
+            canRestoreMinimizedWindow?() == true && LaneCommand.couldRestoreMinimized(text)
+        }) { text, aside in
             turns.requested(id, at: ProcessInfo.processInfo.systemUptime)
             onRequest?(id, text, aside, .provisional)
         }
@@ -491,7 +508,12 @@ final class Voice {
         }
     }
 
-    private func ended(closing: LiveSession? = nil) {
+    static func stateAfterLiveClosed(_ reason: LiveCloseReason, listening: Bool) -> RemyState {
+        if reason == .connectionLost, listening { return .error("Remy's voice lost its connection. Try again.") }
+        return .idle
+    }
+
+    private func ended(closing: LiveSession? = nil, state: RemyState = .idle) {
         record(turns.end())
         onMac?.cancel()
         onMac = nil
@@ -507,7 +529,7 @@ final class Voice {
         working.removeAll()
         wokeAt = nil
         microphone.relay.stop()
-        onState?(.idle)
+        onState?(state)
         Task { [weak self] in
             _ = await closing?.close()
             guard let self, self.armed, self.session == nil else { return }

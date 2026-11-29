@@ -36,6 +36,23 @@ struct LaneCommandTests {
         #expect(match("Scroll down a little bit.") == .scroll(direction: "down", amount: "bit"))
     }
 
+    @Test func onlyAnExplicitRestoreWithARecentMinimizedWindowRunsLocally() {
+        #expect(LaneCommand.match("Actually, can you pull it back up?", scrolling: false, canRestoreMinimized: true) == .restoreMinimized)
+        #expect(LaneCommand.match("Bring it back up", scrolling: false, canRestoreMinimized: true) == .restoreMinimized)
+        #expect(LaneCommand.match("Actually, can you pull it back up?", scrolling: false) == nil)
+        #expect(LaneCommand.match("What was in it?", scrolling: false, canRestoreMinimized: true) == nil)
+        #expect(LaneCommand.match("Pull them back up", scrolling: false, canRestoreMinimized: true) == nil)
+        #expect(LaneCommand.couldBegin("Actually", canRestoreMinimized: true))
+        #expect(LaneCommand.couldBegin("Actually, can", canRestoreMinimized: true))
+        #expect(LaneCommand.couldBegin("Actually, could", canRestoreMinimized: true))
+        #expect(!LaneCommand.couldBegin("Actually, can"))
+        #expect(LaneCommand.match("Actually, can", scrolling: false, canRestoreMinimized: true) == nil)
+        #expect(LaneCommand.couldBegin("Actually, can you pull it", canRestoreMinimized: true))
+        #expect(!LaneCommand.couldBegin("Actually, can you pull it"))
+        #expect(!LaneCommand.couldBegin("Restore it on desktop two", canRestoreMinimized: true))
+        #expect(!LaneCommand.couldRestoreMinimized("Open Safari"))
+    }
+
     @Test func anythingElseGoesToTheBrain() {
         #expect(match("Open Wikipedia's page on otters") == nil)
         #expect(match("Open YouTube") == nil)

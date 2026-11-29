@@ -17,7 +17,7 @@ enum Feedback {
         var errorDescription: String? {
             switch self {
             case .length: "Keep your feedback to 4,000 characters or fewer."
-            case .size: "This feedback is too large to send. Shorten it or open Remy Support."
+            case .size: "This draft fits the character limit, but the full report exceeds the 16 KB send limit. Shorten your draft or open Remy Support."
             case .signIn: "Sign in to send feedback, or open Remy Support."
             case .rateLimited: "Feedback limit reached. Try again tomorrow or open Remy Support."
             }

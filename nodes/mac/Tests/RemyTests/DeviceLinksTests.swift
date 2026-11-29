@@ -82,16 +82,34 @@ final class DeviceLinksTests: XCTestCase {
         XCTAssertNil(links.link, "a late code would schedule renewals after the step ends")
     }
 
-    func testOnlyTheNewestRequestCountsAndOnlyHttpsPagesBecomeCodes() {
+    func testOnlyTheNewestRequestCountsAndOnlyHttpsPagesBecomeCodes() throws {
         let (links, sent) = links { _ in nil }
         links.mint()
         links.mint()
-        let first = sent()[0]["id"] as! String, second = sent()[1]["id"] as! String
+        XCTAssertEqual(sent().count, 1)
+        let first = try XCTUnwrap(sent().first?["id"] as? String)
+        links.fromBrain(["type": "devices.link", "id": first, "error": "rate_limited"])
+        XCTAssertTrue(links.note?.contains("Too many codes") == true)
+
+        links.mint()
+        links.mint()
+        XCTAssertEqual(sent().count, 2)
+        XCTAssertNil(links.note, "the pending retry replaces the previous failure")
+        let second = try XCTUnwrap(sent().last?["id"] as? String)
+        XCTAssertNotEqual(first, second)
         XCTAssertTrue(links.fromBrain(["type": "devices.link", "id": first, "code": "AAAAAA", "url": "https://x/link/AAAAAA"]))
         XCTAssertNil(links.link)
         links.fromBrain(["type": "devices.link", "id": second, "code": "BBBBBB", "url": "javascript:alert(1)"])
         XCTAssertNil(links.link)
         XCTAssertNotNil(links.note)
+
+        links.mint()
+        XCTAssertEqual(sent().count, 3)
+        let third = try XCTUnwrap(sent().last?["id"] as? String)
+        links.fromBrain(["type": "devices.link", "id": third, "code": "K7Q2XP", "url": "https://x/link/K7Q2XP"])
+        XCTAssertEqual(links.link?.shown, "K7Q-2XP")
+        XCTAssertNil(links.note)
+        links.stop()
     }
 
     func testTheDevicePushTicksRowsOff() {

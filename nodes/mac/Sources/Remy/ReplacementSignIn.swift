@@ -5,17 +5,14 @@ import Foundation
 struct ReplacementSignIn {
     let read: (String) -> String?
     let write: (String, String) -> Bool
-    let isMoved: (String) async -> Bool
+    let needsReplacement: (String) async -> Bool
     let mint: () async throws -> String
     let redeem: (String, String) async throws(Account.RedeemError) -> Void
 
     static let live = Self(
         read: Keychain.read,
         write: { Keychain.write($0, $1) },
-        isMoved: { token in
-            if case .moved = await Account.status(token: token) { return true }
-            return false
-        },
+        needsReplacement: { token in await Account.status(token: token).needsReplacement },
         mint: Services.mintToken,
         redeem: Account.redeemReplacement
     )
@@ -28,7 +25,7 @@ struct ReplacementSignIn {
         guard invite.count == 8, invite.allSatisfy({ "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains($0) }) else { throw .invalid }
         let active = "install-token"
         let pending = "install-token-recovery"
-        guard let retired = read(active), await isMoved(retired), read(active) == retired else { throw .unreachable }
+        guard let retired = read(active), await needsReplacement(retired), read(active) == retired else { throw .unreachable }
         let tag = HMAC<SHA256>.authenticationCode(for: Data(invite.utf8), using: SymmetricKey(data: Data(retired.utf8)))
         let key = DeviceKey.base64url(Data(tag))
         var candidates = read(pending)
