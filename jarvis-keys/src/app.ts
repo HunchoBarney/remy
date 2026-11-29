@@ -42,11 +42,13 @@ const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 type Env = {
   Variables: {
     installID: string; spentCents: number; liveSlot: string;
-    responsesBody: { denial: Denial } | { value: Record<string, unknown> };
+    responsesBody: Record<string, unknown> & { model: string };
+    returnedResponse: { idHash: string; returnedAt: number };
   };
 };
 
 const TOKEN = /^jv1_[A-Za-z0-9_-]{43}$/;
+const RESPONSE_ID = /^resp_[a-f0-9]{32,123}$/;
 const RESPONSES_FIELDS_ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store", "stream",
   "metadata", "temperature", "top_p", "truncation", "prompt_cache_key", "prompt_cache_options", "safety_identifier", "user",
@@ -185,11 +187,15 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
   if (include !== undefined && !(Array.isArray(include) && include.every((item) => RESPONSES_INCLUDES.has(item)))) {
     return "`include` may hold only reasoning.encrypted_content.";
   }
-  const cache = request.prompt_cache_options as Record<string, unknown> | undefined;
+  const cache = request.prompt_cache_options;
   if (cache !== undefined && !(cache && typeof cache === "object" && !Array.isArray(cache)
-    && Object.entries(cache).every(([key, value]) => (key === "ttl" && Object.hasOwn(CACHE_WRITE_MULTIPLIERS, value as string))
-      || (key === "mode" && (value === "implicit" || value === "explicit"))))) {
-    return "`prompt_cache_options` may hold only ttl (30m or 12h) and mode (implicit or explicit).";
+    && Object.entries(cache).every(([key, value]) => {
+      if (typeof value !== "string") return false;
+      if (key === "ttl") return Object.hasOwn(CACHE_WRITE_MULTIPLIERS, value);
+      if (key === "mode") return value === "implicit" || value === "explicit";
+      return key === "comparison_response_id" && RESPONSE_ID.test(value);
+    }))) {
+    return "`prompt_cache_options` may hold only ttl (30m or 12h), mode (implicit or explicit) and a valid comparison_response_id.";
   }
   if (serviceTierMultiplier(request.service_tier, 0) === undefined) {
     return "`service_tier` may be default, auto, fast, priority or ultrafast.";
@@ -598,7 +604,9 @@ export function createApp(deps: Deps) {
    * a session slot, which the refund frees unless the handler opened its
    * session.
    */
-  const admitted = (route: Route, reserve: number | ((c: Context<Env>) => Promise<number>)): MiddlewareHandler<Env> => async (c, next) => {
+  const admitted = (route: Route, reserve: number | ((c: Context<Env>) => Promise<Denial | {
+    reserveCents: number; comparisonHash?: string;
+  }>)): MiddlewareHandler<Env> => async (c, next) => {
     const token = bearer(c);
     if (!TOKEN.test(token)) return fail(c, UNKNOWN_INSTALL);
     const tokenHash = await sha256Hex(token);
@@ -606,7 +614,9 @@ export function createApp(deps: Deps) {
       const denied = await ledger.checkHostedAccess({ tokenHash, now: now() });
       if (denied) return fail(c, denied);
     }
-    const reserveCents = typeof reserve === "number" ? reserve : await reserve(c);
+    const prepared = typeof reserve === "number" ? { reserveCents: reserve } : await reserve(c);
+    if ("status" in prepared) return fail(c, prepared);
+    const { reserveCents, comparisonHash } = prepared;
     const admittedAt = now();
     const live = route === "live" && config.metering.enabled;
     const inFlight = route === "responses" ? crypto.randomUUID() : undefined;
@@ -614,7 +624,7 @@ export function createApp(deps: Deps) {
       ? { id: crypto.randomUUID(), perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
       : undefined;
     const result = await ledger.admit({
-      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot,
+      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash,
     });
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
@@ -626,6 +636,7 @@ export function createApp(deps: Deps) {
       } finally {
         await ledger.charge({
           installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight, slot: slot?.id,
+          returnedResponse: c.get("returnedResponse"),
         });
       }
     })();
@@ -753,14 +764,19 @@ export function createApp(deps: Deps) {
    * serving, which a project default or a downgrade can change. The body is
    * read once, here, and kept for the route.
    */
-  const responsesReserve = async (c: Context<Env>) => {
+  const prepareResponses = async (c: Context<Env>) => {
     const parsed = await readJSON(c, config.maxResponsesBytes);
-    c.set("responsesBody", parsed);
-    const request = "value" in parsed ? parsed.value : {};
+    if ("denial" in parsed) return parsed.denial;
+    const request = parsed.value;
+    const model = request.model;
+    if (typeof model !== "string" || !config.responsesModels.includes(model)) {
+      return { status: 400, code: "model_not_allowed", message: "That model isn't offered." };
+    }
+    const refused = refusedResponsesField(request);
+    if (refused) return { status: 400, code: "field_not_allowed", message: refused };
+    const comparisonID = (request.prompt_cache_options as { comparison_response_id?: string } | undefined)?.comparison_response_id;
     const multiplier = serviceTierMultiplier(request.service_tier, now()) ?? 1;
     const floor = config.prices.responsesReserveCents * multiplier;
-    const model = request.model;
-    if (typeof model !== "string" || !Object.hasOwn(config.prices.responses, model)) return floor;
     const price = config.prices.responses[model];
     const searches = searchesWeb(request) ? RESPONSES_BOUNDS.webSearchCalls : 0;
     const bytes = (await c.req.arrayBuffer()).byteLength;
@@ -769,18 +785,12 @@ export function createApp(deps: Deps) {
     const write = CACHE_WRITE_MULTIPLIERS[writesLongCache(request) ? "12h" : "30m"];
     const worst = multiplier * ((searches + 1) * pass * price.input * write + outputTokens(request) * price.output) / 1e6
       + searches * config.prices.webSearchCallCents;
-    return Math.max(floor, worst);
+    c.set("responsesBody", { ...request, model });
+    return { reserveCents: Math.max(floor, worst), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
   };
 
-  app.post("/v1/responses", admitted("responses", responsesReserve), async (c) => {
-    const parsed = c.get("responsesBody");
-    if ("denial" in parsed) return fail(c, parsed.denial);
-    const request = parsed.value;
-    if (typeof request.model !== "string" || !config.responsesModels.includes(request.model)) {
-      return fail(c, { status: 400, code: "model_not_allowed", message: "That model isn't offered." });
-    }
-    const refused = refusedResponsesField(request);
-    if (refused) return fail(c, { status: 400, code: "field_not_allowed", message: refused });
+  app.post("/v1/responses", admitted("responses", prepareResponses), async (c) => {
+    const request = c.get("responsesBody");
     request.store = false;
     delete request.user;
     request.safety_identifier = await sha256Hex(c.get("installID"));
@@ -804,7 +814,8 @@ export function createApp(deps: Deps) {
     } | undefined;
     let served: unknown;
     let items: unknown;
-    try { ({ usage, service_tier: served, output: items } = JSON.parse(text) ?? {}); } catch {}
+    let id: unknown;
+    try { ({ id, usage, service_tier: served, output: items } = JSON.parse(text) ?? {}); } catch {}
     const searches = Array.isArray(items) ? items.filter((item) => item?.type === "web_search_call").length : 0;
     const input = tokens(usage?.input_tokens);
     const details = usage?.input_tokens_details;
@@ -827,6 +838,9 @@ export function createApp(deps: Deps) {
     const multiplier = serviceTierMultiplier(tier, now()) ?? 1;
     c.set("spentCents", multiplier * ((left + writes) * price.input + cached * price.cachedInput + output * price.output) / 1e6
       + searches * config.prices.webSearchCallCents);
+    if (typeof id === "string" && RESPONSE_ID.test(id)) {
+      c.set("returnedResponse", { idHash: await sha256Hex(id), returnedAt: now() });
+    }
     return c.body(text, 200, { "content-type": "application/json" });
   });
 

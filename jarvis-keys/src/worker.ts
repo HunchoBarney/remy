@@ -56,7 +56,11 @@ export class LedgerObject extends DurableObject<Env> {
   register(input: Parameters<Ledger["register"]>[0]) { return this.ledger.register(input); }
   registerSignedIn(input: Parameters<Ledger["registerSignedIn"]>[0]) { return this.ledger.registerSignedIn(input); }
   admit(input: Parameters<Ledger["admit"]>[0]) { return this.ledger.admit(input); }
-  charge(input: Parameters<Ledger["charge"]>[0]) { return this.ledger.charge(input); }
+  charge(input: Parameters<Ledger["charge"]>[0]) {
+    if (input.returnedResponse) return this.ctx.storage.transactionSync(() => this.ledger.charge(input));
+    return this.ledger.charge(input);
+  }
+  pruneResponseComparisons(now: number) { return this.ledger.pruneResponseComparisons(now); }
   setPaused(paused: boolean) { return this.ledger.setPaused(paused); }
   setRevoked(input: Parameters<Ledger["setRevoked"]>[0]) { return this.ledger.setRevoked(input); }
   usage(now: number) { return this.ledger.usage(now); }
@@ -273,6 +277,9 @@ export default {
   },
 
   async scheduled(_controller: unknown, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(ledgerOf(env).pruneResponseComparisons(Date.now()).catch(() => {
+      console.log(JSON.stringify({ event: "response_comparisons_prune_failed" }));
+    }));
     let config;
     try {
       config = loadConfig(env);

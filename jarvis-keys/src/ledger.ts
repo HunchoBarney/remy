@@ -115,6 +115,13 @@ export const SCHEMA = [
     created_at INTEGER NOT NULL,
     revoked_at INTEGER
   )`,
+  `CREATE TABLE IF NOT EXISTS response_comparisons (
+    install_id TEXT NOT NULL,
+    id_hash TEXT NOT NULL,
+    returned_at INTEGER NOT NULL,
+    PRIMARY KEY (install_id, id_hash)
+  )`,
+  "CREATE INDEX IF NOT EXISTS response_comparisons_age ON response_comparisons (returned_at)",
   `CREATE TABLE IF NOT EXISTS counters (
     key TEXT PRIMARY KEY,
     bucket INTEGER NOT NULL,
@@ -237,6 +244,8 @@ export const SCHEMA = [
 
 const DAY = 86_400_000;
 const MINUTE = 60_000;
+const COMPARISON_EXPIRY = 60 * MINUTE;
+const COMPARISON_LIMIT = 64;
 /** How long a call holds its in-flight slot when its settlement never arrives; its reserve stays charged. */
 const IN_FLIGHT_EXPIRY = 10 * MINUTE;
 
@@ -410,11 +419,18 @@ export class Ledger {
   admit(input: {
     tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string;
     slot?: { id: string; perInstall: number; global: number };
+    comparisonHash?: string;
   }): { installID: string } | Denial {
     const { route, reserveCents, limits, now, live = false, inFlight, slot } = input;
     const access = this.hostedSubject(input);
     if ("status" in access) return access;
     const { installID, googleAccount, pool, subject: { tier, plan, trial, holder, account: accountScope } } = access;
+    if (input.comparisonHash !== undefined && !this.sql.all(
+      "SELECT 1 FROM response_comparisons WHERE install_id = ? AND id_hash = ? AND returned_at > ?",
+      installID, input.comparisonHash, now - COMPARISON_EXPIRY,
+    ).length) {
+      return { status: 400, code: "comparison_not_owned", message: "This install doesn't own a recent response with that ID." };
+    }
     const day = utcDay(now);
     const overCap = (scope: string, cap: number) => {
       const spent = this.spent(scope, day);
@@ -1033,9 +1049,19 @@ export class Ledger {
    * the daily cap. `inFlight` frees the slot the call was admitted with, and
    * `slot` frees a Live admission whose session never opened.
    */
-  charge(input: { installID: string; cents: number; now: number; live?: boolean; inFlight?: string; slot?: string }): void {
+  charge(input: {
+    installID: string; cents: number; now: number; live?: boolean; inFlight?: string; slot?: string;
+    returnedResponse?: { idHash: string; returnedAt: number };
+  }): void {
     if (input.inFlight !== undefined) this.sql.all("DELETE FROM in_flight WHERE id = ?", input.inFlight);
     if (input.slot !== undefined) this.sql.all("DELETE FROM live_open WHERE slot = ? AND session_id IS NULL", input.slot);
+    if (input.returnedResponse) {
+      this.sql.all("INSERT OR REPLACE INTO response_comparisons (install_id, id_hash, returned_at) VALUES (?, ?, ?)",
+        input.installID, input.returnedResponse.idHash, input.returnedResponse.returnedAt);
+      this.sql.all(`DELETE FROM response_comparisons WHERE rowid IN (
+        SELECT rowid FROM response_comparisons WHERE install_id = ? ORDER BY returned_at DESC, rowid DESC LIMIT -1 OFFSET ?
+      )`, input.installID, COMPARISON_LIMIT);
+    }
     if (!Number.isFinite(input.cents) || input.cents === 0) return;
     const day = utcDay(input.now);
     const { account, tier } = this.subject(input.installID, input.now);
@@ -1046,6 +1072,10 @@ export class Ledger {
         "INSERT INTO spend (scope, day, cents) VALUES (?, ?, ?) ON CONFLICT (scope, day) DO UPDATE SET cents = cents + excluded.cents",
         scope, day, input.cents);
     }
+  }
+
+  pruneResponseComparisons(now: number): void {
+    this.sql.all("DELETE FROM response_comparisons WHERE returned_at <= ?", now - COMPARISON_EXPIRY);
   }
 
   setPaused(paused: boolean): void {
@@ -1137,7 +1167,7 @@ export class Ledger {
 export type LedgerClient = {
   [K in "register" | "registerSignedIn" | "admit" | "charge" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setAccountTier"
-    | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts"
+    | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts" | "pruneResponseComparisons"
     | "openLiveSession" | "endLiveSession" | "linkBillingInstall" | "billingCustomer" | "bindBillingCustomer"
     | "seenBillingEvent" | "billingState" | "billingManaged" | "billingSnapshot" | "recordBillingEvent"]:
     (...args: Parameters<Ledger[K]>) => Promise<ReturnType<Ledger[K]>>;

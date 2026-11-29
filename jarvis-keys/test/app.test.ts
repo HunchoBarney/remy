@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { createInstallAdmin, type InstallTier } from "../src/admin.ts";
 import { createApp, LIVE_CLIENT_EVENTS } from "../src/app.ts";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, RESPONSES_BOUNDS } from "../src/config.ts";
 import { Ledger, type LedgerClient, type Sql } from "../src/ledger.ts";
 
 const OPENAI_KEY = "sk-owner-openai-fixture";
@@ -29,7 +29,7 @@ function harness(vars: Record<string, string> = {}, options: {
     ([
       "register", "registerSignedIn", "admit", "charge", "setPaused", "setRevoked", "usage", "lookup", "checkHostedAccess", "setTier", "installState", "addTopup", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setAccountTier",
-      "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts",
+      "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts", "pruneResponseComparisons",
       "openLiveSession", "endLiveSession", "linkBillingInstall", "billingCustomer", "bindBillingCustomer",
       "seenBillingEvent", "billingState", "billingManaged", "billingSnapshot", "recordBillingEvent",
     ] as const).map((name) => [name, async (...args: any[]) => (local[name] as any)(...args)]),
@@ -2517,6 +2517,121 @@ describe("brain admin interface (KAR-213)", () => {
   });
 });
 
+describe("prompt-cache comparisons (KAR-371)", () => {
+  const responseID = (n: number) => `resp_${n.toString(16).padStart(48, "0")}`;
+  const request = (id: unknown) => ({ ...sol, prompt_cache_options: { comparison_response_id: id } });
+
+  it("accepts a comparison to the same install's earlier response and passes diagnostics through unchanged", async () => {
+    const h = harness();
+    const { installID, token } = await h.signedIn();
+    const baseline = responseID(1);
+    h.setReply(() => Response.json({ id: baseline, object: "response", usage: {} }));
+    const first = await h.request("/v1/responses", { token, body: sol });
+    expect(first.status).toBe(200);
+    expect((await body(first)).id).toBe(baseline);
+
+    const diagnostics = {
+      type: "cache_miss", reason: "tools_changed", cache_missed_tokens: 120, comparison_reusable_tokens: 512,
+    };
+    const raw = JSON.stringify({ id: responseID(2), object: "response", prompt_cache_diagnostics: diagnostics, usage: {} }, null, 2);
+    h.setReply(() => new Response(raw));
+    const options = { comparison_response_id: baseline, ttl: "30m", mode: "implicit" };
+    const response = await h.request("/v1/responses", { token, body: { ...sol, store: true, prompt_cache_options: options } });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(raw);
+    expect(h.calls[1].body).toMatchObject({ store: false, prompt_cache_options: options });
+    expect(h.db.prepare("SELECT install_id, id_hash FROM response_comparisons ORDER BY rowid").all()).toEqual([
+      { install_id: installID, id_hash: hashed(baseline) },
+      { install_id: installID, id_hash: hashed(responseID(2)) },
+    ]);
+  });
+
+  it("rejects another install's ID before a provider call or charge, even on the same account", async () => {
+    const h = harness();
+    const a = await h.signedIn();
+    const b = await h.register();
+    h.link(b.installID, `google:${a.installID}`);
+    h.setReply(() => Response.json({ id: responseID(1), usage: {} }));
+    expect((await h.request("/v1/responses", { token: a.token, body: sol })).status).toBe(200);
+    const charge = vi.spyOn(h.local, "charge");
+    const response = await h.request("/v1/responses", { token: b.token, body: request(responseID(1)) });
+    expect(response.status).toBe(400);
+    expect((await body(response)).error.code).toBe("comparison_not_owned");
+    expect(h.calls).toHaveLength(1);
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it("expires ownership one hour after the response, not after the last comparison", async () => {
+    const h = harness();
+    const { token } = await h.signedIn();
+    h.setReply(() => {
+      h.advance(2_000);
+      return Response.json({ id: responseID(1), usage: {} });
+    });
+    expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
+    h.advance(3_600_000 - 1);
+    h.setReply(() => Response.json({ id: responseID(2), usage: {} }));
+    expect((await h.request("/v1/responses", { token, body: request(responseID(1)) })).status).toBe(200);
+    h.advance(2);
+    const charge = vi.spyOn(h.local, "charge");
+    const expired = await h.request("/v1/responses", { token, body: request(responseID(1)) });
+    expect(expired.status).toBe(400);
+    expect((await body(expired)).error.code).toBe("comparison_not_owned");
+    expect(h.calls).toHaveLength(2);
+    expect(charge).not.toHaveBeenCalled();
+    await h.ledger.pruneResponseComparisons(h.now());
+    expect(h.db.prepare("SELECT id_hash FROM response_comparisons").all()).toEqual([{ id_hash: hashed(responseID(2)) }]);
+  });
+
+  it("refuses malformed comparison IDs and still rejects unknown cache options", async () => {
+    const h = harness();
+    const { token } = await h.signedIn();
+    const malformed = [null, 123, [responseID(1)], "resp_", `resp_${"g".repeat(48)}`, `chatcmpl_${"a".repeat(48)}`,
+      `resp_${"a".repeat(124)}`, `${responseID(1)}/`, `${responseID(1)}\n`];
+    const charge = vi.spyOn(h.local, "charge");
+    for (const invalid of [...malformed.map(request), {
+      ...sol, prompt_cache_options: { comparison_response_id: responseID(1), unknown: true },
+    }]) {
+      const response = await h.request("/v1/responses", { token, body: invalid });
+      expect(response.status).toBe(400);
+      expect((await body(response)).error.code).toBe("field_not_allowed");
+    }
+    expect(h.calls).toHaveLength(0);
+    expect(charge).not.toHaveBeenCalled();
+  });
+
+  it("does not grant ownership from a provider error body", async () => {
+    const h = harness();
+    const { token } = await h.signedIn();
+    const id = responseID(1);
+    h.setReply(() => Response.json({ id, error: { code: "bad_request" } }, { status: 400 }));
+    expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(400);
+    const response = await h.request("/v1/responses", { token, body: request(id) });
+    expect(response.status).toBe(400);
+    expect((await body(response)).error.code).toBe("comparison_not_owned");
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("keeps only the newest 64 IDs per install, including when responses share a timestamp", async () => {
+    const h = harness({ RESPONSES_PER_MINUTE: "80" });
+    const { installID, token } = await h.signedIn();
+    const other = await h.signedIn();
+    h.setReply(() => Response.json({ id: responseID(0), usage: {} }));
+    expect((await h.request("/v1/responses", { token: other.token, body: sol })).status).toBe(200);
+    for (let n = 1; n <= 65; n++) {
+      h.setReply(() => Response.json({ id: responseID(n), usage: {} }));
+      expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
+    }
+    expect(h.db.prepare("SELECT id_hash FROM response_comparisons WHERE install_id = ? ORDER BY rowid").all(installID))
+      .toEqual(Array.from({ length: 64 }, (_, i) => ({ id_hash: hashed(responseID(i + 2)) })));
+    const evicted = await h.request("/v1/responses", { token, body: request(responseID(1)) });
+    expect(evicted.status).toBe(400);
+    expect((await body(evicted)).error.code).toBe("comparison_not_owned");
+    h.setReply(() => Response.json({ usage: {} }));
+    expect((await h.request("/v1/responses", { token: other.token, body: request(responseID(0)) })).status).toBe(200);
+  });
+});
+
 describe("prompt-cache writes and the Responses body (KAR-262)", () => {
   const cents = async (h: ReturnType<typeof harness>, installID: string) =>
     (await body(await h.admin("/admin/usage", "GET"))).top.find((row: { installID: string }) => row.installID === installID)?.cents;
@@ -2558,6 +2673,23 @@ describe("prompt-cache writes and the Responses body (KAR-262)", () => {
     } }));
     expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
     expect(await cents(h, installID)).toBe(6 + 200);
+  });
+
+  it.each([["30m", 1.25], ["12h", 2.5]] as const)("forwards a nested %s breakpoint and holds and settles at its write rate", async (ttl, rate) => {
+    const h = harness({ RESPONSES_RESERVE_CENTS: "0" });
+    const { installID, token } = await h.signedIn();
+    const input = [{ role: "developer", content: [{ type: "input_text", text: "guide", prompt_cache_breakpoint: { ttl } }] }];
+    const request = { ...sol, input };
+    let held = 0;
+    h.setReply(() => {
+      held = h.local.usage(h.now()).globalCents;
+      return Response.json({ usage: { input_tokens: 1000, input_tokens_details: { cache_write_tokens: 1000 }, output_tokens: 0 } });
+    });
+    expect((await h.request("/v1/responses", { token, body: request })).status).toBe(200);
+    expect(h.calls[0].body.input).toEqual(input);
+    const bytes = Buffer.byteLength(JSON.stringify(request));
+    expect(held).toBeCloseTo(((bytes + RESPONSES_BOUNDS.overheadTokens) * 200 * rate + 1000 * 1000) / 1e6);
+    expect(await cents(h, installID)).toBeCloseTo(1000 * 200 * rate / 1e6);
   });
 
   it("reserves every input token as a cache write, at 2.5x when the request can write a 12-hour entry", async () => {
