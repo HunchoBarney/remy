@@ -128,7 +128,7 @@ export function Proactive({ limit = 3, cards }: { limit?: number; cards?: boolea
       title="From Remy"
       action={!cards && sourced.length > limit ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => setAll(!all)}>{all ? "Show fewer" : `All ${sourced.length}`}</Button> : undefined}
     >
-      <ul className={cn(cards && "grid grid-cols-3 gap-2 px-3")}>
+      <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (
             <motion.li key={s.id} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
