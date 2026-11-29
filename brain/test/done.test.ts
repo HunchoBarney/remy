@@ -63,7 +63,7 @@ test("a false done over an unconfirmed click is checked, and the failed check se
   assert.match(JSON.stringify(inputs[1].at(-1)), /Read the window first with get_window_state\. Never repeat a step whose effect is already visible/);
   assert.match(JSON.stringify(inputs[1].at(-1)), /still reads on/);
   assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state", "press_key", "get_window_state"]);
-  assert.deepEqual(calls[1].args, { pid: 501, window_id: 77 });
+  assert.deepEqual(calls[1].args, { pid: 501, window_id: 77, include_screenshot: false });
 });
 
 test("a done that fails its check twice is spoken as not confirmed, never as done", async () => {
@@ -112,6 +112,61 @@ test("a check that passes keeps the reply, and the checker sees the request and 
   assert.match(sent, /value=on/);
   assert.doesNotMatch(sent, /Done, captions are off/);
   assert.equal(bodies[0].reasoning.effort, "low");
+});
+
+test("a successful one-click batch reuses its own window observation, but still requires a goal check", async () => {
+  const { node, calls } = mac();
+  const next = node.call;
+  const observed = 'window_id=77 pid=501 elements=1 snapshot_id=s00000002\n\n[1] AXHeading "Project Atlas"';
+  node.call = async (tool, args) => {
+    const result = await next(tool, args);
+    return tool === "run_steps" ? { ok: true, text: `run_steps: 1/1 steps ok\n1. click ok\nobservation: get_window_state ok (below)\n${observed}` } : result;
+  };
+  const request = "go back to Project Atlas";
+  const turn = new Turn(node, request);
+  const { client, bodies } = model({ achieved: true, evidence: "the Project Atlas heading is visible" });
+  const { run } = agent(turn, { steps: [
+    ["run_steps", { pid: 501, window_id: 77, steps: [{ click: { element_token: "s1:4" } }], observe: { query: "Project Atlas" } }],
+    ["list_windows", {}],
+  ], reply: "Project Atlas is open." });
+  assert.equal(await checkedRun(turn, run, [user(request)], windowCheck(client, "sol", turn, request)), "Project Atlas is open.");
+  assert.deepEqual(calls.map((c) => c.tool), ["run_steps", "list_windows"]);
+  assert.equal(bodies.length, 1);
+  assert.match(JSON.stringify(bodies[0].input), /AXHeading/);
+  assert.doesNotMatch(JSON.stringify(bodies[0].input), /1\/1 steps ok/);
+});
+
+test("a partial, failed, or different-window observation cannot skip a fresh read", async () => {
+  const base = { pid: 501, window_id: 77, steps: [{ tool: "click", args: { element_token: "s1:4" } }], observe: { query: "Project Atlas" } };
+  const header = "run_steps: 1/1 steps ok\n1. click ok\n";
+  const observed = 'window_id=77 pid=501 elements=1 snapshot_id=s00000002\n\n[1] AXHeading "Project Atlas"';
+  const done = "observation: get_window_state ok (below)\n" + observed;
+  const request = "go back to Project Atlas";
+  for (const [args, text, firstCheck] of [
+    [base, header + done, true],
+    [{ ...base, observe: { window_id: 78 } }, header + done, false],
+    [base, header + done.replace("window_id=77", "window_id=78"), false],
+    [{ ...base, steps: [{ click: { role: "AXLink", name: "Project Atlas" }, wait_for: { pid: 501, window_id: 78, text: "Projects" } }], observe: { pid: 501, window_id: 77 } }, header + done, false],
+    [{ ...base, steps: [{ click: { pid: 501, element_token: "s1:4" } }] }, header + done, false],
+    [{ ...base, steps: [{ click: { x: 100, y: 100 } }] }, header + done, false],
+    [base, header + "observation: no change since latest (below)\n" + observed, false],
+    [base, header + "observation: get_window_state ERROR: no window\n" + observed, false],
+    [base, header + "observation: get_window_state ok (below)\n", false],
+  ] as const) {
+    const { node, calls } = mac();
+    const next = node.call;
+    node.call = async (tool, args) => {
+      const result = await next(tool, args);
+      return tool === "run_steps" ? { ok: true, text } : result;
+    };
+    const turn = new Turn(node, request);
+    const falseVerdict = { achieved: false, evidence: "the result isn't visible" };
+    const { client, bodies } = model(...(firstCheck ? [falseVerdict] : []), { achieved: true, evidence: "fresh window confirms it" });
+    const { run } = agent(turn, { steps: [["run_steps", args]], reply: "Project Atlas is open." });
+    assert.equal(await checkedRun(turn, run, [user(request)], windowCheck(client, "sol", turn, request)), "Project Atlas is open.");
+    assert.deepEqual(calls.map((c) => c.tool), ["run_steps", "get_window_state"]);
+    assert.equal(bodies.length, firstCheck ? 2 : 1);
+  }
 });
 
 test("a reply that says it couldn't, or asks a question, claims nothing and isn't checked", async () => {
@@ -210,7 +265,7 @@ test("a write by element_token alone is checked on the window its token was read
   const { run } = agent(turn, { steps: [["get_window_state", { pid: 501, window_id: 77 }], ["click", { element_token: "s1:4" }]], reply: "Done." });
   assert.equal(await checkedRun(turn, run, [user(ASKED)], windowCheck(client, "sol", turn, ASKED)), "Done.");
   assert.equal(bodies.length, 1);
-  assert.deepEqual(calls.at(-1), { tool: "get_window_state", args: { pid: 501, window_id: 77 } });
+  assert.deepEqual(calls.at(-1), { tool: "get_window_state", args: { pid: 501, window_id: 77, include_screenshot: false } });
 });
 
 test("a done that names a state turned off is still a claim, and gets checked", () => {
