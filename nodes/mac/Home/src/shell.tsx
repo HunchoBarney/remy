@@ -206,7 +206,7 @@ export function Shell({ native }: { native: boolean }) {
 
   return (
     <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
-      {(view === "home" || view === "devices") && <HomeDither />}
+      {(view === "home" || view === "devices" || view === "settings") && <HomeDither calm={view === "settings"} />}
       <Sidebar view={view} go={setView} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>

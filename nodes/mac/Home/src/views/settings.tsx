@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import NumberFlow from "@number-flow/react"
-import { AudioLines, CalendarDays, Camera, Check, Gauge, Hand, Info, LayoutGrid, ListChecks, Lock, MapPin, Mic, MonitorSmartphone, PersonStanding, ScreenShare, Search, Settings2, UserRound, WifiOff, Workflow, type LucideIcon } from "lucide-react"
+import { ArrowRight, CalendarDays, Camera, Check, Hand, ListChecks, MapPin, Mic, PersonStanding, ScreenShare, WifiOff, Workflow, type LucideIcon } from "lucide-react"
 import { AnimatePresence, motion } from "motion/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
@@ -27,8 +27,8 @@ import type { View } from "@/shell"
 export function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="mb-6">
-      <h2 className="mb-1.5 px-1 text-[11.5px] font-semibold text-muted-foreground">{title}</h2>
-      <div className="divide-y rounded-[14px] border bg-card">{children}</div>
+      <h2 className="mb-1 flex h-7 items-center px-3 text-small font-medium text-muted-foreground">{title}</h2>
+      <div className="divide-y rounded-[16px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)]">{children}</div>
     </section>
   )
 }
@@ -47,16 +47,16 @@ export function Row({ label, hint, morph, children }: { label: string; hint?: Re
 
 export type SettingsSection = "account" | "plan" | "voice" | "permissions" | "apps" | "devices" | "privacy" | "general" | "about"
 
-const sections: { id: SettingsSection; label: string; icon: LucideIcon; tint: string; blurb: string; keywords: string }[] = [
-  { id: "account", label: "Account", icon: UserRound, tint: "bg-zinc-500", blurb: "Who's signed in on this Mac, and which home it belongs to.", keywords: "sign out invite email home name" },
-  { id: "plan", label: "Plan and usage", icon: Gauge, tint: "bg-blue-500", blurb: "Your plan, what you've used this month, and when it resets.", keywords: "beta billing limits usage upgrade subscription tasks" },
-  { id: "voice", label: "Voice", icon: AudioLines, tint: "bg-pink-500", blurb: "How you talk to Remy.", keywords: "hey remy wake listen sounds chime microphone shortcut keyboard" },
-  { id: "permissions", label: "Permissions", icon: Hand, tint: "bg-sky-500", blurb: "What macOS lets Remy use on this Mac.", keywords: "microphone accessibility screen recording automation location calendar reminders camera allow privacy" },
-  { id: "apps", label: "Apps", icon: LayoutGrid, tint: "bg-violet-500", blurb: "Accounts Remy can read and act in.", keywords: "connected gmail slack notion muted needs you disconnect reconnect" },
-  { id: "devices", label: "Devices", icon: MonitorSmartphone, tint: "bg-teal-500", blurb: "Your other computers, your phone and your TV.", keywords: "iphone pc windows tv link" },
-  { id: "privacy", label: "Privacy", icon: Lock, tint: "bg-indigo-500", blurb: "What Remy keeps, and how to clear it.", keywords: "memory learning forget delete crash reports remove uninstall data" },
-  { id: "general", label: "General", icon: Settings2, tint: "bg-zinc-500", blurb: "Appearance, startup and the small things.", keywords: "appearance dark light theme login startup pause floating menu bar location suggestions labs eyes" },
-  { id: "about", label: "About and Help", icon: Info, tint: "bg-zinc-500", blurb: "Version, updates and getting help.", keywords: "version update feedback logs export whats new help" },
+const sections: { id: SettingsSection; label: string; group: number; blurb: string }[] = [
+  { id: "account", label: "Account", group: 0, blurb: "Who's signed in on this Mac, and which home it belongs to." },
+  { id: "plan", label: "Plan and usage", group: 0, blurb: "Your plan, what you've used this month, and when it resets." },
+  { id: "voice", label: "Voice", group: 1, blurb: "How you talk to Remy." },
+  { id: "permissions", label: "Permissions", group: 1, blurb: "What macOS lets Remy use on this Mac." },
+  { id: "apps", label: "Apps", group: 1, blurb: "Accounts Remy can read and act in." },
+  { id: "devices", label: "Devices", group: 1, blurb: "Your other computers, your phone and your TV." },
+  { id: "privacy", label: "Privacy", group: 2, blurb: "What Remy keeps, and how to clear it." },
+  { id: "general", label: "General", group: 2, blurb: "Appearance, startup and the small things." },
+  { id: "about", label: "About and Help", group: 3, blurb: "Version, updates and getting help." },
 ]
 
 const notes = import.meta.glob("../../../release-notes/*.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>
@@ -67,19 +67,11 @@ function initials(name: string) {
   return (first(words[0] ?? "") + (words.length > 1 ? first(words[words.length - 1]) : "")).toUpperCase() || "?"
 }
 
-function Tile({ id, size = "sm" }: { id: SettingsSection; size?: "sm" | "lg" }) {
-  const { settings } = useRemyState()
-  const s = sections.find((x) => x.id === id)!
-  const account = id === "account" && size === "sm" ? settings?.account : undefined
-  if (account) return <span aria-hidden className="grid size-[22px] shrink-0 place-items-center rounded-full bg-gradient-to-b from-zinc-400 to-zinc-500 text-[9px] font-semibold text-white">{initials(account.name)}</span>
-  return <span aria-hidden className={cn("grid shrink-0 place-items-center text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.2)]", size === "lg" ? "size-10 rounded-[11px]" : "size-[22px] rounded-[6px]", s.tint)}><s.icon className={size === "lg" ? "size-5" : "size-3.5"} strokeWidth={2} /></span>
-}
-
 function Confirm({ label, title, text, action, onConfirm, destructive = true }: { label: string; title: string; text: string; action: string; onConfirm: () => void; destructive?: boolean }) {
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button size="xs" variant="outline" className={cn("shrink-0 rounded-full px-2.5", destructive && "text-destructive")}>{label}</Button>
+        <Button size="xs" variant="pill" className={cn("shrink-0 rounded-full px-2.5", destructive && "text-destructive")}>{label}</Button>
       </AlertDialogTrigger>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
@@ -111,7 +103,7 @@ function Account() {
   )
   return (
     <>
-      <div className="mb-6 flex items-center gap-4 rounded-[14px] border bg-card px-4 py-4">
+      <div className="mb-6 flex items-center gap-4 rounded-[16px] border bg-card px-4 py-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
         <span aria-hidden className="grid size-12 shrink-0 place-items-center rounded-full bg-gradient-to-b from-zinc-400 to-zinc-500 text-[17px] font-semibold text-white">{initials(a.name)}</span>
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold tracking-[-0.01em]">{a.name}</p>
@@ -141,7 +133,7 @@ function Plan() {
     <Group title="Plan">
       <Row label={billing?.grant_source === "beta" ? "Beta access" : billing?.state === "free" ? "Free" : "Test billing"}
         hint={billing?.grant_source === "beta" ? "Your beta limits still apply" : billing?.state === "free" ? "No active subscription" : "Checking plan status…"}>
-        <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={open}>See plans</Button>
+        <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={open}>See plans</Button>
       </Row>
     </Group>
   ) : (
@@ -171,7 +163,7 @@ function Plan() {
               <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground tabular">{status}</p>
             </div>
             <NumberFlow value={percent} suffix="%" className="text-[15px] font-semibold tracking-[-0.01em] tabular" aria-label={percent + "% used"} />
-            <Button size="xs" variant={upgrade ? "default" : "outline"} className="rounded-full px-2.5" onClick={open}>{testBilling ? "Manage plan" : upgrade ? "Upgrade" : "Change plan"}</Button>
+            <Button size="xs" variant={upgrade ? "default" : "pill"} className="rounded-full px-2.5" onClick={open}>{testBilling ? "Manage plan" : upgrade ? "Upgrade" : "Change plan"}</Button>
           </div>
           <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
             <motion.div
@@ -262,7 +254,7 @@ function Permissions() {
               ) : waiting ? (
                 <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-muted-foreground"><Spinner className="size-3" /> Waiting for macOS</span>
               ) : (
-                <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => { setAsked((a) => [...a, p.app]); client.send({ type: "permission.request", app: p.app }, "settings") }}>Allow…</Button>
+                <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => { setAsked((a) => [...a, p.app]); client.send({ type: "permission.request", app: p.app }, "settings") }}>Allow…</Button>
               )}
             </Row>
           )
@@ -295,12 +287,12 @@ function Apps() {
             {a.status === "connected" ? (
               <Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "apps.disconnect", slug: a.slug }, "settings")}>Disconnect</Button>
             ) : (
-              <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "apps.connect", slug: a.slug }, "settings")}>Reconnect</Button>
+              <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "apps.connect", slug: a.slug }, "settings")}>Reconnect</Button>
             )}
           </Row>
         ))}
         <div className="px-3.5 py-2.5">
-          <Button size="sm" variant="outline" className="rounded-full px-3" onClick={() => setAdding(true)}>Add an app…</Button>
+          <Button size="sm" variant="pill" className="rounded-full px-3" onClick={() => setAdding(true)}>Add an app…</Button>
         </div>
       </Group>
       <AppBrowser open={adding} onOpenChange={setAdding} />
@@ -318,38 +310,25 @@ function Apps() {
   )
 }
 
-const tvSetup = { kind: "tv", id: "setup" } as const
-
 function Devices({ go }: { go?: (view: View) => void }) {
   const client = useClient()
   const { devices, settings } = useRemyState()
+  const others = devices?.filter((d) => !d.this) ?? []
   return (
-    <>
-      <Group title="Your devices">
-        {devices === null ? (
-          <div className="flex items-center gap-3 px-3.5 py-3.5"><Skeleton className="h-3 w-48" /></div>
-        ) : (
-          <Row label={devices.length <= 1 ? "Just this Mac" : devices.length + " devices"} hint={devices.length > 1 ? devices.map((d) => d.name).join(", ") : "Add your iPhone, a PC or another Mac to ask Remy from there."}>
-            {go && <Button size="xs" variant="outline" className="shrink-0 rounded-full px-3" onClick={() => go("devices")}>{devices.length > 1 ? "Open Devices" : "Add a Device…"}</Button>}
-          </Row>
-        )}
-      </Group>
-      {settings?.tv && (
-        <Group title="TV">
-          <Row label="Control my TV" hint="Remy can play, pause and change the volume on a TV on this network.">
-            <Switch checked={settings.tv.on} onCheckedChange={(on) => client.send({ type: "tv.settings", on }, "settings")} aria-label="Control my TV" />
-          </Row>
-          {settings.tv.on && (
-            <Row label={settings.tv.tv?.name ?? "No TV yet"} hint={settings.tv.tv?.host} morph={morphId(tvSetup)}>
-              <span className="flex shrink-0 gap-1">
-                {settings.tv.tv && <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" aria-label={"Forget " + settings.tv.tv.name} onClick={() => client.send({ type: "tv.forget" }, "settings")}>Forget</Button>}
-                <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={() => openDetail(tvSetup)}>{settings.tv.tv ? "Change…" : "Set up…"}</Button>
-              </span>
-            </Row>
-          )}
-        </Group>
+    <Group title="Your devices">
+      {devices === null ? (
+        <div className="flex items-center px-3.5 py-4"><Skeleton className="h-3 w-48" /></div>
+      ) : (
+        <Row label={others.length ? devices.length + " devices" : "Just this Mac"} hint={others.length ? devices.map((d) => d.name).join(", ") : "Add your iPhone, a PC or another Mac to ask Remy from there."}>
+          {go && <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => go("devices")}>{others.length ? "Open Devices" : "Add a Device"} <ArrowRight className="size-3" /></Button>}
+        </Row>
       )}
-    </>
+      {settings?.tv && (
+        <Row label="Control my TV" hint={settings.tv.tv ? settings.tv.tv.name + " is set up in Devices." : "Set up your TV in Devices."}>
+          <Switch checked={settings.tv.on} onCheckedChange={(on) => client.send({ type: "tv.settings", on }, "settings")} aria-label="Control my TV" />
+        </Row>
+      )}
+    </Group>
   )
 }
 
@@ -364,7 +343,7 @@ function Privacy({ go }: { go?: (view: View) => void }) {
           <Switch checked={learning} onCheckedChange={(on) => client.send({ type: "memory.learning", on }, "settings")} aria-label="Learn from conversations" />
         </Row>
         <Row label="What Remy remembers" hint={facts.length ? facts.length + (facts.length === 1 ? " fact" : " facts") + ". See, edit or forget each one." : "See, edit or forget each fact."}>
-          {go && <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => go("memory")}>Open Memory</Button>}
+          {go && <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => go("memory")}>Open Memory</Button>}
         </Row>
         <Row label="Forget everything" hint="Deletes every fact and your whole chat history. You can't undo this.">
           <Confirm label="Forget…" title="Forget everything?" text="Remy forgets every fact and deletes your whole chat history. You can't undo this." action="Forget Everything" onConfirm={() => client.send({ type: "memory.forget", ids: "all" }, "settings")} />
@@ -405,7 +384,7 @@ function Look({ kind }: { kind: (typeof looks)[number][0] }) {
 function General() {
   const client = useClient()
   const set = useSet()
-  const { settings, paused, place, proactive } = useRemyState()
+  const { settings, place, proactive } = useRemyState()
   const { theme, setTheme } = useTheme()
   if (!settings) return null
   const login = settings.login ?? "off"
@@ -424,16 +403,13 @@ function General() {
       <Group title="Startup">
         <Row label="Open at login" hint={login === "approval" ? "Waiting for your OK in System Settings → General → Login Items." : undefined}>
           {login === "approval" ? (
-            <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "open", target: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" }, "settings")}>Open Login Items…</Button>
+            <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "open", target: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" }, "settings")}>Open Login Items…</Button>
           ) : (
             <Switch checked={login === "on"} onCheckedChange={(on) => set("login", on)} aria-label="Open at login" />
           )}
         </Row>
       </Group>
       <Group title="While Remy runs">
-        <Row label="Pause Remy" hint="Stops listening and working until you resume.">
-          <Switch checked={paused} onCheckedChange={(on) => client.send({ type: "pause", on }, "pause")} aria-label="Pause Remy" />
-        </Row>
         <Row label="Show Remy on screen" hint="The little Remy that shows what it's doing while it works.">
           <Switch checked={settings.floating ?? true} onCheckedChange={(on) => set("floating", on)} aria-label="Show Remy on screen" />
         </Row>
@@ -443,7 +419,7 @@ function General() {
       </Group>
       <Group title="Location">
         <Row label={!place ? "Not set" : place.source === "ip" ? "Near " + place.city : place.city} hint={place?.source === "ip" ? "Approximate, from your network. Set a city for exact weather." : place?.source === "mac" ? "From this Mac's location." : "Used for weather and travel times."}>
-          <PlacePicker><Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5">{place?.source === "set" ? "Change…" : "Set City…"}</Button></PlacePicker>
+          <PlacePicker><Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5">{place?.source === "set" ? "Change…" : "Set City…"}</Button></PlacePicker>
         </Row>
       </Group>
       {proactive && (
@@ -484,11 +460,11 @@ function General() {
           </Row>
           {settings.eyes.on && settings.eyes.camera !== "unavailable" && (settings.eyes.camera === "denied" ? (
             <Row label="Camera">
-              <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "permission.request", app: "Camera" }, "settings")}>Allow…</Button>
+              <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "permission.request", app: "Camera" }, "settings")}>Allow…</Button>
             </Row>
           ) : (
             <Row label="Calibration">
-              <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "eyes.calibrate" }, "settings")}>{settings.eyes.calibrated ? "Recalibrate" : "Calibrate"}</Button>
+              <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "eyes.calibrate" }, "settings")}>{settings.eyes.calibrated ? "Recalibrate" : "Calibrate"}</Button>
             </Row>
           ))}
         </Group>
@@ -507,7 +483,7 @@ function About() {
   const whatsNew = (v && notes["../../../release-notes/" + v.version + ".md"]?.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2))) ?? []
   return (
     <>
-      <div className="mb-6 flex flex-col items-center rounded-[14px] border bg-card px-4 pt-6 pb-5 text-center">
+      <div className="mb-6 flex flex-col items-center rounded-[16px] border bg-card px-4 pt-6 pb-5 text-center shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
         <RemyMark size={56} />
         <p className="mt-3 text-[17px] font-semibold tracking-[-0.01em]">Remy</p>
         {v && <p className="mt-0.5 text-[12px] text-muted-foreground tabular">Version {v.version} ({v.build})</p>}
@@ -527,7 +503,7 @@ function About() {
                   <Button size="xs" className="rounded-full px-2.5" onClick={check}>Update…</Button>
                 </>
               ) : (
-                <Button size="xs" variant="outline" className="rounded-full px-2.5" onClick={check}>Check for Updates</Button>
+                <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={check}>Check for Updates</Button>
               )}
             </motion.div>
           </AnimatePresence>
@@ -542,10 +518,10 @@ function About() {
       )}
       <Group title="Help">
         <Row label="Send feedback" hint="Tell the Remy team what's working and what isn't.">
-          <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => setFeedback(true)}>Send…</Button>
+          <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => setFeedback(true)}>Send…</Button>
         </Row>
         <Row label="Export logs" hint="Saves Remy's recent logs as a zip in Downloads. Look through it before you share it.">
-          <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => { client.send({ type: "logs.export" }, "settings"); toast("Saving Remy's logs to Downloads") }}>Export…</Button>
+          <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => { client.send({ type: "logs.export" }, "settings"); toast("Saving Remy's logs to Downloads") }}>Export…</Button>
         </Row>
       </Group>
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
@@ -557,7 +533,6 @@ export function SettingsView({ go, section }: { go?: (view: View) => void; secti
   const client = useClient()
   const { settings, errors, features } = useRemyState()
   const [current, setCurrent] = useState<SettingsSection>(section ?? "account")
-  const [query, setQuery] = useState("")
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => { if (section) setCurrent(section) }, [section])
   useEffect(() => {
@@ -574,56 +549,38 @@ export function SettingsView({ go, section }: { go?: (view: View) => void; secti
     window.addEventListener("focus", refresh)
     return () => { window.clearInterval(interval); window.removeEventListener("focus", refresh) }
   }, [client, usageReady, testBilling])
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const shown = sections.filter((s) => words.every((w) => (s.label + " " + s.keywords).toLowerCase().includes(w)))
   const pick = (id: SettingsSection) => {
     setCurrent(id)
     root.current?.closest(".overflow-y-auto")?.scrollTo({ top: 0 })
   }
   const meta = sections.find((s) => s.id === current)!
   return (
-    <div ref={root} className="@container mx-auto w-full max-w-[860px] px-8 pt-2 pb-10">
-      <div className="flex gap-8 @max-[640px]:flex-col @max-[640px]:gap-4">
-        <nav aria-label="Settings sections" className="sticky top-2 z-10 w-[196px] shrink-0 self-start @max-[640px]:static @max-[640px]:w-full">
-          <label className="mb-2 flex h-7 items-center gap-1.5 rounded-[8px] bg-muted px-2 text-muted-foreground focus-within:ring-2 focus-within:ring-blue/40 @max-[640px]:hidden">
-            <Search className="size-3.5 shrink-0" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && shown[0]) { pick(shown[0].id); setQuery("") } if (e.key === "Escape") setQuery("") }}
-              placeholder="Search"
-              aria-label="Search settings"
-              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground"
-            />
-          </label>
-          <ul className="space-y-px @max-[640px]:flex @max-[640px]:gap-1 @max-[640px]:space-y-0 @max-[640px]:overflow-x-auto @max-[640px]:pb-1">
-            {shown.map((s) => (
-              <li key={s.id} className="@max-[640px]:shrink-0">
+    <div ref={root} className="@container mx-auto w-full max-w-[800px] px-8 pt-2 pb-10">
+      <div className="flex gap-10 @max-[620px]:flex-col @max-[620px]:gap-5">
+        <nav aria-label="Settings sections" className="sticky top-2 z-10 w-[148px] shrink-0 self-start pt-1 @max-[620px]:static @max-[620px]:w-full @max-[620px]:pt-0">
+          <ul className="flex flex-col @max-[620px]:flex-row @max-[620px]:flex-wrap @max-[620px]:gap-1">
+            {sections.map((s, i) => (
+              <li key={s.id} className={cn(i > 0 && s.group !== sections[i - 1].group && "mt-3 @max-[620px]:mt-0")}>
                 <button
                   onClick={() => pick(s.id)}
                   aria-current={current === s.id ? "page" : undefined}
-                  className={cn("flex w-full items-center gap-2.5 rounded-[8px] px-2 py-[5px] text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-blue/40", current === s.id ? "bg-foreground/[0.07] font-medium dark:bg-white/[0.09]" : "hover:bg-foreground/[0.04]")}
+                  className={cn("flex h-7 w-full items-center rounded-lg px-2.5 text-left text-[13px] whitespace-nowrap outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/60", current === s.id ? "bg-foreground/[0.06] font-medium text-foreground dark:bg-white/[0.08]" : "text-muted-foreground hover:text-foreground")}
                 >
-                  <Tile id={s.id} />
-                  <span className="truncate">{s.id === "account" && settings?.account ? settings.account.name : s.label}</span>
+                  {s.label}
                 </button>
               </li>
             ))}
-            {shown.length === 0 && <li className="px-2 py-1.5 text-[12px] text-muted-foreground">No settings match “{query}”.</li>}
           </ul>
         </nav>
-        <div className="min-w-0 max-w-[560px] flex-1">
-          <header className="mb-5 flex items-center gap-3">
-            <Tile id={current} size="lg" />
-            <div className="min-w-0">
-              <h1 className="text-[20px] leading-[26px] font-semibold tracking-[-0.015em]">{meta.label}</h1>
-              <p className="text-[12.5px] text-muted-foreground">{meta.blurb}</p>
-            </div>
+        <div className="min-w-0 max-w-[580px] flex-1">
+          <header className="mb-5 px-1">
+            <h1 className="text-[20px] leading-[26px] font-semibold tracking-[-0.015em]">{meta.label}</h1>
+            <p className="mt-0.5 text-[12.5px] text-muted-foreground">{meta.blurb}</p>
           </header>
           <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
           {errors.settings && <div className="h-4" />}
           {!settings ? (
-            <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[14px]" />)}</div>
+            <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[16px]" />)}</div>
           ) : (
             <>
               {current === "account" && <Account />}
