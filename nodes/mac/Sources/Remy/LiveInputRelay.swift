@@ -45,6 +45,7 @@ final class LiveInputRelay: @unchecked Sendable {
     let maxBehind: Double
 
     private struct State {
+        var inputBeganAt: TimeInterval?
         var ring: [Float] = []
         var ringEnd: TimeInterval = 0
         var queue: [Float] = []
@@ -72,9 +73,11 @@ final class LiveInputRelay: @unchecked Sendable {
     }
 
     /// Microphone samples whose last one was heard at `end` (systemUptime).
-    func write(_ samples: UnsafeBufferPointer<Float>, endingAt end: TimeInterval) {
+    @discardableResult
+    func write(_ samples: UnsafeBufferPointer<Float>, endingAt end: TimeInterval) -> Bool {
         let level = Self.rms(samples)
-        lock.withLock { state in
+        return lock.withLock { state in
+            guard let began = state.inputBeganAt, end - Double(samples.count) / sampleRate >= began else { return false }
             if state.capturing {
                 if level >= Self.speechThreshold(state.floor) {
                     state.spoken += samples.count
@@ -94,6 +97,7 @@ final class LiveInputRelay: @unchecked Sendable {
             if state.ring.count > ringLength { state.ring.removeFirst(state.ring.count - ringLength) }
             state.ringEnd = end
             state.floor = level < state.floor ? level : state.floor * 1.002 + 0.000_001
+            return true
         }
     }
 
@@ -175,14 +179,12 @@ final class LiveInputRelay: @unchecked Sendable {
         }
     }
 
-    /// The microphone stopped: also drops the ring, so nothing heard before
-    /// it stopped reaches a wake after it starts again.
+    func beginInput(at uptime: TimeInterval) {
+        lock.withLock { $0 = State(inputBeganAt: uptime) }
+    }
+
     func forget() {
-        stop()
-        lock.withLock { state in
-            state.ring = []
-            state.ringEnd = 0
-        }
+        lock.withLock { $0 = State() }
     }
 
     /// Stops capturing and sending; the input track hears silence again.

@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import EventKit
 
 /// What the Home window says and hears. Brain messages pass through
@@ -231,7 +232,7 @@ final class HomeLink {
             settingsChanged()
             ok(id)
         case "wake.settings":
-            guard let on = message["on"] as? Bool else { return }
+            guard let on = Self.wakeSetting(message["on"]) else { return }
             setWake?(on)
             settingsChanged()
             ok(id)
@@ -323,6 +324,11 @@ final class HomeLink {
 
     private func ok(_ id: String) {
         window.send(["type": "ok", "id": id])
+    }
+
+    static func wakeSetting(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 
     private var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
