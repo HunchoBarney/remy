@@ -43,12 +43,13 @@ function Download() {
               Download for Mac
             </a>
           ) : (
-            <span
-              aria-disabled="true"
-              className="inline-flex h-12 items-center rounded-full border border-border px-6 font-medium text-fg-muted"
+            <button
+              type="button"
+              disabled
+              className="inline-flex h-12 cursor-not-allowed items-center rounded-full bg-bg-raised px-6 font-medium text-fg-muted opacity-65"
             >
-              Download for Mac
-            </span>
+              Mac download unavailable
+            </button>
           )}
           {windows.ready ? (
             <a
@@ -68,17 +69,35 @@ function Download() {
           <span className="text-fg-muted">
             {ready
               ? `${siteConfig.macOS} or later`
-              : "The first beta build is on its way. Invited testers get an email when it’s ready."}
+              : "Invited Mac testers get an email when the build is ready."}
           </span>
         </div>
-        <p className="mt-4 text-sm text-fg-muted">
-          The Windows beta is for invited testers only. On first launch, enter
-          the invite code we sent you, or the 6-character code from Remy on your
-          Mac. It isn&rsquo;t signed yet, so Windows shows &ldquo;Windows
-          protected your PC&rdquo;: choose More info, then Run anyway. If you
-          see any other warning, or the SHA-256 doesn&rsquo;t match the one we
-          sent you, stop and don&rsquo;t run it.
-        </p>
+        {windows.ready && (
+          <section className="mt-6 text-sm text-fg-muted">
+            <h2 className="font-semibold text-fg">
+              Before you install on Windows
+            </h2>
+            <p className="mt-2">
+              The Windows beta is for invited testers only. Before opening the
+              installer, run this in PowerShell from your Downloads folder:
+            </p>
+            <code className="mt-2 block rounded-md bg-bg-raised px-3 py-2">
+              {`Get-FileHash .\\${windows.filename} -Algorithm SHA256`}
+            </code>
+            <p className="mt-2">The SHA-256 must match:</p>
+            <code className="mt-2 block break-all rounded-md bg-bg-raised px-3 py-2">
+              {windows.sha256}
+            </code>
+            <p className="mt-2">
+              If the hash doesn&rsquo;t match, don&rsquo;t run the installer. It
+              isn&rsquo;t signed yet, so Windows may show &ldquo;Windows
+              protected your PC.&rdquo; If the hash matches and that&rsquo;s the
+              only warning, choose More info, then Run anyway. Stop if you see
+              any other warning. On first launch, enter the invite code we sent
+              you.
+            </p>
+          </section>
+        )}
         <p className="mt-4 text-sm">
           <Link to="/pricing" className="underline underline-offset-4">
             See plans and pricing
