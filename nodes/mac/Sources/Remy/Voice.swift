@@ -60,6 +60,8 @@ final class Voice {
     private let broker: HostedLiveSessions
     private var session: LiveSession?
     private var armed = false
+    /// Bumped on disarm, so a wake the detector queued before then is dropped.
+    private var arming = 0
     /// What Live heard since the last delegation, and where each of Live's own words ended.
     private var heard: [LiveTranscriptDelta] = []
     private var spoke: [Int] = []
@@ -144,6 +146,7 @@ final class Voice {
 
     func disarm() {
         armed = false
+        arming += 1
         watchdog?.cancel()
         meter?.cancel()
         onMac?.cancel()
@@ -196,8 +199,9 @@ final class Voice {
     // MARK: wake and session
 
     private func listenForWake() throws {
+        let arming = arming
         try wakeWord.start(name: Self.name) { [weak self] event in
-            guard let self else { return }
+            guard let self, self.arming == arming else { return }
             switch event {
             case .hit:
                 self.countWake(confirmed: false)

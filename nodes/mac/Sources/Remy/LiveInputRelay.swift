@@ -175,6 +175,16 @@ final class LiveInputRelay: @unchecked Sendable {
         }
     }
 
+    /// The microphone stopped: also drops the ring, so nothing heard before
+    /// it stopped reaches a wake after it starts again.
+    func forget() {
+        stop()
+        lock.withLock { state in
+            state.ring = []
+            state.ringEnd = 0
+        }
+    }
+
     /// Stops capturing and sending; the input track hears silence again.
     func stop() {
         lock.withLock { state in

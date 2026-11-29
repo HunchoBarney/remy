@@ -281,7 +281,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// The one place the microphone opens: never while paused, signed out of
+    /// this Mac, or with Listen for "Hey Remy" off.
     private func startVoice() {
+        guard !paused, movedSignInMessage == nil else { return }
         guard wake.on else { return show(.idle) }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             show(.error("Remy needs the microphone. Allow it in System Settings → Privacy & Security."))
@@ -396,13 +399,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wake.on = on
         showListen()
         home.settingsChanged()
-        guard started, !paused, movedSignInMessage == nil else { return }
         if on {
-            startVoice()
-        } else {
-            voice.disarm()
-            show(.idle)
+            if started { startVoice() }
+            return
         }
+        voice.disarm()
+        if movedSignInMessage == nil { show(.idle) }
     }
 
     /// The subtitle says why the mic dot is on, or how to reach Remy without it.

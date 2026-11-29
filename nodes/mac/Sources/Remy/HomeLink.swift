@@ -231,7 +231,8 @@ final class HomeLink {
             settingsChanged()
             ok(id)
         case "wake.settings":
-            setWake?(message["on"] as? Bool ?? true)
+            guard let on = message["on"] as? Bool else { return }
+            setWake?(on)
             settingsChanged()
             ok(id)
         case "eyes.calibrate":

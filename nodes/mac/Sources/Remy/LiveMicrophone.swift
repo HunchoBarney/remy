@@ -182,7 +182,7 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
 
     func stop() {
         running = false
-        relay.stop()
+        relay.forget()
         _ = module.stopRecording()
     }
 
