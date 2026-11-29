@@ -689,11 +689,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 export function cacheable({ modelData }: { modelData: { input: AgentInputItem[]; instructions?: string } }) {
   // An empty string, not undefined: undefined makes the SDK fall back to the agent's instructions.
   const { instructions, input } = modelData;
-  const replay = input.flatMap((item) => item.type === "computer_call_result" && item.output.data === ""
-    ? [{ ...item, output: { ...item.output, data: BLANK } },
-      system("The preceding computer call returned no usable screenshot; the image is a placeholder. Its actions may have partially run. Don't replay them or assume they worked. Get a fresh observation before acting again.")]
-    : [item]);
-  return { ...modelData, instructions: "", input: [...(instructions ? [system(instructions)] : []), ...trimScreenshots(replay)] };
+  return { ...modelData, instructions: "", input: [...(instructions ? [system(instructions)] : []), ...trimScreenshots(input)] };
 }
 
 /**
