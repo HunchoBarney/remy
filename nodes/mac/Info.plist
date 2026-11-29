@@ -13,15 +13,13 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.1</string>
+    <string>0.1.2</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>4</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>LSUIElement</key>
     <true/>
-    <key>NSCameraUsageDescription</key>
-    <string>With eye tracking on, Remy uses the camera while it's listening or working to see which window you mean. Nothing from the camera is saved or sent.</string>
     <key>NSLocationUsageDescription</key>
     <string>Remy uses your approximate location to answer local questions, like weather and what's nearby.</string>
     <key>NSLocationWhenInUseUsageDescription</key>

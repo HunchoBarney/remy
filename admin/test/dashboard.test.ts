@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { handle } from "../worker/app.ts";
@@ -6,7 +7,7 @@ import { brainSource } from "../worker/brain.ts";
 import { demoSource } from "../worker/demo.ts";
 import { bodyHash } from "../worker/passkey.ts";
 import { accessIdentity, csrfToken } from "../worker/security.ts";
-import type { AuditEntry } from "../shared/types.ts";
+import type { Attention, AuditEntry, Issued, Relink } from "../shared/types.ts";
 import type { Passkey, Pending, Store } from "../worker/store.ts";
 
 const ORIGIN = "https://admin.example";
@@ -70,6 +71,113 @@ test("nobody but the owner gets the page or the API", async () => {
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
   assert.equal(page.headers.get("cache-control"), "no-store");
+});
+
+const RESERVATIONS_CSV = "/api/reservations.csv";
+const RESERVATIONS_SUMMARY = "/api/reservations/summary";
+
+test("reservation CSV fails closed without signed Access, same-origin CSRF or a live binding", async () => {
+  const { deps, log } = setup();
+  let reads = 0;
+  const reservationsDb = { prepare: () => { reads++; throw new Error("unexpected read"); } } as unknown as D1Database;
+  const live = { ...deps, reservationsDb };
+  const ownerRead = (path: string) => new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } });
+  const hidden = { ...live, demo: true };
+
+  assert.equal((await handle(await post(RESERVATIONS_CSV), { ...live, identify: accessIdentity({ aud: "test", owner: "owner@example.com" }) })).status, 403);
+  assert.equal((await handle(await post(RESERVATIONS_CSV), { ...live, identify: accessIdentity({ team: "test.cloudflareaccess.com", aud: "test", owner: "owner@example.com" }) })).status, 403);
+  assert.equal((await handle(ownerRead(RESERVATIONS_CSV), live)).status, 405);
+  const refusedHeaders: Record<string, string>[] = [{ "x-csrf-token": "" }, { origin: "https://other.example" }, { "sec-fetch-site": "same-site" }, { "content-type": "text/plain" }];
+  for (const headers of refusedHeaders) {
+    assert.equal((await handle(await post(RESERVATIONS_CSV, headers), live)).status, 403);
+  }
+  assert.equal((await handle(await post(RESERVATIONS_CSV, {}, "[]"), live)).status, 400);
+  assert.equal((await handle(await post(RESERVATIONS_CSV), deps)).status, 503);
+  assert.equal((await handle(await post(RESERVATIONS_CSV), hidden)).status, 404);
+  assert.equal((await handle(new Request(ORIGIN + RESERVATIONS_SUMMARY), live)).status, 403);
+  assert.equal((await handle(ownerRead(RESERVATIONS_SUMMARY), deps)).status, 503);
+  assert.equal((await handle(ownerRead(RESERVATIONS_SUMMARY), hidden)).status, 404);
+  for (const [config, available] of [[deps, false], [hidden, false], [live, true]] as const) {
+    const session = await (await handle(ownerRead("/api/session"), config)).json() as { reservationsAvailable: boolean };
+    assert.equal(session.reservationsAvailable, available);
+  }
+  assert.equal(reads, 0);
+  assert.deepEqual(log, []);
+
+  for (const request of [await post(RESERVATIONS_CSV), ownerRead(RESERVATIONS_SUMMARY)]) {
+    const reply = await handle(request, live);
+    assert.equal(reply.status, 503);
+    assert.deepEqual(await reply.json(), { error: "reservations_unavailable" });
+  }
+  assert.equal(reads, 2);
+  assert.deepEqual(log, []);
+});
+
+test("reservation CSV quotes every value, neutralizes spreadsheet formulas and doesn't log rows", async () => {
+  const { deps, log } = setup();
+  const date = "2026-11-28T23:10:00.000Z";
+  const reservationsDb = {
+    prepare: (query: string) => {
+      assert.equal(query, "SELECT email, created_at, pay_intent, devices, fair_price, utm, reserved_at, plan FROM launch_waitlist ORDER BY created_at, email");
+      return { all: async () => ({ results: [
+        { email: "sample@example.invalid", created_at: date, pay_intent: "yes", devices: '["mac","ios"]', fair_price: 29.95, utm: '{"source":"launch"}', reserved_at: date, plan: "remy" },
+        { email: '+case"quote,comma@example.invalid', created_at: date, pay_intent: "　＝marker" },
+        { email: "\tname@example.invalid", created_at: date, pay_intent: "\r\n@marker" },
+      ].map((row) => ({ ...row, reserve_token_hash: "synthetic-token-marker" })) }) };
+    },
+  } as unknown as D1Database;
+  const reply = await handle(await post(RESERVATIONS_CSV), { ...deps, reservationsDb });
+  assert.equal(reply.status, 200);
+  assert.equal(reply.headers.get("content-type"), "text/csv; charset=utf-8");
+  assert.equal(reply.headers.get("content-disposition"), 'attachment; filename="launch-reservations.csv"');
+  assert.equal(reply.headers.get("cache-control"), "no-store");
+  assert.equal(reply.headers.get("cross-origin-resource-policy"), "same-origin");
+  assert.equal(reply.headers.get("access-control-allow-origin"), null);
+  assert.equal(await reply.text(), [
+    "email,created_at,pay_intent,devices,fair_price,utm,reserved_at,plan",
+    `"sample@example.invalid","${date}","yes","[""mac"",""ios""]","29.95","{""source"":""launch""}","${date}","remy"`,
+    `"'+case""quote,comma@example.invalid","${date}","'　＝marker","","","","",""`,
+    `"'\tname@example.invalid","${date}","'\r\n@marker","","","","",""`,
+    "",
+  ].join("\r\n"));
+  assert.deepEqual(log, []);
+});
+
+test("the daily reservation summary returns only aggregates, with UTC days and medians of supplied prices", async () => {
+  const { deps, log } = setup();
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const reservationsDb = {
+      prepare: (query: string) => {
+        assert.doesNotMatch(query, /\b(?:email|devices|utm|reserve_token_hash)\b/i);
+        return { all: async () => ({
+          results: sqlite.prepare(query.replaceAll("'now'", "'2026-11-28'").replace("WITH recent AS (", `
+            WITH launch_waitlist(created_at, pay_intent, fair_price, reserved_at, plan) AS (VALUES
+              ('2026-11-28T01:10:00Z', 'yes', 10, '2026-11-28T01:11:00Z', 'remy'),
+              ('2026-11-27T23:00:00-02:00', 'maybe', 50, NULL, NULL),
+              ('2026-11-28T03:00:00Z', 'no', 100, '2026-11-28T03:01:00Z', 'max'),
+              ('2026-11-27T01:00:00Z', 'yes', 0, '2026-11-27T01:01:00Z', 'pro'),
+              ('2026-11-27T02:00:00Z', 'yes', 21.5, NULL, NULL),
+              ('2026-11-27T03:00:00Z', 'maybe', NULL, NULL, NULL),
+              ('2026-10-30T00:00:00Z', 'no', NULL, NULL, NULL),
+              ('2026-10-29T23:59:59Z', 'no', 1000, NULL, NULL),
+              ('2026-11-29T00:00:00Z', 'yes', 1000, NULL, NULL)
+            ), recent AS (`)).all(),
+        }) };
+      },
+    } as unknown as D1Database;
+    const reply = await handle(new Request(ORIGIN + RESERVATIONS_SUMMARY, { headers: { "x-test-owner": "1" } }), { ...deps, reservationsDb });
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await reply.json(), { days: [
+      { day: "2026-11-28", signups: 3, yes: 1, maybe: 1, no: 1, medianFairPrice: 50, reserved: 2, plans: { remy: 1, pro: 0, max: 1 } },
+      { day: "2026-11-27", signups: 3, yes: 2, maybe: 1, no: 0, medianFairPrice: 10.75, reserved: 1, plans: { remy: 0, pro: 1, max: 0 } },
+      { day: "2026-10-30", signups: 1, yes: 0, maybe: 0, no: 1, medianFairPrice: null, reserved: 0, plans: { remy: 0, pro: 0, max: 0 } },
+    ] });
+    assert.deepEqual(log, []);
+  } finally {
+    sqlite.close();
+  }
 });
 
 test("an action without the CSRF token, from another origin or not as JSON is refused and audited", async () => {
@@ -397,6 +505,88 @@ test("binding a device to the owner's home needs Touch ID for that full install 
   assert.deepEqual(calls, [`POST /admin/installs/${install}/owner?kind=windows`, `POST /admin/installs/${install}/owner`]);
 });
 
+test("re-links expose only prefixes and match the current binding by full digest and home", async () => {
+  const [from, to, gone, elsewhere] = ["a", "b", "c", "e"].map((char) => char.repeat(64));
+  const home = `acct_${"1".repeat(20)}`;
+  const calls: string[] = [];
+  const brain = {
+    fetch: async (url: string) => {
+      const { pathname, search } = new URL(url);
+      calls.push(pathname + search);
+      if (pathname === "/admin/relinks") return Response.json({ relinks: [
+        { from, to, home, at: 3 }, { from: to, to: gone, home, at: 2 }, { from: gone, to: elsewhere, home, at: 1 },
+      ] });
+      if (pathname === "/admin/installs") return Response.json({ installs: [
+        { install: to, home, at: 3 }, { install: gone.slice(0, 12) + "d".repeat(52), home, at: 2 }, { install: elsewhere, home: "owner", at: 1 },
+      ] });
+      return new Response("Not found\n", { status: 404 });
+    },
+  } as unknown as Fetcher;
+  const expected = { relinks: [
+    { from: from.slice(0, 12), to: to.slice(0, 12), bound: true, home, at: 3 },
+    { from: to.slice(0, 12), to: gone.slice(0, 12), bound: false, home, at: 2 },
+    { from: gone.slice(0, 12), to: elsewhere.slice(0, 12), bound: false, home, at: 1 },
+  ] };
+  const { deps } = setup();
+  const get = (path: string, source = brainSource(brain)) => handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), { ...deps, source });
+  assert.deepEqual(await (await get(`/api/relinks?home=${home}`)).json(), expected);
+  assert.deepEqual(await (await get("/api/relinks")).json(), expected);
+  assert.equal((await get(`/api/relinks?home=install:${"a".repeat(64)}`)).status, 400);
+  assert.deepEqual(calls, [`/admin/relinks?home=${home}`, `/admin/installs?home=${home}`, "/admin/relinks", "/admin/installs"]);
+  assert.equal((await handle(new Request(ORIGIN + "/api/relinks"), deps)).status, 403);
+
+  const missing = () => new Response("Not found\n", { status: 404 });
+  const oldBrain = { fetch: async (url: string) => {
+    assert.equal(new URL(url).pathname, "/admin/relinks");
+    return missing();
+  } } as unknown as Fetcher;
+  assert.deepEqual(await (await get("/api/relinks", brainSource(oldBrain))).json(), { relinks: null });
+  const noInstalls = { fetch: async (url: string) => new URL(url).pathname === "/admin/relinks" ? brain.fetch(url) : missing() } as unknown as Fetcher;
+  assert.equal((await get("/api/relinks", brainSource(noInstalls))).status, 502);
+});
+
+test("re-link recovery actions require CSRF and Touch ID, audit the prefix or account only, and clear demo bindings", async () => {
+  const { deps, log, store } = setup();
+  const get = async <T>(path: string) => (await (await handle(new Request(ORIGIN + path, { headers: { "x-test-owner": "1" } }), deps)).json()) as T;
+  const { relinks } = await get<Attention>("/api/attention");
+  const move = relinks[0];
+  assert.ok(move);
+  const { home, to } = move;
+  const target = `${home}/${to}`;
+  const signOut = `/api/homes/${home}/installs/${to}/revoke`;
+  const replacement = `/api/accounts/${home}/reissue`;
+  for (const path of [signOut, replacement]) {
+    for (const [headers, error] of [[{ "x-csrf-token": "" }, "csrf"], [{}, "step_up"]] as const) {
+      const reply = await handle(await post(path, headers), deps);
+      assert.equal(reply.status, 403);
+      assert.deepEqual(await reply.json(), error === "csrf" ? { error } : { error, action: path === signOut ? "install.revoke" : "invite.reissue", target: path === signOut ? target : home });
+    }
+  }
+  const moves = () => get<{ relinks: Relink[] }>(`/api/relinks?home=${home}`);
+  assert.equal((await moves()).relinks[0].bound, true);
+
+  const person = (await deps.source.people()).find((row) => row.id === home)!;
+  person.installs.push({ short: "abcdef012345", at: Date.now() });
+  log.length = 0;
+  await store.allow("install.revoke", target);
+  assert.equal((await handle(await post(signOut), deps)).status, 200);
+  assert.equal((await moves()).relinks[0].bound, false);
+  assert.ok(!(await get<Attention>("/api/attention")).relinks.some((row) => row.home === home));
+  assert.equal(person.installs.length, 1);
+
+  await store.allow("invite.reissue", home);
+  const reply = await handle(await post(replacement), deps);
+  assert.equal(reply.status, 200);
+  assert.match(((await reply.json()) as Issued).code, /^REMY-/);
+  assert.equal(person.installs.length, 0);
+  assert.ok(!(await deps.source.people()).some((row) => row.id === home));
+  assert.equal((await deps.source.invites()).find((row) => row.id === home)?.status, "unused");
+  assert.deepEqual(log.map(({ action, target, outcome }) => [action, target, outcome]), [
+    ["install.revoke", target, "started"], ["install.revoke", target, "ok"],
+    ["invite.reissue", home, "started"], ["invite.reissue", home, "ok"],
+  ]);
+});
+
 test("approval keys: the page sees prefixes, and the brain client trusts the one full install a prefix names with exactly the signed fields", async () => {
   const full = "c0ffee".repeat(10) + "abcd";
   const calls: { path: string; body?: unknown }[] = [];
@@ -404,9 +594,9 @@ test("approval keys: the page sees prefixes, and the brain client trusts the one
     fetch: async (url: string, init: RequestInit) => {
       const { pathname, search } = new URL(url);
       calls.push({ path: `${init.method} ${pathname}${search}`, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
-      if (pathname === "/admin/approval-keys") return Response.json({ trusted: [], pending: [{ install: full, home: "owner", alg: "ES256", keySha256: "k".repeat(64), fingerprint: "K7Q2-MX4D", at: 1, kind: "windows", name: "Karanvir's PC" }] });
+      if (pathname === "/admin/approval-keys") return Response.json({ trusted: [], pending: [{ install: full, home: "owner", alg: "ES256", keySha256: "k".repeat(64), fingerprint: "B663-H6XU-75BU-64RN", at: 1, kind: "windows", name: "Karanvir's PC" }] });
       if (pathname === "/admin/passkeys") return Response.json({ passkeys: [{ credential: "cred1", rp: "admin.example", origin: "https://admin.example", transports: ["internal"], at: 2 }] });
-      if (pathname.endsWith("/trust")) return Response.json({ install: full, fingerprint: "K7Q2-MX4D", trusted: true });
+      if (pathname.endsWith("/trust")) return Response.json({ install: full, fingerprint: "B663-H6XU-75BU-64RN", trusted: true });
       if (pathname === "/admin/passkeys/challenge") return Response.json({ nonce: "n2", challenge: "n2", expires: 3, endorse: true });
       if (pathname === "/admin/passkeys/cred1/challenge") return Response.json({ nonce: "n3", challenge: "c3", expires: 3 });
       if (pathname === "/admin/passkeys" || pathname.endsWith("/remove")) return Response.json({ ok: true });
@@ -415,11 +605,11 @@ test("approval keys: the page sees prefixes, and the brain client trusts the one
   } as unknown as Fetcher;
   const source = brainSource(brain);
   const approvals = await source.approvals();
-  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "K7Q2-MX4D", keySha256: "k".repeat(64), trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
+  assert.deepEqual(approvals?.keys, [{ short: full.slice(0, 12), home: "owner", fingerprint: "B663-H6XU-75BU-64RN", keySha256: "k".repeat(64), trusted: false, at: 1, kind: "windows", name: "Karanvir's PC" }]);
   assert.deepEqual(approvals?.passkeys, [{ credential: "cred1", transports: ["internal"], at: 2 }]);
   assert.ok(!JSON.stringify(approvals).includes(full));
   const signed = { nonce: "n1", keySha256: "k".repeat(64), credential: "cred1", authenticatorData: "ad", clientDataJson: "cd", signature: "sig" };
-  assert.deepEqual(await source.trust(full.slice(0, 12), signed), { fingerprint: "K7Q2-MX4D" });
+  assert.deepEqual(await source.trust(full.slice(0, 12), signed), { fingerprint: "B663-H6XU-75BU-64RN" });
   assert.deepEqual(calls.at(-1), { path: `POST /admin/approval-keys/${full}/trust`, body: { key_sha256: "k".repeat(64), nonce: "n1", credential: "cred1", authenticator_data: "ad", client_data_json: "cd", signature: "sig" } });
   await assert.rejects(source.trust("ffffffffffff", signed), { status: 404, code: "no_pending_key" });
 
@@ -437,7 +627,7 @@ test("trusting a key needs Touch ID for that key and that signed body, only for 
   const { deps, store } = setup();
   const added: unknown[] = [];
   const trusted: unknown[] = [];
-  const withKeys = { ...deps, source: { ...deps.source, addPasskey: async (passkey: unknown) => { added.push(passkey); }, trust: async (short: string, signed: unknown) => (trusted.push([short, signed]), { fingerprint: "K7Q2-MX4D" }) } };
+  const withKeys = { ...deps, source: { ...deps.source, addPasskey: async (passkey: unknown) => { added.push(passkey); }, trust: async (short: string, signed: unknown) => (trusted.push([short, signed]), { fingerprint: "B663-H6XU-75BU-64RN" }) } };
   const send = async (path: string, body: unknown) => (await handle(await post(path, {}, JSON.stringify(body)), withKeys)).status;
   const short = "c0ffeec0ffee";
   const body = { nonce: "n1", keySha256: "k".repeat(64), response: { id: "cred1", response: { authenticatorData: "ad", clientDataJSON: "cd", signature: "sig" } } };

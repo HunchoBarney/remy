@@ -24,7 +24,17 @@ enum OnboardingHarness {
         if film != nil {
             record(to: out)
         } else {
-            shots(to: out, recoveryOnly: arguments.contains("--recovery-only"))
+            if arguments.contains("--remote-approval-only") {
+                let confirmations = RemoteConfirmations()
+                confirmations.presents = false
+                _ = confirmations.fromBrain(["type": "confirm", "remote": true, "id": "sample", "tier": "ordinary",
+                    "prompt": "Demo PC: Click Send?", "action": String(repeating: "a", count: 64),
+                    "expires_at": Date().addingTimeInterval(60).timeIntervalSince1970 * 1000])
+                try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                saveShots([("remote-approval", AnyView(RemoteConfirmPrompt(confirmations: confirmations)), false)], to: out)
+            } else {
+                shots(to: out, recoveryOnly: arguments.contains("--recovery-only"))
+            }
         }
         exit(0)
     }

@@ -3,6 +3,7 @@ import { Car, Check, Layers, Search, Video } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { clock as timeOf, until } from "@/lib/format"
@@ -12,6 +13,7 @@ import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { PressRow, RowActions } from "./press-row"
 import { SourceIcon } from "./source-icon"
+import { InlineError } from "./inline-error"
 
 const MIN = 60_000
 const span = (a: number, b: number) => {
@@ -31,7 +33,7 @@ function Heading({ children, action }: { children: string; action?: React.ReactN
 /** What the calendar sidebar is for: what's next, where today is still open, what's due, and finding a time. */
 export function CalendarRail({ fallback }: { fallback: string }) {
   const client = useClient()
-  const { calendar, tasks } = useRemyState()
+  const { calendar, tasks, connection, loaded, errors } = useRemyState()
   const [ask, setAsk] = useState("")
   const now = clock()
   const shown = new Set((calendar?.calendars ?? []).filter((c) => c.shown).map((c) => c.id))
@@ -50,6 +52,10 @@ export function CalendarRail({ fallback }: { fallback: string }) {
   const end = new Date(now); end.setHours(23, 59, 59, 999)
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const due = (tasks?.tasks ?? []).filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).sort((a, b) => a.due! - b.due!)
+  const offline = connection === "offline"
+  const calendarLoading = calendar?.loading !== false
+  const calendarError = errors["load-calendar"]
+  const tasksError = errors["load-tasks"]
   const hold = ([a, b]: [number, number]) => {
     client.send({ type: "calendar.create", event: { calendar: fallback, title: "Focus", start: a, end: Math.min(b, a + 2 * 60 * MIN) } }, "calendar-edit")
     toast(`Held ${timeOf(a)} for focus`)
@@ -75,14 +81,25 @@ export function CalendarRail({ fallback }: { fallback: string }) {
               </RowActions>
             )}
           </PressRow>
+        ) : offline ? (
+          <p className="px-3 text-small text-muted-foreground">Offline</p>
+        ) : calendarLoading ? (
+          !calendarError && <Skeleton className="mx-3 h-9 rounded-row" />
         ) : (
           <p className="px-3 text-small text-muted-foreground">Nothing coming up</p>
         )}
+        {!offline && <div className="px-3"><InlineError message={calendarError} onRetry={() => client.refreshCalendar()} /></div>}
       </section>
 
       <section aria-label="Open today">
         <Heading>Open today</Heading>
-        {free.length === 0 ? (
+        {offline ? (
+          <p className="px-3 text-small text-muted-foreground">Offline</p>
+        ) : calendarError ? (
+          <p className="px-3 text-small text-muted-foreground">Availability unknown</p>
+        ) : calendarLoading ? (
+          <Skeleton className="mx-3 h-8 rounded-row" />
+        ) : free.length === 0 ? (
           <p className="px-3 text-small text-muted-foreground">No free time left today</p>
         ) : (
           <ul>
@@ -99,7 +116,11 @@ export function CalendarRail({ fallback }: { fallback: string }) {
 
       <section aria-label="Due today">
         <Heading>Due today</Heading>
-        {due.length === 0 ? (
+        {due.length === 0 && offline ? (
+          <p className="px-3 text-small text-muted-foreground">Offline</p>
+        ) : due.length === 0 && !loaded.tasks ? (
+          !tasksError && <Skeleton className="mx-3 h-8 rounded-row" />
+        ) : due.length === 0 ? (
           <p className="px-3 text-small text-muted-foreground">Nothing due</p>
         ) : (
           <ul>
@@ -118,6 +139,7 @@ export function CalendarRail({ fallback }: { fallback: string }) {
             ))}
           </ul>
         )}
+        {!offline && <div className="px-3"><InlineError message={tasksError} onRetry={() => client.refreshTasks()} /></div>}
       </section>
 
       <section aria-label="Find a time" className="px-3">

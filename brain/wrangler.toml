@@ -64,6 +64,7 @@ simple = { limit = 30, period = 60 }
 
 [vars]
 MODEL = "gpt-6.2-sol"
+RESPONSES_MAX_TOOLS = "128"
 # Eye tracking for testers (the owner always has it): unset for none, "windows" for window- and half-level gaze, "buttons" to add snapping to buttons. Set from the owner's gaze-check results.
 # GAZE = "windows"
 # The tier for a call the person is waiting on (typed or spoken, in the newest run that isn't a handoff): the owner's home runs on it, uncapped, and a paid home gets Ultrafast then Fast from its day's speed allowance (src/plans.ts) only while it's set. Handoffs, older runs and beta homes stay on Standard, and so does every call when it's unset. Ultrafast is 3x Standard (6x from 2027-03-01).

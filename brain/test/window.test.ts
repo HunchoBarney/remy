@@ -614,6 +614,9 @@ test("feed.draft ignores marketing ids from an old Home, but still drafts a real
   sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail", Date.now(), JSON.stringify(ads.map((ad) => ({
     id: `gmail:${ad.messageId}`, app: "gmail", kind: "reply", title: ad.subject, at: Date.parse(ad.messageTimestamp),
   }))));
+  await say({ type: "feed.draft", id: "too-many", items: ["gmail:m1", ...Array.from({ length: 10 }, (_, i) => `gmail:other-${i}`)] });
+  assert.deepEqual(sent.pop(), { type: "error", id: "too-many", error: "Draft up to 10 replies at a time." });
+  assert.deepEqual(asked, []);
   await say({ type: "feed.draft", id: "old", items: ["gmail:cars", "gmail:kalshi"] });
   assert.deepEqual(asked, []);
   assert.deepEqual(sent.find((reply) => reply.id === "old").items.map((item: FeedItem) => item.id), ["gmail:m1"]);
@@ -745,6 +748,12 @@ test("feed.send sends exactly the person's words in each item's own thread, push
     await say({ type: "feed.get", id: "f1" });
     assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), ["gmail:m1", `slack:C1:${ts}`]);
     executed.length = 0;
+    const reply = { item: "gmail:m1", text: "Don't send this rejected batch" };
+    await say({ type: "feed.send", id: "too-many", replies: Array.from({ length: 11 }, (_, i) => ({ ...reply, item: i === 0 ? reply.item : `gmail:other-${i}` })) });
+    assert.deepEqual(sent.pop(), { type: "error", id: "too-many", error: "Send up to 10 replies at a time." });
+    await say({ type: "feed.send", id: "duplicate", replies: [reply, reply] });
+    assert.deepEqual(sent.pop(), { type: "error", id: "duplicate", error: "Choose each reply only once." });
+    assert.deepEqual(executed, []);
     await say({ type: "feed.send", id: "s1", replies: [
       { item: "gmail:m1", text: "  Yes, still on!\nSee you at 7. " }, { item: `slack:C1:${ts}`, text: "Looking now" }, { item: "gmail:gone", text: "hi" },
     ] });
@@ -760,7 +769,7 @@ test("feed.send sends exactly the person's words in each item's own thread, push
         proof: { label: "Open in Slack", url: "https://acme.slack.com/archives/C1/p222333?thread_ts=111.000&cid=C1" } },
     ]);
     const answer = sent.pop();
-    assert.deepEqual([answer.type, answer.items, answer.failed], ["feed", [], [{ item: "gmail:gone", error: "That item can't be answered here." }]]);
+    assert.deepEqual([answer.type, answer.id, answer.sent, answer.items, answer.failed], ["feed", "s1", ["gmail:m1", `slack:C1:${ts}`], [], [{ item: "gmail:gone", error: "That item can't be answered here." }]]);
     await say({ type: "feed.send", id: "s2", replies: [{ item: "gmail:m1", text: "again" }] });
     assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That item can't be answered here." });
   } finally {
@@ -816,6 +825,34 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("opening billing requires a keyed Mac on the staging allowlist even when device keys are optional", async () => {
+  const opened: string[] = [];
+  const url = "https://billing.stripe.com/p/session/fixture";
+  const { say, sent, ws } = home({
+    ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_TEST_ACCOUNTS: TESTER,
+    KEYS_URL: "https://keys.example.test", KEYS: { fetch: async () => Response.json({}) },
+    DIRECTORY: { idFromName: () => "", get: () => ({
+      home: async () => TESTER,
+      openBilling: async (install: string) => { opened.push(install); return { url }; },
+    }) },
+  });
+  const install = "jv1_" + "a".repeat(43);
+  const portal = { type: "billing.open", id: "portal", action: "portal" };
+  ws.serializeAttachment({ home: TESTER, install, kind: "mac" });
+  await say(portal);
+  assert.equal(sent.pop()?.error, "device_key_required");
+  for (const attachment of [{ home: PAID_PRO, kind: "mac" }, { home: TESTER, kind: "ios" }]) {
+    ws.serializeAttachment({ ...attachment, install, keyed: true });
+    await say(portal);
+    assert.equal(sent.pop()?.type, "error");
+  }
+  assert.deepEqual(opened, []);
+  ws.serializeAttachment({ home: TESTER, install, kind: "mac", keyed: true });
+  await say(portal);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(sent.pop(), { type: "billing.url", id: "portal", action: "portal", url });
 });
 
 test("feed.send sends one reply once however fast Send is tapped, and a send the app calls unsuccessful is failed, not hidden", async (t) => {
@@ -1279,6 +1316,7 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     assert.match(receipts[0].proof.url, /^https:\/\/acme\.slack\.com\/archives\/C1\/p\d+\?thread_ts=111\.000&cid=C1$/);
     assert.ok(!receipts[0].proof.url.includes(`p${other.replace(".", "")}`));
     let answer = sent.pop();
+    assert.deepEqual(answer.sent, [`slack:C1:${ts}`]);
     assert.deepEqual(answer.failed, [{ item: "gmail:m1", error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
     assert.deepEqual(answer.items.map((item: any) => [item.id, item.maybe_sent]), [["gmail:m1", true]]);
 
@@ -1659,6 +1697,25 @@ test("a yes from the window whose action gets no answer from Composio says to ch
     globalThis.fetch = original;
     console.error = failures;
   }
+});
+
+test("a typed draft gets a matching acceptance only after the request passes admission", async () => {
+  let calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: "A fixture reply.", annotations: [] }] }] });
+  } };
+  const { sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const draft = { type: "request", via: "typed", receipt: true, text: "A fixture draft" };
+  await say({ ...draft, id: "accepted" });
+  assert.deepEqual(sent.find((message) => message.id === "accepted"), { type: "ok", id: "accepted" });
+  for (let i = 0; i < 9; i++) await say({ ...draft, text: " ", id: `blank-${i}` });
+  assert.deepEqual(sent.find((message) => message.id === "blank-0"), { type: "error", id: "blank-0", error: "Write a request first." });
+  await say({ ...draft, id: "refused" });
+  assert.deepEqual(sent.find((message) => message.id === "refused"), { type: "error", id: "refused", error: "Too many requests at once. Try again in a moment." });
+  assert.equal(calls, 1);
 });
 
 test("a burst that jarvis-keys refuses with rate_limited is answered as too many requests, not a plain failure", async () => {
@@ -2601,6 +2658,27 @@ test("JARA-139-07: a home's Composio and Supermemory calls are charged to its da
   spend.charge(tester, DEFAULT_CAPS.home);
   assert.deepEqual(spend.take(tester, "supermemory", 1, DEFAULT_CAPS), { granted: 0, refused: "beta_daily_limit" });
   assert.deepEqual(spend.usage(DEFAULT_CAPS).homes.find((row) => row.home === tester)?.calls, { composio: 3000, supermemory: 1 });
+});
+
+test("paid-service calls reserved before expiry cannot run after billing goes local-only", async (t) => {
+  const tester = "acct_" + "6".repeat(20);
+  const spend = new Spend(memorySql(), [tester]);
+  let now = NOW;
+  spend.syncBilling({
+    version: 1, account: tester, revision: 1, plan: "remy", interval: "month", state: "paid",
+    trial_end: null, paid_through: new Date(NOW + 1).toISOString(), cancel_at_period_end: true, grant: "member", as_of: null,
+  }, now);
+  const DIRECTORY = { idFromName: (name: string) => name, get: () => ({
+    callsTake: async (account: string, service: Service, count: number) => spend.take(account, service, count, DEFAULT_CAPS, now),
+  }) };
+  const { instance } = home({ ENVIRONMENT: "staging", BILLING_TEST: "on", BILLING_TEST_ACCOUNTS: tester, DIRECTORY });
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  const hosted = (["composio", "supermemory"] as const).map((service) => (instance as any).metered(service, tester) as typeof globalThis.fetch);
+  for (const call of hosted) await call("https://service.example.test");
+  assert.equal(fetch.mock.callCount(), 2);
+  now++;
+  for (const call of hosted) await assert.rejects(call("https://service.example.test"), /Your plan ended/);
+  assert.equal(fetch.mock.callCount(), 2);
 });
 
 test("JARA-139-12: model calls checked at once can't all pass under the cap: each holds 5 cents until its reply settles it", async () => {

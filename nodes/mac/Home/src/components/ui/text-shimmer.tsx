@@ -1,6 +1,6 @@
 'use client';
 import React, { useMemo, type JSX } from 'react';
-import { motion } from 'motion/react';
+import { motion, useReducedMotionConfig } from 'motion/react';
 import { cn } from '@/lib/utils';
 
 export type TextShimmerProps = {
@@ -25,6 +25,9 @@ function TextShimmerComponent({
   const dynamicSpread = useMemo(() => {
     return children.length * spread;
   }, [children, spread]);
+  const reduce = useReducedMotionConfig();
+
+  if (reduce) return <Component className={cn('text-muted-foreground', className)}>{children}</Component>;
 
   return (
     <MotionComponent

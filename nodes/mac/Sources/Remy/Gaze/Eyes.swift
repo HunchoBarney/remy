@@ -1,5 +1,7 @@
 import AppKit
+#if DEBUG
 import AVFoundation
+#endif
 import os
 
 /// Eye tracking: off until he turns it on in Settings. When on, the camera
@@ -54,11 +56,13 @@ final class Eyes {
          file: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Remy/gaze-calibration.json")) {
         self.defaults = defaults
         self.file = file
+        #if DEBUG
         for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.cameraChanged() }
             }
         }
+        #endif
         if let data = try? Data(contentsOf: file) {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
@@ -116,7 +120,9 @@ final class Eyes {
             return
         }
         Task {
+            #if DEBUG
             if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined { _ = await AVCaptureDevice.requestAccess(for: .video) }
+            #endif
             onChange?()
             if GazeCamera.authorized, calibration == nil { calibrate() }
         }
@@ -125,7 +131,7 @@ final class Eyes {
     /// A camera came or went (plugged in, unplugged, the lid opened or
     /// closed): Settings and the menu show what's there now.
     func cameraChanged() {
-        if GazeCamera.device != nil { noCamera = false }
+        if GazeCamera.hasDevice { noCamera = false }
         if allowed { onChange?() }
     }
 
@@ -174,7 +180,7 @@ final class Eyes {
 
     private func startCamera() {
         guard !running, GazeCamera.authorized else { return }
-        noCamera = GazeCamera.device == nil
+        noCamera = !GazeCamera.hasDevice
         guard !noCamera else { return }
         running = true
         counts["camera_sessions", default: 0] += 1
@@ -383,7 +389,7 @@ final class Eyes {
 
     /// Five dots, about ten seconds. Esc leaves the old calibration in place.
     func calibrate(on screen: NSScreen? = NSScreen.main, done: ((Bool) -> Void)? = nil) {
-        guard enabled, GazeCamera.authorized, GazeCamera.device != nil, calibrator == nil, let screen,
+        guard enabled, GazeCamera.authorized, GazeCamera.hasDevice, calibrator == nil, let screen,
               let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return }
         let model = CalibrationModel(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let window = CalibrationWindow(screen: screen, model: model)

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
@@ -164,7 +164,7 @@ const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks
 
 export function Shell({ native }: { native: boolean }) {
   const client = useClient()
-  const { learning, connection, loaded, link, quick } = useRemyState()
+  const { learning, connection, loaded, link, quick, settings } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
   const [root, setRoot] = useState<HTMLElement | null>(null)
@@ -173,6 +173,16 @@ export function Shell({ native }: { native: boolean }) {
   const [query, setQuery] = useState("")
   const sidebar = useSidebar()
   const m = useMotions(Boolean(useReducedMotionConfig()))
+
+  useLayoutEffect(() => {
+    if (!native) return
+    const navigate = (event: Event) => {
+      const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string }>
+      if (detail?.type === "navigate" && detail.view === "settings") setView("settings")
+    }
+    window.addEventListener("remy:navigate", navigate)
+    return () => window.removeEventListener("remy:navigate", navigate)
+  }, [native])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -280,7 +290,7 @@ export function Shell({ native }: { native: boolean }) {
             </CommandGroup>
           )}
           <CommandGroup heading="Actions">
-            <CommandItem value="Talk to Remy" onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy <CommandShortcut>⌃⌥Space</CommandShortcut></CommandItem>
+            <CommandItem value="Talk to Remy" disabled={settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>
             <CommandItem value="Stop everything" onSelect={() => run(() => { client.send({ type: "stop" }, "stop-all"); toast("Stopped everything Remy was doing") })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>

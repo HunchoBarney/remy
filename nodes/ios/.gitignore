@@ -1,0 +1,5 @@
+build/
+Remy.xcodeproj/
+Remy/Info.plist
+RemyControls/Info.plist
+RemyNotify/Info.plist

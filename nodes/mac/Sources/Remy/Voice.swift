@@ -2,6 +2,18 @@ import AVFoundation
 import Foundation
 import os
 
+/// "Listen for Hey Remy" on this Mac, on until he turns it off here. Off,
+/// Remy doesn't open the microphone at all.
+struct ListenForWake {
+    static let key = "wake.enabled"
+    var defaults = UserDefaults.standard
+
+    var on: Bool {
+        get { defaults.object(forKey: Self.key) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Self.key) }
+    }
+}
+
 /// The voice front end: Vosk hears "Hey Remy" on the Mac, then Apple's
 /// transcriber hears the rest of the breath on the Mac until the pause. One
 /// exact command ("open Safari") runs there with no session and nothing said
@@ -48,6 +60,8 @@ final class Voice {
     private let broker: HostedLiveSessions
     private var session: LiveSession?
     private var armed = false
+    /// Bumped on disarm, so a wake the detector queued before then is dropped.
+    private var arming = 0
     /// What Live heard since the last delegation, and where each of Live's own words ended.
     private var heard: [LiveTranscriptDelta] = []
     private var spoke: [Int] = []
@@ -132,6 +146,7 @@ final class Voice {
 
     func disarm() {
         armed = false
+        arming += 1
         watchdog?.cancel()
         meter?.cancel()
         onMac?.cancel()
@@ -184,8 +199,9 @@ final class Voice {
     // MARK: wake and session
 
     private func listenForWake() throws {
+        let arming = arming
         try wakeWord.start(name: Self.name) { [weak self] event in
-            guard let self else { return }
+            guard let self, self.arming == arming else { return }
             switch event {
             case .hit:
                 self.countWake(confirmed: false)

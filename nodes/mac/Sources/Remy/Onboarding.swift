@@ -36,7 +36,7 @@ enum Permission: CaseIterable, Identifiable {
 
     var line: String {
         switch self {
-        case .microphone: "It listens for “Hey Remy”, then for what you ask."
+        case .microphone: "It hears “Hey Remy” right on your Mac, so the mic dot stays on. Nothing leaves until you say it."
         case .accessibility: "So it can click and type in your apps, only when you ask."
         case .screenRecording: "So it can see what's on screen, only when a task needs it."
         case .automation: "So it can change settings like dark mode and Do Not Disturb."

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { Accounts } from "../src/accounts.ts";
 import { ApprovalKeys, actionHash } from "../src/approval-keys.ts";
+import { DeviceKeys } from "../src/device-keys.ts";
 import { pays, remoteConfirm, remoteYes, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
 import { RemoteUsage } from "../src/remote-usage.ts";
 import { bare, deviceNote, deviceOf, named, prefixed } from "../src/devices.ts";
@@ -14,7 +16,7 @@ registerHooks({
     ? { url: "data:text/javascript," + encodeURIComponent(WORKERS), shortCircuit: true }
     : next(specifier, context),
 });
-const { Home } = await import("../src/index.ts");
+const { Directory, Home } = await import("../src/index.ts");
 
 /** The Windows node's first hello, as REMA-1 described it. */
 const PC_TOOLS = [
@@ -437,6 +439,48 @@ test("a device whose hello doesn't speak the remote protocol is never a target o
   assert.match(JSON.stringify(bodies), /can't act on the Mac from the PC yet/);
 });
 
+test("a requester-only keyed Mac can approve a named PC call, but is not a remote target", async () => {
+  const { tell, settled, connect, bodies, directory } = home((body) => {
+    if (outputs(body).has("pc-click")) return [say("Done.")];
+    return body.tools.some((tool: { name: string }) => tool.name === "pc__computer")
+      ? [call("pc-click", "pc__computer", { action: { type: "click", x: 1, y: 2 } })] : [say("Not from here.")];
+  }, { REMOTE_YES_HOMES: "owner@2099-04-20" });
+  const approvalKeys = new ApprovalKeys(memorySql());
+  directory.prepareRemote = (step: RemoteStep) => remoteConfirm(approvalKeys, step);
+  directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(approvalKeys, step, signature, false);
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true, tools: [{ name: "type_text", description: "Type", input_schema: { type: "object" } }] }, 1);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "Demo PC", remote: true }, tools: PC_TOOLS }, 2);
+  for (const ws of [mac, pc]) ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
+  pc.send = (raw) => {
+    const message = JSON.parse(raw);
+    pc.sent.push(message);
+    if (message.type === "call") queueMicrotask(() => tell(pc, { type: "asking", id: message.id, prompt: "Send the message?", kind: "send", app: "mail.exe" }));
+    if (message.type === "approval") queueMicrotask(() => tell(pc, { type: "result", id: message.id, ok: message.yes === true }));
+  };
+  mac.send = (raw) => {
+    const message = JSON.parse(raw);
+    mac.sent.push(message);
+    if (message.type === "confirm") {
+      queueMicrotask(() => tell(mac, { type: "confirm.answer", id: message.id, yes: true, source: "tap", action: message.action }));
+    }
+  };
+  await tell(mac, { type: "request", id: "to-pc", text: "on my PC send the message" });
+  await settled();
+  const [sent] = calls(pc);
+  assert.ok(sent);
+  assert.equal(sent.from, "Mac");
+  assert.match(JSON.stringify(bodies[0].input), /with its pc__ tools only/);
+  assert.ok(mac.sent.some((message) => message.type === "confirm" && message.prompt === "Demo PC: Send the message?"));
+  assert.deepEqual(pc.sent.filter((message) => message.type === "approval"), [{ type: "approval", id: sent.id, yes: true }]);
+  assert.equal(replies(mac).at(-1).text, "Done.");
+
+  await tell(pc, { type: "request", id: "to-mac", text: "on my Mac type the message" });
+  await settled();
+  assert.ok(!bodies.at(-1).tools.some((tool: { name?: string }) => tool.name?.startsWith("mac__")));
+  assert.match(JSON.stringify(bodies.at(-1).input), /can't act on the Mac from the PC yet/);
+  assert.deepEqual(calls(mac), []);
+});
+
 test("a requester jarvis-keys refuses can't drive another device: it's checked fresh before each call there, and signed out", async () => {
   const { tell, settled, connect, keys } = home((body) => (outputs(body).has("c1") ? [say("Done.")] : [call("c1", "pc__open_app", { name: "Chrome" })]));
   const mac = await connect("mac-1", { device: MAC, runs: true }, 1);
@@ -496,15 +540,20 @@ test("a question the Mac was asked can't be answered or approved from the PC", a
   assert.ok(!mac.sent.some((message) => message.type === "confirm.cleared"), "the Mac's question is still open");
 });
 
-test("remote yes stays on the keyed requester and matches the held call; stop releases nothing", async () => {
-  const { instance, tell, connect, directory } = home(() => [], { REMOTE_YES: "on" });
+test("remote yes stays on the keyed requester and matches the held call; stop releases nothing", async (t) => {
+  const logs: Record<string, unknown>[] = [];
+  t.mock.method(console, "log", (line: string) => {
+    try { logs.push(JSON.parse(line) as Record<string, unknown>); } catch {}
+  });
+  const { instance, tell, connect, directory } = home(() => [], { REMOTE_YES_HOMES: "owner@2099-04-20" });
   const keys = new ApprovalKeys(memorySql());
   directory.prepareRemote = (step: RemoteStep) => remoteConfirm(keys, step);
   directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(keys, step, signature, false);
-  const mac = await connect("mac-1", { device: MAC }, 1);
+  const mac = await connect("mac-1", { device: "mac", remote_requester: true }, 1);
   const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
   const phone = await connect("iphone-1", { device: { kind: "ios", name: "iPhone", remote: true } }, 3);
   mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: true });
+  pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed: true });
   const run = { turn: { abort: new AbortController() }, on: new Set(), from: "mac-1" };
   (instance as any).runs.set("remote-run", run);
   const link = await (instance as any).link(pc, "remote-run", Date.now(), undefined, mac);
@@ -528,18 +577,26 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
   try {
     const ordinary = await ask("send", "Send the message");
     const confirm = await confirmation();
-    assert.equal(confirm.prompt, "On your PC: Send the message");
+    assert.equal(confirm.prompt, "PC: Send the message");
     assert.equal(confirm.tier, "ordinary");
     assert.equal(confirm.target, pc.deserializeAttachment().node);
     assert.equal(confirm.action, await actionHash({ target: confirm.target, tool: "computer", args: ordinary.sent.args, prompt: confirm.prompt }));
     assert.equal(last(phone, "confirm"), undefined);
+    phone.serializeAttachment({ ...phone.deserializeAttachment(), home: "acct_" + "b".repeat(20), keyed: true });
     await tell(phone, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action });
-    await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "spoken", quiet: true, final: true });
-    assert.equal(last(mac, "error").error, "tap_required", "a voice yes without speaker verification leaves the card open");
+    await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "spoken", quiet: true, final: true, speaker_verified: true });
+    assert.equal(last(mac, "error").error, "tap_required", "even verified speech needs the explicit switch");
     assert.equal(last(pc, "approval"), undefined, "neither answer releases the held action");
     await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action });
+    assert.equal(last(mac, "error").error, "tap_required");
+    assert.equal(last(pc, "approval"), undefined, "omitting source cannot release the held action");
+    await tell(mac, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "tap" });
     assert.deepEqual(await waitFor(pc, "approval", ordinary.sent.id), { type: "approval", id: ordinary.sent.id, yes: true });
     assert.equal(last(mac, "confirm.cleared").outcome, "yes");
+    assert.deepEqual(logs.filter((row) => row.event === "remote_yes"), [{
+      event: "remote_yes", requester: mac.deserializeAttachment().node.slice(0, 12),
+      target: pc.deserializeAttachment().node.slice(0, 12), action: confirm.action, home: "owner",
+    }]);
     for (const ws of [mac, pc, phone]) assert.equal(last(ws, "activity").item.stop, "remote-run");
     await tell(pc, { type: "result", id: ordinary.sent.id, ok: true });
     assert.equal((await ordinary.result as { ok: boolean }).ok, true);
@@ -553,7 +610,7 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
     mac.sent.splice(0);
     const wrong = await ask("delete", "Delete the message");
     const wrongConfirm = await confirmation();
-    await tell(mac, { type: "confirm.answer", id: wrongConfirm.id, yes: true, action: "f".repeat(64) });
+    await tell(mac, { type: "confirm.answer", id: wrongConfirm.id, yes: true, action: "f".repeat(64), source: "tap" });
     assert.deepEqual(await wrong.result, { ok: false, error: "remote step was not approved" });
     assert.deepEqual(last(pc, "approval"), { type: "approval", id: wrong.sent.id, yes: false });
 
@@ -561,7 +618,7 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
     const stopped = await ask("other", "Change sharing settings");
     const stoppedConfirm = await confirmation();
     await tell(phone, { type: "stop", run: "remote-run" });
-    await tell(mac, { type: "confirm.answer", id: stoppedConfirm.id, yes: true, action: stoppedConfirm.action });
+    await tell(mac, { type: "confirm.answer", id: stoppedConfirm.id, yes: true, action: stoppedConfirm.action, source: "tap" });
     assert.deepEqual(await stopped.result, { ok: false, error: "stopped" });
     assert.equal(last(pc, "cancel").id, stopped.sent.id);
     assert.equal(pc.sent.filter((message) => message.type === "approval" && message.yes).length, 1);
@@ -569,6 +626,60 @@ test("remote yes stays on the keyed requester and matches the held call; stop re
     run.turn.abort.abort();
     link.close();
   }
+});
+
+test("remote dispatch needs an allowlisted, unexpired home and two keyed same-home sockets", async () => {
+  const held = { action: { type: "click", x: 1, y: 2 } };
+  const other = "acct_" + "b".repeat(20);
+  for (const [list, sourceKey, targetKey, targetHome] of [
+    [undefined, true, true, "owner"],
+    [other + "@2099-04-20", true, true, "owner"],
+    ["owner", true, true, "owner"],
+    ["owner@2020-01-01", true, true, "owner"],
+    ["owner@2099-04-20", false, true, "owner"],
+    ["owner@2099-04-20", true, false, "owner"],
+    ["owner@2099-04-20", true, true, other],
+  ] as const) {
+    const { instance, connect } = home(() => [], { REMOTE_YES_HOMES: list, REMOTE_YES: "on" });
+    const mac = await connect("mac-1", { device: "mac", remote_requester: true }, 1);
+    const pc = await connect("pc-1", { device: { kind: "windows", name: "PC", remote: true } }, 2);
+    mac.serializeAttachment({ ...mac.deserializeAttachment(), keyed: sourceKey });
+    pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed: targetKey, home: targetHome });
+    const link = await (instance as any).link(pc, "blocked", Date.now(), undefined, mac);
+    try {
+      assert.notEqual(link.remoteYes, true);
+      assert.deepEqual(await link.call("computer", held), { ok: false, error: "remote step was not approved" });
+      assert.equal(calls(pc).length, 0);
+    } finally { link.close(); }
+  }
+});
+
+test("the Directory rechecks remote home binding and both registered device keys after hashing", async () => {
+  const sql = memorySql();
+  const directory = new Directory({ storage: { sql } } as never, { REMOTE_YES_HOMES: "owner@2099-04-20" } as never);
+  const accounts = new Accounts(sql);
+  const keys = new DeviceKeys(sql);
+  const step = { confirm: "confirm", requester: "a".repeat(64), target: "b".repeat(64), home: "owner",
+    tool: "click", args: { x: 1, y: 2 }, prompt: "PC: Send the message?", app: "mail.exe", said: "send",
+    expires: Date.now() + 60_000 } satisfies RemoteStep;
+  accounts.bind(step.requester, step.home);
+  accounts.bind(step.target, step.home);
+  keys.register(step.target, "target-key");
+  assert.equal(await directory.prepareRemote(step), null, "the requester key must be registered");
+  keys.register(step.requester, "requester-key");
+  const fields = await directory.prepareRemote(step);
+  assert.ok(fields);
+  assert.equal(await directory.verifyRemote({ ...step, ...fields }, undefined), "ok");
+
+  const verifying = directory.verifyRemote({ ...step, ...fields }, undefined);
+  keys.forget([step.target]);
+  assert.equal(await verifying, "refused", "losing the target key during verification prevents release");
+  assert.equal(await directory.prepareRemote(step), null);
+
+  keys.register(step.target, "target-key");
+  const preparing = directory.prepareRemote(step);
+  accounts.unbind(step.requester);
+  assert.equal(await preparing, null, "a requester unbound during preparation gets no card");
 });
 
 test("cloud yes without explicit typed or final and quiet voice provenance leaves the card open", async () => {
@@ -640,7 +751,11 @@ test("daily remote notices count successful sends per requester and allow retry 
   assert.equal(sent, 3, "the next UTC day can notify again");
 });
 
-test("a Windows request that omits remote:true still gets action-bound cloud consent; a pay step stays closed", async () => {
+test("a Windows request that omits remote:true still gets action-bound cloud consent; a pay step stays closed", async (t) => {
+  const expiry = Date.parse("2099-04-20T00:00:00Z");
+  const now = Date.now;
+  let clock: number | undefined;
+  t.mock.method(Date, "now", () => clock ?? now());
   const original = globalThis.fetch;
   const executed: string[] = [];
   globalThis.fetch = (async (input, init) => {
@@ -664,7 +779,7 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
         action: "run", tool: pay ? "GMAIL_RENEW_SUBSCRIPTION" : "GMAIL_SEND_EMAIL",
         arguments: { recipient_email: "sam@example.com", subject: "Lunch", body: "See you at noon" },
       })];
-    }, { REMOTE_YES: "on", COMPOSIO_API_KEY: "test-composio" });
+    }, { REMOTE_YES_HOMES: "owner@2099-04-20", COMPOSIO_API_KEY: "test-composio" });
     const keys = new ApprovalKeys(memorySql());
     directory.callsTake = async () => ({ granted: 30 });
     directory.prepareRemote = async (step: RemoteStep) => pays(step) ? null : remoteConfirm(keys, step);
@@ -681,6 +796,11 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
     await tell(pc, { type: "request", id: "bare-yes", text: "yes", via: "typed" });
     await settled();
     assert.deepEqual(executed, [], "a free-form yes cannot approve a remote cloud action");
+    for (const provenance of [{}, { source: "spoken", final: true, quiet: true, speaker_verified: true }]) {
+      await tell(pc, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, ...provenance });
+      assert.equal(pc.sent.findLast((message) => message.type === "error")?.error, "tap_required");
+      assert.deepEqual(executed, [], "remote cloud consent requires explicit tap provenance");
+    }
     await tell(pc, { type: "confirm.answer", id: confirm.id, yes: true, action: confirm.action, source: "tap" });
     await settled();
     assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"]);
@@ -730,30 +850,33 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
     assert.equal(pc.sent.filter((message) => message.type === "confirm").length, 3);
     directory.prepareRemote = prepare;
 
-    await tell(pc, { type: "request", id: "stop-before-dispatch", text: "Send the lunch email", via: "typed" });
-    await settled();
-    const dispatchCard = pc.sent.findLast((message) => message.type === "confirm");
-    const sessionLookup = Promise.withResolvers<void>();
-    const releaseSession = Promise.withResolvers<void>();
-    const get = ctx.storage.get;
-    ctx.storage.get = async (key) => {
-      if (key === "composioSessionAll") {
-        sessionLookup.resolve();
-        await releaseSession.promise;
+    const beforeDispatch = async (requester: Socket, run: string, delay: () => Promise<void> | void) => {
+      await tell(requester, { type: "request", id: run, text: "Send the lunch email", via: "typed" });
+      await settled();
+      const dispatchCard = requester.sent.findLast((message) => message.type === "confirm");
+      const sessionLookup = Promise.withResolvers<void>();
+      const releaseSession = Promise.withResolvers<void>();
+      const get = ctx.storage.get;
+      ctx.storage.get = async (key) => {
+        if (key === "composioSessionAll") {
+          sessionLookup.resolve();
+          await releaseSession.promise;
+        }
+        return get(key);
+      };
+      const dispatch = tell(requester, { type: "confirm.answer", id: dispatchCard.id, yes: true, action: dispatchCard.action, source: "tap" });
+      await sessionLookup.promise;
+      try {
+        const notice = phone.sent.findLast((message) => message.type === "activity" && message.item.stop === run);
+        assert.ok(notice);
+        await delay();
+      } finally {
+        releaseSession.resolve();
+        await dispatch;
+        ctx.storage.get = get;
       }
-      return get(key);
     };
-    const dispatch = tell(pc, { type: "confirm.answer", id: dispatchCard.id, yes: true, action: dispatchCard.action, source: "tap" });
-    await sessionLookup.promise;
-    const notice = phone.sent.findLast((message) => message.type === "activity" && message.item.stop === "stop-before-dispatch");
-    try {
-      assert.ok(notice);
-      await tell(phone, { type: "stop", run: notice.item.stop });
-    } finally {
-      releaseSession.resolve();
-      await dispatch;
-      ctx.storage.get = get;
-    }
+    await beforeDispatch(pc, "stop-before-dispatch", () => tell(phone, { type: "stop", run: "stop-before-dispatch" }));
     assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "activity Stop reaches Composio before the write is dispatched");
 
     await tell(pc, { type: "request", id: "pay", text: "test pay operation", via: "typed" });
@@ -776,6 +899,23 @@ test("a Windows request that omits remote:true still gets action-bound cloud con
     await tell(next, answer);
     assert.equal(next.sent.filter((message) => message.type === "confirm.cleared" && message.id === card.id && message.outcome === "expired").length, 2);
     assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "a new socket of the same requester cannot release a cloud write");
+
+    clock = expiry - 1_000;
+    await beforeDispatch(next, "expires-before-dispatch", () => { clock = expiry; });
+    assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "the connector cannot dispatch after the home closes");
+
+    const mac = await connect("mac-1", { device: MAC }, 3);
+    for (const [requester, id, text] of [
+      [next, "expired-windows", "Send the lunch email"],
+      [mac, "expired-cross-device", "On my PC send the lunch email"],
+    ] as const) {
+      const cards = requester.sent.filter((message) => message.type === "confirm").length;
+      await tell(requester, { type: "request", id, text, via: "typed" });
+      await settled();
+      assert.match(replies(requester).at(-1).text, /Remote approval isn’t enabled/);
+      assert.equal(requester.sent.filter((message) => message.type === "confirm").length, cards, "no legacy consent fallback");
+      assert.deepEqual(executed, ["GMAIL_SEND_EMAIL"], "an expired home cannot dispatch a new remote cloud write");
+    }
   } finally {
     globalThis.fetch = original;
   }

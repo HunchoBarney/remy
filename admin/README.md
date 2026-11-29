@@ -1,6 +1,6 @@
 # Remy Admin
 
-The owner's dashboard. It shows analytics, people and their Macs, invites, the feedback inbox and an audit log of every action. It is a Cloudflare Worker that serves a React page and a small `/api`. Its data and actions come from the brain's `/admin` routes, over a service binding.
+The owner's dashboard. It shows analytics, people and their Macs, invites, the feedback inbox and an audit log of every change. It is a Cloudflare Worker that serves a React page and a small `/api`. Brain data and actions come from the brain's `/admin` routes, over a service binding.
 
 ## Who gets in
 
@@ -13,7 +13,21 @@ The owner's dashboard. It shows analytics, people and their Macs, invites, the f
 
 ## Preview (sample data)
 
-`npm run deploy:preview` deploys `remy-admin-preview`, which serves made-up data from `worker/demo.ts`. It has no brain binding and no secrets. The Worker refuses to start if it's given a brain binding or an admin token while in preview mode.
+`npm run deploy:preview` deploys `remy-admin-preview`, which serves made-up data from `worker/demo.ts`. It has no live data bindings and no secrets. The Worker refuses preview requests if given either `BRAIN` or `RESERVATIONS_DB`.
+
+## Launch reservations
+
+After the site's reservation migration creates `launch_waitlist`, copy the database name and ID from the site's `RESERVATIONS_DB` binding (`remy-reservations`), not its beta-invite `WAITLIST_DB` binding (`remy-waitlist`). Add the following at the top level of the real admin Worker's Wrangler configuration, not under `env.preview`. No new Access policy, secret or Worker route is needed.
+
+```jsonc
+"d1_databases": [
+  { "binding": "RESERVATIONS_DB", "database_name": "remy-reservations", "database_id": "<site RESERVATIONS_DB database ID>" }
+]
+```
+
+Without the binding, the card stays hidden and the reservation APIs refuse the request. With it, Overview shows UTC signup days for the last 30 days. Pay-intent and reservation shares are percentages of that day's signups, and fair price is the median of prices supplied. The summary only returns aggregates, never row details.
+
+The owner's CSV download uses the dashboard's same-origin JSON POST and session CSRF check. It reads all signup rows using an explicit field list that excludes the reservation token hash. The attachment is not cached; neither read is added to the dashboard's action audit or logs reservation data. CSV fields are escaped for direct spreadsheet import; import as text if sharing or re-saving the data in a spreadsheet.
 
 ## Real deploy (after the owner's OK and the security review)
 

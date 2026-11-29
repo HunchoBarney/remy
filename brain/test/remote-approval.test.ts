@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApprovalKeys, approveMessage, actionHash } from "../src/approval-keys.ts";
-import { cloudLabel, pays, remoteConfirm, type RemoteStep, remoteYes } from "../src/remote-approval.ts";
+import { cloudLabel, pays, remoteConfirm, type RemoteStep, remoteYes, remoteYesHome } from "../src/remote-approval.ts";
 import { memorySql } from "./sqlite.ts";
 
 const b64url = (data: ArrayBuffer) => Buffer.from(new Uint8Array(data)).toString("base64url");
@@ -9,7 +9,20 @@ const requester = "a".repeat(64);
 const target = "b".repeat(64);
 const home = "acct_x";
 
-/** A requester whose approval key the home trusts, and a signer for its yes. */
+test("the remote-yes home list expires at UTC midnight and fails closed on malformed or duplicate entries", () => {
+  const demo = "acct_" + "a".repeat(20);
+  const other = "acct_" + "b".repeat(20);
+  const before = Date.parse("2027-01-08T23:59:59Z");
+  const expiry = Date.parse("2027-01-09T00:00:00Z");
+  assert.equal(remoteYesHome(` ${other}, ${demo}@2027-01-09 `, demo, before), true);
+  assert.equal(remoteYesHome(other, other, expiry), false, "every entry must expire");
+  assert.equal(remoteYesHome(`${demo}@2027-01-09`, demo, expiry), false);
+  for (const list of [undefined, "", "on", other, `${demo}@2027-02-30`, `${demo}@`, `${demo}@2027-01-09,${demo}`]) {
+    assert.equal(remoteYesHome(list, demo, before), false, list);
+  }
+});
+
+ /** A requester whose approval key the home trusts, and a signer for its yes. */
 async function trustedRequester() {
   const keys = new ApprovalKeys(memorySql());
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;

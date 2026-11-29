@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import EventKit
 
 /// What the Home window says and hears. Brain messages pass through
@@ -13,14 +14,14 @@ final class HomeLink {
         "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "feed.detail", "event.rsvp", "run.review", "usage.get",
-        "devices.link", "devices.list", "device.remove",
+        "devices.link", "devices.list", "device.remove", "billing.open",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
     private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list"]
 
     let window = HomeWindow()
-    var ask: ((_ id: String, _ text: String) -> Void)?
+    var ask: ((_ id: String, _ text: String, _ receipt: Bool) -> Void)?
     /// Answers the brain's question under the given request id, which Home
     /// marks as its own so the reply is never spoken.
     var answer: ((_ id: String, _ yes: Bool) -> Void)?
@@ -28,6 +29,9 @@ final class HomeLink {
     var stop: ((String?) -> Void)?
     var listen: (() -> Void)?
     var pause: ((Bool) -> Void)?
+    /// Listen for "Hey Remy" on this Mac, and its switch.
+    var wake: (() -> Bool)?
+    var setWake: ((Bool) -> Void)?
     /// Eye tracking's settings, its one toggle and its calibration.
     var eyes: (() -> [String: Any]?)?
     var setEyes: ((Bool) -> Void)?
@@ -42,10 +46,12 @@ final class HomeLink {
     /// Home's turns and questions itself.
     private var brainSpeaks = false
     private var typed: Set<String> = []
-    private var asked: [String: (text: String, at: Int)] = [:]
+    private var asked: [String: (text: String, at: Int, noHistory: Bool)] = [:]
+    private var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
     private var voiceState = "standby"
+    private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
     /// What the Mac has made from the brain's replies, replayed when Home
@@ -78,6 +84,7 @@ final class HomeLink {
     // MARK: from the Mac
 
     func connected(_ up: Bool) {
+        if !up { features = nil }
         window.send(["type": "connection", "state": up ? "online" : "connecting"])
     }
 
@@ -95,10 +102,10 @@ final class HomeLink {
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
         let at = asked[id]?.at ?? now
-        asked[id] = (text, at)
+        asked[id] = (text, at, false)
         update(run: id, ["title": text, "state": "running", "started_at": at])
-        guard !brainSpeaks else { return }
-        make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: at, via: typed.contains(id) ? "typed" : "voice")])
+        guard !brainSpeaks, !typed.contains(id) else { return }
+        make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: at, via: "voice")])
     }
 
     /// A command the Mac heard and ran itself, with no session: shown only
@@ -162,12 +169,33 @@ final class HomeLink {
         update(run: id, ["state": "stopped", "step": "Replaced", "stuck": NSNull()])
     }
 
-    func replied(id: String, text: String, state: String) {
-        typed.remove(id)
+    func replyWithoutHistory(id: String) {
+        if typed.contains(id) { asked[id]?.noHistory = true }
+    }
+
+    func replied(id: String, text: String, state: String, onMac: Bool = false) {
+        let wasTyped = typed.remove(id) != nil
         let request = asked.removeValue(forKey: id)
         let ended = state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"
         if runs[id] != nil { update(run: id, ["state": ended, "stuck": NSNull()]) }
+        if wasTyped, let request, onMac || request.noHistory {
+            let conversation = "mac-local-" + id
+            let turns = [
+                turn(id: id, who: "you", text: request.text, at: request.at, via: "typed", conversation: conversation),
+                turn(id: id + ".remy", who: "remy", text: text, at: now, conversation: conversation),
+            ]
+            if sessionChat.count == 100 {
+                let evicted = sessionChat.removeFirst()
+                window.send(["type": "history.deleted", "turns": evicted.turns.compactMap { $0["id"] as? String }])
+            }
+            sessionChat.append((conversation, turns))
+            for turn in turns { window.send(["type": "turn", "turn": turn]) }
+            return
+        }
         guard !brainSpeaks else { return }
+        if wasTyped, let request {
+            make(["type": "turn", "turn": turn(id: id, who: "you", text: request.text, at: request.at, via: "typed")])
+        }
         make(["type": "turn", "turn": turn(id: id + ".remy", who: "remy", text: text, at: now)])
         let run = request.map { (id, $0.text) } ?? question.map { ($0.run, $0.title) }
         if let run, run.0 != id { update(run: run.0, ["title": run.1, "state": ended]) }
@@ -183,6 +211,7 @@ final class HomeLink {
         brainSpeaks = true
         made = []
         switch object["type"] as? String {
+        case "features": features = object["types"] as? [String]
         case "place": place = object
         case "calendar", "tasks": object["part"] = "brain"
         case "confirm.cleared":
@@ -198,10 +227,18 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
+        if type == "history.delete", let conversation = message["conversation"] as? String, conversation.hasPrefix("mac-local-") {
+            let turns = sessionChat.first(where: { $0.conversation == conversation })?.turns ?? []
+            sessionChat.removeAll { $0.conversation == conversation }
+            window.send(["type": "history.deleted", "id": id, "turns": turns.compactMap { $0["id"] as? String }])
+            return
+        }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             if type == "feed.act" || type == "confirm.answer" { typed.insert(id) }
             var message = message
             if type == "confirm.answer" {
+                message["action"] = nil
+                message["signature"] = nil
                 let request = "home-" + UUID().uuidString
                 message["request"] = request
                 if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
@@ -222,6 +259,11 @@ final class HomeLink {
             setEyes?(message["on"] as? Bool ?? false)
             settingsChanged()
             ok(id)
+        case "wake.settings":
+            guard let on = Self.wakeSetting(message["on"]) else { return }
+            setWake?(on)
+            settingsChanged()
+            ok(id)
         case "eyes.calibrate":
             calibrateEyes?()
             ok(id)
@@ -230,9 +272,10 @@ final class HomeLink {
             ok(id)
         case "request":
             guard let text = (message["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+            let receipt = message["receipt"] as? Bool == true
             typed.insert(id)
-            ask?(id, text)
-            ok(id)
+            ask?(id, text, receipt)
+            if !receipt { ok(id) }
         case "confirm.answer":
             let yes = message["yes"] as? Bool ?? false
             make(["type": "confirm.cleared", "id": id, "outcome": yes ? "yes" : "no"])
@@ -250,11 +293,14 @@ final class HomeLink {
         case "window.drag":
             window.drag()
         case "open":
-            if let target = message["target"] as? String, let url = URL(string: target),
-               ["http", "https", "mailto"].contains(url.scheme?.lowercased()) {
-                NSWorkspace.shared.open(url)
+            let target = message["target"] as? String ?? ""
+            Task {
+                if await open(target) {
+                    ok(id)
+                } else {
+                    window.send(["type": "error", "id": id, "error": "Couldn't open that on this Mac."])
+                }
             }
-            ok(id)
         case "permission.request":
             let app = message["app"] as? String ?? ""
             if app == "Camera", let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
@@ -292,12 +338,16 @@ final class HomeLink {
     /// Everything the Mac knows, sent whenever the page starts.
     private func hello() {
         window.send(["type": "connection", "state": brain.connected ? "online" : "connecting"])
+        if let features { window.send(["type": "features", "types": features]) }
         window.send(["type": "voice", "state": voiceState])
         window.send(["type": "paused", "paused": paused])
         window.send(["type": "settings", "settings": settings()])
         window.send(["type": "activity", "items": [Any]()])
         if let place { window.send(place) }
         made.forEach(window.send)
+        for entry in sessionChat {
+            for turn in entry.turns { window.send(["type": "turn", "turn": turn]) }
+        }
         runOrder.compactMap { runs[$0] }.forEach { window.send($0.merging(["type": "run"]) { $1 }) }
         Task { window.send(["type": "agenda", "items": await agenda()]) }
     }
@@ -307,16 +357,61 @@ final class HomeLink {
         window.send(message)
     }
 
-    private func ok(_ id: String) {
+    func ok(_ id: String) {
         window.send(["type": "ok", "id": id])
+    }
+
+    static func wakeSetting(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 
     private var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
 
-    private func turn(id: String, who: String, text: String, at: Int, via: String? = nil) -> [String: Any] {
-        var turn: [String: Any] = ["id": id, "conversation": "mac", "at": at, "who": who, "text": text]
+    private func turn(id: String, who: String, text: String, at: Int, via: String? = nil, conversation: String = "mac") -> [String: Any] {
+        var turn: [String: Any] = ["id": id, "conversation": conversation, "at": at, "who": who, "text": text]
         if let via { turn["via"] = via }
         return turn
+    }
+
+    private func open(_ target: String) async -> Bool {
+        let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspace = NSWorkspace.shared
+        if let url = URL(string: target), let scheme = url.scheme?.lowercased() {
+            guard scheme == "mailto" || (["http", "https"].contains(scheme) && url.host?.isEmpty == false) else { return false }
+            return workspace.open(url)
+        }
+        guard !target.isEmpty, !target.contains("/"), !target.contains("\\"),
+              CuaPolicy.neverReason(text: target) == nil else { return false }
+        let app = target.lowercased()
+        let bundleID = switch app {
+        case "safari": "com.apple.Safari"
+        case "finder": "com.apple.finder"
+        case "calendar": "com.apple.iCal"
+        case "mail": "com.apple.mail"
+        case "messages": "com.apple.MobileSMS"
+        case "reminders": "com.apple.reminders"
+        case "slack": "com.tinyspeck.slackmacgap"
+        default: ""
+        }
+        let files = FileManager.default
+        let url = workspace.urlForApplication(withBundleIdentifier: bundleID)
+            ?? AppNames.running.first { $0.localizedName?.caseInsensitiveCompare(target) == .orderedSame }?.bundleURL
+            ?? files.urls(for: .applicationDirectory, in: [.systemDomainMask, .localDomainMask, .userDomainMask])
+                .lazy.flatMap { [$0, $0.appendingPathComponent("Utilities", isDirectory: true)] }
+                .map { $0.appendingPathComponent(target + ".app", isDirectory: true) }
+                .first { Bundle(url: $0)?.bundleIdentifier != nil }
+        if let url {
+            let opened = try? await workspace.openApplication(at: url, configuration: .init())
+            return opened?.isTerminated == false
+        }
+        let web = switch app {
+        case "gmail": "https://mail.google.com/"
+        case "googlecalendar", "google calendar": "https://calendar.google.com/"
+        case "slack": "https://app.slack.com/"
+        default: ""
+        }
+        return !web.isEmpty && URL(string: web).map { workspace.open($0) } == true
     }
 
     private func settings() -> [String: Any] {
@@ -326,6 +421,7 @@ final class HomeLink {
         var settings: [String: Any] = [
             "hotkey": "⌃⌥Space",
             "apps": apps,
+            "wake": ["on": wake?() ?? true],
         ]
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
         if let tv = tv?() ?? nil { settings["tv"] = tv }
@@ -364,6 +460,7 @@ final class HomeLink {
         case "calendar.show" where HomeEventKit.isMac(message["calendar"] as? String):
             eventKit.show(calendar: message["calendar"] as? String ?? "", shown: message["shown"] as? Bool ?? true)
             sendCalendar(id: id)
+            Task { window.send(["type": "agenda", "items": await agenda()]) }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
             write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
         case "tasks.update" where HomeEventKit.isMac(task?["id"] as? String):
@@ -422,6 +519,7 @@ final class HomeLink {
             guard let self, self.window.webView != nil else { return }
             self.sendCalendar(id: nil)
             Task { await self.sendTasks(id: nil) }
+            Task { self.window.send(["type": "agenda", "items": await self.agenda()]) }
         }
     }
 
@@ -436,8 +534,11 @@ final class HomeLink {
         let end = calendar.date(byAdding: .day, value: 2, to: start)!
         var items: [[String: Any]] = []
         if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
-            for event in store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: nil)) where !event.isAllDay {
-                var item: [String: Any] = ["id": event.calendarItemIdentifier, "kind": "event", "title": event.title ?? "Untitled",
+            let shown = eventKit.shownCalendars(in: store)
+            let events = shown.isEmpty ? [] : store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: shown))
+            for event in events where !event.isAllDay {
+                var item: [String: Any] = ["id": eventKit.eventID(event), "kind": "event", "title": event.title ?? "Untitled",
+                                           "calendar": HomeEventKit.prefix + event.calendar.calendarIdentifier,
                                            "at": ms(event.startDate), "end": ms(event.endDate)]
                 let location = event.location?.trimmingCharacters(in: .whitespaces) ?? ""
                 if let link = HomeEventKit.meetingLink(in: [event.url?.absoluteString, location, event.notes]) {

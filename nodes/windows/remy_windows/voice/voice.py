@@ -134,6 +134,7 @@ class WakeWorker:
 
     def __init__(self, model_loader: Callable[[], Any], on_event: Callable[[Any, float], None]):
         self._queue: queue.Queue = queue.Queue(maxsize=500)
+        self._stopped = threading.Event()
         self._loader = model_loader
         self._on_event = on_event
         self.listening = False
@@ -172,7 +173,7 @@ class WakeWorker:
         self.ready.set()
         down = Downsampler()
         batch: list[tuple[np.ndarray, bool]] = []
-        while True:
+        while not self._stopped.is_set():
             samples, end, echo = self._queue.get()
             if samples is None:
                 return
@@ -214,7 +215,11 @@ class WakeWorker:
             self._on_event(Barge(BARGE[word]), end)
 
     def stop(self) -> None:
-        self._queue.put((None, 0.0, False))
+        self._stopped.set()
+        try:
+            self._queue.put_nowait((None, 0.0, False))
+        except queue.Full:
+            pass
 
 
 class Voice:
@@ -254,29 +259,41 @@ class Voice:
         self.error = ""
         self._resend: asyncio.TimerHandle | None = None
         self._watch: asyncio.Task | None = None
+        self._connecting: asyncio.Task | None = None
         self.counts = {"hits": 0, "wakes": 0, "dropped": 0}
         self.opened_at = 0.0
 
     # ------------------------------------------------------------ arm / disarm
 
-    def arm(self) -> None:
+    def arm(self, cancelled: threading.Event | None = None) -> None:
         if self.armed:
             return
-        self.engine.start()
+        if cancelled is None:
+            self.engine.start()
+        else:
+            self.engine.start(cancelled)
+            if cancelled.is_set():
+                self.engine.stop()
+                return
         self.armed = True
         self.error = ""
         self.wake_worker.listen(True)
         self._watch = asyncio.ensure_future(self._watchdog())
         self._render()
 
-    def disarm(self) -> None:
+    def disarm(self) -> asyncio.Task | None:
         self.armed = False
         self.wake_worker.listen(False)
         if self._watch:
             self._watch.cancel()
-        self.engine.stop()
-        self._ended(self.session)
-        self._render()
+        if self._connecting:
+            self._connecting.cancel()
+        self.relay.stop()
+        try:
+            self.engine.stop()
+        finally:
+            closing = self._ended(self.session)
+        return closing
 
     # capture thread
     def _heard(self, samples: np.ndarray, end: float, echo: bool = False) -> None:
@@ -322,6 +339,8 @@ class Voice:
             self.wake(time.monotonic())
 
     def wake(self, moment: float) -> None:
+        if not self.armed:
+            return
         log.info("wake warm=%s", self.session is not None)
         self.wake_worker.listen(False)
         self.awaiting_confirm = False
@@ -360,6 +379,8 @@ class Voice:
         self.starting = True
 
         async def go() -> None:
+            if self.session is not session:
+                return
             try:
                 await session.start()
             except Exception as error:
@@ -374,7 +395,7 @@ class Voice:
                 if not self.awaiting_confirm and not self.gated:
                     self._start_listening()
 
-        asyncio.ensure_future(go())
+        self._connecting = asyncio.ensure_future(go())
 
     def _start_listening(self) -> None:
         self.relay.start_sending()
@@ -551,7 +572,7 @@ class Voice:
             self.relay.stop()
             self.wake_worker.listen(True)
 
-    def _ended(self, closing: live.LiveSession | None) -> None:
+    def _ended(self, closing: live.LiveSession | None) -> asyncio.Task | None:
         was_open = self.session is not None
         self.session = None
         self.ready = False
@@ -563,13 +584,13 @@ class Voice:
         self.woke_at = None
         self.relay.stop()
         self.engine.playback.flush()
-        if closing is not None:
-            asyncio.ensure_future(closing.close())
+        closing_task = asyncio.create_task(closing.close()) if closing is not None else None
         if self.armed:
             self.wake_worker.listen(True)
             if was_open:
                 self._earcon("sleep")
         self._render()
+        return closing_task
 
     def _log_closed(self, event: live.Closed) -> None:
         usage = event.usage

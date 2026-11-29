@@ -1,4 +1,4 @@
-import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
+import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, Relink, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
 import { funnelOf } from "./insights.ts";
 import { type Assertion, type Source, SourceError } from "./source.ts";
 
@@ -68,7 +68,8 @@ export function brainSource(brain: Fetcher): Source {
   };
 
   const accounts = async () => (await call<{ accounts: Account[] }>("GET", "/admin/accounts")).accounts;
-  const installs = async () => (await optional(call<{ installs: BoundInstall[] }>("GET", "/admin/installs")))?.installs;
+  const installs = async (home?: string) =>
+    (await optional(call<{ installs: BoundInstall[] }>("GET", `/admin/installs${home ? `?home=${encodeURIComponent(home)}` : ""}`)))?.installs;
   const usage = () => call<Usage>("GET", "/admin/usage");
   const keys = (home?: string) => call<{ trusted: BrainKey[]; pending: BrainKey[] }>("GET", `/admin/approval-keys${home ? `?home=${encodeURIComponent(home)}` : ""}`);
   /** The full install hash of the owner's one pending key that a 12-character prefix names. */
@@ -166,6 +167,16 @@ export function brainSource(brain: Fetcher): Source {
     },
     async bindOwner(install, kind) {
       await action(call("POST", `/admin/installs/${install}/owner${kind ? `?kind=${kind}` : ""}`, {}));
+    },
+
+    async relinks(home) {
+      const found = await optional(call<{ relinks: { from: string; to: string; home: string; at: number }[] }>("GET", `/admin/relinks${home ? `?home=${encodeURIComponent(home)}` : ""}`));
+      if (!found) return null;
+      if (!found.relinks.length) return [];
+      const bound = await installs(home);
+      if (!bound) throw new SourceError(502, "unavailable");
+      const live = new Map(bound.map((row) => [row.install, row.home]));
+      return found.relinks.map((row): Relink => ({ from: row.from.slice(0, 12), to: row.to.slice(0, 12), bound: live.get(row.to) === row.home, home: row.home, at: row.at }));
     },
 
     async approvals() {

@@ -43,8 +43,8 @@ export interface Place { city: string; region?: string; country: string; lat: nu
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
-export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[] }
-export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; place?: string; link?: string }
+export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[]; undoRetryable?: boolean }
+export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
 export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number } }
@@ -57,6 +57,7 @@ export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "not
 /** Which half of a calendar or tasks answer: the Mac's EventKit, or the brain's apps and Remy's own. */
 export type Part = "mac" | "brain"
 export type NewEvent = Omit<CalEvent, "id" | "leave_by" | "travel">
+export type EventDeletion = string | Pick<CalEvent, "id" | "calendar" | "title" | "start" | "end" | "all_day">
 /** One forecast per home, prefetched and cached by the brain and pushed after ready. code is the WMO weather code; rain is the expected amount (inches when units is "f", mm when "c"); rain_chance only when the source gives it. */
 export interface Weather {
   place: { city: string; source?: Place["source"] }
@@ -81,10 +82,22 @@ export interface Tv { name: string; host: string; brand?: TvBrand }
 export interface TvSettings { on: boolean; tv?: Tv }
 /** Where a pairing is. The native side keeps re-checking through needs_debugging and waiting_for_allow, so each moves on by itself. */
 export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "needs_code" | "connected" | "failed"
-export interface Settings { hotkey: string; apps: AppPermission[]; eyes?: EyesSettings; tv?: TvSettings }
+export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings }
 export type PlanId = "trial" | "standard" | "pro" | "max"
+export type BillingPlan = "remy" | "pro" | "max"
+export type BillingAction = "checkout" | "portal" | "site"
+export interface BillingStatus {
+  revision: number
+  plan: BillingPlan | null
+  interval: "month" | "year" | null
+  state: "trial" | "paid" | "past_due" | "free"
+  trial_end: string | null
+  paid_through: string | null
+  cancel_at_period_end: boolean
+  grant_source?: "billing" | "beta" | "none"
+}
 /** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
-export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number }
+export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number; payment_due?: true }
 
 export type BrainIn =
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
@@ -100,7 +113,8 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; id?: string; items: FeedItem[]; partial?: string[]; failed?: { item: string; error: string }[] }
+  | { type: "feed"; id?: string; items?: FeedItem[]; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
   | { type: "apps.catalog"; id: string; apps: CatalogApp[]; total: number; next?: string; categories?: CatalogCategory[] }
@@ -109,8 +123,9 @@ export type BrainIn =
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
-  | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"] }
+  | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
+  | { type: "billing.url"; id: string; action: BillingAction; url: string }
 
 export type NodeIn =
   | { type: "connection"; state: Connection }
@@ -133,7 +148,7 @@ export type NodeIn =
 export type Inbound = BrainIn | NodeIn
 
 export type BrainOut =
-  | { type: "request"; id: string; text: string; via: Via }
+  | { type: "request"; id: string; text: string; via: Via; receipt?: true }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string }
@@ -152,17 +167,17 @@ export type BrainOut =
   | { type: "calendar.get"; id: string; from: number; to: number }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask }
-  | { type: "tasks.update"; id: string; task: Task }
+  | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
   | { type: "calendar.create"; id: string; event: NewEvent }
   | { type: "calendar.update"; id: string; event: CalEvent }
-  | { type: "calendar.delete"; id: string; event: string }
+  | { type: "calendar.delete"; id: string; event: EventDeletion }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string; shape?: 2 }
   | { type: "feed.detail"; id: string; item: string }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
-  | { type: "run.review"; id: string; run: string; keep: boolean }
+  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "weather.get"; id: string }
   | { type: "suggestion.act"; id: string; suggestion: string; action: "accept" | "dismiss" | "snooze" | "never"; until?: number; draft?: string }
@@ -174,6 +189,7 @@ export type BrainOut =
   | { type: "confirm.answer"; id: string; yes: boolean }
   | { type: "stop"; id: string; run?: string }
   | { type: "usage.get"; id: string }
+  | { type: "billing.open"; id: string; action: BillingAction; plan?: BillingPlan; interval?: "month" | "year" }
 
 export type NodeOut =
   | { type: "hello"; id: string }
@@ -183,6 +199,7 @@ export type NodeOut =
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
   | { type: "pause"; id: string; on: boolean }
+  | { type: "wake.settings"; id: string; on: boolean }
   | { type: "eyes.settings"; id: string; on: boolean }
   | { type: "eyes.calibrate"; id: string }
   | { type: "tv.settings"; id: string; on: boolean }

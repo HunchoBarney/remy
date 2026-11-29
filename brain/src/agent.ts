@@ -20,7 +20,7 @@ import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
-import { consequentialPress, screenWrite, type Write } from "./done.ts";
+import { batchObservation, consequentialPress, screenWrite, type Write } from "./done.ts";
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 
@@ -71,6 +71,7 @@ export interface NodeLink {
   phone?: boolean;
   /** Whether the node drives the owner's Fire TV over adb (his flag on, and his home only). */
   tv?: boolean;
+  tvPaired?: boolean;
   call(tool: string, args: Record<string, unknown>): Promise<NodeResult>;
   status(status: Status): void;
   /** A receipt for the Home window's Activity. */
@@ -202,6 +203,7 @@ export class Turn {
     const phone = tool.startsWith("phone_");
     if (phone) this.private = true;
     args = Object.fromEntries(Object.entries(args).filter(([key]) => !(RESERVED_ARGS as readonly string[]).includes(key)));
+    if (this.unverified?.observed && tool !== "list_windows") this.unverified.observed = undefined;
     const result = await this.node.call(tool, {
       ...args,
       ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
@@ -222,7 +224,10 @@ export class Turn {
     if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
     if (result.ok && screenWrite(tool, args)) {
-      this.unverified = result.effect === "confirmed" ? undefined : { tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args };
+      this.unverified = result.effect === "confirmed" ? undefined : {
+        tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args,
+        ...(tool === "run_steps" ? { observed: batchObservation(args, result.text) } : {}),
+      };
     } else if (result.ok && tool === "get_window_state" && (this.unverified?.args.pid === undefined
       || (this.unverified.args.pid === args.pid && this.unverified.args.window_id === args.window_id))) this.unverified = undefined;
     const said = result.ok ? (result.text ?? "done").slice(0, 160) : `failed (${result.error})`;
@@ -377,6 +382,7 @@ ${screen
 - Windows: the window tool snaps (left, right, top, bottom halves), fills, centres, moves, resizes, sends a window to another display ("second monitor" is display 2), goes full screen, minimizes, closes, and hides, quits or shows an app. Quit takes the app's exact name; when the Mac answers with near names, ask which one. Without app it acts on the person's front window. Its desktop action switches desktops (Spaces): the next or previous one, or desktop N. Moving a window to another desktop isn't possible without taking the person's pointer: say so.
 - Mission Control ("screen view", "show my desktops", "show all windows") is the window tool's mission_control; close_mission_control leaves it. Mission Control covers every app, and keys sent to an app never reach it, so never press Escape or click to close it, and never call an app "in front" while a report says Mission Control is still open. Screenshots show the app window you work in, not Mission Control.
 - Stay where he is: when what he names is already on screen (a video, a link, a result, a button in the window or tab he's looking at), click it there: find it with get_window_state and a query of its words (or a screenshot), and press it. Never open a URL, a new tab or a new window for something already on screen, and never guess a URL for a particular video, post or article.
+- If a window you already identified stays the same, don't list windows again. With run_steps, use its end observation to look for the result.
 - App keys first: an app's own keyboard shortcut is the quickest, surest control. press_key with the window's pid and window_id sends it behind him. YouTube (and most web video players): k play or pause, c captions on or off, f full screen, m mute, j and l back or forward 10 seconds, left and right 5 seconds, shift+n next video, t theater mode. Netflix: space, f, m. Prefer these to hunting for buttons, and try one before saying something can't be done. Accessibility labels go stale (YouTube's captions button can read "unavailable" while captions show): when he says he sees something, believe him and act.
 - The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes; Bluetooth off asks first too), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
 - In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through the clipboard tool; read it only when the person asks about it.
@@ -413,7 +419,9 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD, or the mail tool's reply), a text gets a text, and his one yes sends it. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
 - Names and times: match what he says by meaning as well as spelling ("one on ones" are events titled 1:1). When a name matches several things, take the exact match ("design" over "design-crit", "Gym" over "Gym 2023") or the one the conversation points to (the newest when they're versions), and ask only when nothing decides it. When you answer with one, mention the other close matches in a few words ("there's also v2, from two weeks ago"). Apps give times in their own zones (18:00-05:00 is 3 PM Pacific): convert to his time zone before you match "my 3pm" or say a time.`;
 
-export type BrainEnv = SpotifyEnv;
+export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string };
+
+const DEFAULT_RESPONSES_MAX_TOOLS = 32;
 
 /** Marks a direct tool call as the whole request, so its report is the answer. */
 const PANE = { type: "string", description: "Which scroll area: \"left\" (a sidebar or list on the left) or \"right\" (the content beside it). Leave it off for the main content." };
@@ -615,9 +623,43 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
   const elsewhere = turn.others.flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
 
+  const phone = turn.node.phone ? phoneTool(turn, report) : undefined;
+  const tv = turn.node.tv ? tvTool(turn, direct, report) : undefined;
+  const tools = [
+    ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
+    webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
+    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []),
+    ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
+    ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
+    ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
+    ...(cleanup ? [inboxTool(cleanup, turn)] : []),
+    ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(turn.screens ? [turn.screens] : []),
+    ...passthrough, ...elsewhere,
+  ];
+  const configured = Number(env.RESPONSES_MAX_TOOLS);
+  const limit = Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_RESPONSES_MAX_TOOLS;
+  let offeredTools = tools;
+  if (tools.length > limit) {
+    const resumingApproval = Boolean(turn.pending) && affirmative(turn.request);
+    const unpairedTV = tv && turn.node.tvPaired === false && !resumingApproval
+      && !/\b(?:TV|television|Roku|Chromecast|Netflix|YouTube|Hulu|Prime Video)\b|\bDisney\+/i.test(turn.request);
+    const extra = tools.filter((t) => resumingApproval
+      ? t.name === "web_search" || t.name === "recall" : t.name === "run_steps");
+    const priority = [
+      ...fixed.filter((t) => t.name === "confirm_pending"),
+      ...elsewhere, ...(turn.screens ? [turn.screens] : []), ...(phone ? [phone] : []),
+      ...(tv && !unpairedTV ? [tv] : []),
+      ...tools.filter((t) => t !== phone && t !== tv && !extra.includes(t)),
+      ...extra, ...(unpairedTV ? [tv] : []),
+    ];
+    const keep = new Set([...new Set(priority)].slice(0, limit));
+    offeredTools = tools.filter((t) => keep.has(t));
+    console.log(JSON.stringify({ event: "responses_tools_trimmed", offered: tools.length, sent: offeredTools.length, limit }));
+  }
+
   return new Agent({
     name: "Remy",
-    instructions: [instructions(turn.node.screen && !turn.screenless), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(turn.node.screen && !turn.screenless), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -629,7 +671,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone, turn.location), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...(turn.screens ? [turn.screens] : []), ...passthrough, ...elsewhere],
+    tools: offeredTools,
   });
 }
 

@@ -92,6 +92,15 @@ Set-Content -LiteralPath (Join-Path $App "remy_windows\build_info.py") -Encoding
     ('COMMIT = "' + $Commit + '"'))
 
 $Python = Join-Path $App "python.exe"
+Step "Brand images and Remy.exe's icon (from the pinned mark, with the pinned Python)"
+$Brand = Join-Path $Build "brand"
+Run $Python @("-I", "-B", (Join-Path $PSScriptRoot "brand_assets.py"), "images", $Brand)
+# Replacing the icon drops pythonw.exe's PSF signature from Remy.exe, which is then unsigned like the installer
+# (approved for the beta by JARA-116 until KAR-326's signing). The rewrite is brand_assets.py's own Win32
+# UpdateResource call: no extra tool, nothing downloaded.
+Run $Python @("-I", "-B", (Join-Path $PSScriptRoot "brand_assets.py"), "exe-icon", (Join-Path $App "Remy.exe"),
+             (Join-Path $Brand "remy.ico"))
+
 Step "Wake-word model (pinned zip and files)"
 $env:REMY_VOSK_MODEL = Join-Path $Cache $ModelName
 Run $Python @("-I", "-B", "-m", "remy_windows", "voice-fetch")
@@ -101,7 +110,7 @@ Copy-Item -Recurse (Join-Path $Cache $ModelName) $Model
 Step "Bundle check: no tests, and everything imports"
 Run $Python @("-I", "-B", (Join-Path $PSScriptRoot "check_bundle.py"), "--strip-wheel-tests", (Join-Path $App "Lib/site-packages"))
 Run $Python @("-I", "-B", "-c", "import remy_windows.app, remy_windows.devicelink, remy_windows.voice.run, remy_windows.voice.voice, PySide6.QtWidgets, vosk, aiortc, livekit, sounddevice, numpy, cryptography, win32cred, pywinauto; print('imports ok')")
-Run uv @("run", "--project", $Root, "python", "-I", (Join-Path $PSScriptRoot "check_bundle.py"), $App, $Model)
+Run $Python @("-I", "-B", (Join-Path $PSScriptRoot "check_bundle.py"), $App, $Model)
 
 Step "BUNDLE.sha256"
 $lines = Get-ChildItem -LiteralPath $App -Recurse -File | Sort-Object FullName | ForEach-Object {
@@ -110,7 +119,8 @@ $lines = Get-ChildItem -LiteralPath $App -Recurse -File | Sort-Object FullName |
 Set-Content -LiteralPath (Join-Path $App "BUNDLE.sha256") -Encoding ascii -Value $lines
 
 Step "Inno Setup $IsccVersion"
-Run $Iscc @("/Q", "/DAppVersion=$Version", "/DSourceDir=$App", "/DModelDir=$Model", "/DModelName=$ModelName", "/O$Dist",
+Run $Iscc @("/Q", "/DAppVersion=$Version", "/DSourceDir=$App", "/DModelDir=$Model", "/DModelName=$ModelName",
+            "/DBrandDir=$Brand", "/O$Dist",
             (Join-Path $PSScriptRoot "remy.iss"))
 $setup = Join-Path $Dist "RemySetup-$Version.exe"
 $item = Get-Item $setup

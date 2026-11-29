@@ -1,8 +1,9 @@
 ; Remy for Windows: a per-user install (no UAC prompt, nothing outside this Windows user's profile).
-; Built by packaging\build.ps1, which passes AppVersion, SourceDir, ModelDir and ModelName.
+; Built by packaging\build.ps1, which passes AppVersion, SourceDir, ModelDir, ModelName and BrandDir (the icon and
+; wizard images packaging\brand_assets.py draws from the mark).
 
-#ifndef AppVersion
-  #error Run packaging\build.ps1, which sets AppVersion, SourceDir, ModelDir and ModelName.
+#ifndef BrandDir
+  #error Run packaging\build.ps1, which sets AppVersion, SourceDir, ModelDir, ModelName and BrandDir.
 #endif
 
 [Setup]
@@ -23,7 +24,12 @@ MinVersion=10.0.19041
 OutputBaseFilename=RemySetup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dynamic
+SetupIconFile={#BrandDir}\remy.ico
+WizardImageFile={#BrandDir}\wizard-100.png,{#BrandDir}\wizard-150.png,{#BrandDir}\wizard-200.png
+WizardImageFileDynamicDark={#BrandDir}\wizard-100-dark.png,{#BrandDir}\wizard-150-dark.png,{#BrandDir}\wizard-200-dark.png
+WizardSmallImageFile={#BrandDir}\wizard-small-100.png,{#BrandDir}\wizard-small-150.png,{#BrandDir}\wizard-small-200.png
+WizardSmallImageFileDynamicDark={#BrandDir}\wizard-small-100-dark.png,{#BrandDir}\wizard-small-150-dark.png,{#BrandDir}\wizard-small-200-dark.png
 UninstallDisplayName=Remy
 UninstallDisplayIcon={app}\Remy.exe
 CloseApplications=force
