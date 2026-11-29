@@ -75,6 +75,51 @@ describe("RemyClient", () => {
     expect(client.state.errors["review-run"]).toBeUndefined()
   })
 
+  it("requires a delete receipt, drops older memory snapshots and restarts the current semantic search", async () => {
+    const { client, push, outbound } = harness()
+    const removed = { id: "old", text: "Bicycle repair" }
+    const related = { id: "keep", text: "Our wheel shop" }
+    client.loadMemory()
+    const load = outbound.at(-1)!.id
+    client.searchMemory("breakfast")
+    const staleSearch = outbound.at(-1)!.id
+    client.searchMemory("bicycles")
+    const search = outbound.at(-1)!.id
+    push({ type: "memory", id: staleSearch, facts: [removed] })
+    expect(client.state.memorySearch).toBeNull()
+    push({ type: "memory", id: search, facts: [removed, related] })
+    expect(client.state.memorySearch?.facts).toHaveLength(2)
+
+    const forgetting = client.write({ type: "memory.forget", ids: ["old"] }, "memory-forget", "memory")
+    const id = outbound.at(-1)!.id
+    push({ type: "memory", id, facts: [removed, related] })
+    expect(client.state.writing["memory-forget"]).toBe(true)
+    push({ type: "memory", id, forgotten: 1, facts: [related] })
+    expect((await forgetting)?.forgotten).toBe(1)
+    expect(outbound.at(-1)).toMatchObject({ type: "memory.list", query: "bicycles" })
+    push({ type: "memory", id: load, facts: [removed, related] })
+    push({ type: "memory", id: search, facts: [removed, related] })
+    expect(client.state.facts).toEqual([related])
+    expect(client.state.memorySearch).toBeNull()
+    push({ type: "memory", id: outbound.at(-1)!.id, facts: [related] })
+    expect(client.state.memorySearch).toEqual({ query: "bicycles", facts: [related] })
+  })
+
+  it("doesn't restore deleted messages from an overlapping history read or late turn", async () => {
+    const { client, push, outbound } = harness()
+    const removed = { id: "delete-me", conversation: "c", at: 1, who: "you", via: "typed", text: "a deleted message" }
+    const kept = { ...removed, id: "keep-me", conversation: "other" }
+    push({ type: "turn", turn: removed })
+    client.loadHistory()
+    const old = outbound.at(-1)!.id
+    const deletion = client.write({ type: "history.delete", conversation: "c" }, "chat-delete", "history.deleted")
+    push({ type: "history.deleted", id: outbound.at(-1)!.id, turns: [removed.id] })
+    expect((await deletion)?.turns).toEqual([removed.id])
+    push({ type: "history", id: old, turns: [removed, kept], more: false })
+    push({ type: "turn", turn: removed })
+    expect(client.state.turns).toEqual([kept])
+  })
+
   it("prepends a single activity item, replaces on items", () => {
     const { client, push } = harness()
     push({ type: "activity", items: [item("a", 1)] })

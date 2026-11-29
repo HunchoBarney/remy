@@ -893,9 +893,9 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 220)
       }
       case "history.delete": {
-        const ids = d.turns.filter((t) => (message.turns ?? []).includes(t.id) || t.conversation === message.conversation).map((t) => t.id)
+        const ids = [...d.turns, ...d.older].filter((t) => (message.turns ?? []).includes(t.id) || t.conversation === message.conversation).map((t) => t.id)
         d.turns = d.turns.filter((t) => !ids.includes(t.id))
-        d.older = d.older.filter((t) => t.conversation !== message.conversation)
+        d.older = d.older.filter((t) => !ids.includes(t.id))
         return this.emit({ type: "history.deleted", id: message.id, turns: ids }, 200)
       }
       case "memory.list":
@@ -913,6 +913,12 @@ export class MockBrain implements Bridge {
         const kept = ids === "all" ? [] : d.facts.filter((f) => !ids.includes(f.id) && !(about && f.text.toLowerCase().includes(about)))
         const forgotten = d.facts.length - kept.length
         d.facts = kept
+        if (ids === "all") {
+          const turns = [...d.older, ...d.turns].map((t) => t.id)
+          d.turns = []
+          d.older = []
+          this.emit({ type: "history.deleted", turns }, 220)
+        }
         return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning, forgotten }, 260)
       }
       case "memory.learning":

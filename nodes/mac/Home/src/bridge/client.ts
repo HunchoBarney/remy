@@ -139,6 +139,7 @@ export class RemyClient {
   private awaitingHello = false
   private connectionTimer?: ReturnType<typeof setTimeout>
   private historyUpdates?: Set<string>
+  private deletedTurns = new Set<string>()
   private search?: { id: string; query: string }
   private browsing?: string
   private tvAsk?: string
@@ -187,7 +188,7 @@ export class RemyClient {
 
   loadMemory() {
     this.cancelReads("load-memory")
-    this.send({ type: "memory.list" }, "load-memory")
+    this.send({ type: "memory.list", id: "memory-load-" + nextId() }, "load-memory")
   }
 
   loadApps() {
@@ -231,6 +232,7 @@ export class RemyClient {
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
         if (response && response.type !== "error" && response.type !== reply) return
+        if (response?.type === "memory" && message.type === "memory.forget" && typeof response.forgotten !== "number") return
         if (response?.type === "run.reviewed" && (message.type !== "run.review" || response.run !== message.run)) return
         clearTimeout(timer)
         this.writes.delete(id)
@@ -486,7 +488,7 @@ export class RemyClient {
         if ((target !== "load-history" && target !== "load-earlier") || !Array.isArray(message.turns)) return
         this.pending.delete(message.id)
         const first = target === "load-history"
-        const page = message.turns
+        const page = message.turns.filter((turn) => !this.deletedTurns.has(turn.id))
         const known = new Set(page.map((turn) => turn.id))
         const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || this.historyUpdates?.has(turn.id)))
         if (first) this.historyUpdates = undefined
@@ -494,19 +496,27 @@ export class RemyClient {
         return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })
       }
       case "turn": {
-        if (!message.turn) return
+        if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
         const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
         return this.set({ turns: [...rest, message.turn] })
       }
       case "memory": {
-        if (message.id) this.pending.delete(message.id)
+        const pending = message.id ? this.pending.delete(message.id) : false
+        if (message.id?.startsWith("memory-load-") && !pending) return
         if (message.id?.startsWith("memory-search-")) {
-          if (message.id !== this.search?.id) return
+          if (!pending || message.id !== this.search?.id) return
           return this.set({ memorySearch: { query: this.search.query, facts: list(message.facts, []) } })
         }
-        if (message.forgotten !== undefined) this.search = undefined
-        return this.set({ facts: list(message.facts, s.facts), learning: message.learning ?? s.learning, loaded: { ...s.loaded, memory: s.loaded.memory || Array.isArray(message.facts) }, ...(message.forgotten !== undefined ? { memorySearch: null } : {}) })
+        const forgotten = typeof message.forgotten === "number"
+        const query = forgotten ? this.search?.query : undefined
+        if (forgotten) {
+          this.cancelReads("load-memory", "memory-search")
+          this.search = undefined
+        }
+        this.set({ facts: list(message.facts, s.facts), learning: message.learning ?? s.learning, loaded: { ...s.loaded, memory: s.loaded.memory || Array.isArray(message.facts) }, ...(forgotten ? { memorySearch: null } : {}) })
+        if (query) this.searchMemory(query)
+        return
       }
       case "confirm": {
         const { type: _type, ...confirm } = message
@@ -637,7 +647,8 @@ export class RemyClient {
       }
       case "history.deleted":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ turns: s.turns.filter((turn) => !list(message.turns, []).includes(turn.id)) })
+        for (const id of list(message.turns, [])) this.deletedTurns.add(id)
+        return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
       case "apps":
         if (message.id) this.pending.delete(message.id)
         return this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
@@ -689,7 +700,7 @@ export class RemyClient {
         return
       }
       case "error": {
-        if (message.id?.startsWith("write-") || (message.id?.startsWith("memory-search-") && message.id !== this.search?.id)) return
+        if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
         this.pending.delete(message.id)
