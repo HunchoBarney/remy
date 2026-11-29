@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { AgendaItem, CalEvent, CalendarSource } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
-import { canEditEventDescription, draftEvent, editEvent, timelineEvents } from "./calendar-adapt"
+import { calendarEventKey, canEditEventDescription, draftEvent, editEvent, eventDeletion, timelineEvents } from "./calendar-adapt"
 
 const before: CalEvent = {
   id: "mac:event",
@@ -26,6 +26,33 @@ const editor: DetailedCalendarEvent = {
 }
 
 describe("Calendar writes", () => {
+  it("keeps the Mac EventKit deletion route an ID", () => {
+    expect(eventDeletion(before)).toBe(before.id)
+  })
+
+  it("targets the selected calendar when two events have the same provider ID", () => {
+    const first = { ...before, id: "googlecalendar:event", calendar: "googlecalendar:work", title: "Planning" }
+    const second = { ...first, calendar: "googlecalendar:personal", title: "Dinner" }
+    const events = new Map([first, second].map((event) => [calendarEventKey(event), event]))
+    expect(events.size).toBe(2)
+    expect(eventDeletion(events.get(calendarEventKey(first))!)).toMatchObject({
+      id: first.id, calendar: first.calendar, title: first.title,
+    })
+    expect(eventDeletion(events.get(calendarEventKey(second))!)).toMatchObject({
+      id: second.id, calendar: second.calendar, title: second.title,
+    })
+  })
+
+  it.each([
+    { id: "googlecalendar:event", calendar: "googlecalendar:work" },
+    { id: "outlook:event", calendar: "outlook:work" },
+    { id: "remy:event", calendar: "remy" },
+  ])("sends enough data for the brain to confirm deleting $id", ({ id, calendar }) => {
+    expect(eventDeletion({ ...before, id, calendar, all_day: true })).toEqual({
+      id, calendar, title: before.title, start: before.start, end: before.end, all_day: true,
+    })
+  })
+
   it("renames a Mac event without writing back a link discovered in its notes", () => {
     const wire = JSON.parse(JSON.stringify(editEvent(editor, before)))
     expect(wire).toEqual({ id: before.id, calendar: before.calendar, title: "Design review", start: before.start, end: before.end })

@@ -18,6 +18,7 @@ import { focusEventElement } from "@/hooks/use-event-keyboard";
 import { usePopoverDismiss } from "@/hooks/use-popover-dismiss";
 import { Button } from "@/components/ui/button";
 import { EventDetailPanel } from "./event-detail-panel";
+import { HomeEventDetails } from "./event-detail-parts";
 import {
   isInsideCalendarPopover,
   useCalendarPopoverBoundary,
@@ -155,6 +156,7 @@ export function EventDetailPopover({
   const series = useCalendarSeries();
   const { editEvent } = useCalendarSeriesScope();
   const eventActions = useCalendarEventActions();
+  const home = React.useContext(HomeEventDetails);
   const panelRef = React.useRef<HTMLDivElement>(null);
   /** Just created, as a draft or by `addEventFromRange`: its title should be focused */
   const isNew = pendingEventId === event.id;
@@ -372,7 +374,10 @@ export function EventDetailPopover({
               : undefined
           }
           onDelete={
-            eventActions ? () => eventActions.deleteEvent(event.id) : undefined
+            home ? () => {
+              onClose();
+              home.requestDelete(event.id);
+            } : eventActions ? () => eventActions.deleteEvent(event.id) : undefined
           }
           headerActions={popoverHeaderActions}
           onTitlePreview={onTitlePreview}

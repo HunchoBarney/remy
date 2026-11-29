@@ -5,6 +5,10 @@ import * as ReactDOM from "react-dom";
 
 import { cn } from "@/lib/utils";
 
+export const HomeEventDetails = React.createContext<{
+  requestDelete: (eventId: string) => void;
+} | null>(null);
+
 /** Main text: values, the title, the header's kind */
 export const EVENT_DETAIL_TEXT_CLASS = "text-calendar-detail-foreground";
 

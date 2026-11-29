@@ -1,4 +1,4 @@
-import type { AgendaItem, CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
+import type { AgendaItem, CalEvent, CalendarSource, EventDeletion, NewEvent } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
 
 type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
@@ -29,6 +29,15 @@ export function conferenceProvider(url: string) {
 export const href = (link: string) => (/^https?:/.test(link) ? link : `https://${link}`)
 
 export const canEditEventDescription = (id: string) => !id.startsWith("outlook:")
+
+export function calendarEventKey(event: Pick<CalEvent, "calendar" | "id">): string {
+  return JSON.stringify([event.calendar, event.id])
+}
+
+export function eventDeletion(event: CalEvent): EventDeletion {
+  const { id, calendar, title, start, end, all_day } = event
+  return id.startsWith("mac:") ? id : { id, calendar, title, start, end, all_day }
+}
 
 export function draftEvent(event: DetailedCalendarEvent, fallback: string): NewEvent {
   return { calendar: event.calendarId ?? fallback, title: event.title.trim() || "New event", start: event.start.getTime(), end: event.end.getTime(), all_day: event.isAllDay || undefined, place: event.location || undefined, link: event.conference?.url || undefined, notes: event.description || undefined }

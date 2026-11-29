@@ -165,13 +165,13 @@ function seed(now: number) {
     if (dow >= 1 && dow <= 5) events.push({ id: `std-${day}`, calendar: "google:karan@hey.com", title: "Standup", start: at(9, 30, day), end: at(9, 45, day), link: "https://zoom.us/j/1201", place: "Zoom" })
     if (dow === 1) events.push({ id: `plan-${day}`, calendar: "google:karan@hey.com", title: "Weekly planning", start: at(11, 0, day), end: at(12, 0, day), place: "Office · Room 4B" })
     if (dow === 3) events.push({ id: `lunch-${day}`, calendar: "google:karan@hey.com", title: "Lunch with Jordan", start: at(13, 0, day), end: at(14, 0, day), place: "Souvla, Hayes St", leave_by: at(12, 48, day), travel: "12 min walk" })
-    if (dow === 2 || dow === 4) events.push({ id: `gym-${day}`, calendar: "mac:home", title: "Climbing", start: at(18, 30, day), end: at(20, 0, day), place: "Mission Cliffs", leave_by: at(18, 5, day), travel: "20 min drive" })
-    if (dow === 6) events.push({ id: `brunch-${day}`, calendar: "mac:family", title: "Family brunch", start: at(10, 30, day), end: at(12, 0, day), place: "Zazie, Cole St" })
-    if (dow === 0 && day % 14 === 0) events.push({ id: `call-${day}`, calendar: "mac:family", title: "Call Mom and Dad", start: at(17, 0, day), end: at(17, 30, day), link: "facetime://mom" })
+    if (dow === 2 || dow === 4) events.push({ id: `mac:gym-${day}`, calendar: "mac:home", title: "Climbing", start: at(18, 30, day), end: at(20, 0, day), place: "Mission Cliffs", leave_by: at(18, 5, day), travel: "20 min drive" })
+    if (dow === 6) events.push({ id: `mac:brunch-${day}`, calendar: "mac:family", title: "Family brunch", start: at(10, 30, day), end: at(12, 0, day), place: "Zazie, Cole St" })
+    if (dow === 0 && day % 14 === 0) events.push({ id: `mac:call-${day}`, calendar: "mac:family", title: "Call Mom and Dad", start: at(17, 0, day), end: at(17, 30, day), link: "facetime://mom" })
   }
   events.push(
     { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 40 * MIN, end: now + 85 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
-    { id: "dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
+    { id: "mac:dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
     { id: "passport", calendar: "remy", title: "Passport photos", start: at(11, 0, 4), end: at(11, 30, 4), place: "CVS, Divisadero", notes: "Added by Remy when you said “remind me to get passport photos on Saturday”." },
     { id: "taxes", calendar: "remy", title: "Send tax docs to Lena", start: at(0, 0, 9), end: at(0, 0, 10), all_day: true },
   )
@@ -435,6 +435,7 @@ export class MockBrain implements Bridge {
   private drafted = new Set<string>()
   private muted: { app: string; id: string; name: string }[] = []
   private calRange = { from: 0, to: 0 }
+  private calendarDelete?: { confirm: string; event: Pick<CalEvent, "id" | "calendar"> }
   private feedItems() {
     return this.data.feed.filter((f) => !this.hidden.has(f.id) && !this.muted.some((m) => m.app === f.app && m.id === (f.from?.id ?? f.from?.name))).map((f) => (this.drafted.has(f.id) || f.kind === "waiting" || f.kind === "promised" ? f : { ...f, draft: undefined }))
   }
@@ -511,6 +512,7 @@ export class MockBrain implements Bridge {
     this.timers.clear()
     this.mode = mode
     this.data = seed(clock())
+    this.calendarDelete = undefined
     this.devices = homeDevices()
     this.states = homeStates()
     if (mode === "empty") {
@@ -788,7 +790,7 @@ export class MockBrain implements Bridge {
         d.calendars = d.calendars.map((c) => (c.id === message.calendar ? { ...c, shown: message.shown } : c))
         return this.emitCalendar(message.id, 80)
       case "calendar.create": {
-        const event: CalEvent = { ...message.event, id: `ev-${clock()}` }
+        const event: CalEvent = { ...message.event, id: `${message.event.calendar.startsWith("mac:") ? "mac:" : ""}ev-${clock()}` }
         d.events = [...d.events, event]
         this.addActivity({ id: `a-${event.id}`, at: clock(), app: d.calendars.find((c) => c.id === event.calendar)?.source === "mac" ? "Calendar" : "Remy", text: `Added “${event.title}” to your calendar`, undoable: true, verified: true })
         return this.emitCalendar(message.id)
@@ -802,9 +804,31 @@ export class MockBrain implements Bridge {
           return { ...e, ...event, place: mac && place === undefined ? e.place : place || undefined, link: mac && link === undefined ? e.link : link || undefined, notes: mac && notes === undefined ? e.notes : notes || undefined }
         })
         return this.emitCalendar(message.id)
-      case "calendar.delete":
-        d.events = d.events.filter((e) => e.id !== message.event)
+      case "calendar.delete": {
+        const target = message.event
+        const event = d.events.find((e) => typeof target === "string"
+          ? e.id === target
+          : e.id === target.id && e.calendar === target.calendar)
+        if (!event) return this.emit({ type: "error", id: message.id, error: "That event is gone." }, 200)
+        const calendar = d.calendars.find((c) => c.id === event.calendar)
+        if (!calendar?.writable) return this.emit({ type: "error", id: message.id, error: "That calendar is read-only." }, 200)
+        if ((typeof target === "string") !== (calendar.source === "mac")) {
+          return this.emit({ type: "error", id: message.id, error: "That event isn't on that calendar." }, 200)
+        }
+        if (typeof target === "string") {
+          d.events = d.events.filter((e) => e.id !== target || e.calendar !== event.calendar)
+        } else {
+          if (this.calendarDelete) this.clearConfirm(this.calendarDelete.confirm, "expired")
+          const app = calendar.source === "googlecalendar" ? "Google Calendar" : calendar.source === "outlook" ? "Outlook" : "Remy"
+          const start = new Date(event.start).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
+          const confirm: Confirm = { id: `delete-event-${message.id}`, app, kind: "delete", prompt: `${app}: delete “${event.title}” on ${start}?`, expires_at: clock() + 300_000 }
+          this.calendarDelete = { confirm: confirm.id, event: { id: event.id, calendar: event.calendar } }
+          d.confirms = [...d.confirms, confirm]
+          this.emit({ type: "confirm", ...confirm }, 120)
+          this.later(() => this.clearConfirm(confirm.id, "expired"), 300_000)
+        }
         return this.emitCalendar(message.id)
+      }
       case "feed.send": {
         message.replies.forEach((r) => {
           const item = d.feed.find((f) => f.id === r.item)
@@ -881,7 +905,16 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning }, 200)
       case "confirm.answer": {
         const confirm = d.confirms.find((c) => c.id === message.id)
+        const event = this.calendarDelete?.confirm === message.id ? this.calendarDelete.event : undefined
+        if (event && (!confirm || confirm.expires_at <= clock())) return this.clearConfirm(message.id, "expired")
         this.clearConfirm(message.id, message.yes ? "yes" : "no")
+        if (event) {
+          if (message.yes) {
+            d.events = d.events.filter((e) => e.id !== event.id || e.calendar !== event.calendar)
+            this.emitCalendar()
+          }
+          return
+        }
         if (confirm && message.yes && confirm.id.startsWith("c-") && confirm.id.includes(":")) {
           const item = confirm.id.slice(2)
           this.hidden.add(item)
@@ -934,6 +967,7 @@ export class MockBrain implements Bridge {
   }
 
   private clearConfirm(id: string, outcome: "yes" | "no" | "expired") {
+    if (this.calendarDelete?.confirm === id) this.calendarDelete = undefined
     if (!this.data.confirms.some((c) => c.id === id)) return
     this.data.confirms = this.data.confirms.filter((c) => c.id !== id)
     this.emit({ type: "confirm.cleared", id, outcome }, 120)
