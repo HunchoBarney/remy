@@ -323,6 +323,9 @@ class ToolBox:
         if isinstance(decision, Deny):
             return failed(decision.reason), False
         if isinstance(decision, Ask):
+            if not call.origin and decision.explicit_payment:
+                self.surface.notice("Needs Windows Hello: Remy didn't approve this payment.")
+                return DECLINED, False
             kind = decision.remote_kind or decision.kind if call.origin else decision.kind
             app, host = await self.on_desktop(self.desktop.front_app, window.hwnd if window else None)
             return (None if await ask(Question(decision.question, kind, app, host)) else DECLINED), True
