@@ -680,9 +680,11 @@ export class MockBrain implements Bridge {
       }
       case "run.review": {
         const run = d.runs.find((r) => r.id === message.run)
-        if (run && !message.keep) run.changes?.forEach((c) => { if (c.activity) d.activity = d.activity.map((a) => (a.id === c.activity ? { ...a, undone: true } : a)) })
+        const undone = message.keep ? [] : (run?.changes ?? []).flatMap((c) => c.activity ? [c.activity] : [])
+        d.activity = d.activity.map((a) => undone.includes(a.id) ? { ...a, undone: true } : a)
         this.updateRun(message.run, { changes: [] })
         this.emit({ type: "activity", items: d.activity }, 200)
+        if (message.receipt && !message.keep) return this.emit({ type: "run.reviewed", id: message.id, run: message.run, undone, remaining: [], retryable: false }, 160)
         return this.emit({ type: "ok", id: message.id }, 160)
       }
       case "event.rsvp": {
@@ -836,12 +838,19 @@ export class MockBrain implements Bridge {
         return this.emitCalendar(message.id)
       }
       case "feed.send": {
+        const sent: string[] = []
+        const failed: { item: string; error: string }[] = []
         message.replies.forEach((r) => {
           const item = d.feed.find((f) => f.id === r.item)
+          if (!item || this.hidden.has(r.item) || !r.text.trim()) {
+            failed.push({ item: r.item, error: "That reply couldn't be sent." })
+            return
+          }
           this.hidden.add(r.item)
-          if (item) this.addActivity({ id: `a-${r.item}`, at: clock(), app: item.app === "slack" ? "Slack" : "Gmail", text: `Replied to ${item.from?.name ?? "them"}: “${r.text}”`, undoable: false, afterYes: true, verified: true, proof: { label: "View sent", url: item.url ?? item.app } })
+          sent.push(r.item)
+          this.addActivity({ id: `a-${r.item}`, at: clock(), app: item.app === "slack" ? "Slack" : "Gmail", text: `Replied to ${item.from?.name ?? "them"}: “${r.text}”`, undoable: false, afterYes: true, verified: true, proof: { label: "View sent", url: item.url ?? item.app } })
         })
-        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 600)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), sent, failed }, 600)
       }
       case "apps.connect": {
         const known = (await loadCatalog()).apps.find((a) => a.s === message.slug)
@@ -884,9 +893,9 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 220)
       }
       case "history.delete": {
-        const ids = d.turns.filter((t) => (message.turns ?? []).includes(t.id) || t.conversation === message.conversation).map((t) => t.id)
+        const ids = [...d.turns, ...d.older].filter((t) => (message.turns ?? []).includes(t.id) || t.conversation === message.conversation).map((t) => t.id)
         d.turns = d.turns.filter((t) => !ids.includes(t.id))
-        d.older = d.older.filter((t) => t.conversation !== message.conversation)
+        d.older = d.older.filter((t) => !ids.includes(t.id))
         return this.emit({ type: "history.deleted", id: message.id, turns: ids }, 200)
       }
       case "memory.list":
@@ -904,6 +913,12 @@ export class MockBrain implements Bridge {
         const kept = ids === "all" ? [] : d.facts.filter((f) => !ids.includes(f.id) && !(about && f.text.toLowerCase().includes(about)))
         const forgotten = d.facts.length - kept.length
         d.facts = kept
+        if (ids === "all") {
+          const turns = [...d.older, ...d.turns].map((t) => t.id)
+          d.turns = []
+          d.older = []
+          this.emit({ type: "history.deleted", turns }, 220)
+        }
         return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning, forgotten }, 260)
       }
       case "memory.learning":
@@ -958,6 +973,7 @@ export class MockBrain implements Bridge {
       case "usage.get":
         return this.emit({ type: "usage", id: message.id, usage: this.usage }, 180)
       case "request":
+        if (message.receipt && message.via === "typed") this.emit({ type: "ok", id: message.id }, 100)
         return this.answer(message.id, message.text, "typed")
       case "open":
       case "window.close":

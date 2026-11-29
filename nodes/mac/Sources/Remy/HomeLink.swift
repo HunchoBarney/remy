@@ -21,7 +21,7 @@ final class HomeLink {
     private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list"]
 
     let window = HomeWindow()
-    var ask: ((_ id: String, _ text: String) -> Void)?
+    var ask: ((_ id: String, _ text: String, _ receipt: Bool) -> Void)?
     /// Answers the brain's question under the given request id, which Home
     /// marks as its own so the reply is never spoken.
     var answer: ((_ id: String, _ yes: Bool) -> Void)?
@@ -272,9 +272,10 @@ final class HomeLink {
             ok(id)
         case "request":
             guard let text = (message["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+            let receipt = message["receipt"] as? Bool == true
             typed.insert(id)
-            ask?(id, text)
-            ok(id)
+            ask?(id, text, receipt)
+            if !receipt { ok(id) }
         case "confirm.answer":
             let yes = message["yes"] as? Bool ?? false
             make(["type": "confirm.cleared", "id": id, "outcome": yes ? "yes" : "no"])
@@ -356,7 +357,7 @@ final class HomeLink {
         window.send(message)
     }
 
-    private func ok(_ id: String) {
+    func ok(_ id: String) {
         window.send(["type": "ok", "id": id])
     }
 

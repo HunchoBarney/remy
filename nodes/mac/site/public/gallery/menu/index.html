@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remy for Mac — Menu bar</title>
+<style>
+:root{color-scheme:light;--paper:#fff;--surface:#f5f5f3;--text:#202023;--muted:#626269;--line:#dedee1;--desk:#cfd9e5;--bar:#dce3ec;--menu:#f2f3f5;--menu-line:#d0d3d9;--status:#63666e;--focus:#0062ba}
+:root[data-theme=dark]{color-scheme:dark;--paper:#1e1e20;--surface:#141416;--text:#f2f2f3;--muted:#a6a6ad;--line:#353539;--desk:#292d3e;--bar:#37394c;--menu:#303137;--menu-line:#4a4c55;--status:#b6b8c1;--focus:#71b8ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--surface);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{width:min(100% - 36px,1160px);margin:auto;padding:44px 0 56px}
+header{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:16px}
+.kicker{font-size:13px;color:var(--muted);margin:0 0 7px}
+h1{font-size:clamp(28px,4vw,40px);letter-spacing:-.038em;line-height:1.1;margin:0}
+.lede{max-width:56ch;color:var(--muted);margin:10px 0 0}
+.modes{display:flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:3px}
+.modes a{padding:4px 12px;border-radius:6px;font-size:13px;text-decoration:none;color:var(--muted)}
+.modes a[aria-current=true]{background:var(--text);color:var(--surface)}
+.modes a:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,346px),1fr));gap:14px;margin:26px 0 0}
+figure{margin:0;min-width:0;border:1px solid var(--line);background:var(--paper);border-radius:16px;overflow:hidden}
+figcaption{padding:14px 16px}
+figcaption b{display:block;margin:0 0 2px}
+figcaption span,.foot{font-size:13px;color:var(--muted)}
+.scene{min-height:346px;background:var(--desk);padding-bottom:16px}
+.bar{background:var(--bar);border-bottom:1px solid var(--menu-line);height:32px;display:flex;align-items:center;justify-content:flex-end;padding:0 10px;gap:8px;font-size:12px}
+.trigger{height:24px;width:26px;display:grid;place-items:center;border-radius:5px;background:var(--menu);color:var(--text)}
+.trigger svg{display:block;width:18px;height:18px}
+.time{font-variant-numeric:tabular-nums}
+.menu{width:min(322px,100% - 18px);margin:4px 9px 0 auto;padding:5px;background:var(--menu);border:1px solid var(--menu-line);border-radius:11px;box-shadow:0 9px 22px #0003;font-size:13px;line-height:1.3}
+.row{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:4px;align-items:baseline;padding:3px 7px;border-radius:5px}
+.row.status{color:var(--status)}
+.row.primary{background:var(--focus);color:#fff}
+:root[data-theme=dark] .row.primary{color:#101b2b}
+.row small{display:block;color:var(--status);font-size:11px;line-height:1.25;margin-top:1px}
+.check{text-align:center}
+kbd{font:inherit;color:var(--status);white-space:nowrap}
+.primary kbd{color:inherit}
+hr{height:1px;background:var(--menu-line);border:0;margin:4px 6px}
+.support-preview{max-width:382px;margin-top:20px;display:grid;gap:6px}.support-preview h2{font-size:14px;margin:0 0 0 8px}.support-preview .menu{margin:0 0 0 8px;box-shadow:none}.foot{margin-top:20px;max-width:75ch}
+details{margin-top:12px}
+details summary{cursor:pointer;max-width:max-content}
+</style>
+<script>
+const query=new URLSearchParams(location.search)
+const theme=query.get("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+document.documentElement.dataset.theme=theme
+</script>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+ <mask id="menu-cutout"><rect width="100" height="100" fill="white"/><path d="M0 0L100 100M100 0L0 100" stroke="black" stroke-width="2.4"/><circle cx="50" cy="50" r="21" fill="black"/></mask>
+ <symbol id="remy" viewBox="0 0 100 100">
+  <path mask="url(#menu-cutout)" fill="currentColor" d="M30,14A10,10 0 0 1 40,4L60,4A10,10 0 0 1 70,14L70,21A9,9 0 0 0 79,30L86,30A10,10 0 0 1 96,40L96,60A10,10 0 0 1 86,70L79,70A9,9 0 0 0 70,79L70,86A10,10 0 0 1 60,96L40,96A10,10 0 0 1 30,86L30,79A9,9 0 0 0 21,70L14,70A10,10 0 0 1 4,60L4,40A10,10 0 0 1 14,30L21,30A9,9 0 0 0 30,21Z"/>
+  <ellipse fill="currentColor" cx="42" cy="48.4" rx="4.3" ry="5.6"/><ellipse fill="currentColor" cx="58" cy="48.4" rx="4.3" ry="5.6"/>
+ </symbol>
+</defs>
+</svg>
+<main>
+ <header>
+  <div><p class="kicker">Remy for Mac · KAR-349</p><h1>Menu bar</h1><p class="lede">Open Remy, find Settings, or pause from the menu bar. The status tells you whether Remy can hear you, and Open at Login shows when macOS still needs your approval.</p></div>
+  <nav class="modes" aria-label="Appearance"><a href="?theme=light" data-theme="light">Light</a><a href="?theme=dark" data-theme="dark">Dark</a></nav>
+ </header>
+ <div class="gallery" id="gallery"></div>
+ <div class="support-preview"><h2>Inside Support</h2><div class="menu" id="support-menu"></div></div>
+ <details><summary>Before this change</summary><p class="foot">The waveform icon didn’t look like Remy, and there was no Open Remy or Settings action. The status exposed connection internals and the login checkmark showed as on before macOS enabled it.</p></details>
+ <p class="foot">These are HTML stand-ins for design review. macOS draws the real menu and About panel. The menu adds no motion, so its design is the same with Reduce Motion on or off.</p>
+</main>
+<script>
+document.querySelector('[data-theme="'+theme+'"][href]')?.setAttribute("aria-current","true")
+const menuRow=(label,{check="",sub="",key="",kind=""}={})=>'<div class="row '+kind+'"><span class="check">'+check+'</span><span>'+label+(sub?'<small>'+sub+'</small>':'')+'</span><kbd>'+key+'</kbd></div>'
+const sep="<hr>"
+const cases=[
+ {name:"Ready",note:"Open Remy and Settings are at the top.",status:"Say “Hey Remy”",voice:true,active:"Open Remy",login:"✓"},
+ {name:"Wake word off",note:"Typed requests still work when Remy is connected.",status:"Not listening",connection:"Reconnecting…",voice:false,active:"Settings…",login:""},
+ {name:"Paused",note:"No reconnect message while paused. macOS approval is shown separately.",status:"Paused",paused:true,voice:true,login:"–",approve:true}
+]
+document.getElementById("gallery").innerHTML=cases.map(c=>{
+ const row=(label,options)=>menuRow(label,{kind:c.active===label?"primary":"",...options})
+ return '<figure><div class="scene"><div class="bar"><div class="trigger"><svg aria-label="Remy mark" role="img"><use href="#remy"></use></svg></div><span class="time">9:41 AM</span></div><div class="menu">'
+  +row(c.status,{kind:"status"})+(c.connection?row(c.connection,{kind:"status"}):"")+sep
+  +row("Open Remy")+row("Settings…",{key:"⌘,"})+row("About Remy")+sep
+  +row("Listen for “Hey Remy”",{check:c.voice?"✓":"",sub:c.paused?"":c.voice?"Keeps the mic dot on. Nothing leaves your Mac until you say it.":"Mic off. Open Remy with ⌃⌥Space."})
+  +row(c.paused?"Resume Remy":"Pause Remy")+row("Stop what Remy is doing")+sep
+  +row("Open at Login",{check:c.login,sub:c.approve?"Approve in System Settings":""})
+  +row("Support",{key:"▸"})+sep+row("Quit Remy",{key:"⌘Q"})
+  +'</div></div><figcaption><b>'+c.name+'</b><span>'+c.note+'</span></figcaption></figure>'
+}).join("")
+document.getElementById("support-menu").innerHTML=menuRow("Check for Updates…")+menuRow("Send Feedback…")+menuRow("Export Logs…")+sep+menuRow("Send Crash Reports")+sep+menuRow("Remove Remy…")
+</script>
+</html>

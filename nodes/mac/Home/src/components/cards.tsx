@@ -95,7 +95,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
           </Dialog>
         </>
       )}
-      <div className="min-w-0 flex-1 self-center">
+      <div className="@container min-w-0 flex-1 self-center">
       <div className="flex items-center gap-2.5">
         <RemyCharacter state={finished ? (run.state === "done" ? "done" : "idle") : stuck ? "error" : running ? "acting" : "confirm"} size={20} className="shrink-0" label={stuck ? "Stuck" : running ? "Working" : run.state} />
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -103,15 +103,15 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
             <CuaCursor color={color} size={14} className="-mt-1.5" />
             {run.label && <span className="agent-tag" style={{ "--c": color } as CSSProperties}>{run.label}</span>}
           </span>
-          <p className="max-w-[55%] shrink-0 truncate text-[13px] font-medium">{run.title}</p>
-          <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
-            {run.app && <><span className="shrink-0">{run.app}</span><span className="text-faint">·</span></>}
+          <p className="max-w-[55%] min-w-[5rem] truncate text-[13px] font-medium">{run.title}</p>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
+            {run.app && <><span className="shrink-0 @max-[460px]:hidden">{run.app}</span><span className="shrink-0 text-faint @max-[460px]:hidden">·</span></>}
             {stuck ? (
-              <span className="truncate text-coral">{run.stuck}</span>
+              <span className="min-w-0 flex-1 truncate text-coral">{run.stuck}</span>
             ) : running && run.step ? (
-              <span className="truncate"><ShimmerText>{run.step}</ShimmerText></span>
+              <span className="min-w-0 flex-1 truncate"><ShimmerText>{run.step}</ShimmerText></span>
             ) : (
-              <span className={cn("truncate", run.state === "waiting" && "text-coral")}>{run.step}</span>
+              <span className={cn("min-w-0 flex-1 truncate", run.state === "waiting" && "text-coral")}>{run.step}</span>
             )}
             {running && run.stage ? <span className="shrink-0 tabular text-faint">· {run.stage.n} of {run.stage.of}</span> : running && minutes !== undefined && <span className="shrink-0 tabular text-faint">· {minutes} min</span>}
           </div>
@@ -143,10 +143,17 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
 /** A finished run that changed something: what changed, then keep it or undo all of it. */
 export function ReviewCard({ run }: { run: Run }) {
   const client = useClient()
+  const { writing, errors } = useRemyState()
   const changes = run.changes ?? []
-  const review = (keep: boolean) => {
-    client.send({ type: "run.review", run: run.id, keep }, `run-${run.id}`)
-    if (!keep) toast(`Undid ${changes.filter((c) => c.activity).length} change${changes.filter((c) => c.activity).length === 1 ? "" : "s"}`, { description: run.title })
+  const target = `review-${run.id}`
+  const review = async (keep: boolean) => {
+    if (keep) {
+      if (await client.write({ type: "run.review", run: run.id, keep }, target, "ok")) client.finishReview(run.id)
+      return
+    }
+    const result = await client.write({ type: "run.review", run: run.id, keep, receipt: true }, target, "run.reviewed", 60_000)
+    if (!result) return
+    if (result.undone.length) toast.success(`Undid ${result.undone.length} ${result.undone.length === 1 ? "change" : "changes"}`)
   }
   return (
     <div className="rounded-xl border bg-card px-3 py-2.5">
@@ -164,9 +171,10 @@ export function ReviewCard({ run }: { run: Run }) {
         ))}
       </ul>
       <div className="mt-2.5 ml-[30px] flex gap-1.5">
-        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => review(true)}>Keep</Button>
-        <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground active:scale-[0.97]" onClick={() => review(false)}><Undo2 /> Undo</Button>
+        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={writing[target]} onClick={() => review(true)}>Keep</Button>
+        <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground active:scale-[0.97]" disabled={run.undoRetryable === false || writing[target]} onClick={() => review(false)}><Undo2 /> Undo</Button>
       </div>
+      <InlineError message={errors[target]} />
     </div>
   )
 }

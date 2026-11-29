@@ -15,11 +15,27 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     var onMessage: (([String: Any]) -> Void)?
     private var window: NSWindow?
     private(set) var webView: WKWebView?
+    private var pageReady = false
+    private var settingsRequested = false
 
     func show() {
         let window = window ?? make()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    func showSettings() {
+        settingsRequested = true
+        show()
+        deliverSettingsRequest()
+    }
+
+    private func deliverSettingsRequest() {
+        guard settingsRequested, pageReady, let webView else { return }
+        settingsRequested = false
+        webView.evaluateJavaScript("""
+            window.dispatchEvent(new CustomEvent("remy:navigate", {detail: {type: "navigate", view: "settings"}}))
+            """)
     }
 
     /// The hot key: opens Home, or closes it when it's already in front.
@@ -85,10 +101,16 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")
         webView = nil
         window = nil
+        pageReady = false
+        settingsRequested = false
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any] else { return }
+        guard message.webView === webView, let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "hello" {
+            pageReady = true
+            deliverSettingsRequest()
+        }
         onMessage?(body)
     }
 
@@ -101,6 +123,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Self.log.error("home_web_process_terminated")
+        pageReady = false
         webView.reload()
     }
 }
