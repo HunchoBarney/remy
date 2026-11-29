@@ -133,6 +133,8 @@ export class RemyClient {
   private sentReplies = new Set<string>()
   private unsureReplies = new Set<string>()
   private reviewed = new Set<string>()
+  private reviewRequests = new Map<string, string>()
+  private reviewReceipts = new Map<string, { remaining?: Set<string>; retryable: boolean }>()
   private billingPending = new Map<string, BillingAction>()
   private awaitingHello = false
   private connectionTimer?: ReturnType<typeof setTimeout>
@@ -229,8 +231,10 @@ export class RemyClient {
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
         if (response && response.type !== "error" && response.type !== reply) return
+        if (response?.type === "run.reviewed" && (message.type !== "run.review" || response.run !== message.run)) return
         clearTimeout(timer)
         this.writes.delete(id)
+        if (response?.type === "error") this.reviewRequests.delete(id)
         const timedOutSend = !response && message.type === "feed.send"
         if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
@@ -245,6 +249,7 @@ export class RemyClient {
       }
       const timer = setTimeout(() => finish(), timeout)
       this.writes.set(id, finish)
+      if (message.type === "run.review" && message.receipt) this.reviewRequests.set(id, message.run)
       const { [target]: _cleared, ...errors } = this.state.errors
       this.set({ writing: { ...this.state.writing, [target]: true }, errors })
       this.send({ ...message, id })
@@ -283,7 +288,18 @@ export class RemyClient {
 
   finishReview(run: string) {
     this.reviewed.add(run)
-    this.set({ runs: this.state.runs.map((row) => row.id === run ? { ...row, changes: [] } : row) })
+    for (const [id, pendingRun] of this.reviewRequests) if (pendingRun === run) this.reviewRequests.delete(id)
+    this.reviewReceipts.delete(run)
+    const { [`review-${run}`]: _cleared, ...errors } = this.state.errors
+    this.set({ runs: this.state.runs.map((row) => row.id === run ? this.withReviewReceipt(row) : row), errors })
+  }
+
+  private withReviewReceipt(run: Run): Run {
+    if (this.reviewed.has(run.id)) return { ...run, changes: [] }
+    const receipt = this.reviewReceipts.get(run.id)
+    if (!receipt) return run
+    const { remaining, retryable } = receipt
+    return { ...run, undoRetryable: retryable, changes: remaining ? run.changes?.filter((change) => !change.activity || remaining.has(change.activity)) : run.changes }
   }
 
   send(message: Write, target?: string) {
@@ -500,15 +516,23 @@ export class RemyClient {
         return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
       case "run": {
         const { type: _type, ...source } = message
-        const run = this.reviewed.has(source.id) ? { ...source, changes: [] } : source
+        const run = this.withReviewReceipt(source)
         const exists = s.runs.some((r) => r.id === run.id)
         return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
       }
       case "run.reviewed": {
-        if (!this.writes.has(message.id)) return
-        const remaining = new Set(message.remaining)
-        const undone = new Set(message.undone)
-        return this.set({ runs: s.runs.map((run) => run.id === message.run ? { ...run, changes: run.changes?.filter((change) => !change.activity || (!undone.has(change.activity) && remaining.has(change.activity))) } : run) })
+        if (this.reviewRequests.get(message.id) !== message.run) return
+        this.reviewRequests.delete(message.id)
+        if (message.undone.length && !message.remaining.length) return this.finishReview(message.run)
+        const prior = this.reviewReceipts.get(message.run)?.remaining
+        const remaining = message.remaining.length ? new Set(message.remaining.filter((id) => !prior || prior.has(id))) : prior
+        this.reviewReceipts.set(message.run, { remaining, retryable: message.retryable })
+        const error = !message.remaining.length ? "Remy can't confirm an undo for this run."
+          : message.retryable ? "Some changes couldn't be undone. Try again." : "Remy can't undo the remaining changes."
+        return this.set({
+          runs: s.runs.map((run) => run.id === message.run ? this.withReviewReceipt(run) : run),
+          errors: { ...s.errors, [`review-${message.run}`]: error },
+        })
       }
       case "agenda":
         return this.set({ agenda: list(message.items, s.agenda), loaded: { ...s.loaded, node: true } })

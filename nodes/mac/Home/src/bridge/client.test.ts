@@ -52,6 +52,29 @@ describe("RemyClient", () => {
     expect(client.state.replyEdits.reply).toBeUndefined()
   })
 
+  it("reconciles late, matching undo receipts without restoring undone changes from a run replay", async () => {
+    const { client, push, outbound } = harness()
+    const run = { type: "run", id: "run", changes: [item("a", 1), item("b", 1)].map((i) => ({ app: i.app, text: i.text, activity: i.id })) }
+    const undo = () => client.write({ type: "run.review", run: "run", keep: false, receipt: true }, "review-run", "run.reviewed", 60_000)
+    push(run)
+    const pending = undo()
+    const id = outbound.at(-1)!.id
+    push({ type: "run.reviewed", id, run: "different-run", undone: ["a"], remaining: [], retryable: false })
+    expect(client.state.writing["review-run"]).toBe(true)
+    vi.advanceTimersByTime(60_000)
+    expect(await pending).toBeUndefined()
+    push({ type: "run.reviewed", id, run: "run", undone: ["a"], remaining: ["b"], retryable: true })
+    push(run)
+    expect(client.state.runs[0]?.changes?.map((c) => c.activity)).toEqual(["b"])
+    expect(client.state.errors["review-run"]).toBe("Some changes couldn't be undone. Try again.")
+    const retry = undo()
+    push({ type: "run.reviewed", id: outbound.at(-1)!.id, run: "run", undone: ["b"], remaining: [], retryable: false })
+    expect((await retry)?.undone).toEqual(["b"])
+    push(run)
+    expect(client.state.runs[0]?.changes).toEqual([])
+    expect(client.state.errors["review-run"]).toBeUndefined()
+  })
+
   it("prepends a single activity item, replaces on items", () => {
     const { client, push } = harness()
     push({ type: "activity", items: [item("a", 1)] })

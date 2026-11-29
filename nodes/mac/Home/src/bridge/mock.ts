@@ -680,9 +680,11 @@ export class MockBrain implements Bridge {
       }
       case "run.review": {
         const run = d.runs.find((r) => r.id === message.run)
-        if (run && !message.keep) run.changes?.forEach((c) => { if (c.activity) d.activity = d.activity.map((a) => (a.id === c.activity ? { ...a, undone: true } : a)) })
+        const undone = message.keep ? [] : (run?.changes ?? []).flatMap((c) => c.activity ? [c.activity] : [])
+        d.activity = d.activity.map((a) => undone.includes(a.id) ? { ...a, undone: true } : a)
         this.updateRun(message.run, { changes: [] })
         this.emit({ type: "activity", items: d.activity }, 200)
+        if (message.receipt && !message.keep) return this.emit({ type: "run.reviewed", id: message.id, run: message.run, undone, remaining: [], retryable: false }, 160)
         return this.emit({ type: "ok", id: message.id }, 160)
       }
       case "event.rsvp": {
