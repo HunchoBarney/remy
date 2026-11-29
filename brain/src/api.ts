@@ -316,7 +316,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       return account ? json({ account, device_key: deps.devices.key(install) ? "registered" : "none" }) : error(404, "no_account");
     }
     case "POST /v1/account/sign-out": {
-      if (!deps.admission) return error(503, "unavailable");
+      if (!deps.admission || !deps.retrySignOuts) return error(503, "unavailable");
       const home = deps.accounts.home(install);
       if (!home || !deps.accounts.account(install)) return error(403, "no_account");
       if (home === OWNER) return error(409, "owner_home");
@@ -325,11 +325,21 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
       if (!deps.accounts.beginSignOut(install, deps.devices.key(install))) return error(409, "signing_out");
       try {
-        await deps.retrySignOuts?.();
+        await deps.retrySignOuts();
       } catch {
+        deps.accounts.abandonSignOut(install);
         console.error(JSON.stringify({ event: "sign_out_retry_unscheduled", install: install.slice(0, 12) }));
+        return error(503, "unavailable");
       }
-      if (await revokeAll(deps.admission, [install])) {
+      let revoked: boolean;
+      try {
+        const state = await deps.admission.revoke({ tokenHash: install });
+        revoked = state.ok || state.error === "unknown_install";
+      } catch {
+        console.error(JSON.stringify({ event: "sign_out_revoke_unknown", install: install.slice(0, 12) }));
+        return error(503, "unavailable");
+      }
+      if (!revoked) {
         deps.accounts.abandonSignOut(install);
         return error(502, "keys_unavailable");
       }

@@ -12,6 +12,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
     /// Home's Settings → Show Remy on screen, off.
     private static let buddyHiddenKey = "buddy.hidden"
+    private static let signedOutKey = "account.signedOutHere"
     private static let pausedKey = "remy.paused"
 
     static func main() {
@@ -77,8 +78,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = UserDefaults.standard.bool(forKey: RemyApp.pausedKey)
-    /// Signed out from Home's Settings: the microphone stays closed until the brain takes this Mac again.
-    private var signedOutHere = false
+    /// Signed out from Home's Settings: the microphone stays closed, across relaunches, until the brain takes this Mac again.
+    private var signedOutHere: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.signedOutKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.signedOutKey) }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")

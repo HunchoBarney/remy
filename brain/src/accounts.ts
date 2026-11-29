@@ -60,8 +60,8 @@ export class Accounts {
     sql.exec("CREATE TABLE IF NOT EXISTS redeem_tries (install TEXT NOT NULL, hour INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (install, hour))");
     sql.exec("CREATE TABLE IF NOT EXISTS owner_codes (code TEXT PRIMARY KEY, expires INTEGER NOT NULL, install TEXT)");
     sql.exec("CREATE TABLE IF NOT EXISTS relinks (install TEXT PRIMARY KEY, home TEXT NOT NULL, key TEXT NOT NULL, code TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, moved_to TEXT UNIQUE, at INTEGER, finished_at INTEGER)");
-    sql.exec("CREATE TABLE IF NOT EXISTS sign_out_rearms (account TEXT PRIMARY KEY, key TEXT NOT NULL, expires INTEGER NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS sign_outs (install TEXT PRIMARY KEY, home TEXT NOT NULL, rearm_key TEXT, left_home INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS sign_out_rearms (account TEXT PRIMARY KEY, code TEXT NOT NULL, key TEXT NOT NULL, expires INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS sign_outs (install TEXT PRIMARY KEY, home TEXT NOT NULL, rearm_code TEXT, rearm_key TEXT, left_home INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, finished_at INTEGER)");
     try {
       sql.exec(`ALTER TABLE accounts ADD COLUMN code_install TEXT DEFAULT '${LEGACY}'`);
       sql.exec("UPDATE accounts SET code_install = (SELECT install FROM homes WHERE home = accounts.id) WHERE EXISTS (SELECT 1 FROM homes WHERE home = accounts.id)");
@@ -116,6 +116,7 @@ export class Accounts {
 
   /** Puts an install in a home beside its other devices (a device link), and records it as the account's, so revoking the account revokes it too. */
   join(install: string, home: string, kind: string | null, now = Date.now()): void {
+    if (this.retired(install)) return void console.log(JSON.stringify({ event: "join_retired_refused", install: install.slice(0, 12) }));
     this.sql.exec("INSERT OR REPLACE INTO homes (install, home, at, kind) VALUES (?, ?, ?, ?)", install, home, now, kind);
     if (ACCOUNT.test(home)) this.sql.exec("INSERT OR IGNORE INTO sign_ins (account, install) VALUES (?, ?)", home, install);
   }
@@ -141,57 +142,64 @@ export class Accounts {
 
   /**
    * Records an install's own sign-out (POST /v1/account/sign-out) before its token is revoked, so it finishes even if
-   * that request doesn't, and drops its unused re-link code so it can't move meanwhile. The device `key` it registered
-   * is kept to re-arm its invite when that invite was spent on it (`leave`). False when it's in no home or already
-   * signing out.
+   * that request doesn't. From here the install is retired: no redeem, re-link or join binds it again. When its
+   * account's current invite was spent on it and it has a device `key`, that invite and key are kept to re-arm it
+   * (`leave`). False when it's in no home or has signed out before.
    */
   beginSignOut(install: string, key: string | null, now = Date.now()): boolean {
     const home = this.home(install);
-    if (!home || this.signingOut(install)) return false;
-    const spent = key !== null && this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND code_install = ? AND revoked_at IS NULL", home, install).toArray().length > 0;
-    this.sql.exec("INSERT INTO sign_outs (install, home, rearm_key, at) VALUES (?, ?, ?, ?)", install, home, spent ? key : null, now);
-    this.sql.exec("DELETE FROM relinks WHERE install = ? AND moved_to IS NULL", install);
+    if (!home || this.retired(install)) return false;
+    const code = key === null ? undefined : this.sql.exec("SELECT code FROM accounts WHERE id = ? AND code_install = ? AND revoked_at IS NULL", home, install).toArray()[0]?.code as string | undefined;
+    this.sql.exec("INSERT INTO sign_outs (install, home, rearm_code, rearm_key, at) VALUES (?, ?, ?, ?, ?)", install, home, code ?? null, code ? key : null, now);
     return true;
   }
 
-  /** jarvis-keys couldn't revoke the token, so the install stays signed in. */
+  /** jarvis-keys refused to revoke the token, so the install stays signed in. */
   abandonSignOut(install: string): void {
     this.sql.exec("DELETE FROM sign_outs WHERE install = ? AND left_home = 0", install);
   }
 
-  /** A sign-out that hasn't finished: its home, and the key that re-arms its invite. */
-  signingOut(install: string): { home: string; rearmKey: string | null } | null {
-    const row = this.sql.exec("SELECT home, rearm_key FROM sign_outs WHERE install = ?", install).toArray()[0];
-    return row ? { home: String(row.home), rearmKey: (row.rearm_key as string | null) ?? null } : null;
+  /** A sign-out that hasn't finished: the home it's leaving. */
+  signingOut(install: string): { home: string } | null {
+    const row = this.sql.exec("SELECT home FROM sign_outs WHERE install = ? AND finished_at IS NULL", install).toArray()[0];
+    return row ? { home: String(row.home) } : null;
+  }
+
+  /** Whether an install signed itself out or is signing out: it's never bound again. */
+  retired(install: string): boolean {
+    return this.sql.exec("SELECT 1 FROM sign_outs WHERE install = ?", install).toArray().length > 0;
   }
 
   /** Every install whose sign-out hasn't finished. */
   signOuts(): string[] {
-    return this.sql.exec("SELECT install FROM sign_outs ORDER BY at").toArray().map((row) => row.install as string);
+    return this.sql.exec("SELECT install FROM sign_outs WHERE finished_at IS NULL ORDER BY at").toArray().map((row) => row.install as string);
   }
 
   /**
-   * Takes a revoked sign-out's install out of its home, once: no other device's binding changes. When it had re-armed
-   * its invite, that invite may be redeemed again for SIGN_OUT_REARM_MS, only with a fresh proof by the same device
-   * key, so this Mac signs back in with a new token and the code works on no other device.
+   * Takes a revoked sign-out's install out of its home, once, with its unused re-link code: no other device's binding
+   * changes. When the invite it kept is still the account's and still spent on it, that invite may be redeemed again
+   * for SIGN_OUT_REARM_MS, only with a fresh proof by the same device key, so this Mac signs back in with a new token
+   * and the code works on no other device.
    */
   leave(install: string, now = Date.now()): void {
-    const row = this.sql.exec("SELECT home, rearm_key FROM sign_outs WHERE install = ? AND left_home = 0", install).toArray()[0];
+    const row = this.sql.exec("SELECT home, rearm_code, rearm_key FROM sign_outs WHERE install = ? AND left_home = 0", install).toArray()[0];
     if (!row) return;
     const home = String(row.home);
     this.sql.exec("DELETE FROM homes WHERE install = ? AND home = ?", install, home);
-    if (row.rearm_key) this.sql.exec("INSERT OR REPLACE INTO sign_out_rearms (account, key, expires) VALUES (?, ?, ?)", home, String(row.rearm_key), now + SIGN_OUT_REARM_MS);
+    this.sql.exec("DELETE FROM relinks WHERE install = ? AND moved_to IS NULL", install);
+    const current = row.rearm_code !== null && this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND code = ? AND code_install = ? AND revoked_at IS NULL", home, row.rearm_code, install).toArray().length > 0;
+    if (current) this.sql.exec("INSERT OR REPLACE INTO sign_out_rearms (account, code, key, expires) VALUES (?, ?, ?, ?)", home, String(row.rearm_code), String(row.rearm_key), now + SIGN_OUT_REARM_MS);
     this.sql.exec("UPDATE sign_outs SET left_home = 1 WHERE install = ?", install);
   }
 
-  /** A sign-out finished: its home has closed the install's sockets. */
-  signedOut(install: string): void {
-    this.sql.exec("DELETE FROM sign_outs WHERE install = ?", install);
+  /** A sign-out finished: its home has closed the install's sockets. The install stays retired. */
+  signedOut(install: string, now = Date.now()): void {
+    this.sql.exec("UPDATE sign_outs SET finished_at = ? WHERE install = ?", now, install);
   }
 
-  /** Whether an account's spent invite may be redeemed again with a proof by `key` (signOut). */
-  private rearmed(account: string, key: string | undefined, now: number): boolean {
-    return key !== undefined && this.sql.exec("SELECT 1 FROM sign_out_rearms WHERE account = ? AND key = ? AND expires >= ?", account, key, now).toArray().length > 0;
+  /** Whether an account's spent invite `code` may be redeemed again with a proof by `key` (leave). */
+  private rearmed(account: string, code: string, key: string | undefined, now: number): boolean {
+    return key !== undefined && this.sql.exec("SELECT 1 FROM sign_out_rearms WHERE account = ? AND code = ? AND key = ? AND expires >= ?", account, code, key, now).toArray().length > 0;
   }
 
   /** Whether an install ever signed in to an account. */
@@ -252,6 +260,7 @@ export class Accounts {
     const hash = plain ? await sha256(plain) : undefined;
     const blocked = this.relinkRefusal(install);
     if (blocked) return blocked;
+    if (this.retired(install)) return { status: 410, error: "used_up" };
     const hour = Math.floor(now / HOUR);
     const tries = (key: string) => Number(this.sql.exec("SELECT count FROM redeem_tries WHERE install = ? AND hour = ?", key, hour).toArray()[0]?.count ?? 0);
     if (tries(install) >= TRIES_PER_HOUR) return { status: 429, error: "rate_limited" };
@@ -276,7 +285,7 @@ export class Accounts {
       return tries(ALL) > ALL_TRIES_PER_HOUR ? { status: 429, error: "rate_limited" } : { status: 400, error: "invalid" };
     }
     const account = { id: row.id as string, ...(row.name ? { name: row.name as string } : {}) };
-    const rearmed = row.code_install !== null && row.code_install !== install && this.rearmed(account.id, key, now);
+    const rearmed = row.code_install !== null && row.code_install !== install && this.rearmed(account.id, hash!, key, now);
     if (row.revoked_at !== null || (row.code_install !== null && row.code_install !== install && !rearmed)) return { status: 410, error: "used_up" };
     const bound = this.home(install);
     if (bound === account.id && row.code_install === install) return { account };
@@ -302,7 +311,7 @@ export class Accounts {
       return { error: "already_relinked" };
     }
     const home = this.home(install);
-    if (!home || (home !== OWNER && !this.account(install)) || this.signingOut(install)) return { error: "no_account" };
+    if (!home || (home !== OWNER && !this.account(install)) || this.retired(install)) return { error: "no_account" };
     const bound = this.sql.exec("SELECT at FROM homes WHERE install = ?", install).toArray()[0];
     if (!bound || Number(bound.at) + RELINK_MIN_AGE_MS > now) return { error: "too_recent" };
     const hour = Math.floor(now / HOUR);
@@ -338,7 +347,7 @@ export class Accounts {
     const home = String(row.home);
     const device = this.sql.exec("SELECT at, kind, name FROM homes WHERE install = ? AND home = ?", old, home).toArray()[0];
     if (Number(row.expires) < now || device?.kind !== "mac" || Number(device.at) + RELINK_MIN_AGE_MS > now ||
-        this.account(old)?.id !== home || this.home(install) || this.relinkRefusal(install) || this.signingOut(old) ||
+        this.account(old)?.id !== home || this.home(install) || this.relinkRefusal(install) || this.retired(old) || this.retired(install) ||
         this.ownerGrants.has(old) || this.ownerGrants.has(install)) return "used_up";
     if (!claim()) return "device_proof_invalid";
     this.sql.exec("DELETE FROM homes WHERE install = ?", old);
