@@ -69,6 +69,7 @@ final class HomeLink {
     /// What the Mac has made from the brain's replies, replayed when Home
     /// opens: a window that was shut, or reopened, would otherwise miss it.
     private(set) var made: [[String: Any]] = []
+    private(set) var activity: [[String: Any]] = []
     private var paused = false
     /// Bumped when Home forgets a home, so an account lookup from before can't write its name back.
     private var homeSession = 0
@@ -232,6 +233,8 @@ final class HomeLink {
         case "features": features = object["types"] as? [String]
         case "place": place = object
         case "calendar", "tasks": object["part"] = "brain"
+        case "activity":
+            if let item = object["item"] as? [String: Any] { rememberActivity(item) }
         case "confirm.cleared":
             let outcome = object["outcome"] as? String == "yes" ? "done" : "stopped"
             for id in runOrder where runs[id]?["state"] as? String == "waiting" { update(run: id, ["state": outcome]) }
@@ -411,7 +414,7 @@ final class HomeLink {
         eventKitAccess = (eventKit.calendarAllowed, eventKit.remindersAllowed)
         watchEventKit()
         window.send(["type": "settings", "settings": settings()])
-        window.send(["type": "activity", "items": [Any]()])
+        window.send(["type": "activity", "items": activity])
         if let place { window.send(place) }
         made.forEach(window.send)
         for entry in sessionChat {
@@ -446,6 +449,8 @@ final class HomeLink {
         signedIn = nil
         sessionChat = []
         made = []
+        activity = []
+        window.send(["type": "activity", "items": activity])
         runs = [:]
         runOrder = []
         typed = []
@@ -604,12 +609,22 @@ final class HomeLink {
         do {
             let text = try change()
             ok(id)
-            window.send(["type": "activity", "item": ["id": "mac-" + UUID().uuidString, "at": now, "app": app, "text": text,
-                                                      "undoable": false, "verified": true] as [String: Any]])
+            let item: [String: Any] = ["id": "mac-" + UUID().uuidString, "at": now, "app": app, "text": text,
+                                       "undoable": false, "verified": true]
+            rememberActivity(item)
+            window.send(["type": "activity", "item": item])
         } catch {
             window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "That didn't work."])
         }
         if app == "Calendar" { sendCalendar(id: nil) } else { Task { await sendTasks(id: nil) } }
+    }
+
+    private func rememberActivity(_ item: [String: Any]) {
+        guard let id = item["id"] as? String, let at = item["at"] as? NSNumber else { return }
+        activity.removeAll { ($0["id"] as? String) == id }
+        let index = activity.firstIndex { ($0["at"] as? NSNumber)?.compare(at) != .orderedDescending } ?? activity.endIndex
+        activity.insert(item, at: index)
+        if activity.count > 200 { activity.removeLast() }
     }
 
     private func sendCalendar(id: String?) {
