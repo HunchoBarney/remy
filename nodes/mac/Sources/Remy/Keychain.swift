@@ -51,7 +51,7 @@ enum Keychain {
     static func migrateLegacy(
         _ value: String, teamID: String?, enabled: Bool,
         withoutUI: (() -> Bool) -> Bool,
-        add: (String) -> Bool, readBack: () -> String?, removeLegacy: () -> Void
+        add: @escaping (String) -> Bool, readBack: @escaping () -> String?, removeLegacy: () -> Void
     ) {
         guard enabled, let teamID, !teamID.isEmpty,
               withoutUI({ add(value) && readBack() == value }) else { return }
