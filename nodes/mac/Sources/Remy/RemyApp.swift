@@ -138,7 +138,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 place.requestPermission()
             }
         }
-        voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
+        voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
+        voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
         voice.onConfirmedWake = { [weak self] in self?.onboarding.confirmedWake() }
@@ -485,6 +486,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             eyes.pause()
             LocalConsent.shared.clear()
             laneGeneration += 1
+            windowLaneGeneration &+= 1
+            minimizedWindow = nil
             let pending = laneTasks
             laneTasks.removeAll()
             for (id, lane) in pending {
@@ -553,6 +556,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sentToBrain: Set<String> = []
     private var laneTasks: [String: Task<Void, Never>] = [:]
     private var laneGeneration = 0
+    private var windowLaneGeneration = 0
+    private var minimizedWindow: (target: Windows.MinimizedWindow, at: ContinuousClock.Instant)?
+
+    private var restorableWindow: Windows.MinimizedWindow? {
+        guard let minimizedWindow, ContinuousClock.now - minimizedWindow.at < .seconds(20) else { return nil }
+        return minimizedWindow.target
+    }
 
     /// A spoken request. While numbered badges are up, "next" steps through
     /// them here and a number goes to the brain as the target he picked;
@@ -578,7 +588,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
         guard !paused else { return }
         home.requested(id: id, text: text)
-        guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
+        guard let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else {
+            windowLaneGeneration &+= 1
+            minimizedWindow = nil
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
@@ -590,10 +602,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard laneTasks[id] == nil else { return }
         let typed = home.isTyped(id)
         if receipt { home.ok(id) }
+        let window = beginWindowLane()
         let generation = laneGeneration
         laneTasks[id] = Task {
             guard !Task.isCancelled else { return }
-            let (result, said) = await runLane(command, id: id, text: text)
+            let (result, said) = await runLane(command, id: id, text: text, window: window)
             guard !Task.isCancelled, laneGeneration == generation else { return }
             if !typed { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
             if command == .sleep {
@@ -604,19 +617,31 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func beginWindowLane() -> (target: Windows.MinimizedWindow?, generation: Int) {
+        let target = restorableWindow
+        minimizedWindow = nil
+        windowLaneGeneration &+= 1
+        return (target, windowLaneGeneration)
+    }
+
     /// Words the Mac heard after "Hey Remy" with no session open: one exact
-    /// command runs here and nothing is said, since he sees it happen. True
-    /// when it worked; nil (not one) or false opens Live on the same breath.
+    /// command runs here and nothing is said, since he sees it happen.
     /// A scroll that keeps going goes to Live, which keeps hearing the room
     /// for his "stop". Its id never goes to the brain, so no brain reply
     /// comes back for it.
-    private func runOnMac(id: String, text: String) async -> Bool? {
-        guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
-        if case .keepScrolling = command { return nil }
-        let (result, said) = await runLane(command, id: id, text: text, shown: false)
-        guard !Task.isCancelled, !paused else { return nil }
+    private func runOnMac(id: String, text: String) async -> LocalVoiceResult {
+        guard !Task.isCancelled, !paused,
+              let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else { return .retryInLive }
+        if case .keepScrolling = command { return .retryInLive }
+        let (result, said) = await runLane(command, id: id, text: text, window: beginWindowLane(), shown: false)
+        guard !Task.isCancelled, !paused else { return .retryInLive }
+        if !result.ok, command == .restoreMinimized {
+            home.requested(id: id, text: text)
+            home.replied(id: id, text: said, state: "error", onMac: true)
+            return .failed(said)
+        }
         home.ranOnMac(id: id, text: text, reply: said, ok: result.ok)
-        return result.ok
+        return result.ok ? .done : .retryInLive
     }
 
     /// The one app on this Mac a spoken name means, else nil.
@@ -627,7 +652,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Runs one lane command and returns its result with the words for it.
     /// `shown`: Home gets its reply here.
-    private func runLane(_ command: LaneCommand, id: String, text: String, shown: Bool = true) async -> (result: NodeResult, said: String) {
+    private func runLane(_ command: LaneCommand, id: String, text: String, window: (target: Windows.MinimizedWindow?, generation: Int), shown: Bool = true) async -> (result: NodeResult, said: String) {
         let started = ContinuousClock.now
         var result: NodeResult
         do {
@@ -646,7 +671,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .system(let action): result = SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
             case .desktop(let to): result = await Desktops.go(to: to)
             case .open(let name): result = await tools.run("open_app", ["name": .string(name)])
-            case .window(let action, let app): result = await tools.run("window", ["action": .string(action), "app": .string(app)])
+            case .window(let action, let app):
+                result = await tools.run("window", ["action": .string(action), "app": .string(app)]) { [weak self] target in
+                    guard let self, !Task.isCancelled, !self.paused, self.windowLaneGeneration == window.generation else { return }
+                    self.minimizedWindow = (target, .now)
+                }
+            case .restoreMinimized:
+                let target = !Task.isCancelled && !paused && windowLaneGeneration == window.generation ? window.target : nil
+                result = target?.restore() ?? .failed("I can't find the window I just minimized.")
             case .timer(let seconds): result = await tools.run("set_timer", ["seconds": .number(Double(seconds))])
             }
         } catch {
