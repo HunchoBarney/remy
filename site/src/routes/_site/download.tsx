@@ -1,6 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { FocusBeam } from "@/components/focus-beam";
-import { WaitlistForm } from "@/components/waitlist-form";
 import { buildPageSeo } from "@/lib/seo";
 import { siteConfig } from "@/site.config";
 
@@ -178,12 +176,12 @@ function Download() {
           Not invited yet?
         </h2>
         <p className="mt-3 text-fg-muted">
-          We&rsquo;re letting people in a few at a time. Leave your email and
-          we&rsquo;ll send an invite when there&rsquo;s a spot.
+          We&rsquo;re letting people in from the waitlist a few at a time. Join
+          it and we&rsquo;ll email you when there&rsquo;s a spot.
         </p>
-        <FocusBeam className="mt-6 bg-bg-raised p-6 md:p-10">
-          <WaitlistForm source="download" />
-        </FocusBeam>
+        <a href={siteConfig.cta.href} className="h-btn mt-6">
+          {siteConfig.cta.label}
+        </a>
       </section>
 
       <section className="mt-16">

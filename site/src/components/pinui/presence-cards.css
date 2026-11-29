@@ -180,8 +180,6 @@
   overflow: clip;
   background: var(--ppres-card);
   box-shadow: var(--ppres-card-shadow);
-  /* hidden until the entrance brings them in */
-  opacity: 0;
   transition:
     background-color 0.4s ease,
     box-shadow 0.4s ease;
@@ -236,7 +234,6 @@
   border-radius: 5px;
   background: var(--ppres-cell);
   cursor: pointer;
-  opacity: 0;
   touch-action: manipulation;
   transition:
     transform 150ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -471,7 +468,6 @@
 }
 /* hidden until they arrive */
 .ppres__body {
-  opacity: 0;
 }
 .ppres__arrow {
   transform-origin: top left;

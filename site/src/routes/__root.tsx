@@ -16,17 +16,8 @@ export const Route = createRootRoute({
         name: "viewport",
         content: "width=device-width, initial-scale=1, viewport-fit=cover",
       },
-      { name: "color-scheme", content: "light dark" },
-      {
-        name: "theme-color",
-        content: "#fbfbfd",
-        media: "(prefers-color-scheme: light)",
-      },
-      {
-        name: "theme-color",
-        content: "#000000",
-        media: "(prefers-color-scheme: dark)",
-      },
+      { name: "color-scheme", content: "light" },
+      { name: "theme-color", content: "#ffffff" },
     ],
     links: [
       { rel: "stylesheet", href: appCss },

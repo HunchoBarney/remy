@@ -390,7 +390,7 @@ function PlanCard({
       className={`op-plan${plan.popular ? " op-plan--popular" : ""}${active ? " is-active" : ""}`}
       aria-labelledby={`plan-${plan.id}`}
       variants={cardIn}
-      initial="hidden"
+      initial={false}
       animate="show"
       custom={delay}
     >
@@ -433,7 +433,7 @@ function PlanCard({
             <motion.li
               key={f}
               variants={featureIn}
-              initial="hidden"
+              initial={false}
               animate="show"
               custom={delay + 0.35 + i * 0.05}
             >
@@ -464,7 +464,7 @@ function BillingToggle({
       role="radiogroup"
       aria-label="Billing period"
       variants={rise}
-      initial="hidden"
+      initial={false}
       animate="show"
       custom={0.3}
     >
@@ -605,7 +605,7 @@ export function OdometerPricing({
                     key={w}
                     className={`op-pricing__word${i === title.length - 1 ? " op-pricing__word--accent" : ""}`}
                     variants={rise}
-                    initial="hidden"
+                    initial={false}
                     animate="show"
                     custom={0.05 + i * 0.07}
                   >
@@ -616,7 +616,7 @@ export function OdometerPricing({
               <motion.p
                 className="op-pricing__subtitle"
                 variants={rise}
-                initial="hidden"
+                initial={false}
                 animate="show"
                 custom={0.05 + title.length * 0.07}
               >

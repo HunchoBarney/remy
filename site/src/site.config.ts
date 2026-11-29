@@ -45,21 +45,25 @@ export const siteConfig = {
     sha256: "0f50e7c62577bfe49ca0ba0fd09cf4404cf939e333890400a11dea071507f66b",
     ready: true,
   },
+  /** The site's one call to action, in the header, the hero and the
+   * download page. Invites go out from the waitlist. */
+  cta: { label: "Join the waitlist", href: "/#waitlist" },
   nav: [
     { label: "Features", href: "/features" },
     { label: "Devices", href: "/devices" },
     { label: "Pricing", href: "/pricing" },
     { label: "FAQ", href: "/faq" },
-    { label: "Support", href: "/support" },
+    { label: "Download", href: "/download" },
   ],
   footer: [
     {
-      title: "Remy",
+      title: "Product",
       links: [
         { label: "Features", href: "/features" },
         { label: "Devices", href: "/devices" },
         { label: "Pricing", href: "/pricing" },
         { label: "Download", href: "/download" },
+        { label: "Join the waitlist", href: "/#waitlist" },
       ],
     },
     {
@@ -68,6 +72,7 @@ export const siteConfig = {
         { label: "FAQ", href: "/faq" },
         { label: "What's included", href: "/whats-included" },
         { label: "Support", href: "/support" },
+        { label: "Email us", href: `mailto:support@${DOMAIN}` },
       ],
     },
     {

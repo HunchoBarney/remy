@@ -92,8 +92,6 @@
   text-decoration: underline;
   text-underline-offset: 4px;
 }
-.h-btn,
-.nav-cta,
 .h-final-form button[type="submit"] {
   background: linear-gradient(180deg, #3a3a40, #141416 60%);
   box-shadow:
@@ -102,39 +100,6 @@
     0 1px 2px rgba(0, 0, 0, 0.2),
     0 8px 20px -8px rgba(20, 20, 40, 0.55);
   color: #fff !important;
-}
-.h-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  height: 48px;
-  padding: 0 18px 0 24px;
-  border-radius: 999px;
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: transform 160ms var(--ease-out);
-}
-.h-btn svg {
-  width: 16px;
-  height: 16px;
-  opacity: 0.7;
-  transition: transform 200ms var(--ease-out);
-}
-@media (hover: hover) and (pointer: fine) {
-  .h-btn:hover svg {
-    transform: translateX(3px);
-  }
-}
-.h-btn:active,
-.nav-cta:active {
-  transform: scale(0.97);
-}
-.nav-cta {
-  transition: transform 160ms var(--ease-out);
 }
 .h-link {
   font-size: 17px;
@@ -363,27 +328,21 @@
   height: 24px;
 }
 
-/* ---------- Scroll demos: one per screen, pinned while its steps play ---------- */
+/* ---------- Demos: one per row, every step on the page ---------- */
 .h-demos {
   padding: 96px 24px 0;
 }
 .sd-list {
   margin-top: 32px;
 }
-.sd {
-  height: calc((var(--n) + 1) * 50svh);
-}
 .sd-pin {
-  position: sticky;
-  top: 0;
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
   align-items: center;
   gap: 64px;
   max-width: 1240px;
-  height: 100svh;
   margin: 0 auto;
-  padding: 96px 0 48px;
+  padding: 48px 0;
 }
 .sd-said {
   display: inline-flex;
@@ -427,7 +386,7 @@
 .sd-steps li {
   position: relative;
   padding-left: 32px;
-  color: rgba(20, 20, 20, 0.4);
+  color: var(--ink);
   counter-increment: step;
   transition: color 300ms var(--ease-out);
 }
@@ -468,40 +427,17 @@
   line-height: 20px;
   color: var(--muted);
 }
-.sd {
-  view-timeline: --sd block;
-}
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) and (min-width: 861px) {
-    .sd-stage {
-      animation: sd-rise linear both;
-      animation-timeline: --sd;
-      animation-range: entry 10% entry 55%;
-    }
-  }
-}
-@keyframes sd-rise {
-  from {
-    opacity: 0.4;
-    transform: translateY(40px) scale(0.97);
-  }
-}
 
 /* ---------- Several at once: Pin UI Presence Cards ---------- */
 .h-agents {
   padding: 96px 24px 48px;
 }
-.h-presence,
-.h-presence-wait {
+.h-presence {
   max-width: 880px;
   height: 360px;
   margin: 48px auto 0;
   border-radius: 28px;
   overflow: hidden;
-}
-.h-presence-wait {
-  margin: 0;
-  background: #f4f4f5;
 }
 
 /* ---------- Who it's for ---------- */
@@ -676,16 +612,6 @@
   .h-final-form input {
     flex: none;
   }
-}
-.h-footer-wait {
-  min-height: 100svh;
-}
-.h-footer-wait nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 48px 24px;
-  font-size: 14px;
 }
 
 /* ---------- The agents' cursors: a fixed layer above the page ---------- */
@@ -1389,25 +1315,15 @@
 
 /* ---------- Narrow screens: demos lay out still, one under another ---------- */
 @media (max-width: 860px) {
-  .sd {
-    height: auto;
-  }
   .sd-pin {
-    position: relative;
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
-    height: auto;
-    padding: 48px 0;
-  }
-  .sd-steps li {
-    color: var(--ink);
   }
   .h-cards,
   .h-faq {
     grid-template-columns: minmax(0, 1fr);
   }
-  .h-presence,
-  .h-presence-wait {
+  .h-presence {
     height: 420px;
   }
 }
@@ -1476,27 +1392,11 @@
   .mq .marquee-copy[aria-hidden="true"] {
     display: none;
   }
-  .sd {
-    height: auto;
-  }
-  .sd-pin {
-    position: relative;
-    height: auto;
-    padding: 48px 0;
-  }
-  .sd-stage {
-    transform: none !important;
-    opacity: 1 !important;
-  }
   .sd-steps li {
-    color: var(--ink);
     transition: none;
   }
   .h-faq-icon,
-  .h-btn,
-  .h-btn svg,
-  .h-logos li,
-  .nav-cta {
+  .h-logos li {
     transition: none;
   }
 }

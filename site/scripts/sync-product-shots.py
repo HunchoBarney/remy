@@ -38,7 +38,7 @@ p{{font-size:29px;line-height:1.18;color:#4f5059;max-width:385px;margin:25px 0 0
 border:1px solid #dddfe8;border-radius:19px;box-shadow:0 25px 70px #212e552c}}
 .domain{{position:absolute;bottom:42px;left:56px;font-size:21px;color:#5f5f66}}
 </style><body><img class="logo" src="{logo}" alt="Remy"><div class="headline">
-<div class="eyebrow">The launch vision</div><h1>Three screens.<br>Zero hands.</h1><p>Remy runs your computers for you.</p></div>
+<div class="eyebrow">Invite beta on Mac and Windows</div><h1>Three screens.<br>Zero hands.</h1><p>Remy runs your computers for you.</p></div>
 <img class="window" src="{home}" alt=""><div class="domain">heyremy.net</div></body></html>""",
             encoding="utf8",
         )

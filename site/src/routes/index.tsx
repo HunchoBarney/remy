@@ -8,14 +8,7 @@ import {
 } from "@animate-ui/react/primitives/radix-ui/accordion";
 import { ArrowRightIcon, PlusIcon } from "@phosphor-icons/react/dist/ssr";
 import { domAnimation, LazyMotion } from "motion/react";
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   HomeProductShot,
   landingShotPreloads,
@@ -24,14 +17,14 @@ import {
 import { type Demo, ScrollDemos } from "@/components/home/scroll-demos";
 import { FocusBeam } from "@/components/focus-beam";
 import { LaunchWaitlist } from "@/components/launch-waitlist";
-import { Navbar } from "@/components/library/navbar";
-import { Logo } from "@/components/logo";
 import {
   MotionPauseProvider,
   useMotionPause,
 } from "@/components/remy/motion-pause";
+import { SiteFooter } from "@/components/site-footer";
+import { SiteHeader } from "@/components/site-header";
+import PresenceCards from "@/components/pinui/PresenceCards";
 import { Marquee } from "@/components/ui/marquee";
-import { WaitlistForm } from "@/components/waitlist-form";
 import { faqs } from "@/lib/content";
 import { devices } from "@/lib/devices";
 import {
@@ -43,7 +36,7 @@ import { siteConfig } from "@/site.config";
 import homeCss from "@/styles/home.css?url";
 const launchHeadline = "Three screens. Zero hands.";
 const launchSubhead =
-  "We’re building one assistant for Mac, Windows PC and Fire TV, with an iPhone companion on the way. Mac and Windows are in invite beta.";
+  "Say “Hey Remy” from across the room and ask it to work in the apps you already use. iPhone and Fire TV are coming soon.";
 
 export const Route = createFileRoute("/")({
   head: () => {
@@ -54,7 +47,7 @@ export const Route = createFileRoute("/")({
     });
     return {
       ...seo,
-      meta: [...seo.meta, { name: "theme-color", content: "#ffffff" }],
+      meta: seo.meta,
       links: [
         ...seo.links,
         { rel: "stylesheet", href: homeCss },
@@ -72,11 +65,8 @@ export const Route = createFileRoute("/")({
   ),
 });
 
-/* The owner's components, as given: React Bits Dither, Pin UI's Presence
-   Cards and the footer (adapted from Pin UI's CareMetric Footer). Each loads on its own. */
+/* The owner's components, as given: React Bits Dither loads on its own. */
 const Dither = lazy(() => import("@/components/Dither"));
-const PresenceCards = lazy(() => import("@/components/pinui/PresenceCards"));
-const RemyFooter = lazy(() => import("@/components/blocx/RemyFooter"));
 const AgentCursors = lazy(() => import("@/components/remy/agent-cursors"));
 
 /** True once the page has loaded and the browser is idle, so decoration never
@@ -93,41 +83,6 @@ function useIdleAfterLoad(enabled = true) {
     return () => window.removeEventListener("load", start);
   }, [enabled]);
   return ready;
-}
-
-/** Mounts its children once they come near the screen, so the given blocks
- * play their entrances in view. The fallback carries the same words for the
- * prerendered page. */
-function WhenNear({
-  children,
-  fallback,
-  className,
-}: {
-  children: ReactNode;
-  fallback: ReactNode;
-  className?: string;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const seen = new IntersectionObserver(
-      ([e]) => {
-        if (!e.isIntersecting) return;
-        seen.disconnect();
-        setNear(true);
-      },
-      { rootMargin: "0px 0px -15% 0px" },
-    );
-    seen.observe(el);
-    return () => seen.disconnect();
-  }, []);
-  return (
-    <div ref={ref} className={className}>
-      {near ? <Suspense fallback={fallback}>{children}</Suspense> : fallback}
-    </div>
-  );
 }
 
 /** The first paint is a still of the Dither's first frame, so the hero looks
@@ -341,27 +296,13 @@ function Home() {
       <a href="#main" className="h-skip">
         Skip to content
       </a>
-      <Navbar
-        logo={{ label: "Remy", href: "/", icon: <Logo size={24} /> }}
-        links={[
-          { label: "How it works", href: "#demos" },
-          { label: "Devices", href: "/devices" },
-          { label: "Apps", href: "#apps" },
-          { label: "FAQ", href: "#faq" },
-          { label: "Download", href: "/download" },
-        ]}
-        loginLabel="Join the waitlist"
-        loginHref="#waitlist"
-        expandedWidth="min(64rem, calc(100vw - 2rem))"
-        collapsedWidth="min(19rem, calc(100vw - 2rem))"
-        shrinkAfter={160}
-      />
+      <SiteHeader />
       <main id="main">
         <section className="h-hero" aria-labelledby="h-title">
           <HeroDither />
           <div className="h-hero-copy">
             <p className="mb-2 text-sm font-semibold text-fg-muted">
-              The launch vision
+              Invite beta on Mac and Windows
             </p>
             <h1 id="h-title">{launchHeadline}</h1>
             <p className="h-sub">
@@ -369,12 +310,12 @@ function Home() {
             </p>
             <p className="h-sub">{launchSubhead}</p>
             <div className="h-ctas">
-              <a href="#waitlist" className="h-btn">
-                Join the waitlist
+              <a href={siteConfig.cta.href} className="h-btn">
+                {siteConfig.cta.label}
                 <ArrowRightIcon aria-hidden="true" weight="bold" />
               </a>
-              <a href="#join" className="h-link">
-                Request a beta invite
+              <a href="/download" className="h-link">
+                Have an invite? Download
               </a>
             </div>
           </div>
@@ -464,12 +405,9 @@ function Home() {
             Remy can work in the background with its own cursor without moving
             yours.
           </p>
-          <WhenNear
-            className="h-presence"
-            fallback={<div className="h-presence-wait" />}
-          >
+          <div className="h-presence">
             <PresenceCards fill autoplay={!paused} />
-          </WhenNear>
+          </div>
         </section>
 
         <section className="h-who" aria-labelledby="h-who-title">
@@ -517,17 +455,6 @@ function Home() {
           </FocusBeam>
         </section>
 
-        <section id="join" className="h-final" aria-labelledby="h-final-title">
-          <h2 id="h-final-title">Request a beta invite</h2>
-          <p className="h-lede">
-            Request a free beta invite for Mac or Windows. We’ll email you when
-            there’s a spot.
-          </p>
-          <div className="h-final-form">
-            <WaitlistForm source="home" />
-          </div>
-        </section>
-
         <section id="faq" className="h-faq" aria-labelledby="h-faq-title">
           <div>
             <h2 id="h-faq-title">Questions</h2>
@@ -561,23 +488,7 @@ function Home() {
         </Suspense>
       )}
 
-      <WhenNear
-        fallback={
-          <footer className="h-footer-wait">
-            <nav aria-label="Footer">
-              <Link to="/features">Features</Link>
-              <Link to="/devices">Devices</Link>
-              <Link to="/faq">FAQ</Link>
-              <Link to="/support">Support</Link>
-              <Link to="/privacy">Privacy</Link>
-              <Link to="/terms">Terms</Link>
-              <Link to="/acceptable-use">Acceptable use</Link>
-            </nav>
-          </footer>
-        }
-      >
-        <RemyFooter live />
-      </WhenNear>
+      <SiteFooter />
     </div>
   );
 }
