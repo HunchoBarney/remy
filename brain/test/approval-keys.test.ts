@@ -135,6 +135,44 @@ test("D-1: a pending key is trusted only by an endorsement its home's trusted ke
   assert.match(fingerprint(pcKey.keySha), /^(?:[A-Z2-7]{4}-){3}[A-Z2-7]{4}$/);
 });
 
+test("a hold or endorsement whose party signs out while its signature is checked writes nothing", async () => {
+  const sql = memorySql();
+  const keys = new ApprovalKeys(sql);
+  const [mac, pc] = [await hash(1), await hash(2)];
+  const macKey = await approvalKey();
+  const pcKey = await approvalKey();
+  const register = async (who: string, k: Awaited<ReturnType<typeof approvalKey>>, eligible?: () => boolean) => {
+    const nonce = keys.nonce(who, "register")!.nonce;
+    keys.spend(who, "register", nonce);
+    return keys.hold(who, "acct_a", nonce, { alg: k.alg, key: k.key, signature: await k.sign(registerMessage(nonce, who, k.alg, k.key)) }, null, Date.now(), eligible);
+  };
+  await register(mac, macKey);
+  keys.trust(mac, macKey.keySha, "redeem");
+
+  let retired = false;
+  const held = register(pc, pcKey, () => !retired);
+  retired = true;
+  assert.equal(await held, null);
+  assert.equal(keys.pending(pc), null, "no pending key for the retired claimant");
+
+  await register(pc, pcKey);
+  const nonce = keys.nonce(mac, "endorse")!.nonce;
+  const signature = await macKey.sign(endorseMessage(nonce, mac, pc, pcKey.keySha));
+  const endorsed = keys.endorse(mac, "acct_a", { install: pc, key_sha256: pcKey.keySha, nonce, signature });
+  sql.exec("DELETE FROM approval_keys WHERE install = ?", mac);
+  assert.equal(await endorsed, null, "the minter's key went while its endorsement was checked");
+  assert.equal(keys.trusted(pc, "acct_a"), null);
+
+  const again = keys.nonce(mac, "endorse")!.nonce;
+  let gone = false;
+  await register(mac, macKey);
+  keys.trust(mac, macKey.keySha, "redeem");
+  const late = keys.endorse(mac, "acct_a", { install: pc, key_sha256: pcKey.keySha, nonce: again, signature: await macKey.sign(endorseMessage(again, mac, pc, pcKey.keySha)) }, Date.now(), () => !gone);
+  gone = true;
+  assert.equal(await late, null, "an endorsement for a party that signed out meanwhile");
+  assert.equal(keys.trusted(pc, "acct_a"), null);
+});
+
 test("the approval-key SPKI fingerprint matches the four-group protocol vector", async () => {
   const key = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1xchbOjZzEiFQDK46clMj2LGcWSlaMWqc3zCSnkl5aECIyRvyshdboxcNVnRRu1ww1cGeoGlIWpeU-YK1Om_aQ";
   const hash = await sha256(key);

@@ -11,32 +11,44 @@ struct SignOutIntentTests {
         return defaults
     }
 
-    @Test func aRevokeThatCommittedWithoutAReplyEndsSignedOut() async {
+    @Test func aRevokeThatCommittedWithoutAReplyEndsSignedOutAndHoldsUntilTheMacRecordsIt() async {
         let defaults = store()
         var replies: [(Int, [String: Any])?] = [nil, (409, ["error": "signing_out"]), (401, ["error": "unknown_install"])]
-        let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst()) }
+        let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst(), retrying: $0) }
         #expect(await intent.begin() == .unconfirmed)
         #expect(intent.pending)
-        #expect(SignOutIntent(defaults: defaults) { .failed }.pending, "a relaunch still holds the Mac")
+        #expect(SignOutIntent(defaults: defaults) { _ in .failed }.pending, "a relaunch still holds the Mac")
         #expect(await intent.finish() == .signedOut)
+        #expect(intent.pending, "held until the signed-out hold is on disk")
+        intent.end()
         #expect(!intent.pending)
         #expect(replies.isEmpty)
     }
 
-    @Test func aRefusalAfterAnUnconfirmedTryLetsTheMacGoOn() async {
+    @Test func aProofThatFailsOnARetryKeepsTheHold() async {
+        let defaults = store()
+        var replies: [(Int, [String: Any])?] = [(503, ["error": "unavailable"]), (401, ["error": "device_proof_required"]),
+                                                 (409, ["error": "owner_home"]), (401, ["error": "unknown_install"])]
+        let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst(), retrying: $0) }
+        #expect(await intent.begin() == .unconfirmed)
+        #expect(await intent.finish() == .signedOut)
+        #expect(replies.isEmpty)
+    }
+
+    @Test func jarvisKeysRefusingTheRevokeLetsTheMacGoOn() async {
         let defaults = store()
         var replies: [(Int, [String: Any])?] = [(503, ["error": "unavailable"]), (502, ["error": "keys_unavailable"])]
-        let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst()) }
+        let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst(), retrying: $0) }
         #expect(await intent.begin() == .unconfirmed)
         #expect(await intent.finish() == .failed)
         #expect(!intent.pending)
     }
 
-    @Test func onlyACertainAnswerEndsTheIntent() async {
+    @Test func aFirstTryRefusalEndsTheIntent() async {
         let defaults = store()
-        for (reply, result) in [((200, [:]), Account.SignOut.signedOut), ((403, ["error": "no_account"]), .signedOut),
-                                ((409, ["error": "owner_home"]), .ownerHome), ((401, ["error": "device_proof_invalid"]), .failed)] as [((Int, [String: Any]), Account.SignOut)] {
-            let intent = SignOutIntent(defaults: defaults) { Account.signOutResult(reply) }
+        for (reply, result) in [((409, ["error": "owner_home"]), Account.SignOut.ownerHome), ((401, ["error": "device_proof_invalid"]), .failed),
+                                ((502, ["error": "keys_unavailable"]), .failed)] as [((Int, [String: Any]), Account.SignOut)] {
+            let intent = SignOutIntent(defaults: defaults) { Account.signOutResult(reply, retrying: $0) }
             #expect(await intent.begin() == result)
             #expect(!intent.pending)
         }

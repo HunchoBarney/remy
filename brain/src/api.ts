@@ -371,7 +371,8 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
           if ("waiting" in claimed) {
             const sent = claimed.ask && body.approval_key && typeof body.approval_key === "object" ? body.approval_key as Record<string, unknown> : undefined;
             const held = sent && claimed.ask
-              ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deviceKey)
+              ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deviceKey,
+                Date.now(), () => !deps.accounts.retired(install) && !deps.accounts.retired(claimed.ask!.by))
               : undefined;
             if (claimed.ask) await Promise.resolve(deps.askJoin?.(claimed.ask)).catch(() => console.error(JSON.stringify({ event: "join_ask_failed" })));
             return json({ waiting: true, expires_at: claimed.expires, fingerprint: claimed.fingerprint, ...(sent ? { approval_key: held ? "pending" : "invalid" } : {}) }, 202);

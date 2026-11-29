@@ -526,7 +526,8 @@ export class Directory extends DurableObject<Env> {
     if (!decided) return null;
     const pending = allowed && endorse ? this.approvals.pending(decided.install) : null;
     const endorsed = pending?.home === decided.home
-      && (await this.approvals.endorse(by, decided.home, { install: decided.install, key_sha256: pending.keySha, nonce: endorse!.nonce, signature: endorse!.signature })) !== null;
+      && (await this.approvals.endorse(by, decided.home, { install: decided.install, key_sha256: pending.keySha, nonce: endorse!.nonce, signature: endorse!.signature },
+        Date.now(), () => !this.accounts.retired(decided.install) && !this.accounts.retired(by))) !== null;
     return { ...decided, endorsed };
   }
 

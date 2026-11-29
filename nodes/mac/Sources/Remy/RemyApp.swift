@@ -208,7 +208,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task {
                 guard await self.tvPairing.handle(type, message) else { return }
                 self.home.settingsChanged()
-                if type == "tv.settings", !self.paused {
+                if type == "tv.settings", !self.paused, !self.held {
                     self.brain.stop()
                     self.brain.start()
                 }
@@ -220,7 +220,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard case .connected = state else { return }
             if !TVSettings(.standard).enabled {
                 UserDefaults.standard.set(true, forKey: "tv.enabled")
-                if !self.paused {
+                if !self.paused, !self.held {
                     self.brain.stop()
                     self.brain.start()
                 }
@@ -372,26 +372,27 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         show(.idle)
     }
 
-    /// Home's Settings → Sign Out. The brain signs this Mac out and no other device; then its token goes, its local work
-    /// stops and sign-in is required. When the answer is unconfirmed, Remy holds everything closed and asks again with the
-    /// same token until it's certain. Its device key stays, so its invite can sign it back in (docs/node-protocol.md).
+    /// Home's Settings → Sign Out. Remy holds the microphone, the brain link and local work closed from the first try; the
+    /// brain signs this Mac out and no other device, then its token goes and sign-in is required. When the answer is
+    /// unconfirmed, Remy stays held and asks again with the same token until it's certain, and only a definite refusal
+    /// lets it go on. Its device key stays, so its invite can sign it back in (docs/node-protocol.md).
     private func signOut() async -> Account.SignOut {
         guard !signOutIntent.pending else { return .unconfirmed }
+        holdForSignOut()
         let result = await signOutIntent.begin()
         switch result {
         case .signedOut: signedOut()
-        case .unconfirmed:
-            holdForSignOut()
-            Task { await finishSignOut() }
-        case .ownerHome, .failed: break
+        case .unconfirmed: Task { await finishSignOut() }
+        case .ownerHome, .failed: await resumeAfterRefusedSignOut()
         }
         return result
     }
 
+    /// Closes this Mac's own connection without a stop frame, so runs another device asked for go on; the brain stops this
+    /// install's own runs when it signs it out.
     private func holdForSignOut() {
         voice.disarm()
         cancelLocalWork("You signed out before this request finished.")
-        brain.stopRun()
         brain.stop()
         sentToBrain.removeAll()
         local.removeAll()
@@ -403,16 +404,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .signedOut: signedOut()
         case .ownerHome, .failed:
             Self.log.error("sign-out refused after an unconfirmed try")
-            if started { startServices() } else { await setUp() }
+            await resumeAfterRefusedSignOut()
             show(.error("Remy couldn't sign out. Try again in Settings."))
         case .unconfirmed: break
         }
     }
 
+    private func resumeAfterRefusedSignOut() async {
+        if started { startServices() } else { await setUp() }
+    }
+
+    /// The signed-out hold is on disk before the intent goes, so no relaunch in between starts this Mac as signed in.
     private func signedOut() {
         Services.forgetInstallToken()
         signedOutHere = true
-        holdForSignOut()
+        signOutIntent.end()
         requireSignIn(.signedOut)
     }
 

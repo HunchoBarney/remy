@@ -286,21 +286,23 @@ enum Account {
     /// Signs this install out of its home (POST /v1/account/sign-out, with a sign_out proof when the Secure Enclave can
     /// give one): the brain revokes its token and unbinds it, and no other device. A token the brain already refuses or
     /// that's in no home counts as signed out; the owner's Mac is removed from the dashboard instead.
-    static func signOut() async -> SignOut {
-        guard let token = try? await Services.installToken() else { return .failed }
+    static func signOut(retrying: Bool = false) async -> SignOut {
+        guard let token = try? await Services.installToken() else { return retrying ? .unconfirmed : .failed }
         let proof = (try? await DeviceKey.signOutHeaders(token: token)) ?? [:]
-        return signOutResult(await call("v1/account/sign-out", method: "POST", headers: proof, token: token))
+        return signOutResult(await call("v1/account/sign-out", method: "POST", headers: proof, token: token), retrying: retrying)
     }
 
-    /// A token the brain already refuses, or that's in no home, counts as signed out; a 502 is jarvis-keys refusing the revoke.
-    static func signOutResult(_ reply: (Int, [String: Any])?) -> SignOut {
+    /// A token the brain already refuses, or that's in no home, counts as signed out; a 502 is jarvis-keys refusing the
+    /// revoke. After a try the brain may have taken (\`retrying\`), nothing else is certain: a proof that fails now says
+    /// nothing about the earlier revoke.
+    static func signOutResult(_ reply: (Int, [String: Any])?, retrying: Bool = false) -> SignOut {
         guard let (status, body) = reply else { return .unconfirmed }
         switch (status, body["error"] as? String) {
         case (200, _), (401, "unknown_install"), (403, "no_account"): return .signedOut
-        case (409, "owner_home"): return .ownerHome
-        case (409, "signing_out"): return .unconfirmed
         case (502, "keys_unavailable"): return .failed
-        case (500..., _): return .unconfirmed
+        case _ where retrying: return .unconfirmed
+        case (409, "owner_home"): return .ownerHome
+        case (409, "signing_out"), (500..., _): return .unconfirmed
         default: return .failed
         }
     }
@@ -406,17 +408,18 @@ enum Account {
     }
 }
 
-/// Home's Settings → Sign Out, kept in defaults from the first try until the brain answers for certain, so a revoke that
-/// went through without a reply still ends with this Mac signed out. Until then Remy holds the microphone, the brain link
-/// and new work closed, and the same token asks again.
+/// Home's Settings → Sign Out, kept in defaults from the first try until the brain refuses it for certain or the Mac has
+/// recorded that it's signed out (\`end\`), so a revoke that went through without a reply still ends with this Mac signed
+/// out. Until then Remy holds the microphone, the brain link and new work closed, and the same token asks again.
 @MainActor
 final class SignOutIntent {
     static let key = "account.signOutPending"
     private let defaults: UserDefaults
     private let retryAfter: Duration
-    private let attempt: @MainActor () async -> Account.SignOut
+    private let attempt: @MainActor (_ retrying: Bool) async -> Account.SignOut
 
-    init(defaults: UserDefaults = .standard, retryAfter: Duration = .seconds(20), attempt: @escaping @MainActor () async -> Account.SignOut = { await Account.signOut() }) {
+    init(defaults: UserDefaults = .standard, retryAfter: Duration = .seconds(20),
+         attempt: @escaping @MainActor (_ retrying: Bool) async -> Account.SignOut = { await Account.signOut(retrying: $0) }) {
         self.defaults = defaults
         self.retryAfter = retryAfter
         self.attempt = attempt
@@ -427,20 +430,25 @@ final class SignOutIntent {
     /// The first try; an unconfirmed result stays pending for `finish`.
     func begin() async -> Account.SignOut {
         defaults.set(true, forKey: Self.key)
-        return settled(await attempt())
+        return settled(await attempt(false))
     }
 
     /// Asks again until the brain answers for certain.
     func finish() async -> Account.SignOut {
         while true {
-            let result = settled(await attempt())
+            let result = settled(await attempt(true))
             if result != .unconfirmed { return result }
             try? await Task.sleep(for: retryAfter)
         }
     }
 
+    /// The Mac has recorded that it's signed out.
+    func end() {
+        defaults.removeObject(forKey: Self.key)
+    }
+
     private func settled(_ result: Account.SignOut) -> Account.SignOut {
-        if result != .unconfirmed { defaults.removeObject(forKey: Self.key) }
+        if result == .failed || result == .ownerHome { end() }
         return result
     }
 }

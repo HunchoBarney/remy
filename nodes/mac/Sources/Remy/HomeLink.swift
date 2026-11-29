@@ -68,6 +68,8 @@ final class HomeLink {
     /// opens: a window that was shut, or reopened, would otherwise miss it.
     private(set) var made: [[String: Any]] = []
     private var paused = false
+    /// Bumped when Home forgets a home, so an account lookup from before can't write its name back.
+    private var homeSession = 0
     /// Who this Mac is signed in as, read from the brain when Home starts.
     private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
@@ -357,8 +359,11 @@ final class HomeLink {
             }
         case "permission.request":
             let app = message["app"] as? String ?? ""
-            if app == "Camera", let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
-                NSWorkspace.shared.open(pane)
+            if app == "Camera" {
+                guard let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"), NSWorkspace.shared.open(pane) else {
+                    settingsChanged()
+                    return window.send(["type": "error", "id": id, "error": "Couldn't open System Settings. Allow the camera in Privacy & Security."])
+                }
                 ok(id)
                 return
             }
@@ -406,8 +411,10 @@ final class HomeLink {
         }
         runOrder.compactMap { runs[$0] }.forEach { window.send($0.merging(["type": "run"]) { $1 }) }
         Task { await sendAgenda() }
+        let session = homeSession
         Task {
-            guard let account = await Account.details(), let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
+            guard let account = await Account.details(), session == homeSession,
+                  let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
             signedIn = named
             settingsChanged()
         }
@@ -415,6 +422,7 @@ final class HomeLink {
 
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
+        homeSession += 1
         signedIn = nil
         sessionChat = []
         made = []
