@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
-import type { ActivityItem, Bridge, Inbound, Outbound } from "./types"
+import type { ActivityItem, Bridge, FeedItem, Inbound, Outbound } from "./types"
 
 function harness() {
   let push: (message: Inbound) => void = () => {}
@@ -12,11 +12,138 @@ function harness() {
 }
 
 const item = (id: string, at: number): ActivityItem => ({ id, at, app: "Calendar", text: id, undoable: true })
+const reply = (id: string): FeedItem => ({ id, at: 1, app: "gmail", title: id, kind: "reply" })
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe("RemyClient", () => {
+  it("clears a composer draft only after a matching acceptance, never on a rejected local turn", async () => {
+    const { client, push, outbound } = harness()
+    client.setComposerDraft("Saved draft")
+    const rejected = client.submitDraft()
+    const id = outbound.at(-1)!.id
+    push({ type: "ok", id: "unrelated" })
+    push({ type: "turn", turn: { id, who: "you", via: "typed", text: "Saved draft", conversation: "mac-local-id", at: 1 } })
+    expect(client.state.writing["composer-request"]).toBe(true)
+    push({ type: "run", id, state: "failed" })
+    await rejected
+    expect(client.state.composerDraft).toBe("Saved draft")
+    expect(client.state.errors["composer-request"]).toContain("didn't accept")
+    const pending = client.submitDraft()
+    client.setComposerDraft("A newer draft")
+    push({ type: "ok", id: outbound.at(-1)!.id })
+    await pending
+    expect(client.state.composerDraft).toBe("A newer draft")
+    const accepted = client.submitDraft()
+    expect(outbound.at(-1)).toMatchObject({ type: "request", text: "A newer draft", receipt: true })
+    push({ type: "ok", id: outbound.at(-1)!.id })
+    await accepted
+    expect(client.state.composerDraft).toBe("")
+  })
+
+  it("clears only confirmed edits and keeps stale snapshots from undoing send outcomes", async () => {
+    const { client, push, outbound } = harness()
+    const items = ["sent", "failed", "unsure"].map(reply)
+    push({ type: "feed", items })
+    for (const { id } of items) client.setReplyDraft(id, `Edited ${id}`)
+    const sending = client.sendReplies(items.map(({ id }) => ({ item: id, text: client.state.replyEdits[id] })), "bulk-send")
+    const id = outbound.at(-1)!.id
+    push({ type: "feed", id: "different-id", items })
+    expect(client.state.writing["bulk-send"]).toBe(true)
+    push({ type: "feed", id, sent: ["sent"], failed: [{ item: "failed", error: "Rejected" }, { item: "unsure", error: "Unconfirmed", maybe_sent: true }] })
+    await sending
+    push({ type: "feed", items })
+    expect(client.state.replyEdits).toEqual({ failed: "Edited failed", unsure: "Edited unsure" })
+    expect(client.state.feed.map((item) => [item.id, item.maybe_sent])).toEqual([["failed", undefined], ["unsure", true]])
+    expect(client.state.errors["bulk-send"]).toBe("Rejected")
+  })
+
+  it("keeps the edit and requires checking the app after a send times out", async () => {
+    const { client, push, outbound } = harness()
+    const items = [reply("reply")]
+    push({ type: "feed", items })
+    client.setReplyDraft("reply", "My edit")
+    const sending = client.sendReplies([{ item: "reply", text: "My edit" }], "feed-reply")
+    const id = outbound.at(-1)!.id
+    vi.advanceTimersByTime(75_000)
+    expect(await sending).toBeUndefined()
+    push({ type: "feed", items })
+    expect(client.state.feed[0]?.maybe_sent).toBe(true)
+    expect(client.state.replyEdits.reply).toBe("My edit")
+    push({ type: "feed", id, sent: ["reply"] })
+    expect(client.state.feed).toEqual([])
+    expect(client.state.replyEdits.reply).toBeUndefined()
+  })
+
+  it("reconciles late, matching undo receipts without restoring undone changes from a run replay", async () => {
+    const { client, push, outbound } = harness()
+    const run = { type: "run", id: "run", changes: [item("a", 1), item("b", 1)].map((i) => ({ app: i.app, text: i.text, activity: i.id })) }
+    const undo = () => client.write({ type: "run.review", run: "run", keep: false, receipt: true }, "review-run", "run.reviewed", 60_000)
+    push(run)
+    const pending = undo()
+    const id = outbound.at(-1)!.id
+    push({ type: "run.reviewed", id, run: "different-run", undone: ["a"], remaining: [], retryable: false })
+    expect(client.state.writing["review-run"]).toBe(true)
+    vi.advanceTimersByTime(60_000)
+    expect(await pending).toBeUndefined()
+    push({ type: "run.reviewed", id, run: "run", undone: ["a"], remaining: ["b"], retryable: true })
+    push(run)
+    expect(client.state.runs[0]?.changes?.map((c) => c.activity)).toEqual(["b"])
+    expect(client.state.errors["review-run"]).toBe("Some changes couldn't be undone. Try again.")
+    const retry = undo()
+    push({ type: "run.reviewed", id: outbound.at(-1)!.id, run: "run", undone: ["b"], remaining: [], retryable: false })
+    expect((await retry)?.undone).toEqual(["b"])
+    push(run)
+    expect(client.state.runs[0]?.changes).toEqual([])
+    expect(client.state.errors["review-run"]).toBeUndefined()
+  })
+
+  it("requires a delete receipt, drops older memory snapshots and restarts the current semantic search", async () => {
+    const { client, push, outbound } = harness()
+    const removed = { id: "old", text: "Bicycle repair" }
+    const related = { id: "keep", text: "Our wheel shop" }
+    client.loadMemory()
+    const load = outbound.at(-1)!.id
+    client.searchMemory("breakfast")
+    const staleSearch = outbound.at(-1)!.id
+    client.searchMemory("bicycles")
+    const search = outbound.at(-1)!.id
+    push({ type: "memory", id: staleSearch, facts: [removed] })
+    expect(client.state.memorySearch).toBeNull()
+    push({ type: "memory", id: search, facts: [removed, related] })
+    expect(client.state.memorySearch?.facts).toHaveLength(2)
+
+    const forgetting = client.write({ type: "memory.forget", ids: ["old"] }, "memory-forget", "memory")
+    const id = outbound.at(-1)!.id
+    push({ type: "memory", id, facts: [removed, related] })
+    expect(client.state.writing["memory-forget"]).toBe(true)
+    push({ type: "memory", id, forgotten: 1, facts: [related] })
+    expect((await forgetting)?.forgotten).toBe(1)
+    expect(outbound.at(-1)).toMatchObject({ type: "memory.list", query: "bicycles" })
+    push({ type: "memory", id: load, facts: [removed, related] })
+    push({ type: "memory", id: search, facts: [removed, related] })
+    expect(client.state.facts).toEqual([related])
+    expect(client.state.memorySearch).toBeNull()
+    push({ type: "memory", id: outbound.at(-1)!.id, facts: [related] })
+    expect(client.state.memorySearch).toEqual({ query: "bicycles", facts: [related] })
+  })
+
+  it("doesn't restore deleted messages from an overlapping history read or late turn", async () => {
+    const { client, push, outbound } = harness()
+    const removed = { id: "delete-me", conversation: "c", at: 1, who: "you", via: "typed", text: "a deleted message" }
+    const kept = { ...removed, id: "keep-me", conversation: "other" }
+    push({ type: "turn", turn: removed })
+    client.loadHistory()
+    const old = outbound.at(-1)!.id
+    const deletion = client.write({ type: "history.delete", conversation: "c" }, "chat-delete", "history.deleted")
+    push({ type: "history.deleted", id: outbound.at(-1)!.id, turns: [removed.id] })
+    expect((await deletion)?.turns).toEqual([removed.id])
+    push({ type: "history", id: old, turns: [removed, kept], more: false })
+    push({ type: "turn", turn: removed })
+    expect(client.state.turns).toEqual([kept])
+  })
+
   it("prepends a single activity item, replaces on items", () => {
     const { client, push } = harness()
     push({ type: "activity", items: [item("a", 1)] })

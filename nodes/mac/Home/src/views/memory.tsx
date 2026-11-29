@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { Pencil, Search, X } from "lucide-react"
@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Skeleton } from "@/components/ui/skeleton"
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Empty } from "@/components/cards"
 import { InlineError } from "@/components/inline-error"
 import type { Fact, FactKind } from "@/bridge/types"
@@ -68,10 +68,9 @@ function FactRow({ fact, onForget }: { fact: Fact; onForget: (fact: Fact) => voi
 
 export function Memory() {
   const client = useClient()
-  const { facts, memorySearch, learning, loaded, errors, connection } = useRemyState()
+  const { facts, memorySearch, learning, loaded, errors, connection, writing } = useRemyState()
   const [query, setQuery] = useState("")
-  const [hidden, setHidden] = useState<string[]>([])
-  const commits = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const [doomed, setDoomed] = useState<Fact | "all" | null>(null)
 
   useEffect(() => {
     const search = setTimeout(() => client.searchMemory(query), 200)
@@ -80,30 +79,14 @@ export function Memory() {
 
   const visible = useMemo(() => {
     const q = query.trim()
-    const found = !q ? facts : memorySearch?.query === q ? memorySearch.facts : facts.filter((f) => f.text.toLowerCase().includes(q.toLowerCase()))
-    return found.filter((f) => !hidden.includes(f.id))
-  }, [facts, memorySearch, hidden, query])
+    return !q ? facts : memorySearch?.query === q ? memorySearch.facts : facts.filter((f) => f.text.toLowerCase().includes(q.toLowerCase()))
+  }, [facts, memorySearch, query])
 
-  const forget = (fact: Fact) => {
-    setHidden((h) => [...h, fact.id])
-    const commit = setTimeout(() => {
-      commits.current.delete(fact.id)
-      client.send({ type: "memory.forget", ids: [fact.id] }, "memory-forget")
-      setHidden((h) => h.filter((id) => id !== fact.id))
-    }, 5000)
-    commits.current.set(fact.id, commit)
-    toast("Forgot it", {
-      description: fact.text,
-      duration: 5000,
-      action: {
-        label: "Undo",
-        onClick: () => {
-          clearTimeout(commits.current.get(fact.id))
-          commits.current.delete(fact.id)
-          setHidden((h) => h.filter((id) => id !== fact.id))
-        },
-      },
-    })
+  const forget = async () => {
+    if (!doomed) return
+    const result = await client.write({ type: "memory.forget", ids: doomed === "all" ? "all" : [doomed.id] }, "memory-forget", "memory")
+    if (doomed === "all" && result?.forgotten !== undefined) toast.success("Saved memory and chat history deleted")
+    else if (result?.forgotten) toast.success("Memory deleted")
   }
 
   const offline = connection === "offline"
@@ -132,7 +115,7 @@ export function Memory() {
           <Empty>Offline</Empty>
         ) : !loaded.memory ? (
           !errors["load-memory"] && <div className="space-y-2">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-10 rounded-lg" />)}</div>
-        ) : facts.length === 0 ? (
+        ) : facts.length === 0 && !query.trim() ? (
           <Empty>Nothing yet</Empty>
         ) : visible.length === 0 ? (
           <Empty>No matches</Empty>
@@ -150,7 +133,7 @@ export function Memory() {
                     <AnimatePresence initial={false}>
                       {items.map((fact) => (
                         <motion.div layout key={fact.id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring}>
-                          <FactRow fact={fact} onForget={forget} />
+                          <FactRow fact={fact} onForget={setDoomed} />
                         </motion.div>
                       ))}
                     </AnimatePresence>
@@ -165,24 +148,25 @@ export function Memory() {
 
       {loaded.memory && facts.length > 0 && (
         <div className={cn("mt-8 flex items-center justify-end border-t pt-4")}>
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button size="sm" variant="destructive" className="rounded-full px-3">Forget everything</Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent size="sm">
-              <AlertDialogHeader>
-                <AlertDialogTitle>Forget everything?</AlertDialogTitle>
-                <AlertDialogDescription>Remy will forget all {facts.length} facts and delete your whole chat history.</AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction variant="destructive" onClick={() => client.send({ type: "memory.forget", ids: "all" }, "forget-all")}>Forget everything</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+          <Button size="sm" variant="destructive" className="rounded-full px-3" disabled={writing["memory-forget"]} onClick={() => setDoomed("all")}>Forget everything</Button>
         </div>
       )}
-      <InlineError message={errors["forget-all"] ?? errors["memory-forget"]} onDismiss={() => { client.clearError("forget-all"); client.clearError("memory-forget") }} />
+      <AlertDialog open={doomed !== null} onOpenChange={(open) => !open && setDoomed(null)}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{doomed === "all" ? "Forget everything?" : "Forget this memory?"}</AlertDialogTitle>
+            <AlertDialogDescription>{doomed === "all"
+              ? "Deletes your saved memories and saved chat history."
+              : "Deletes this memory and may remove entire saved chat messages that mention it."}</AlertDialogDescription>
+          </AlertDialogHeader>
+          {doomed && doomed !== "all" && <p className="text-body break-words">{doomed.text}</p>}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={writing["memory-forget"]} onClick={forget}>{doomed === "all" ? "Forget everything" : "Forget memory"}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <InlineError message={errors["memory-forget"]} onDismiss={() => client.clearError("memory-forget")} />
     </div>
   )
 }

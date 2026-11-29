@@ -135,13 +135,14 @@ final class BrainLink {
     /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
     /// Every request is what he said or typed on this Mac, so a clear yes in one approves the question waiting for it.
     /// `aside`: what was said in the room just before, not to Remy: background for this request only, never acted on or remembered.
-    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil) {
+    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
         Self.log.notice("request id=\(id, privacy: .public)")
         RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
         recordRequest(id)
         let startedAt = sentAt[id]
         var message: [String: Any] = ["type": "request", "id": id, "text": text, "apps": AppNames.running.compactMap(\.localizedName)]
         message["via"] = speech == nil ? "typed" : "voice"
+        if receipt { message["receipt"] = true }
         switch speech {
         case .provisional:
             LocalConsent.shared.stageSpeech(text, run: id)
