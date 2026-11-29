@@ -145,6 +145,17 @@ test("an unbound, unknown or owner token signs nothing out", async () => {
   assert.deepEqual(calls, []);
 });
 
+test("required device keys refuse sign-out by an unenrolled key", async () => {
+  const { deps, redeem, signOut, calls } = brain();
+  const sam = await deps.accounts.invite({});
+  await redeem(token(1), sam.code);
+  deps.deviceKeysRequired = true;
+  const install = await sha256(token(1));
+  assert.deepEqual(await signOut(token(1), await enclave()), { status: 401, body: { error: "device_key_required" } });
+  assert.deepEqual(calls, []);
+  assert.equal(deps.accounts.home(install), sam.account.id);
+});
+
 test("when jarvis-keys can't revoke the token, nothing is signed out and a retry works", async () => {
   const { deps, redeem, signOut, allowRevoke, closed } = brain();
   const sam = await deps.accounts.invite({});

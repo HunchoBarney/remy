@@ -91,7 +91,7 @@ export class DeviceKeys {
     const key = stored ?? sent.key;
     if (!key || !(await verify(key, signature, proofMessage(purpose, nonce, install)))) return refuse("device_proof_invalid");
     if (stored) return { keyed: true };
-    return required && purpose === "node" ? refuse("device_key_required") : { unregistered: key };
+    return required && purpose !== "redeem" ? refuse("device_key_required") : { unregistered: key };
   }
 
   /** Registers an install's first key; false when another key got there first. */
