@@ -1,6 +1,6 @@
 #!/bin/bash
-# Stages the pinned cua-driver (pin.json, the same 0.38.0 build the old app
-# embedded and its CuaDependency checks) at <dest>/cua-driver. The installed
+# Stages the pinned cua-driver (pin.json and CuaDependency.swift)
+# at <dest>/cua-driver. The installed
 # CuaDriver.app copy satisfies the pin offline; otherwise the release tarball
 # is fetched and verified. Any hash mismatch fails the build.
 set -euo pipefail

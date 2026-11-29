@@ -34,6 +34,7 @@ export interface NodeResult {
   consent?: string;
   consent_token?: string;
   error?: string;
+  error_code?: string;
   busy?: { app: string; run: string };
   /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
   effect?: string;
@@ -220,10 +221,12 @@ export class Turn {
       throw new Error("needs consent");
     }
     const consented = this.approved !== undefined && gated(tool, args);
-    if (result.ok && screenWrite(tool, args) && (consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
-    if (result.ok && this.approved && gated(tool, args)) this.approved = this.approval = undefined;
+    const incompleteBatch = tool === "run_steps" && !result.ok && (result.effect === "partial" || result.effect === "indeterminate");
+    const wrote = screenWrite(tool, args) && (result.ok || incompleteBatch);
+    if (wrote && (incompleteBatch || consented || consequentialPress(tool, args, result.text ?? ""))) this.consequential = true;
+    if (consented && (result.ok || incompleteBatch)) this.approved = this.approval = undefined;
     if (result.ok && tool === "get_window_state") this.read = { pid: args.pid, window_id: args.window_id };
-    if (result.ok && screenWrite(tool, args)) {
+    if (wrote) {
       this.unverified = result.effect === "confirmed" ? undefined : {
         tool, args: tool !== "computer" && args.pid === undefined ? { ...this.read, ...args } : args,
         ...(tool === "run_steps" ? { observed: batchObservation(args, result.text) } : {}),
@@ -385,7 +388,7 @@ ${screen
 - If a window you already identified stays the same, don't list windows again. With run_steps, use its end observation to look for the result.
 - App keys first: an app's own keyboard shortcut is the quickest, surest control. press_key with the window's pid and window_id sends it behind him. YouTube (and most web video players): k play or pause, c captions on or off, f full screen, m mute, j and l back or forward 10 seconds, left and right 5 seconds, shift+n next video, t theater mode. Netflix: space, f, m. Prefer these to hunting for buttons, and try one before saying something can't be done. Accessibility labels go stale (YouTube's captions button can read "unavailable" while captions show): when he says he sees something, believe him and act.
 - The Mac itself: the system tool sets volume or brightness to a level (0-100) or a step, mutes, turns Wi-Fi, Bluetooth, Night Shift, Focus (Do Not Disturb) or dark mode on or off (Wi-Fi off asks first: it takes you offline, and the Mac turns it back on after 10 minutes; Bluetooth off asks first too), locks, sleeps the display, and reads status (volume, brightness, Wi-Fi, battery).
-- In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Several known steps in one app go in one run_steps call (each step can name its target by role and name, no earlier read needed). Copy and paste through the clipboard tool; read it only when the person asks about it.
+- In an app: menu commands ("turn on word wrap", "export as PDF") go through invoke_menu, not clicks. Batch known actions in one exact window; use full element tokens from your read in nested {tool, args} steps. If a step changes the UI, put it last with observe: {} so the next action can use fresh tokens. If a batch reports the new window you need, read its exact pid and window_id rather than listing windows again. If a step fails, inspect the observation before taking another action, and don't repeat the batch. Copy and paste through the clipboard tool; read it only when the person asks about it.
 - Typing in apps built on web pages (Capy, Slack, Discord, VS Code, Notion) and in a browser page: type_text with the field's element_token, in its own call. The Mac clicks the field where it sits and types there, and pastes if keys don't land. set_value doesn't reach those apps.
 - media plays and pauses Spotify or Music. A video in a browser tab pauses with its k key or its own Pause button.
 - App names: each request lists the Mac's open apps by their exact names. Speech often mangles a name ("Cappie" or "Kappy AI" for Capy), so pass the open app it means, spelled as listed. When it could be two of them, ask which. If a tool answers with names to ask about, ask him which one in a short question.
@@ -444,9 +447,12 @@ const deviceStep = (name: string, args: Record<string, unknown>) => name === "op
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup): Agent {
-  const report = (result: NodeResult) => result.ok
-    ? untrusted(turn.node.device, turn.text(result))
-    : `Failed: ${untrusted(turn.node.device, result.error ?? "unknown error")}`;
+  const report = (result: NodeResult, device = turn.node.device) => {
+    if (result.ok) return untrusted(device, turn.text(result));
+    const failure = `Failed: ${untrusted(device, result.error ?? "unknown error")}`;
+    if (!result.text || !["stale_revision", "stale_element_token", "target_changed", "stale_target", "stale_observation"].includes(result.error_code ?? "")) return failure;
+    return failure + "\nFresh observation (the action failed; do not replay it): " + untrusted(device, result.text);
+  };
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
@@ -609,7 +615,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     strict: false,
     execute: async (args: any) => {
       const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
-      const said = result.ok ? untrusted(node.device, turn.text(result)) : `Failed: ${untrusted(node.device, result.error ?? "unknown error")}`;
+      const said = report(result, node.device);
       return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
     },
   });

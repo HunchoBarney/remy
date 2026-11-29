@@ -58,7 +58,7 @@ final class BrainLink {
     /// Runs still ending their cua-driver session. Calls wait for it, since a run that carries on another's label and slot has the same session name.
     private(set) var ending: Task<Void, Never>?
     /// Ended runs that stopped on a question to the person, by request id, until his yes starts the run that answers it.
-    private var askers: [String: (tools: NodeTools, at: ContinuousClock.Instant)] = [:]
+    private var askers: [String: (tools: NodeTools, expiry: Task<Void, Never>)] = [:]
 
     init(tools: NodeTools) {
         self.tools = tools
@@ -125,7 +125,7 @@ final class BrainLink {
         answerRelink(nil)
         acting = nil
         for run in Array(runs.keys) { finish(run, keepQuestion: false) }
-        askers.removeAll()
+        for asker in Array(askers.keys) { retireAsker(asker) }
         ended.removeAll()
         let pending = Array(sentAt.keys)
         for id in pending { failRequest(id, message: message) }
@@ -297,11 +297,13 @@ final class BrainLink {
             let args = message["args"]?.object ?? [:]
             let run = message["run"]?.string
             let callSocket = socket
+            let started = ContinuousClock.now
             calls[id] = Task {
                 defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
-                let started = ContinuousClock.now
-                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent")
+                let result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0, label: message["label"]?.string ?? "Agent") {
+                    await $0.run($1, $2, batchDeadline: started + NodeTools.batchBudget)
+                }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 let quiet = Self.isPrivate(tool, args)
                 if let image = result.image, !quiet { self.onFrame?(image, run) }
@@ -347,7 +349,10 @@ final class BrainLink {
             onFeatures?((message["types"]?.array ?? []).compactMap(\.string))
             onHome?(message)
         case "confirm.cleared":
-            if message["outcome"]?.string != "yes" { LocalConsent.shared.clear() }
+            if message["outcome"]?.string != "yes" {
+                LocalConsent.shared.clear()
+                for asker in Array(askers.keys) { retireAsker(asker) }
+            }
             onHome?(message)
         default:
             onHome?(message)
@@ -373,23 +378,41 @@ final class BrainLink {
         let made = NodeTools(run: AgentRun(id: run, label: label, slot: slot, taken: sessions))
         sessions.insert(made.run!.session)
         runs[run] = made
-        if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) { asked.tools.handOff(to: made) }
+        if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) {
+            asked.expiry.cancel()
+            asked.tools.handOff(to: made)
+        }
         return made
     }
 
     /// One run is over: its windows are free and its cursor leaves the screen.
     private func finish(_ run: String, keepQuestion: Bool = true) {
         ended.insert(run)
-        if !keepQuestion { askers[run] = nil }
+        if !keepQuestion { retireAsker(run) }
         guard let tools = runs.removeValue(forKey: run) else { return }
         tools.invalidate()
-        let now = ContinuousClock.now
-        askers = askers.filter { now - $0.value.at < LocalConsent.questionLifetime }
-        if keepQuestion, tools.asked { askers[run] = (tools, now) }
+        let preserve = keepQuestion && tools.asked
+        if preserve {
+            let expiry = Task { [weak self] in
+                do { try await Task.sleep(for: LocalConsent.questionLifetime) } catch { return }
+                self?.retireAsker(run)
+            }
+            askers[run] = (tools, expiry)
+        }
         let previous = ending
         ending = Task {
             await previous?.value
-            await tools.finishRun()
+            await tools.finishRun(keepSession: preserve)
+        }
+    }
+
+    private func retireAsker(_ run: String) {
+        guard let asked = askers.removeValue(forKey: run) else { return }
+        asked.expiry.cancel()
+        let previous = ending
+        ending = Task {
+            await previous?.value
+            await asked.tools.finishRun()
         }
     }
 

@@ -146,6 +146,7 @@ test("a partial, failed, or different-window observation cannot skip a fresh rea
     [base, header + done, true],
     [{ ...base, observe: { window_id: 78 } }, header + done, false],
     [base, header + done.replace("window_id=77", "window_id=78"), false],
+    [base, header.replace("click ok", "click ok; possible new window: pid=901 window_id=78") + done, false],
     [{ ...base, steps: [{ click: { role: "AXLink", name: "Project Atlas" }, wait_for: { pid: 501, window_id: 78, text: "Projects" } }], observe: { pid: 501, window_id: 77 } }, header + done, false],
     [{ ...base, steps: [{ click: { pid: 501, element_token: "s1:4" } }] }, header + done, false],
     [{ ...base, steps: [{ click: { x: 100, y: 100 } }] }, header + done, false],
@@ -285,6 +286,31 @@ test("a failed check after a step he said yes to never retries it: a second pres
   assert.equal(bodies.length, 1);
   assert.deepEqual(calls.map((call) => call.tool), ["click", "get_window_state"]);
   assert.equal(calls[0].args.approved, "Send \"see you at 6\" to Maya?");
+});
+
+test("a partial or indeterminate batch cannot start a second agent run or reuse approval", async () => {
+  for (const effect of ["partial", "indeterminate"]) {
+    const { node, calls } = mac();
+    const next = node.call;
+    node.call = async (tool, args) => {
+      const result = await next(tool, args);
+      return tool === "run_steps" ? { ok: false, effect, error: "Inspect the window; do not repeat the batch." } : result;
+    };
+    const turn = new Turn(node, "open the document and insert a line");
+    turn.approved = "Insert a line?";
+    turn.approval = "test-consent";
+    const args = { pid: 501, window_id: 77, steps: [{ click: { element_token: "s1:4" } }] };
+    const { run, inputs } = agent(turn,
+      { steps: [["run_steps", args]], reply: "Done." },
+      { steps: [["run_steps", args]], reply: "Done." });
+    const { client, bodies } = model({ achieved: false, evidence: "the line is not present" });
+    assert.equal(await checkedRun(turn, run, [user(turn.request)], windowCheck(client, "sol", turn, turn.request)), UNCONFIRMED);
+    assert.equal(inputs.length, 1);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(calls.map(({ tool }) => tool), ["run_steps", "get_window_state"]);
+    assert.equal(turn.approval, undefined);
+    assert.equal(turn.approved, undefined);
+  }
 });
 
 test("a failed check after a press on a Send, Pay or Delete control never retries, even with no yes", async () => {

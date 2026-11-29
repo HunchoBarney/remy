@@ -342,7 +342,7 @@ actor CuaConnection {
     private static let readOnlyTools: Set<String> = [
         "list_apps", "list_windows", "list_sessions", "get_window_state",
         "get_desktop_state", "get_browser_state", "get_accessibility_tree",
-        "get_session", "get_session_state", "get_config", "get_recording_state",
+        "get_session", "get_config", "get_recording_state",
         "get_agent_cursor_state", "get_cursor_position", "get_screen_size",
         "health_report", "check_permissions", "check_for_update",
         "clipboard_read", "verify_state", "page"
@@ -383,16 +383,24 @@ actor CuaConnection {
     }
 
     static func argumentsForTool(_ name: String, _ arguments: [String: JSONValue]) -> [String: JSONValue] {
-        guard name == "get_window_state", arguments["tree_format"] == nil,
-              arguments["full_output"] == nil, arguments["since"] == nil else { return arguments }
-        // 0.38 defaults to Markdown; existing consumers need structured rows
-        // and geometry. Narrow callers can explicitly request elements only.
+        guard name == "get_window_state" else { return arguments }
         var result = arguments
-        result["full_output"] = .bool(true)
+        if arguments["tree_format"] == nil, arguments["full_output"] == nil, arguments["since"] == nil {
+            result["full_output"] = .bool(true)
+        }
+        if arguments["tree_format"] == nil || arguments["tree_format"] == .string("markdown") {
+            result["tree_format"] = .string("both")
+        }
+        result["since"] = nil
         return result
     }
 
     func callResult(_ name: String, arguments: [String: JSONValue], timeout: TimeInterval = 30) async throws -> CuaToolResult {
+        try await callResult(name, arguments: arguments, timeout: timeout, deadline: nil)
+    }
+
+    func callResult(_ name: String, arguments: [String: JSONValue], timeout: TimeInterval,
+                    deadline: ContinuousClock.Instant?) async throws -> CuaToolResult {
         var arguments = Self.argumentsForTool(name, arguments)
         guard initialized else { throw DriverConnectionError.closed }
         try Task.checkCancellation()
@@ -415,9 +423,11 @@ actor CuaConnection {
         var attempts = Self.isReadOnly(name, arguments: arguments) ? 4 : 1
         var backoff: Duration = Self.readRetryInitialBackoff
         while true {
+            try Task.checkCancellation()
+            if let deadline, .now >= deadline { throw DriverConnectionError.timedOut }
             attempts -= 1
             do {
-                let result = try await callResultOnce(name, arguments: arguments, timeout: timeout)
+                let result = try await callResultOnce(name, arguments: arguments, timeout: timeout, deadline: deadline)
                 consecutiveTimeouts = 0
                 return result
             } catch let error as DriverConnectionError {
@@ -468,12 +478,17 @@ actor CuaConnection {
         }
     }
 
-    private func callResultOnce(_ name: String, arguments: [String: JSONValue], timeout: TimeInterval) async throws -> CuaToolResult {
+    private func callResultOnce(_ name: String, arguments: [String: JSONValue], timeout: TimeInterval,
+                                deadline: ContinuousClock.Instant? = nil) async throws -> CuaToolResult {
         guard boundSocket != nil else { throw DriverConnectionError.closed }
         _ = sessionEpochs.willCall(name, session: arguments["session"]?.string)
         let value = try await request("tools/call", params: .object([
             "name": .string(name), "arguments": .object(arguments)
-        ]), timeout: timeout)
+        ]), timeout: timeout, deadline: deadline)
+        return try Self.decodeToolResult(name, arguments: arguments, value: value)
+    }
+
+    static func decodeToolResult(_ name: String, arguments: [String: JSONValue], value: JSONValue) throws -> CuaToolResult {
         if let body = value["structuredContent"],
            body["status"] == .string("partial") || ["partial", "indeterminate"].contains(body["effect"]?.string ?? "") || body["execution_state"] == .string("unknown") {
             throw CuaUncertainOutcome(tool: name, result: body)
@@ -501,7 +516,7 @@ actor CuaConnection {
         // The detector only appends window-change data to action results —
         // reads skip the text-block JSON probe, which otherwise decodes (and
         // brace-scans) every snapshot's tree_markdown for nothing.
-        let merged = Self.isReadOnly(name, arguments: arguments)
+        let merged = isReadOnly(name, arguments: arguments)
             ? body : Self.mergeWindowChanges(body, content: content)
         return CuaToolResult(structured: merged, content: content)
     }
@@ -541,7 +556,8 @@ actor CuaConnection {
 
     func close() { disconnect(DriverConnectionError.closed) }
 
-    private func request(_ method: String, params: JSONValue, timeout: TimeInterval = 30) async throws -> JSONValue {
+    private func request(_ method: String, params: JSONValue, timeout: TimeInterval = 30,
+                         deadline: ContinuousClock.Instant? = nil) async throws -> JSONValue {
         try Task.checkCancellation()
         guard process?.isRunning == true else { throw DriverConnectionError.closed }
         nextID += 1
@@ -557,10 +573,10 @@ actor CuaConnection {
                 // let the timeout fire the request's owner.
                 Task { [weak self] in
                     guard let self else { return }
-                    guard await self.armDeadline(id, timeout: timeout) else { return }
+                    guard await self.armDeadline(id, timeout: timeout, deadline: deadline) else { return }
                     do {
                         try await self.write(.object(["jsonrpc": .string("2.0"), "id": .number(Double(id)),
-                                           "method": .string(method), "params": params]))
+                                           "method": .string(method), "params": params]), deadline: deadline)
                     } catch { await self.complete(id, result: .failure(error)) }
                 }
             }
@@ -571,11 +587,18 @@ actor CuaConnection {
 
     /// Arms the timeout — returns false when the request is already gone
     /// (cancelled or the transport torn down) so a stale write never ships.
-    private func armDeadline(_ id: Int, timeout: TimeInterval) -> Bool {
+    private func armDeadline(_ id: Int, timeout: TimeInterval, deadline: ContinuousClock.Instant?) -> Bool {
         guard pending[id] != nil else { return false }
+        let now = ContinuousClock.now
+        let requested = now + .seconds(timeout)
+        let until = min(deadline ?? requested, requested)
+        guard now < until else {
+            complete(id, result: .failure(DriverConnectionError.timedOut))
+            return false
+        }
         deadlines[id]?.cancel()
         deadlines[id] = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
+            do { try await Task.sleep(until: until, clock: .continuous) } catch { return }
             await self?.cancel(id, error: DriverConnectionError.timedOut)
         }
         return true
@@ -593,13 +616,14 @@ actor CuaConnection {
     /// pipe would wedge every request, deadline, and disconnect behind it,
     /// so the syscall runs off-actor behind the write tail. Order is
     /// preserved while the timeout machinery stays reachable.
-    private func write(_ message: JSONValue) async throws {
+    private func write(_ message: JSONValue, deadline: ContinuousClock.Instant? = nil) async throws {
         guard let input else { throw DriverConnectionError.closed }
         var data = try JSONEncoder().encode(message)
         data.append(10)
         let prior = writeTail
         let write = Task.detached {
             _ = await prior?.value
+            if let deadline, .now >= deadline { throw DriverConnectionError.timedOut }
             try input.write(contentsOf: data)
         }
         writeTail = Task { _ = try? await write.value }

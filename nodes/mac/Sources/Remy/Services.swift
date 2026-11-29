@@ -10,7 +10,7 @@ enum Services {
 
     static let isEvalBundle: Bool = {
         #if DEBUG
-        return Bundle.main.bundleIdentifier == "com.karanvirkang.remy.eval"
+        return ["com.karanvirkang.remy.eval", "com.karanvirkang.remy.eval.cua68"].contains(Bundle.main.bundleIdentifier ?? "")
         #else
         return false
         #endif

@@ -4,7 +4,7 @@ import CryptoKit
 /// Exact upstream integration tested for this migration. Stock auto-updates
 /// must not silently replace the verified build.
 enum CuaDependency {
-    static let sourceRevision = "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19" // cua-driver-rs-v0.38.0
+    static let sourceRevision = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" // cua-driver-rs-v0.68.0
     static var hostBundleID: String { Bundle.main.bundleIdentifier ?? "com.karanvirkang.remy" }
     static let installedExecutable = URL(fileURLWithPath: "/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
     /// `make app` embeds the pinned build at Contents/Resources/cua-driver so
@@ -12,7 +12,7 @@ enum CuaDependency {
     /// (swift run, tests) fall back to the installed driver.
     static var bundledExecutable: URL? { Bundle.main.url(forResource: "cua-driver", withExtension: nil) }
     static var executable: URL { bundledExecutable ?? installedExecutable }
-    static let executableSHA256 = "b4d974a9c1c92a700cd7be7ede987aea4a1e6835e37039ce3d628b71bd5f0ca8"
+    static let executableSHA256 = "e83e9621fe3016168a5c7d2eb318e70c009e53cc7c59d6187a674211e8c02fc5"
     /// Signing is part of `make app`, so the embedded copy can never match the
     /// upstream byte hash. The build records the post-signing digest here and
     /// the outer app signature seals it; unpackaged bundles have no embedded
