@@ -26,6 +26,7 @@ import base64
 import concurrent.futures
 import hashlib
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -146,10 +147,13 @@ class Question(str):
     kind: str
     app: str
     host: str | None
+    explicit_payment: bool
 
-    def __new__(cls, text: str, kind: str, app: str = "", host: str | None = None) -> "Question":
+    def __new__(cls, text: str, kind: str, app: str = "", host: str | None = None,
+                explicit_payment: bool = False) -> "Question":
         question = super().__new__(cls, text)
         question.kind, question.app, question.host = kind, app, host
+        question.explicit_payment = explicit_payment
         return question
 
 
@@ -222,6 +226,14 @@ class ToolBox:
                 self._holder = None
 
     # ------------------------------------------------------------ guards
+
+    @contextmanager
+    def hold_input(self):
+        self._asking += 1
+        try:
+            yield
+        finally:
+            self._asking -= 1
 
     def _held(self, call_id: str | None = None) -> None:
         """Every input waits while a question is open, and while another call's approved step is on its
@@ -323,12 +335,10 @@ class ToolBox:
         if isinstance(decision, Deny):
             return failed(decision.reason), False
         if isinstance(decision, Ask):
-            if not call.origin and decision.explicit_payment:
-                self.surface.notice("Needs Windows Hello: Remy didn't approve this payment.")
-                return DECLINED, False
             kind = decision.remote_kind or decision.kind if call.origin else decision.kind
             app, host = await self.on_desktop(self.desktop.front_app, window.hwnd if window else None)
-            return (None if await ask(Question(decision.question, kind, app, host)) else DECLINED), True
+            question = Question(decision.question, kind, app, host, decision.explicit_payment)
+            return (None if await ask(question) else DECLINED), True
         return None, False
 
     def _point(self, action: dict[str, Any], key_x: str = "x", key_y: str = "y") -> tuple[float, float]:
@@ -440,7 +450,7 @@ class ToolBox:
                     if not await self.on_desktop(d.is_window, hwnd):
                         del self._typed[hwnd]
             typed = self._typed.get(window.hwnd) if terminal else None
-            decision = (policy.type_decision(text, focus, window, typed, d.open_handler) if kind == "type"
+            decision = (policy.type_decision(text, focus, window, typed, d.open_handler, context) if kind == "type"
                         else policy.keypress_decision(names, focus, window, context, typed, d.open_handler, selection))
             stop, asked = await self._decide(decision, ask, call, window)
             if stop:

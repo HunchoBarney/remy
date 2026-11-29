@@ -231,7 +231,8 @@ def node_headers(base: str, token: str, key: DeviceKey, http: Http = brain_reque
 
 def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_request,
            device: dict[str, str] | None = None, renew: bool = True,
-           stopped: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+           stopped: Callable[[], bool] = lambda: False,
+           approval: Callable[[str, str], dict[str, str] | None] | None = None) -> dict[str, Any]:
     """POST /v1/account/redeem with the proof of a key made fresh for this redeem. Answers the
     brain's {account, device_key}; device_key is "registered" for a new install token, or "relink_required"
     when the token already had a home or an account (sign in again with a new token). Raises DeviceKeyError
@@ -254,6 +255,11 @@ def redeem(base: str, token: str, code: str, key: DeviceKey, http: Http = brain_
             raise DeviceKeyError("This brain doesn't accept device keys yet.")
         payload: dict[str, Any] = {"code": code, **({"device": device} if device else {})}
         headers = key.headers("redeem", nonce, install)
+        if approval is not None and not stopped():
+            if proof := approval(nonce, install):
+                payload["approval_key"] = proof
+            else:
+                approval = None
         if stopped():
             raise RedeemCancelled
         status, body = http("POST", f"{base}/v1/account/redeem", token, payload, headers)

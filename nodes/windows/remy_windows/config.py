@@ -9,7 +9,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from . import build_info, devicekey, token
+from . import approvalkey, build_info, devicekey, token
 
 PRODUCTION_BRAIN = "wss://remy-brain.gokayakusa.workers.dev/v1/node"
 STAGING_BRAIN = "wss://remy-brain-staging.gokayakusa.workers.dev/v1/node"
@@ -50,12 +50,16 @@ def credential_targets(brain_url: str) -> tuple[str, str]:
     return f"Remy/{host}/install-token", f"Remy/{host}/device-id"
 
 
-def key_name(brain_url: str) -> str:
+def key_name(brain_url: str, name: str = devicekey.KEY_NAME) -> str:
     """The TPM key's name for a brain, one per brain like the token, so signing in on staging never
     replaces the production key. A source checkout on staging keeps the original name."""
     if not installed() and brain_url == STAGING_BRAIN:
-        return devicekey.KEY_NAME
-    return f"{devicekey.KEY_NAME} {urlsplit(brain_url).hostname or ''}".strip()
+        return name
+    return f"{name} {urlsplit(brain_url).hostname or ''}".strip()
+
+
+def approval_key_name(brain_url: str) -> str:
+    return key_name(brain_url, approvalkey.KEY_NAME)
 
 
 def device_name() -> str:

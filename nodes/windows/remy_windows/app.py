@@ -20,7 +20,7 @@ UPDATE_EVERY_S = 6 * 3600
 def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool = False) -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    from . import account, autostart, build_info, config, desktop, devicekey, preferences, token, updates
+    from . import account, approvalkey, autostart, build_info, config, desktop, devicekey, preferences, token, updates
     from .node import Node, check_brain_url
     from .tools import ToolBox
     from .ui import HomeWindow, QtSurface
@@ -45,11 +45,17 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     exe = autostart.installed_exe()
     home = HomeWindow(build_info.VERSION, autostart.enabled() if exe else None,
                       config.brain_choices() if config.developer_build() else None)
+    hello = approvalkey.WindowsHello()
+
+    def hello_key(url: str) -> approvalkey.ApprovalKey:
+        return approvalkey.ApprovalKey(config.approval_key_name(url), hello, hello, hello.apartment)
+
     loop = asyncio.new_event_loop()
     surface = QtSurface(on_stop=lambda run=None: node.stop_runs(run), on_quit=app.quit,
                         on_reconnect=lambda: node.reconnect_now(), home=home)
     node = Node(config.PRODUCTION_BRAIN, get_token, ToolBox(surface), surface, name, time_zone,
-                ssl_context=token.tls_context(), device_key=devicekey.DeviceKey(name=config.key_name(config.PRODUCTION_BRAIN)))
+                ssl_context=token.tls_context(), device_key=devicekey.DeviceKey(name=config.key_name(config.PRODUCTION_BRAIN)),
+                approval_key=hello_key(config.PRODUCTION_BRAIN))
     stopping = threading.Event()
     redeem_stop: threading.Event | None = None
 
@@ -70,7 +76,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         if not code.strip():
             surface.redeemed(False, account.EMPTY)
             return
-        url, key = node.url, node.device_key
+        url, key, approval = node.url, node.device_key, node.approval_key
         try:
             install = get_token(register=False)
             key.renew()
@@ -93,6 +99,8 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
             redeem_stop = None
             if result.ok:
                 node.restart_connection()
+                if notice := account.APPROVAL_NOTICES.get(result.approval_key):
+                    surface.notice(notice)
             elif result.relink:
                 node._set_state(devicekey.RELINK)
             surface.redeemed(result.ok, result.message)
@@ -100,7 +108,9 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
         def work() -> None:
             result = account.sign_in(devicekey.http_base(url), install, code, key, name,
                                      on_waiting=lambda fp, left: loop.call_soon_threadsafe(waiting, fp, left),
-                                     sleep=cancelled.wait, stopped=cancelled.is_set, renew=False)
+                                     sleep=cancelled.wait, stopped=cancelled.is_set, renew=False,
+                                     approval=lambda nonce, install_hash: asyncio.run(
+                                         approval.registration(nonce, install_hash, cancelled.is_set)))
             loop.call_soon_threadsafe(finish, result)
 
         threading.Thread(target=work, name="sign-in", daemon=True).start()
@@ -128,6 +138,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
             cancel_redeem()
             node.url = check_brain_url(url)
             node.device_key = devicekey.DeviceKey(name=config.key_name(url))
+            node.approval_key = hello_key(url)
             log.info("brain switched to %s", url)
             node.restart_connection()
 

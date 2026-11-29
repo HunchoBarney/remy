@@ -91,8 +91,8 @@ def never_reason(*texts: str | None) -> str | None:
 # ---- consequential controls (Consequence.swift) ----
 
 CONSEQUENCE_PHRASES: list[tuple[str, list[str]]] = [
-    ("pay", ["send payment", "send money", "transfer", "pay now", "buy now", "purchase now", "place order",
-             "place your order", "confirm purchase", "checkout", "check out", "purchase", "subscribe", "donate", "pay"]),
+    ("pay", ["send payment", "send money", "transfer", "pay now", "buy", "place order", "place your order",
+             "checkout", "check out", "purchase", "payment", "subscribe", "subscription", "donate", "pay"]),
     ("account", ["sign out", "log out", "sign in", "log in", "change password", "remove device", "account settings"]),
     ("restart", ["update now", "upgrade now", "restart now", "install and restart", "restart", "shut down",
                  "update and restart", "update and shut down"]),
@@ -726,6 +726,10 @@ def keypress_decision(keys: list[str], focus: Focus, window: WindowInfo | None, 
     if enter_like and runs_commands(window, focus):
         return command_refusal(typed) or Ask(run_question(window, typed), runs="command", kind="other")
     if "ctrl" in mods and "enter" in plain and "win" not in mods:
+        if focus.control_type in PRESSABLE:
+            press = press_decision(focus.name, context)
+            if isinstance(press, Deny) or (isinstance(press, Ask) and press.explicit_payment):
+                return or_unnamed(press, focus.name, focus.control_type, window)
         return Ask(question("send", "Ctrl+Enter"), kind="send")
     if enter_like and is_address_bar(window, focus):
         if focus.value is None:
@@ -747,16 +751,19 @@ def press_decision(label: str, context: str = "") -> Decision:
     text (context) says what it does."""
     if reason := never_reason(label):
         return Deny(reason)
-    if " paste " in f" {normalize(label)} ":
-        return Ask(PASTE_QUESTION, kind="other")
-    kind = consequence_of(label)
-    if kind:
-        return consequence_ask(kind, label)
-    if normalize(label) in GENERIC_CONFIRM and context:
+    name = normalize(label)
+    contextual = None
+    if name in GENERIC_CONFIRM and context:
         if reason := never_reason(context):
             return Deny(reason)
-        if kind := consequence_of(context):
-            return consequence_ask(kind, label)
+        contextual = consequence_of(context)
+        if contextual == "pay":
+            return consequence_ask("pay", label)
+    if " paste " in f" {name} ":
+        return Ask(PASTE_QUESTION, kind="other")
+    kind = consequence_of(label) or contextual
+    if kind:
+        return consequence_ask(kind, label)
     return ALLOW
 
 
@@ -781,7 +788,7 @@ def mouse_decision(kind: str, element: Element, context: str, window: WindowInfo
 
 
 def type_decision(text: str, focus: Focus, window: WindowInfo | None, typed: str | None = None,
-                  handler: Handler | None = None) -> Decision:
+                  handler: Handler | None = None, context: str = "") -> Decision:
     """typed: what Remy typed into this window since its last Enter there, for a terminal."""
     if focus.secure:
         return Deny("Refused: Remy never types passwords. Type it yourself.")
@@ -800,7 +807,7 @@ def type_decision(text: str, focus: Focus, window: WindowInfo | None, typed: str
         if not isinstance(decision, Allow):
             return decision
     if "\n" in text or "\r" in text:
-        return keypress_decision(["enter"], focus, window, typed=(typed or "") + text if terminal else None,
+        return keypress_decision(["enter"], focus, window, context, typed=(typed or "") + text if terminal else None,
                                  handler=handler)
     return ALLOW
 

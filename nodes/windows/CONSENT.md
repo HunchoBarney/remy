@@ -11,7 +11,7 @@ Every decision is one of three outcomes:
 | Outcome | Local call (the PC's own request) | Remote call (the call carries `from`: another device's request) |
 |---|---|---|
 | **Allow** | Runs. | Runs. |
-| **Ask** | The PC shows a tap prompt. Only a tap on Yes runs the step, and it runs once. | If the Ask is one of the **only-here** kinds (`runs` is `program`, `command` or `unnamed`), the step is **refused** with "Do this step on the PC yourself", and nothing is relayed. If the question is longer than 300 characters (the most the brain relays whole), it is also refused. Otherwise the node sends `asking {id, prompt}`, and only a top-level `approval {id, yes: true}` for a call held in that question runs it once. Today the brain answers every one of these with `yes: false`, so in practice every remote Ask fails closed. |
+| **Ask** | An ordinary step runs once after a tap. A payment-tier step requires a brain challenge and Windows Hello, and is declined when either is missing. | If the Ask is one of the **only-here** kinds (`runs` is `program`, `command` or `unnamed`), the step is **refused** with "Do this step on the PC yourself", and nothing is relayed. A question longer than 300 characters is also refused. Otherwise the node sends `asking {id, prompt}`, and only a top-level `approval {id, yes: true}` for the held call runs it once. The brain checks payment-tier approvals on the requesting device. |
 | **Deny** | Refused with a reason. No yes overrides it. | Refused with a reason. |
 
 These rules hold for every call, local or remote:
@@ -41,7 +41,7 @@ When the PC asked for a step that another device takes, the brain may relay that
 | Case | What the PC does | Tests |
 |---|---|---|
 | An ordinary confirm, readable whole | Shows `prompt` (for example "On your Mac: Send the email to Sam?") on the prompt above, headed with the target device. The device name is cleaned the same way as the prompt and cut to 30 characters (Y-03). Only a hardware tap on Yes sends `confirm.answer {id, yes: true, action, source: "tap"}`, echoing `action` exactly. A tap on Not now sends `yes: false` with `source: "tap"` too. A decline the node makes itself carries no `source`, and a spoken yes never answers. | test_a_tap_answers_and_echoes_the_action, test_y03_the_device_name_is_cleaned_like_the_prompt |
-| `tier: "payment"` | Never shown. It tells the person "Needs Windows Hello" and answers `yes: false`. Windows Hello (KAR-292) isn't built | test_a_payment_is_declined_with_windows_hello_and_never_shown |
+| `tier: "payment"` | A tap starts Windows Hello only if the possession-proof connection received a fresh, matching approval challenge. Only a valid Windows Hello signature sends `yes: true`. Missing challenge or Hello, cancel, mismatched fields and nonce replay decline with "Needs Windows Hello". | test_a_payment_is_declined_with_windows_hello_and_never_shown; tests/test_approvalkey.py |
 | Anything the PC can't read whole: a missing, unreadable or past `expires_at`; an `action` or `target` that isn't a lowercase SHA-256 hex; an empty prompt (after control and format characters are removed); an unknown tier | Never shown. Answers `yes: false` | test_a_confirm_the_pc_cant_read_whole_is_declined_and_never_shown |
 | `expires_at` arrives (at most 300 s after it was shown) | Closes the prompt and sends nothing. A tap that lands after that answers nothing | test_an_expired_confirm_closes_and_a_late_tap_answers_nothing |
 | A non-string or empty id, a second confirm for an id that's already open, an answer for an id that isn't open, or an `approval` message with a confirm's id | Ignored | test_an_unknown_or_repeated_id_is_ignored |
@@ -49,6 +49,8 @@ When the PC asked for a step that another device takes, the brain may relay that
 | The old shape without these fields | Declined and never shown | test_a_relayed_confirm_without_the_v3_fields_is_declined_and_never_shown |
 
 As the target, nothing changes: the PC runs a held remote step only on a top-level `approval {id, yes: true}`, and only for the steps that aren't only-here.
+
+For PC-local payment-tier input, a tap alone never releases the action. Until the brain advertises `approval.local` and issues a valid challenge for the held call, the node declines with "Needs Windows Hello". Even after Hello signs, the action stays held until the brain verifies the signature and returns a matching approval for that call.
 
 ## Adding a device to the home (device links, #172)
 
