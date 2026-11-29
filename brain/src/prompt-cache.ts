@@ -8,6 +8,7 @@ export type CacheFamily = "agent" | "judge" | "simple";
 type Arm = "control" | "guide_30m";
 interface Baseline { id: string; at: number }
 
+export const GUIDE_AB_MODEL = "gpt-6.2-sol";
 const MAX_AGE_MS = 55 * 60_000;
 const MAX_BASELINES = 192;
 const RESPONSE_ID = /^resp_[a-zA-Z0-9_-]{1,123}$/;

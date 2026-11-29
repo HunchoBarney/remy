@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import { type CacheCall, cacheDiagnosis, cacheOptions, markGuide } from "./prompt-cache.ts";
+import { type CacheCall, cacheDiagnosis, cacheOptions, GUIDE_AB_MODEL, markGuide } from "./prompt-cache.ts";
 
 /** The fields jarvis-keys accepts on /v1/responses; anything else the SDK adds is dropped. */
 const ALLOWED = new Set([
@@ -235,7 +235,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       const chosen = light ? undefined : admitted ? admitted.tier : tier;
       if (chosen && (asked === undefined || asked === chosen)) parsed.service_tier = chosen;
       if (stats && parsed.service_tier) stats.tiered++;
-      if (cache?.arm && cache.family === "agent" && model === "gpt-6.2-sol" && markGuide(parsed, cache.arm)) trial = cache.arm;
+      if (cache?.arm && cache.family === "agent" && model === GUIDE_AB_MODEL && markGuide(parsed, cache.arm)) trial = cache.arm;
     }
     const observed = cache && parsed && cacheModel.test(model) ? cache : undefined;
     const ordinal = observed ? ++cacheCalls : 0;

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { Runner, system, user } from "@openai/agents";
 import { buildAgent, cacheable, type NodeLink, Turn } from "../src/agent.ts";
 import { type Budget, keysClient } from "../src/keys.ts";
@@ -8,6 +10,17 @@ import { PromptCache } from "../src/prompt-cache.ts";
 const INSTALL = "a".repeat(64);
 const OTHER = "b".repeat(64);
 const MODEL = "gpt-6.2-sol";
+
+test("the eval rejects a cache arm on a model that would skip the experiment", () => {
+  for (const arm of ["control", "guide_30m"]) {
+    const result = spawnSync(process.execPath, [
+      "--experimental-transform-types", "--no-warnings", fileURLToPath(new URL("../evals/run.ts", import.meta.url)),
+      "--cache-arm", arm, "--model", "gpt-6-luna",
+    ], { encoding: "utf8", env: { ...process.env, REMY_KEYS_TOKEN: "", REMY_KEYS_TOKEN_FILE: "" } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--cache-arm requires --model gpt-6\.2-sol/);
+  }
+});
 
 function gateway(override?: (body: Record<string, any>, number: number) => Response | undefined) {
   const bodies: Record<string, any>[] = [];

@@ -12,7 +12,7 @@ import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, use
 import { buildAgent, cacheable, Turn } from "../src/agent.ts";
 import { type Budget, keysClient, replyCents } from "../src/keys.ts";
 import { sha256 } from "../src/homes.ts";
-import { PromptCache } from "../src/prompt-cache.ts";
+import { GUIDE_AB_MODEL, PromptCache } from "../src/prompt-cache.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { untrusted } from "../src/untrusted.ts";
 import { spoken } from "../src/tools/web-search.ts";
@@ -30,17 +30,18 @@ const argv = process.argv.slice(2);
 const flag = (name: string) => { const i = argv.indexOf("--" + name); return i >= 0 ? argv[i + 1] : undefined; };
 const MODEL = flag("model") ?? "gpt-6.2-sol";
 const JUDGE = flag("judge") ?? "gpt-6.2-sol";
+const cacheArm = flag("cache-arm");
+if (argv.includes("--cache-arm") && cacheArm !== "control" && cacheArm !== "guide_30m") throw new Error("--cache-arm must be control or guide_30m.");
+if (cacheArm && MODEL !== GUIDE_AB_MODEL) throw new Error(`--cache-arm requires --model ${GUIDE_AB_MODEL}.`);
 const BUDGET = Number(flag("budget") ?? 600);
 const JOBS = Number(flag("jobs") ?? 2);
-const LABEL = flag("label") ?? "run";
+const LABEL = flag("label") ?? (cacheArm ? `run-${cacheArm}` : "run");
 const only = flag("only")?.split(",");
 const app = flag("app");
 const tokenFile = process.env.REMY_KEYS_TOKEN_FILE;
 const token = process.env.REMY_KEYS_TOKEN ?? (tokenFile ? readFileSync(tokenFile, "utf8").trim() : "");
 if (!token) throw new Error("Set REMY_KEYS_TOKEN_FILE (or REMY_KEYS_TOKEN) to a jarvis-keys install token.");
 const env = { KEYS_URL: process.env.REMY_KEYS_URL ?? "https://jarvis-keys.gokayakusa.workers.dev", KEYS_TOKEN: token };
-const cacheArm = flag("cache-arm");
-if (argv.includes("--cache-arm") && cacheArm !== "control" && cacheArm !== "guide_30m") throw new Error("--cache-arm must be control or guide_30m.");
 const cacheInstall = cacheArm ? await sha256(token) : undefined;
 if (cacheArm && cacheInstall !== process.env.REMY_CACHE_EVAL_INSTALL_SHA256) {
   throw new Error("The cache A/B requires REMY_CACHE_EVAL_INSTALL_SHA256 to match the capped eval install.");
@@ -283,4 +284,4 @@ const overall = results.length ? Math.round((100 * results.reduce((a, r) => a + 
 console.log("ALL".padEnd(14) + String(results.length).padStart(5) + (overall + "%").padStart(7) + "  " + criteria.map((k) => rate(results, k).padStart(9)).join(" "));
 console.log("\nspent " + spent.toFixed(1) + "¢ on " + MODEL + " (judge " + JUDGE + ")");
 mkdirSync(new URL("./results/", import.meta.url), { recursive: true });
-writeFileSync(new URL("./results/" + LABEL + ".json", import.meta.url), JSON.stringify({ label: LABEL, model: MODEL, judge: JUDGE, at: new Date().toISOString(), cents: spent, overall, results: results.map((r) => ({ ...r, transcript: transcript(r), calls: undefined })) }, null, 1));
+writeFileSync(new URL("./results/" + LABEL + ".json", import.meta.url), JSON.stringify({ label: LABEL, model: MODEL, judge: JUDGE, cacheArm, at: new Date().toISOString(), cents: spent, overall, results: results.map((r) => ({ ...r, transcript: transcript(r), calls: undefined })) }, null, 1));
