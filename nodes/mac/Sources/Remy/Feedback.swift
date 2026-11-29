@@ -8,14 +8,16 @@ enum Feedback {
     struct Failed: Error {}
 
     static let limit = 4_000
+    private static let payloadLimit = 16 * 1024
     static let support = URL(string: "https://remy-website.gokayakusa.workers.dev/support")!
 
     enum Rejection: LocalizedError {
-        case length, signIn, rateLimited
+        case length, size, signIn, rateLimited
 
         var errorDescription: String? {
             switch self {
             case .length: "Keep your feedback to 4,000 characters or fewer."
+            case .size: "This feedback is too large to send. Shorten it or open Remy Support."
             case .signIn: "Sign in to send feedback, or open Remy Support."
             case .rateLimited: "Feedback limit reached. Try again tomorrow or open Remy Support."
             }
@@ -28,28 +30,49 @@ enum Feedback {
 
     @MainActor
     static func send(_ text: String) async throws {
+        try await send(text, installToken: Services.installToken, perform: { try await URLSession.shared.data(for: $0) },
+                       diagnostics: { (RequestLog.shared.recentRequests(), gaze()) })
+    }
+
+    @MainActor
+    static func send(_ text: String, installToken: () async throws -> String,
+                     perform: (URLRequest) async throws -> (Data, URLResponse),
+                     diagnostics: () -> (requests: [String], gaze: [String: Any])) async throws {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failed() }
         guard text.utf16.count <= limit else { throw Rejection.length }
-        let token = try await Services.installToken()
+        let token = try await installToken()
+        var account = URLRequest(url: Services.brain.appending(path: "v1/account"), timeoutInterval: 10)
+        account.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (_, accountResponse) = try await perform(account)
+        switch (accountResponse as? HTTPURLResponse)?.statusCode {
+        case 200: break
+        case 401, 403, 404, 410: throw Rejection.signIn
+        default: throw Failed()
+        }
+
         let info = Bundle.main.infoDictionary ?? [:]
+        let details = diagnostics()
         let body: [String: Any] = [
             "text": text,
-            "requests": RequestLog.shared.recentRequests(),
+            "requests": details.requests,
             "app": ["version": info["CFBundleShortVersionString"] as? String ?? "", "build": info["CFBundleVersion"] as? String ?? ""],
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
             "sentAt": ISO8601DateFormatter().string(from: Date()),
-            "gaze": gaze(),
+            "gaze": details.gaze,
         ]
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        guard payload.count <= payloadLimit else { throw Rejection.size }
         var request = URLRequest(url: Services.brain.appending(path: "v1/feedback"), timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (_, response) = try await URLSession.shared.data(for: request)
+        request.httpBody = payload
+        let (_, response) = try await perform(request)
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw Failed() }
         switch status {
         case 200..<300: return
         case 401, 403, 410: throw Rejection.signIn
+        case 413: throw Rejection.size
         case 429: throw Rejection.rateLimited
         default: throw Failed()
         }
