@@ -9,8 +9,6 @@ export const APPS_GUIDE = `Cloud apps: the apps tool reaches the person's own ac
 
 /** A scan reads at most this much in one request, since the person is waiting. */
 const SCAN = { items: 5_000, ms: 90_000 };
-const BULK_PLAN_LIMIT = 159;
-const REMOTE_PROMPT_LIMIT = 300;
 /** The fields an item's id usually sits in, best first. */
 const ID_FIELDS = ["id", "messageId", "message_id", "event_id", "issue_id", "task_id", "number", "channel", "playlist_id", "file_id"];
 /** Where the next page's token sits in the common apps' results. */
@@ -97,7 +95,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
         batch: { type: "integer", description: "For bulk: how many ids one call takes when id_arg is a list (GMAIL_BATCH_MODIFY_MESSAGES takes 1,000). Leave it off for one id per call." },
         noun: { type: "string", description: "For bulk: what the items are, plural, such as \"overdue tasks\" or \"DoorDash emails\"." },
         verb: { type: "string", description: "For bulk: what the change does, past tense, such as closed, accepted, archived." },
-        plan: { type: "string", description: `For bulk: the one question he hears, at most ${BULK_PLAN_LIMIT} characters, with the count, how much you read and what stays, ending in a yes-or-no question, such as "41 tasks are overdue, the oldest from October. Mark all 41 done?"` },
+        plan: { type: "string", description: "For bulk: the one question he hears, with the count and what stays, ending in a yes-or-no question, such as \"41 tasks are overdue, the oldest from October. Mark all 41 done?\"" },
         groups: {
           type: "array",
           items: { type: "object", properties: { label: { type: "string", description: "What the group is, as he'd say it, such as ENG." }, where: { type: "array", items: { type: "object" } }, ids: { type: "array", items: { type: ["string", "number"] } }, arguments: { type: "object" } } },
@@ -274,6 +272,6 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     const counted = new RegExp(`(?<![\\d,.:/-])(?:${fmt(ids.length)}|${ids.length})(?![,.:/-]?\\d)`).test(said);
     const ask = counted ? (/\?$/.test(said) ? said : `${said} Should I go ahead?`) : "Should I go ahead?";
     turn.actions.push(`${app.name}: asked to ${tool} ${ids.length} ${noun}`);
-    return askBulk(turn, app.name, ask, plan, { plan: BULK_PLAN_LIMIT, prompt: REMOTE_PROMPT_LIMIT });
+    return askBulk(turn, app.name, ask, plan);
   }
 }
