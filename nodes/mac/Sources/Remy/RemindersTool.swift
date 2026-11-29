@@ -12,8 +12,11 @@ enum RemindersTool {
 
     private struct Item: Sendable { let id: String; let title: String; let due: Date?; let list: String }
 
-    static func run(_ tool: String, _ args: [String: JSONValue], _ integrations: AppIntegrations) async -> NodeResult {
-        guard let store = await AppIntegrations.store(for: .reminder) else { return .failed("Remy isn't allowed to use Reminders.") }
+    static func run(_ tool: String, _ args: [String: JSONValue], _ integrations: AppIntegrations,
+                    loadStore: () async -> EKEventStore? = { await AppIntegrations.store(for: .reminder) }) async -> NodeResult {
+        let store = await loadStore()
+        guard !Task.isCancelled else { return .failed("This request was stopped.") }
+        guard let store else { return .failed("Remy isn't allowed to use Reminders.") }
         let lists = store.calendars(for: .reminder)
         let named = args["list"]?.string?.trimmingCharacters(in: .whitespaces).nilIfEmpty
         let list = named.flatMap { name in lists.first { $0.title.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame } }
@@ -42,6 +45,7 @@ enum RemindersTool {
             guard let id = refs[ref], let reminder = store.calendarItem(withIdentifier: id) as? EKReminder else {
                 return .failed("I can't find reminder \(ref); read the reminders again.")
             }
+            guard !Task.isCancelled else { return .failed("This request was stopped.") }
             reminder.isCompleted = true
             do { try store.save(reminder, commit: true) } catch { return .failed("Reminders didn't save it: \(error.localizedDescription)") }
             guard (store.calendarItem(withIdentifier: id) as? EKReminder)?.isCompleted == true else { return .failed("Reminders didn't mark it done.") }

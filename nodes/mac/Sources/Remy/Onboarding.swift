@@ -673,7 +673,7 @@ final class Onboarding {
         refresh()
     }
 
-    func restartRemy(using restart: () throws -> Void = ScreenRecordingGrant.restart) {
+    func restartRemy(using restart: @MainActor () throws -> Void = ScreenRecordingGrant.restart) {
         guard step == .permission(.screenRecording), screenNeedsRestart, !check(.screenRecording) else { return }
         screenRestartError = nil
         quitting = true

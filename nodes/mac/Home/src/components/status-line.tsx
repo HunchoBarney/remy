@@ -1,4 +1,3 @@
-import { AnimatePresence, motion } from "motion/react"
 import { Pause, Play } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -22,14 +21,14 @@ export function useCharacterState(): CharacterState {
 
 function useStatusLabel(state: CharacterState) {
   const { voice, connection, paused, settings } = useRemyState()
-  return connection === "connecting" ? "Connecting…" : paused ? "Paused" : voice.state === "listening" ? "Listening" : voice.state === "thinking" ? "Thinking" : voice.state === "speaking" ? "Speaking" : state === "acting" ? "Working" : settings?.wake?.on === false ? "Not listening" : "Listening for you"
+  return paused ? "Paused" : connection === "connecting" ? "Connecting…" : voice.state === "listening" ? "Listening" : voice.state === "thinking" ? "Thinking" : voice.state === "speaking" ? "Speaking" : state === "acting" ? "Working" : settings?.wake?.on === false ? "Not listening" : "Listening for you"
 }
 
 function PauseButton() {
   const client = useClient()
   const { paused } = useRemyState()
   return (
-    <Button size="icon-xs" variant="ghost" aria-label={paused ? "Resume listening" : "Pause listening"} aria-pressed={paused} title={paused ? "Resume" : "Pause"} onClick={() => client.send({ type: "pause", on: !paused }, "pause")} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.94]">
+    <Button size="icon-xs" variant="ghost" aria-label={paused ? "Resume Remy" : "Pause Remy"} aria-pressed={paused} title={paused ? "Resume Remy" : "Pause Remy"} onClick={() => client.send({ type: "pause", on: !paused }, "pause")} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.94]">
       {paused ? <Play className="fill-current" /> : <Pause className="fill-current" />}
     </Button>
   )
@@ -64,9 +63,7 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
       <div className="flex items-center gap-2">
         <RemyCharacter state={state} level={voice.level} size={24} className={cn("shrink-0 transition-opacity duration-200", paused && "opacity-50")} label={label} />
         <div className="min-w-0 flex-1">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.p key={label} initial={{ opacity: 0, y: 2 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -2 }} transition={{ duration: 0.14 }} className="truncate text-[12px] font-medium" aria-live="polite">{label}</motion.p>
-          </AnimatePresence>
+          <p className="truncate text-[12px] font-medium" aria-live="polite">{label}</p>
           <p className="truncate text-[11px] text-muted-foreground">MacBook Pro</p>
         </div>
         <PauseButton />
@@ -76,7 +73,7 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
           <PopoverTrigger asChild>
             <button className="mt-1.5 flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-[11px] text-muted-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
               <StatusDot color={broken.length ? "yellow" : "green"} />
-              <span className="min-w-0 flex-1 truncate">{broken.length ? `${broken[0].name} needs you` : `${connected.length} apps healthy`}</span>
+              <span className="min-w-0 flex-1 truncate">{broken.length ? `${broken[0].name} needs you` : `${connected.length} ${connected.length === 1 ? "app" : "apps"} healthy`}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent side="top" align="start" className="w-60 p-1.5">

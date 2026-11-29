@@ -272,6 +272,10 @@ final class HomeLink {
             ok(id)
         case "request":
             guard let text = (message["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+            guard !paused else {
+                window.send(["type": "error", "id": id, "error": "Remy is paused. Resume Remy to ask again."])
+                return
+            }
             let receipt = message["receipt"] as? Bool == true
             typed.insert(id)
             ask?(id, text, receipt)
