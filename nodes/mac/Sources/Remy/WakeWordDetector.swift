@@ -37,7 +37,7 @@ final class Vosk: @unchecked Sendable {
         let bundle = Bundle.main
         let bundled = bundle.resourceURL?.appendingPathComponent("Vosk", isDirectory: true)
         #if DEBUG
-        let checkout = bundle.bundleURL.pathExtension == "app" ? nil : URL(fileURLWithPath: #filePath)
+        let checkout = AppBundleLayout.current != nil ? nil : URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/vendor/Vosk", isDirectory: true)

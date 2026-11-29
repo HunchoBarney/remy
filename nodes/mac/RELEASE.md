@@ -204,7 +204,8 @@ auto-updating, but not notarized. What changes for testers:
 installed from the DMG; then make `HARDENED_RUNTIME=1` the default.
 
 For the Dec 2/3 device session, test an isolated `HARDENED_RUNTIME=1`
-build first, then repeat with `REMY_CUA_PEER_CHECK=1`. Separately try
+build first, then repeat with `REMY_CUA_PEER_CHECK=1` after its release pin
+is approved. Separately try
 `REMY_STRICT_LIBRARY_VALIDATION=1` without the self-signed host's
 compatibility exception. If signing without a Team ID prevents the host
 from loading its own frameworks, keep strict mode off until Developer ID

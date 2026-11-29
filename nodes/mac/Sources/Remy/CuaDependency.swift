@@ -12,8 +12,7 @@ enum CuaDependency {
     /// spawned children inherit this app's TCC identity. Unpackaged runs
     /// (swift run, tests) fall back to the installed driver.
     static var bundledExecutable: URL? {
-        guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
-        return Bundle.main.bundleURL.appending(path: "Contents/Resources/cua-driver")
+        AppBundleLayout.current?.appending(path: "Contents/Resources/cua-driver")
     }
     static var executable: URL { bundledExecutable ?? installedExecutable }
     static let executableSHA256 = "b4d974a9c1c92a700cd7be7ede987aea4a1e6835e37039ce3d628b71bd5f0ca8"
@@ -24,8 +23,8 @@ enum CuaDependency {
     }
 
     private static let sealedDriver = Result<SealedDriver, Error> {
-        guard let requirement = runningRequirement() else { throw untrustedBundle }
-        return try verifiedBundle(Bundle.main.bundleURL, for: requirement)
+        guard let app = AppBundleLayout.current, let requirement = runningRequirement() else { throw untrustedBundle }
+        return try verifiedBundle(app, for: requirement)
     }
 
     static func runningRequirement() -> SecRequirement? {
@@ -72,6 +71,7 @@ enum CuaDependency {
 
     @discardableResult
     static func verifyExecutable(_ file: URL) throws -> Bool {
+        guard Bundle.main.executableURL != nil else { throw untrustedBundle }
         if let bundledExecutable {
             guard file == bundledExecutable else { throw untrustedBundle }
             let sealed = try sealedDriver.get()

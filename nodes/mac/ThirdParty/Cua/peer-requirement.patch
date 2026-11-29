@@ -1,17 +1,18 @@
 diff --git a/libs/cua-driver/rust/crates/cua-driver/src/serve.rs b/libs/cua-driver/rust/crates/cua-driver/src/serve.rs
-index fce88c4fd..902803eba 100644
+index fce88c4fd7a4406e24d1035188cc05b6fbc597a8..b869a4082dc28b8d71edd6371bf8206d7eb1a546 100644
 --- a/libs/cua-driver/rust/crates/cua-driver/src/serve.rs
 +++ b/libs/cua-driver/rust/crates/cua-driver/src/serve.rs
-@@ -957,6 +957,8 @@ pub async fn run_serve(
+@@ -957,6 +957,9 @@ pub async fn run_serve(
      }
  
      let embedded = cua_driver_core::embedded_mode();
 +    #[cfg(target_os = "macos")]
-+    let peer_policy = platform_macos::peer_code::PeerPolicy::from_env().map_err(anyhow::Error::msg)?;
++    let peer_policy =
++        platform_macos::peer_code::PeerPolicy::from_env(embedded).map_err(anyhow::Error::msg)?;
      // Embedded endpoints are host-owned. The daemon must never unlink an
      // arbitrary pre-existing path between the host's safety check and bind.
      prepare_embedded_socket_path(socket_path, embedded)?;
-@@ -1011,6 +1013,14 @@ pub async fn run_serve(
+@@ -1011,6 +1014,14 @@ pub async fn run_serve(
                      tracing::warn!("service connection rejected before request parsing: {error}");
                      continue;
                  }
@@ -27,7 +28,7 @@ index fce88c4fd..902803eba 100644
                      authenticate_embedded_host_connection(&stream).is_ok();
                  let history_cli_executable_path = history_cli_executable_path(&stream).ok();
 diff --git a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
-index 6b847b452..7affce5a4 100644
+index 6b847b452cfe1e8fbe0785e1ceca8077d60a112f..7affce5a4b279149580dac811b5b3e4f66bf315b 100644
 --- a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
 +++ b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
 @@ -44,6 +44,8 @@ pub mod key_focus_guard;
@@ -41,15 +42,15 @@ index 6b847b452..7affce5a4 100644
  pub mod pip;
 diff --git a/libs/cua-driver/rust/crates/platform-macos/src/peer_code.rs b/libs/cua-driver/rust/crates/platform-macos/src/peer_code.rs
 new file mode 100644
-index 000000000..1e5f6b436
+index 0000000000000000000000000000000000000000..d4816bb0f95a03dd1e621f00e3607eed38debd98
 --- /dev/null
 +++ b/libs/cua-driver/rust/crates/platform-macos/src/peer_code.rs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,130 @@
 +//! Code-signature admission for the embedded service socket.
 +//!
 +//! The uid check that every service connection passes lets any process the
 +//! user runs drive the desktop under the host's privacy grants. An embedding
-+//! host closes that by naming who may connect: with
++//! host must name who may connect. With
 +//! `CUA_DRIVER_PEER_REQUIREMENT` set, a peer is admitted only when its
 +//! running code satisfies that code requirement, or when it satisfies
 +//! `CUA_DRIVER_PROXY_REQUIREMENT` (the host's own `mcp --socket` proxy) and its
@@ -75,16 +76,26 @@ index 000000000..1e5f6b436
 +}
 +
 +impl PeerPolicy {
-+    /// The policy the embedding host configured, or None when it named no
-+    /// requirement. A requirement that does not parse fails startup.
-+    pub fn from_env() -> Result<Option<Self>, String> {
-+        let read = |key: &str| std::env::var(key).ok().filter(|value| !value.trim().is_empty());
-+        match read(PEER_REQUIREMENT_ENV) {
-+            None if read(PROXY_REQUIREMENT_ENV).is_some() => {
-+                Err(format!("{PROXY_REQUIREMENT_ENV} needs {PEER_REQUIREMENT_ENV}"))
++    pub fn from_env(embedded: bool) -> Result<Option<Self>, String> {
++        fn read(key: &str) -> Result<Option<String>, String> {
++            match std::env::var(key) {
++                Ok(value) => Ok(Some(value)),
++                Err(std::env::VarError::NotPresent) => Ok(None),
++                Err(std::env::VarError::NotUnicode(_)) => Err(format!("{key} is not Unicode")),
 +            }
++        }
++        Self::from_config(
++            embedded,
++            read(PEER_REQUIREMENT_ENV)?.as_deref(),
++            read(PROXY_REQUIREMENT_ENV)?.as_deref(),
++        )
++    }
++
++    pub fn from_config(embedded: bool, host: Option<&str>, proxy: Option<&str>) -> Result<Option<Self>, String> {
++        match host {
++            Some(host) => Self::new(host, proxy).map(Some),
++            None if embedded || proxy.is_some() => Err(format!("{PEER_REQUIREMENT_ENV} is required")),
 +            None => Ok(None),
-+            Some(host) => Self::new(&host, read(PROXY_REQUIREMENT_ENV).as_deref()).map(Some),
 +        }
 +    }
 +
@@ -127,6 +138,9 @@ index 000000000..1e5f6b436
 +}
 +
 +fn requirement(text: &str) -> Result<SecRequirement, String> {
++    if text.trim().is_empty() {
++        return Err("empty code requirement".to_owned());
++    }
 +    SecRequirement::from_str(text).map_err(|error| format!("invalid code requirement {text:?}: {error}"))
 +}
 +
@@ -164,10 +178,10 @@ index 000000000..1e5f6b436
 +}
 diff --git a/libs/cua-driver/rust/crates/platform-macos/tests/peer_code.rs b/libs/cua-driver/rust/crates/platform-macos/tests/peer_code.rs
 new file mode 100644
-index 000000000..068d0596f
+index 0000000000000000000000000000000000000000..8fe92a6a129b298d8d9b5e631590b76502394766
 --- /dev/null
 +++ b/libs/cua-driver/rust/crates/platform-macos/tests/peer_code.rs
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,185 @@
 +#![cfg(target_os = "macos")]
 +//! The embedded service socket admits only the host, or the host's own driver
 +//! proxy. Each case connects a real, separately signed process.
@@ -289,9 +303,17 @@ index 000000000..068d0596f
 +}
 +
 +#[test]
-+fn a_proxy_requirement_needs_a_host_requirement_and_requirements_must_parse() {
-+    assert!(PeerPolicy::new("not a requirement", None).is_err());
-+    assert!(PeerPolicy::new(&format!("identifier \"{HOST}\""), Some("(")).is_err());
++fn embedded_configuration_requires_a_valid_host_policy() {
++    let host = format!("identifier \"{HOST}\"");
++    let proxy = "identifier \"cua-driver\"";
++    assert!(PeerPolicy::from_config(true, None, None).is_err());
++    assert!(PeerPolicy::from_config(true, None, Some(proxy)).is_err());
++    assert!(PeerPolicy::from_config(true, Some(" "), None).is_err());
++    assert!(PeerPolicy::from_config(true, Some("not a requirement"), None).is_err());
++    assert!(PeerPolicy::from_config(true, Some(&host), Some("")).is_err());
++    assert!(PeerPolicy::from_config(true, Some(&host), Some("(")).is_err());
++    assert!(PeerPolicy::from_config(true, Some(&host), Some(proxy)).unwrap().is_some());
++    assert!(PeerPolicy::from_config(false, None, None).unwrap().is_none());
 +}
 +
 +struct Identity {
@@ -329,12 +351,11 @@ index 000000000..068d0596f
 +}
 +
 +#[test]
++#[ignore = "requires a disposable signing/keychain test environment"]
 +fn a_binary_signed_by_the_same_identity_with_another_identifier_is_refused() {
 +    let fixture = Fixture::new();
-+    let Some(identity) = throwaway_identity(fixture.dir.path()) else {
-+        eprintln!("skipped: set CUA_DRIVER_THROWAWAY_IDENTITY_TESTS=1 to mint a throwaway identity");
-+        return;
-+    };
++    let identity = throwaway_identity(fixture.dir.path())
++        .expect("set CUA_DRIVER_THROWAWAY_IDENTITY_TESTS=1 only in a disposable signing environment");
 +    let host = fixture.signed(HOST, Some(&identity));
 +    let codex = fixture.signed("codex", Some(&identity));
 +    let output = Command::new("codesign").args(["-d", "-r-"]).arg(&host).output().unwrap();

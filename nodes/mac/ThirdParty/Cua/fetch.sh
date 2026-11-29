@@ -11,7 +11,10 @@ pin() {
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 case "${REMY_CUA_PEER_CHECK:-0}" in
   0) WANT="$(pin sha256)" ;;
-  1) WANT="$(pin peer_check sha256)" ;;
+  1)
+    WANT="$(pin peer_check sha256)"
+    [[ "$WANT" =~ ^[a-f0-9]{64}$ ]] || { echo "cua-driver peer-check release pin is not approved" >&2; exit 1; }
+    ;;
   *) echo "REMY_CUA_PEER_CHECK must be 0 or 1" >&2; exit 1 ;;
 esac
 verify() {

@@ -113,7 +113,7 @@ class VendorTrustTests(unittest.TestCase):
         source = (ROOT / "Sources/Remy/WakeWordDetector.swift").read_text(encoding="utf-8")
         directory = source.split("static func directory()", 1)[1].split("private init", 1)[0]
         debug = directory.split("#if DEBUG", 1)[1].split("#else", 1)[0]
-        self.assertIn('bundle.bundleURL.pathExtension == "app" ? nil', debug)
+        self.assertIn("AppBundleLayout.current != nil ? nil", debug)
         self.assertIn("#filePath", debug)
         self.assertIn("let candidates = [bundled]", directory.split("#else", 1)[1])
 
@@ -123,6 +123,23 @@ class VendorTrustTests(unittest.TestCase):
                               REMY_STRICT_LIBRARY_VALIDATION="1"))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("strict library validation requires HARDENED_RUNTIME=1", result.stderr)
+
+    def test_unapproved_peer_binary_cannot_be_staged(self):
+        dest = self.work / "unused"
+        fetcher = self.work / "fetch.sh"
+        shutil.copy(ROOT / "ThirdParty/Cua/fetch.sh", fetcher)
+        (self.work / "pin.json").write_text(json.dumps({"peer_check": {"sha256": None}}))
+        result = run("bash", fetcher, dest,
+                     env=dict(self.offline, REMY_CUA_PEER_CHECK="1"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("peer-check release pin is not approved", result.stderr)
+        self.assertFalse(dest.exists())
+
+    def test_eval_revalidates_both_vendors_in_stock_mode(self):
+        recipe = (ROOT / "evals/build-node.sh").read_text(encoding="utf-8").splitlines()
+        self.assertIn("export REMY_CUA_PEER_CHECK=0 REMY_STRICT_LIBRARY_VALIDATION=0", recipe)
+        self.assertIn("ThirdParty/Cua/fetch.sh build/vendor", recipe)
+        self.assertIn("python3 -I ThirdParty/WebRTC/fetch.py build/vendor/WebRTC", recipe)
 
 
 @unittest.skipUnless(sys.platform == "darwin", "needs macOS clang and codesign")
