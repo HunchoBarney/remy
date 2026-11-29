@@ -158,6 +158,7 @@ final class Voice {
         onMac = nil
         wakeWord.stop()
         resetRequests()
+        working.removeAll()
         captureStart = nil
         microphone.stop()
         record(turns.end())

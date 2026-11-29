@@ -96,6 +96,10 @@ final class BuddyModel {
             pose(.listening, .spring(response: 0.4, dampingFraction: 0.67))
         case .thinking:
             pose(.thinking, Self.glance)
+            loop = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(45)) } catch { return }
+                if self?.state == .thinking { self?.state = .idle }
+            }
         case .acting:
             let wasActing = if case .acting = old { true } else { false }
             if !wasActing {
