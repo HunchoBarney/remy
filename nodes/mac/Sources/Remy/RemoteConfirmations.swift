@@ -204,24 +204,22 @@ struct RemoteConfirmPrompt: View {
             Text(status ?? "Approve on this Mac to continue. A spoken yes won’t approve this step.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Spacer()
-                Button("Don’t allow") { confirmations.answer(card.id, yes: false) }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(status != nil)
-                Button("Approve") {}
-                    .buttonStyle(.borderedProminent)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(status == nil)
-                    .disabled(status != nil)
-                    .overlay {
-                        if status == nil {
+            if status == nil {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Don’t allow") { confirmations.answer(card.id, yes: false) }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Approve") {}
+                        .buttonStyle(.borderedProminent)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .overlay {
                             PhysicalConsentButton(title: "Approve") { confirmations.answer(card.id, yes: true, event: $0) }
                                 .id(card.id)
                         }
-                    }
+                }
+                .controlSize(.large)
             }
-            .controlSize(.large)
         }
     }
 }
