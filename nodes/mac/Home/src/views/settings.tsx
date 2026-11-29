@@ -3,7 +3,6 @@ import NumberFlow from "@number-flow/react"
 import { ArrowRight, CalendarDays, Camera, Check, Hand, ListChecks, MapPin, Mic, PersonStanding, ScreenShare, WifiOff, Workflow, type LucideIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { useTheme } from "next-themes"
-import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -495,8 +494,8 @@ function About() {
         <Row label="Send feedback" hint="Tell the Remy team what's working and what isn't.">
           <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => setFeedback(true)}>Send…</Button>
         </Row>
-        <Row label="Export logs" hint="Saves Remy's recent logs as a zip in Downloads. Look through it before you share it.">
-          <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => { client.send({ type: "logs.export" }, "settings"); toast("Saving Remy's logs to Downloads") }}>Export…</Button>
+        <Row label="Export logs" hint="Saves Remy's recent logs as a zip where you choose. Look through it before you share it.">
+          <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "logs.export" }, "settings")}>Export…</Button>
         </Row>
       </Group>
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />

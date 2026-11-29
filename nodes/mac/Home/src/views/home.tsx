@@ -17,6 +17,7 @@ import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf, dayLabel } from "@/lib/format"
 import { clock as currentTime, daypart } from "@/lib/clock"
+import { timelineEvents } from "@/lib/calendar-adapt"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
@@ -102,12 +103,14 @@ function useDay() {
   const t = currentTime()
   const live = runs.filter((r) => r.state === "running" || r.state === "waiting" || (r.state === "done" && r.changes?.length && features.includes("run.review")))
   const todayLabel = dayLabel(t, t)
-  const today = agenda.filter((a) => a.kind === "event" && (a.end ?? a.at) > t && dayLabel(a.at, t) === todayLabel)
-  const tomorrow = agenda.filter((a) => a.kind === "event" && dayLabel(a.at, t) === "Tomorrow")
+  const hidden = new Set(calendar?.calendars.filter((c) => !c.shown).map((c) => c.id))
+  const visible = agenda.filter((a) => a.kind === "event" && (!a.calendar || !hidden.has(a.calendar)))
+  const today = visible.filter((a) => (a.end ?? a.at) > t && dayLabel(a.at, t) === todayLabel)
+  const tomorrow = visible.filter((a) => dayLabel(a.at, t) === "Tomorrow")
   const showTomorrow = evening && today.length === 0
   const events = (showTomorrow ? tomorrow : today).slice(0, 5)
   const connected = apps.some((a) => a.status === "connected")
-  const full = (e: AgendaItem) => calendar?.events.find((x) => x.id === e.id || (x.title === e.title && Math.abs(x.start - e.at) < 60_000))
+  const full = (e: AgendaItem) => calendar?.events.find((x) => x.id === e.id || (!e.calendar && x.title === e.title && Math.abs(x.start - e.at) < 60_000))
   return { evening, t, live, events, showTomorrow, connected, needsConnect: connection !== "offline" && loaded.apps && !connected && confirms.length === 0, loaded, agenda, runs, full }
 }
 
@@ -140,11 +143,10 @@ function DayTimeline() {
   const scroller = useRef<HTMLDivElement>(null)
   const now = currentTime()
   const start = new Date(now); start.setHours(0, 0, 0, 0)
-  const end = start.getTime() + 24 * 3_600_000
-  const shown = new Set((calendar?.calendars ?? []).filter((c) => c.shown).map((c) => c.id))
+  const tomorrow = new Date(start); tomorrow.setDate(tomorrow.getDate() + 1)
+  const end = tomorrow.getTime()
   const colors = new Map((calendar?.calendars ?? []).map((c) => [c.id, c.color]))
-  const fromCal = (calendar?.events ?? []).filter((e) => (!calendar || shown.has(e.calendar)) && e.start < end && e.end > start.getTime())
-  const events: CalEvent[] = fromCal.length ? fromCal : agenda.filter((a) => a.kind === "event" && a.at < end && a.at >= start.getTime()).map((a) => ({ id: a.id, calendar: "", title: a.title, start: a.at, end: a.end ?? a.at + 1_800_000, place: a.place, link: a.link }))
+  const events = timelineEvents(calendar, agenda, start.getTime(), end)
   const allDay = events.filter((e) => e.all_day)
   const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
   const first = 7, last = 23
@@ -268,4 +270,3 @@ export function Home({ go }: { go: (view: View) => void }) {
     </div>
   )
 }
-

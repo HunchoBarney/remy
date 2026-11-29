@@ -126,7 +126,7 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
 
 /** Node → brain. */
 type Inbound =
-  | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; onboarded?: boolean; screens?: unknown }
+  | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -195,7 +195,7 @@ type ScreenMessage =
 /** `node`: the SHA-256 of its install token, which keys its socket (one per install); `conn`: this connection's own id, which a call's result must come back on. */
 /** `kind` and `name`: what its hello said it is (src/devices.ts); `at`: when it connected; `cancels`: it speaks the device protocol (docs/node-protocol.md) and hears `cancel`. */
 /** `registered`: the kind the Directory registered its install as, checked at hello; iPhone-only behaviour (push, a run that outlives its socket) keys on it, never on the hello alone. */
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; keyed?: boolean; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -1278,7 +1278,7 @@ export class Home extends DurableObject<Env> {
           remote: (message.device as { remote?: unknown } | null | undefined)?.remote === true,
           remoteRequester: message.remote_requester === true,
           timeZone, ...(locationTimeZone ? { locationTimeZone } : {}),
-          screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true,
+          screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
             ? { share: { send: (message.screens as { send?: unknown }).send === true, view: (message.screens as { view?: unknown }).view === true } } : {}),
         } satisfies Attachment);
@@ -1392,7 +1392,7 @@ export class Home extends DurableObject<Env> {
       }
       case "request": {
         if (!(await this.allow("request"))) {
-          ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [] }));
+          ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [], history: false }));
           break;
         }
         const answering = !this.pending || this.pendingNode !== attached(ws).node;
@@ -3068,6 +3068,7 @@ export class Home extends DurableObject<Env> {
       screen: attachment.screen ?? true,
       phone: attachment.phone === true && attachment.home === OWNER,
       tv: attachment.tv === true && tvAllowed(attachment.home === OWNER, this.env.TV),
+      tvPaired: attachment.tvPaired,
       call: async (tool, args) => {
         recent.push(`${tool} ${JSON.stringify(args)}`);
         if (recent.length > 3) recent.shift();

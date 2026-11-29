@@ -44,7 +44,7 @@ export interface Fact { id: string; kind: FactKind; text: string; at: number; so
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
 export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[] }
-export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; place?: string; link?: string }
+export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
 export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number } }
@@ -57,6 +57,7 @@ export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "not
 /** Which half of a calendar or tasks answer: the Mac's EventKit, or the brain's apps and Remy's own. */
 export type Part = "mac" | "brain"
 export type NewEvent = Omit<CalEvent, "id" | "leave_by" | "travel">
+export type EventDeletion = string | Pick<CalEvent, "id" | "calendar" | "title" | "start" | "end" | "all_day">
 /** One forecast per home, prefetched and cached by the brain and pushed after ready. code is the WMO weather code; rain is the expected amount (inches when units is "f", mm when "c"); rain_chance only when the source gives it. */
 export interface Weather {
   place: { city: string; source?: Place["source"] }
@@ -170,11 +171,11 @@ export type BrainOut =
   | { type: "calendar.get"; id: string; from: number; to: number }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask }
-  | { type: "tasks.update"; id: string; task: Task }
+  | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
   | { type: "calendar.create"; id: string; event: NewEvent }
   | { type: "calendar.update"; id: string; event: CalEvent }
-  | { type: "calendar.delete"; id: string; event: string }
+  | { type: "calendar.delete"; id: string; event: EventDeletion }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string; shape?: 2 }

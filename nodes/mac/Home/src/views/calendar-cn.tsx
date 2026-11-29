@@ -1,5 +1,7 @@
 import { useMemo } from "react"
 import { CalendarProvider, useCalendar } from "@/components/calendar-provider"
+import { CalendarShortcuts } from "@/components/calendar"
+import { HomeEventDetails } from "@/components/event-detail-parts"
 import { CalendarNavigation, CalendarPeriodLabel, CalendarViewSwitcher } from "@/components/calendar-header"
 import { TimeGrid } from "@/components/time-grid"
 import { MonthView } from "@/components/month-view"
@@ -10,11 +12,12 @@ import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
-import { colorName, conferenceProvider, draftEvent, href } from "@/lib/calendar-adapt"
+import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { useClient } from "@/state"
 import type { ReactNode } from "react"
 
 const NO_DAYS: Date[] = []
+const NO_EVENT_COLORS = [] as const
 
 function Sidebar({ rail }: { rail: ReactNode }) {
   const { view, currentDate, displayMonth, visibleDays, weekStartsOn, numberOfDays, viewSettings, goToDate } = useCalendar()
@@ -57,38 +60,44 @@ function Body({ filter }: { filter: ReactNode }) {
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
-  const byId = useMemo(() => new Map(events.map((e) => [e.id, e])), [events])
+  const byId = useMemo(() => new Map(events.map((e) => [calendarEventKey(e), e])), [events])
   const infos: CalendarInfo[] = calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account }))
   const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
   const mapped: DetailedCalendarEvent[] = events.filter((e) => shown.has(e.calendar)).map((e) => ({
-    id: e.id,
+    id: calendarEventKey(e),
     title: e.title,
     start: new Date(e.start),
     end: new Date(e.end),
     isAllDay: e.all_day,
     calendarId: e.calendar,
-    location: e.link ? undefined : e.place,
-    conference: e.link ? { provider: conferenceProvider(e.link), url: href(e.link), label: e.place } : undefined,
+    location: e.place,
+    conference: e.link ? { provider: conferenceProvider(e.link), url: href(e.link) } : undefined,
     description: e.notes,
     leaveBy: e.leave_by ? new Date(e.leave_by) : undefined,
     travel: e.travel,
   }))
-  const toNew = (e: DetailedCalendarEvent) => draftEvent(e.calendarId ?? fallback, e.title, e.start, e.end, e.isAllDay, e.location, e.conference?.url, byId.get(e.id)?.notes)
+  const requestDelete = (id: string) => {
+    const event = byId.get(id)
+    if (event) client.send({ type: "calendar.delete", event: eventDeletion(event) }, "calendar-edit")
+  }
   return (
     <SidebarProvider className="!min-h-0 h-full" style={{ "--sidebar-width": "232px" } as React.CSSProperties}>
       <CalendarProvider
         events={mapped}
         calendars={infos}
+        eventColors={NO_EVENT_COLORS}
         defaultView="week"
         onVisibleRangeChange={(r) => client.loadCalendar(r.start.getTime(), r.end.getTime())}
-        onEventCreate={(e) => client.send({ type: "calendar.create", event: toNew(e) }, "calendar-edit")}
-        onEventUpdate={(e) => { const was = byId.get(e.id); client.send({ type: "calendar.update", event: { ...was, ...toNew(e), id: e.id, notes: was?.notes, place: e.conference ? was?.place : e.location } }, "calendar-edit") }}
-        onEventDelete={(e) => client.send({ type: "calendar.delete", event: e.id }, "calendar-edit")}
+        onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
+        onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <div className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border bg-background">
-          <Sidebar rail={rail} />
-          <Body filter={filter} />
-        </div>
+        <HomeEventDetails.Provider value={{ requestDelete }}>
+          <CalendarShortcuts enabled viewOnly />
+          <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border bg-background focus-visible:outline-ring">
+            <Sidebar rail={rail} />
+            <Body filter={filter} />
+          </div>
+        </HomeEventDetails.Provider>
       </CalendarProvider>
     </SidebarProvider>
   )

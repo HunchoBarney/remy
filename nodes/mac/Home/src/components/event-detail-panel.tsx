@@ -49,6 +49,7 @@ import {
   EVENT_DETAIL_TEXT_CLASS,
   EventDetailDivider,
   EventDetailGroup,
+  HomeEventDetails,
   closeMenuOnEscape,
   stopEscapePropagation,
 } from "./event-detail-parts";
@@ -64,6 +65,7 @@ import {
   getViewerTimeZone,
   toZonedWallClock,
 } from "@/lib/time-zones";
+import { canEditEventDescription } from "@/lib/calendar-adapt";
 import type {
   DetailedCalendarEvent,
   EventDetailClock,
@@ -281,6 +283,7 @@ export function EventDetailPanel<
   autoFocusTitle,
   onTitleAutoFocused,
 }: EventDetailPanelProps<TEvent>) {
+  const isHome = React.useContext(HomeEventDetails);
   const kind = event.kind ?? "event";
   const [kindMenuOpen, setKindMenuOpen] = React.useState(false);
   const [hoveredOther, setHoveredOther] = React.useState(false);
@@ -381,7 +384,7 @@ export function EventDetailPanel<
 
   const otherKinds = EVENT_KINDS.filter((k) => k !== kind);
   const showOptionRows =
-    optionsExpanded ||
+    isHome || optionsExpanded ||
     event.isAllDay ||
     clock !== undefined ||
     Boolean(
@@ -395,7 +398,7 @@ export function EventDetailPanel<
     <EventDetailConferencing
       key="conferencing"
       event={event}
-      onEventChange={onEventChange}
+      onEventChange={!isHome || event.calendarId === "remy" ? onEventChange : undefined}
     />
   );
 
@@ -413,7 +416,7 @@ export function EventDetailPanel<
           EVENT_DETAIL_ROW_HEIGHT_CLASS,
         )}
       >
-        <DropdownMenu
+        {isHome ? <span className="px-[7px]">{EVENT_KIND_LABELS[kind]}</span> : <DropdownMenu
           open={kindMenuOpen}
           onOpenChange={(open) => {
             setKindMenuOpen(open);
@@ -480,7 +483,7 @@ export function EventDetailPanel<
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
         <div className="flex items-center gap-0.5">
           {/* A draft isn't stored: nothing to cut, copy, duplicate or delete */}
           {!onTitlePreview && (
@@ -505,7 +508,7 @@ export function EventDetailPanel<
                 className={cn("min-w-[180px]", EVENT_DETAIL_MENU_CLASS)}
                 onKeyDown={stopEscapePropagation}
               >
-                <DropdownMenuItem
+                {!isHome && <DropdownMenuItem
                   disabled={!onCut}
                   aria-keyshortcuts={EVENT_ACTION_KEYS.cut.aria}
                   className={EVENT_DETAIL_MENU_ITEM_CLASS}
@@ -519,7 +522,7 @@ export function EventDetailPanel<
                   >
                     {EVENT_ACTION_KEYS.cut.label}
                   </DropdownMenuShortcut>
-                </DropdownMenuItem>
+                </DropdownMenuItem>}
                 <DropdownMenuItem
                   disabled={!onCopy}
                   aria-keyshortcuts={EVENT_ACTION_KEYS.copy.aria}
@@ -553,7 +556,7 @@ export function EventDetailPanel<
                 <DropdownMenuSeparator className="bg-calendar-menu-border" />
                 <DropdownMenuItem
                   disabled={!onDelete}
-                  aria-keyshortcuts={EVENT_ACTION_KEYS.delete.aria}
+                  aria-keyshortcuts={isHome ? undefined : EVENT_ACTION_KEYS.delete.aria}
                   className={cn(
                     "text-xs focus:[&>[data-slot=dropdown-menu-shortcut]]:!text-calendar-danger-foreground",
                     EVENT_DETAIL_MENU_DANGER_CLASS,
@@ -562,7 +565,7 @@ export function EventDetailPanel<
                 >
                   <Trash2 className="size-3.5 text-calendar-danger" />
                   Delete
-                  <DropdownMenuShortcut
+                  {!isHome && <DropdownMenuShortcut
                     aria-hidden
                     className={cn(
                       EVENT_DETAIL_MENU_SHORTCUT_CLASS,
@@ -570,7 +573,7 @@ export function EventDetailPanel<
                     )}
                   >
                     {EVENT_ACTION_KEYS.delete.label}
-                  </DropdownMenuShortcut>
+                  </DropdownMenuShortcut>}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -618,17 +621,12 @@ export function EventDetailPanel<
                 onEventChange={handleClockEventChange}
               />
             </div>
-            <EventDetailTimezone
-              event={event}
-              onEventChange={onEventChange}
-              clock={clock}
-            />
-            <EventDetailRecurrence
-              event={event}
-              onEventChange={onEventChange}
-              onPrevious={onPrevWeek}
-              onNext={onNextWeek}
-            />
+            {!isHome && (
+              <>
+                <EventDetailTimezone event={event} onEventChange={onEventChange} clock={clock} />
+                <EventDetailRecurrence event={event} onEventChange={onEventChange} onPrevious={onPrevWeek} onNext={onNextWeek} />
+              </>
+            )}
           </>
         ) : (
           <EventDetailOptionsRow onExpand={() => setOptionsExpanded(true)} />
@@ -639,7 +637,7 @@ export function EventDetailPanel<
 
       {/* Who and where */}
       <EventDetailGroup name="who">
-        <EventDetailParticipants event={event} onEventChange={onEventChange} />
+        {!isHome && <EventDetailParticipants event={event} onEventChange={onEventChange} />}
         {conferencingSection}
         <EventDetailLocation event={event} onEventChange={onEventChange} />
         {event.leaveBy && (
@@ -653,17 +651,23 @@ export function EventDetailPanel<
         )}
       </EventDetailGroup>
 
-      <EventDetailDivider />
-
-      <EventDetailGroup name="links">
-        <EventDetailLinks event={event} onEventChange={onEventChange} />
-      </EventDetailGroup>
+      {!isHome && (
+        <>
+          <EventDetailDivider />
+          <EventDetailGroup name="links">
+            <EventDetailLinks event={event} onEventChange={onEventChange} />
+          </EventDetailGroup>
+        </>
+      )}
 
       <EventDetailDivider />
 
       {/* At least one 35px row, empty or not */}
       <EventDetailGroup name="description" className="min-h-[51px]">
-        <EventDetailDescription event={event} onEventChange={onEventChange} />
+        <EventDetailDescription
+          event={event}
+          onEventChange={!isHome || onTitlePreview || canEditEventDescription(event.calendarId ?? "") ? onEventChange : undefined}
+        />
       </EventDetailGroup>
 
       <EventDetailDivider />
@@ -671,8 +675,12 @@ export function EventDetailPanel<
       {/* Calendar, availability and reminders */}
       <EventDetailGroup name="calendar">
         <EventDetailCalendar event={event} onEventChange={onEventChange} />
-        <EventDetailAvailability event={event} onEventChange={onEventChange} />
-        <EventDetailReminders event={event} onEventChange={onEventChange} />
+        {!isHome && (
+          <>
+            <EventDetailAvailability event={event} onEventChange={onEventChange} />
+            <EventDetailReminders event={event} onEventChange={onEventChange} />
+          </>
+        )}
       </EventDetailGroup>
     </div>
   );

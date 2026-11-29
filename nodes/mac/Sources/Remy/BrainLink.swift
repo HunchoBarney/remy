@@ -19,6 +19,7 @@ final class BrainLink {
     /// `quiet`: a spoken stop already answered for this run, so its own reply isn't spoken.
     /// `brain`: the reply's model calls, each with its input, cached, cache_write and output tokens and ms.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [[String: Int]]) -> Void)?
+    var onReplyWithoutHistory: ((String) -> Void)?
     /// The brain ended a run without a reply: a newer request replaced it.
     var onRunEnded: ((_ id: String) -> Void)?
     var onConnected: ((Bool) -> Void)?
@@ -108,6 +109,7 @@ final class BrainLink {
             message["time_zone"] = TimeZone.autoupdatingCurrent.identifier
         }
         send(message) { [weak self] in
+            self?.onReplyWithoutHistory?(id)
             self?.onReply?(id, "I can't reach Remy's brain right now.", "error", 0, false, [])
         }
         if local, connected {
@@ -165,9 +167,10 @@ final class BrainLink {
                 self.socket = socket
                 socket.resume()
                 let tools = await self.tools.describeTools()
+                let tv = TVSettings(.standard)
                 var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
                                             "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
-                                            "tv": TVSettings(.standard).enabled]
+                                            "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -272,6 +275,7 @@ final class BrainLink {
                                               "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
             finish(id)
             let brain = (message["model"]?.array ?? []).compactMap { $0.object?.compactMapValues(\.integer) }
+            if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false, brain)
         case "ended":
             guard let id = message["id"]?.string else { return }

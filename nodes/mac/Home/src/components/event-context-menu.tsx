@@ -25,6 +25,7 @@ import {
 import {
   EVENT_ACTION_KEYS,
   EVENT_DETAIL_MENU_SHORTCUT_CLASS,
+  HomeEventDetails,
 } from "./event-detail-parts";
 import type {
   CalendarInfo,
@@ -166,6 +167,8 @@ export function EventContextMenu({
   const [ready, setReady] = React.useState(false);
   const { calendars, eventColors } = useCalendarConfig();
   const eventActions = useCalendarEventActions();
+  const home = React.useContext(HomeEventDetails);
+  const deleteEvent = home?.requestDelete ?? eventActions?.deleteEvent;
   const currentColor = resolveEventColor(event, calendars);
   const calendarGroups = React.useMemo(
     () => groupCalendarsByEmail(calendars),
@@ -242,7 +245,7 @@ export function EventContextMenu({
       }}
     >
       {/* Color selector row */}
-      <div className="flex items-center gap-1.5 px-2 py-1.5">
+      {eventColors.length > 0 && <div className="flex items-center gap-1.5 px-2 py-1.5">
         {eventColors.map((color) => (
           <button
             key={color}
@@ -259,12 +262,12 @@ export function EventContextMenu({
             )}
           </button>
         ))}
-      </div>
+      </div>}
 
       {/* Block on calendar (only when the provider lists calendars) */}
       {calendarGroups.length > 0 && (
         <>
-          <Separator />
+          {eventColors.length > 0 && <Separator />}
           <SubMenu
             trigger={
               <>
@@ -308,7 +311,7 @@ export function EventContextMenu({
 
       <Separator />
 
-      <MenuItem
+      {!home && <MenuItem
         disabled={!eventActions}
         keyShortcuts={EVENT_ACTION_KEYS.cut.aria}
         onSelect={
@@ -318,7 +321,7 @@ export function EventContextMenu({
         <SquareDashed className="size-3.5" />
         Cut
         <Shortcut>{EVENT_ACTION_KEYS.cut.label}</Shortcut>
-      </MenuItem>
+      </MenuItem>}
       <MenuItem
         disabled={!eventActions}
         keyShortcuts={EVENT_ACTION_KEYS.copy.aria}
@@ -347,16 +350,14 @@ export function EventContextMenu({
       <Separator />
 
       <MenuItem
-        disabled={!eventActions}
-        keyShortcuts={EVENT_ACTION_KEYS.delete.aria}
-        onSelect={
-          eventActions ? () => runAction(eventActions.deleteEvent) : undefined
-        }
+        disabled={!deleteEvent}
+        keyShortcuts={home ? undefined : EVENT_ACTION_KEYS.delete.aria}
+        onSelect={deleteEvent ? () => runAction(deleteEvent) : undefined}
         className="text-calendar-danger hover:!bg-calendar-danger hover:!text-calendar-danger-foreground focus:!bg-calendar-danger focus:!text-calendar-danger-foreground [&:hover>svg]:!text-calendar-danger-foreground [&:focus>svg]:!text-calendar-danger-foreground [&:hover>.ml-auto]:!text-calendar-danger-foreground [&:focus>.ml-auto]:!text-calendar-danger-foreground"
       >
         <Trash2 className="size-3.5 text-calendar-danger" />
         Delete
-        <Shortcut>{EVENT_ACTION_KEYS.delete.label}</Shortcut>
+        {!home && <Shortcut>{EVENT_ACTION_KEYS.delete.label}</Shortcut>}
       </MenuItem>
     </div>,
     document.body,

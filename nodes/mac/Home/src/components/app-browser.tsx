@@ -8,6 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import type { CatalogApp } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
+import { InlineError } from "./inline-error"
 
 function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
   const connected = app.status === "connected"
@@ -30,26 +31,30 @@ function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
 
 export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const client = useClient()
-  const { catalog } = useRemyState()
+  const { catalog, connection, errors } = useRemyState()
   const [query, setQuery] = useState("")
   const [category, setCategory] = useState("")
   const more = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open || connection !== "online") return
     const timer = setTimeout(() => client.browse(query, category), query ? 160 : 0)
     return () => clearTimeout(timer)
-  }, [open, query, category, client])
+  }, [open, query, category, connection, client])
 
   useEffect(() => {
     const el = more.current
-    if (!el) return
+    if (!el || connection !== "online") return
     const io = new IntersectionObserver(([e]) => e.isIntersecting && client.browse(query, category, true), { rootMargin: "200px" })
     io.observe(el)
     return () => io.disconnect()
-  }, [catalog?.next, query, category, client])
+  }, [catalog?.next, query, category, connection, client])
 
-  const apps = catalog?.apps ?? []
+  const current = catalog?.query === query && catalog?.category === category ? catalog : null
+  const apps = current?.apps ?? []
+  const offline = connection === "offline"
+  const failed = current ? errors.catalog : undefined
+  const loading = !offline && !failed && (!current || current.loading)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent aria-describedby={undefined} className="flex h-[min(640px,85vh)] flex-col gap-0 p-0 sm:max-w-[760px]">
@@ -71,9 +76,15 @@ export function AppBrowser({ open, onOpenChange }: { open: boolean; onOpenChange
         <ScrollArea className="min-h-0 flex-1">
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
             {apps.map((a) => <Tile key={a.slug} app={a} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)} />)}
-            {catalog?.loading && [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-[66px] rounded-xl" />)}
+            {loading && [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-[66px] rounded-xl" />)}
           </div>
-          {!catalog?.loading && apps.length === 0 && <p className="px-5 pb-8 text-center text-[13px] text-muted-foreground">No app by that name yet.</p>}
+          {offline ? (
+            <p className="px-5 pb-8 text-center text-[13px] text-muted-foreground">Offline</p>
+          ) : failed ? (
+            <div className="px-5 pb-4"><InlineError message={failed} onRetry={() => client.browse(query, category)} /></div>
+          ) : !loading && apps.length === 0 && (
+            <p className="px-5 pb-8 text-center text-[13px] text-muted-foreground">{query.trim() || category ? "No matching apps" : "No apps available"}</p>
+          )}
           <div ref={more} className="h-px" />
         </ScrollArea>
         <p className="border-t px-5 py-2.5 text-[11.5px] text-muted-foreground tabular">{catalog && apps.length ? `Showing ${apps.length} of ${catalog.total.toLocaleString()}` : " "}</p>

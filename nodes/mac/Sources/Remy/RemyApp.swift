@@ -107,7 +107,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         wireOnboarding()
         deviceJoins.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
-        remoteConfirmations.send = { [weak self] message in self?.brain.forward(message) {} }
+        remoteConfirmations.send = { [weak self] message, failed in
+            guard let self else { return failed() }
+            self.brain.forward(message, failed: failed)
+        }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }
@@ -115,6 +118,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.home.replaced(id: id)
         }
         brain.onFrame = { [weak self] png, run in self?.home.frame(png, run: run) }
+        brain.onReplyWithoutHistory = { [weak self] id in self?.home.replyWithoutHistory(id: id) }
         brain.onReply = { [weak self] id, text, state, _, quiet, brain in
             guard let self, !self.local.contains(id) else { return }
             if !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
@@ -521,9 +525,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }
         local.insert(id)
+        let typed = home.isTyped(id)
         Task {
             let (result, said) = await runLane(command, id: id, text: text)
-            if !home.isTyped(id) { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
+            if !typed { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
             if command == .sleep {
                 try? await Task.sleep(for: .seconds(3))
                 voice.sleep()
@@ -583,7 +588,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
         let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
-        if shown { home.replied(id: id, text: said, state: result.ok ? "done" : "error") }
+        if shown { home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true) }
         await tools.endRun()
         return (result, said)
     }
