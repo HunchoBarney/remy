@@ -150,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     installed = commands.add_parser("app", help="the installed Remy, on the production brain")
     installed.add_argument("--startup", action="store_true", help="opened at sign-in: start in the tray")
+    installed.add_argument("--update-failed", action="store_true", help=argparse.SUPPRESS)
     commands.add_parser("uninstall-cleanup", help="the uninstaller's step: stop Remy, forget its tokens and keys")
     run = commands.add_parser("run", help="connect to a brain")
     run.add_argument("--brain", required=True, help="the brain's node endpoint, wss://<host>/v1/node")
@@ -172,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "app":
         from .app import run_app
 
-        return run_app(_single_instance, _time_zone(), startup=args.startup)
+        return run_app(_single_instance, _time_zone(), startup=args.startup, update_failed=args.update_failed)
     if args.command == "uninstall-cleanup":
         from pathlib import Path
 

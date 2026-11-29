@@ -502,10 +502,11 @@ class HomeWindow(QWidget):
         update_row.setSpacing(12)
         self.update_text = QLabel("", wordWrap=True)
         self.update_text.setTextFormat(Qt.TextFormat.PlainText)
-        download = QPushButton("Download")
-        download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE)))
+        self._restart_update: Callable[[], None] | None = None
+        self.update_action = QPushButton("Download")
+        self.update_action.clicked.connect(self._on_update_action)
         update_row.addWidget(self.update_text, 1)
-        update_row.addWidget(download)
+        update_row.addWidget(self.update_action)
         self.update_banner.hide()
         layout.addWidget(self.update_banner)
 
@@ -683,8 +684,19 @@ class HomeWindow(QWidget):
     def set_fingerprint(self, fingerprint: str) -> None:
         self.fingerprint.setText(format_fingerprint(fingerprint))
 
-    def set_update(self, version: str, notes: str) -> None:
-        self.update_text.setText(f"Remy {version} is ready to download." + (f" {notes}" if notes else ""))
+    def _on_update_action(self) -> None:
+        if self._restart_update is None:
+            QDesktopServices.openUrl(QUrl(config.UPDATE_PAGE))
+        elif input_is_from_person():
+            self.update_action.setEnabled(False)
+            self._restart_update()
+
+    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None) -> None:
+        self._restart_update = restart
+        self.update_action.setText("Restart to update" if restart else "Download")
+        self.update_action.setEnabled(True)
+        action = "install" if restart else "download"
+        self.update_text.setText(f"Remy {version} is ready to {action}." + (f" {notes}" if notes else ""))
         self.update_banner.show()
         self.adjustSize()
 
@@ -824,7 +836,7 @@ class QtSurface(QObject, Surface):
     _link_code = Signal(str, float)
     _link_failed = Signal(str)
     _waiting = Signal(str, float)
-    _update = Signal(str, str)
+    _update = Signal(str, str, object)
     _redeemed = Signal(bool, str)
 
     def __init__(self, on_stop: Callable[..., None], on_quit: Callable[[], None],
@@ -939,8 +951,8 @@ class QtSurface(QObject, Surface):
     def show_join_wait(self, fingerprint: str, seconds: float) -> None:
         self._waiting.emit(fingerprint, float(seconds))
 
-    def set_update(self, version: str, notes: str) -> None:
-        self._update.emit(version, notes)
+    def set_update(self, version: str, notes: str, restart: Callable[[], None] | None = None) -> None:
+        self._update.emit(version, notes, restart)
 
     def redeemed(self, ok: bool, message: str) -> None:
         self._redeemed.emit(ok, message)
@@ -952,11 +964,12 @@ class QtSurface(QObject, Surface):
             self.home.raise_()
             self.home.activateWindow()
 
-    @Slot(str, str)
-    def _on_update(self, version, notes):
+    @Slot(str, str, object)
+    def _on_update(self, version, notes, restart):
         if self.home is not None:
-            self.home.set_update(version, notes)
-        self.tray.showMessage("Remy", f"Remy {version} is available. Open Remy to download it.")
+            self.home.set_update(version, notes, restart)
+        action = "install" if restart else "download"
+        self.tray.showMessage("Remy", f"Remy {version} is available. Open Remy to {action} it.")
 
     # Qt thread.
     @Slot(str, int, str, float, float, str)

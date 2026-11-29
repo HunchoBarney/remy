@@ -17,7 +17,8 @@ log = logging.getLogger("remy.app")
 UPDATE_EVERY_S = 6 * 3600
 
 
-def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool = False) -> int:
+def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool = False,
+            update_failed: bool = False) -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from . import account, autostart, build_info, config, desktop, devicekey, preferences, token, updates
@@ -51,6 +52,7 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     node = Node(config.PRODUCTION_BRAIN, get_token, ToolBox(surface), surface, name, time_zone,
                 ssl_context=token.tls_context(), device_key=devicekey.DeviceKey(name=config.key_name(config.PRODUCTION_BRAIN)))
     stopping = threading.Event()
+    updating = threading.Event()
     redeem_stop: threading.Event | None = None
 
     def cancel_redeem() -> None:
@@ -163,12 +165,37 @@ def run_app(single_instance: Callable[[], bool], time_zone: str, startup: bool =
     except Exception as error:
         log.warning("voice off: %s", type(error).__name__)
 
-    def check_updates() -> None:
-        stopping.wait(30)
-        while not stopping.is_set():
-            if update := updates.check():
+    def restart_update(update: updates.Update) -> None:
+        if updating.is_set() or update.prepared is None or exe is None:
+            return
+        updating.set()
+
+        def install() -> None:
+            if updates.install(update.prepared, exe):
+                app.quit()
+            else:
                 surface.set_update(update.version, update.notes)
+                updating.clear()
+
+        threading.Thread(target=install, name="update-install", daemon=True).start()
+
+    def check_updates() -> None:
+        stopping.wait(0 if update_failed else 30)
+        last = None
+        while not stopping.is_set():
+            if not updating.is_set():
+                update = updates.check(exe=None if update_failed else exe)
+                if not updating.is_set():
+                    if update is not None:
+                        restart = (lambda candidate=update: restart_update(candidate)) if update.prepared else None
+                        surface.set_update(update.version, update.notes, restart)
+                    elif last is not None and last.prepared is not None:
+                        surface.set_update(last.version, last.notes)
+                    last = update
             stopping.wait(UPDATE_EVERY_S)
+
+    if update_failed:
+        log.warning("silent update did not complete; using the download notice")
 
     async def main() -> None:
         await node.run_forever()
