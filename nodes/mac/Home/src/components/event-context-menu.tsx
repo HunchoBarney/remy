@@ -242,7 +242,7 @@ export function EventContextMenu({
       }}
     >
       {/* Color selector row */}
-      <div className="flex items-center gap-1.5 px-2 py-1.5">
+      {eventColors.length > 0 && <div className="flex items-center gap-1.5 px-2 py-1.5">
         {eventColors.map((color) => (
           <button
             key={color}
@@ -259,12 +259,12 @@ export function EventContextMenu({
             )}
           </button>
         ))}
-      </div>
+      </div>}
 
       {/* Block on calendar (only when the provider lists calendars) */}
       {calendarGroups.length > 0 && (
         <>
-          <Separator />
+          {eventColors.length > 0 && <Separator />}
           <SubMenu
             trigger={
               <>

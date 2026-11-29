@@ -57,6 +57,7 @@ export type NewTask = Pick<Task, "list" | "title" | "due" | "due_all_day" | "not
 /** Which half of a calendar or tasks answer: the Mac's EventKit, or the brain's apps and Remy's own. */
 export type Part = "mac" | "brain"
 export type NewEvent = Omit<CalEvent, "id" | "leave_by" | "travel">
+export type EventDeletion = string | Pick<CalEvent, "id" | "calendar" | "title" | "start" | "end" | "all_day">
 /** One forecast per home, prefetched and cached by the brain and pushed after ready. code is the WMO weather code; rain is the expected amount (inches when units is "f", mm when "c"); rain_chance only when the source gives it. */
 export interface Weather {
   place: { city: string; source?: Place["source"] }
@@ -169,7 +170,7 @@ export type BrainOut =
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
   | { type: "calendar.create"; id: string; event: NewEvent }
   | { type: "calendar.update"; id: string; event: CalEvent }
-  | { type: "calendar.delete"; id: string; event: string }
+  | { type: "calendar.delete"; id: string; event: EventDeletion }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string; shape?: 2 }

@@ -12,11 +12,12 @@ import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
-import { colorName, conferenceProvider, draftEvent, editEvent, href } from "@/lib/calendar-adapt"
+import { colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { useClient } from "@/state"
 import type { ReactNode } from "react"
 
 const NO_DAYS: Date[] = []
+const NO_EVENT_COLORS = [] as const
 
 function Sidebar({ rail }: { rail: ReactNode }) {
   const { view, currentDate, displayMonth, visibleDays, weekStartsOn, numberOfDays, viewSettings, goToDate } = useCalendar()
@@ -80,11 +81,12 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
       <CalendarProvider
         events={mapped}
         calendars={infos}
+        eventColors={NO_EVENT_COLORS}
         defaultView="week"
         onVisibleRangeChange={(r) => client.loadCalendar(r.start.getTime(), r.end.getTime())}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
-        onEventDelete={(e) => client.send({ type: "calendar.delete", event: e.id }, "calendar-edit")}
+        onEventDelete={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.delete", event: eventDeletion(was) }, "calendar-edit") }}
       >
         <HomeEventDetails.Provider value={true}>
           <CalendarShortcuts enabled viewOnly />

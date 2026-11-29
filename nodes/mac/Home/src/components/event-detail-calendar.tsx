@@ -345,28 +345,30 @@ export function EventDetailCalendar<
               })}
             </div>
           ))}
-          {groups.length > 0 && (
-            <DropdownMenuSeparator className="mx-1 my-1.5 bg-calendar-menu-border" />
+          {eventColors.length > 0 && (
+            <>
+              {groups.length > 0 && <DropdownMenuSeparator className="mx-1 my-1.5 bg-calendar-menu-border" />}
+              <div className={PANEL_MENU_LABEL_CLASS}>Event color</div>
+              <div
+                role="group"
+                aria-label="Event color"
+                className="flex items-center gap-2 pt-1.5 pr-2.5 pb-2.5 pl-[31px]"
+              >
+                {eventColors.map((color) => (
+                  <ColorSwatchItem
+                    key={color}
+                    color={color}
+                    checked={color === eventColor}
+                    onPick={handleColorPick}
+                    onPreview={(color) => {
+                      if (color) setPointed(true);
+                      setPreviewColor(color);
+                    }}
+                  />
+                ))}
+              </div>
+            </>
           )}
-          <div className={PANEL_MENU_LABEL_CLASS}>Event color</div>
-          <div
-            role="group"
-            aria-label="Event color"
-            className="flex items-center gap-2 pt-1.5 pr-2.5 pb-2.5 pl-[31px]"
-          >
-            {eventColors.map((color) => (
-              <ColorSwatchItem
-                key={color}
-                color={color}
-                checked={color === eventColor}
-                onPick={handleColorPick}
-                onPreview={(color) => {
-                  if (color) setPointed(true);
-                  setPreviewColor(color);
-                }}
-              />
-            ))}
-          </div>
         </DropdownMenuContent>
       </DropdownMenu>
     </EventDetailSection>
