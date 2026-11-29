@@ -53,10 +53,11 @@ struct MarkShadow: View {
     let model: BuddyModel
 
     var body: some View {
+        let lifted = model.lifted && !model.reduceMotion
         ZStack {
             silhouette
                 .compositingGroup()
-                .shadow(color: .black.opacity(model.lifted ? 0.28 : 0.18), radius: model.lifted ? 10 : 5, y: model.lifted ? 5 : 2)
+                .shadow(color: .black.opacity(lifted ? 0.28 : 0.18), radius: lifted ? 10 : 5, y: lifted ? 5 : 2)
                 .overlay { silhouette.blendMode(.destinationOut) }
                 .compositingGroup()
                 .modifier(MarkMotion(model: model, isShadow: true))
@@ -82,7 +83,15 @@ struct MarkMotion: ViewModifier {
     let model: BuddyModel
     var isShadow = false
 
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
+        if model.reduceMotion {
+            content.frame(width: model.size, height: model.size)
+        } else {
+            animated(content)
+        }
+    }
+
+    private func animated(_ content: Content) -> some View {
         content
             .frame(width: model.size, height: model.size)
             .scaleEffect(model.lifted ? 1.06 : 1)
@@ -200,9 +209,9 @@ struct CardView: View {
                         stopButton(id)
                         Spacer(minLength: 6)
                         Button("Not now") { model.onDecline?(id) }
-                            .buttonStyle(BuddyButtonStyle())
+                            .buttonStyle(BuddyButtonStyle(reduceMotion: model.reduceMotion))
                         Button("Approve") { model.onApprove?(id) }
-                            .buttonStyle(BuddyButtonStyle(prominent: true))
+                            .buttonStyle(BuddyButtonStyle(reduceMotion: model.reduceMotion, prominent: true))
                     }
                 }
                 .padding(12)
@@ -226,7 +235,7 @@ struct CardView: View {
                 .labelStyle(.titleAndIcon)
                 .imageScale(.small)
         }
-        .buttonStyle(BuddyButtonStyle())
+        .buttonStyle(BuddyButtonStyle(reduceMotion: model.reduceMotion))
     }
 }
 
@@ -257,15 +266,17 @@ struct CardLayout: Layout {
 /// The panel never becomes key, so system button styles would always draw
 /// as inactive. These use the brand's ink and paper instead.
 struct BuddyButtonStyle: ButtonStyle {
+    let reduceMotion: Bool
     var prominent = false
 
     func makeBody(configuration: Configuration) -> some View {
-        BuddyButton(configuration: configuration, prominent: prominent)
+        BuddyButton(configuration: configuration, reduceMotion: reduceMotion, prominent: prominent)
     }
 }
 
 private struct BuddyButton: View {
     let configuration: ButtonStyleConfiguration
+    let reduceMotion: Bool
     let prominent: Bool
 
     @Environment(\.colorScheme) private var colorScheme
@@ -282,7 +293,7 @@ private struct BuddyButton: View {
             .background(prominent ? ink : ink.opacity(0.12), in: Capsule())
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.75 : 1)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }

@@ -12,7 +12,7 @@ struct RemyMark: View {
         let ink = Color.remyInk(dark: dark)
         let eyes = model.blinking ? model.eyes.closed : model.eyes
         let unit = model.size / 100
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: model.waving == 0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: model.reduceMotion || model.waving == 0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             ZStack {
                 ForEach(Arm.allCases) { arm in
@@ -35,7 +35,7 @@ struct RemyMark: View {
                         .frame(width: model.size * 0.26, height: model.size * 0.26)
                         .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
                         .position(x: model.size * 0.85, y: model.size * 0.85)
-                        .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .topLeading)))
+                        .transition(model.reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8, anchor: .topLeading)))
                 }
                 SignalArc(radius: 50, start: -56, sweep: 22)
                     .stroke(ink, style: StrokeStyle(lineWidth: 4 * unit, lineCap: .round))
