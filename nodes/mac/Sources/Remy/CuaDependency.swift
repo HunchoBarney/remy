@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Security
 
 /// Exact upstream integration tested for this migration. Stock auto-updates
 /// must not silently replace the verified build.
@@ -10,15 +11,75 @@ enum CuaDependency {
     /// `make app` embeds the pinned build at Contents/Resources/cua-driver so
     /// spawned children inherit this app's TCC identity. Unpackaged runs
     /// (swift run, tests) fall back to the installed driver.
-    static var bundledExecutable: URL? { Bundle.main.url(forResource: "cua-driver", withExtension: nil) }
+    static var bundledExecutable: URL? {
+        AppBundleLayout.current?.appending(path: "Contents/Resources/cua-driver")
+    }
     static var executable: URL { bundledExecutable ?? installedExecutable }
     static let executableSHA256 = "b4d974a9c1c92a700cd7be7ede987aea4a1e6835e37039ce3d628b71bd5f0ca8"
-    /// Signing is part of `make app`, so the embedded copy can never match the
-    /// upstream byte hash. The build records the post-signing digest here and
-    /// the outer app signature seals it; unpackaged bundles have no embedded
-    /// driver and never reach this key.
-    static var bundledSHA256: String? {
-        Bundle.main.object(forInfoDictionaryKey: "RemyCuaDriverSHA256") as? String
+
+    struct SealedDriver: Equatable {
+        let sha256: String
+        let peerCheck: Bool
+    }
+
+    private static let sealedDriver = Result<SealedDriver, Error> {
+        guard let app = AppBundleLayout.current, let requirement = runningRequirement() else { throw untrustedBundle }
+        return try verifiedBundle(app, for: requirement)
+    }
+
+    static func runningRequirement() -> SecRequirement? {
+        var running: SecCode?
+        var source: SecStaticCode?
+        guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
+              SecCodeCopyStaticCode(running, [], &source) == errSecSuccess, let source,
+              let hash = signingInfo(source)?[kSecCodeInfoUnique as String] as? Data,
+              let requirement = codeRequirement("cdhash H\"\(hash.map { String(format: "%02x", $0) }.joined())\""),
+              SecCodeCheckValidity(running, [], requirement) == errSecSuccess else {
+            return nil
+        }
+        return requirement
+    }
+
+    private static var untrustedBundle: DriverConnectionError {
+        .refused("Remy's app seal could not be verified. Restore the original app before connecting to the embedded driver.")
+    }
+
+    static func codeRequirement(_ text: String) -> SecRequirement? {
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess else { return nil }
+        return requirement
+    }
+
+    private static func signingInfo(_ code: SecStaticCode) -> [String: Any]? {
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else { return nil }
+        return info as? [String: Any]
+    }
+
+    static func verifiedBundle(_ bundle: URL, for requirement: SecRequirement) throws -> SealedDriver {
+        var code: SecStaticCode?
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode)
+        guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess,
+              let info = signingInfo(code),
+              let plist = info[kSecCodeInfoPList as String] as? [String: Any],
+              let digest = plist["RemyCuaDriverSHA256"] as? String, digest.count == 64 else {
+            throw untrustedBundle
+        }
+        return SealedDriver(sha256: digest, peerCheck: plist["RemyCuaPeerCheck"] as? Bool == true)
+    }
+
+    @discardableResult
+    static func verifyExecutable(_ file: URL) throws -> Bool {
+        guard Bundle.main.executableURL != nil else { throw untrustedBundle }
+        if let bundledExecutable {
+            guard file == bundledExecutable else { throw untrustedBundle }
+            let sealed = try sealedDriver.get()
+            try verify(file, expectedSHA256: sealed.sha256)
+            return sealed.peerCheck
+        }
+        try verify(file, expectedSHA256: executableSHA256)
+        return false
     }
 
     /// A passing full hash is remembered per path for the process lifetime —

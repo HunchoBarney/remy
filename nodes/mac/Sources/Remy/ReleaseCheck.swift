@@ -80,11 +80,32 @@ enum ReleaseCheck {
 
     /// The dylib and the helper Remy loads and starts, under this signature.
     private static func bundled() {
-        guard let resources = Bundle.main.resourceURL else { return report("bundle", false, "no Resources") }
-        let vosk = resources.appending(path: "Vosk/libvosk.dylib").path
-        report("vosk", dlopen(vosk, RTLD_NOW | RTLD_LOCAL) != nil, FileManager.default.fileExists(atPath: vosk) ? "libvosk loads" : "libvosk missing")
+        guard let executable = CuaDependency.bundledExecutable else { return report("bundle", false, "no Resources") }
+        do {
+            try withVerifiedDriver(executable) {
+                let vosk = executable.deletingLastPathComponent().appending(path: "Vosk/libvosk.dylib").path
+                let library = dlopen(vosk, RTLD_NOW | RTLD_LOCAL)
+                report("vosk", library != nil, library == nil ? "libvosk did not load" : "libvosk loads")
+                if let library { dlclose(library) }
+                driverVersion(executable)
+            }
+        } catch {
+            report("bundle", false, "app seal or driver pin verification failed")
+        }
+    }
+
+    static func withVerifiedDriver(
+        _ executable: URL,
+        verify: (URL) throws -> Void = { try CuaDependency.verifyExecutable($0) },
+        check: () -> Void
+    ) throws {
+        try verify(executable)
+        check()
+    }
+
+    private static func driverVersion(_ executable: URL) {
         let driver = Process()
-        driver.executableURL = resources.appending(path: "cua-driver")
+        driver.executableURL = executable
         driver.arguments = ["--version"]
         driver.standardOutput = FileHandle.nullDevice
         driver.standardError = FileHandle.nullDevice

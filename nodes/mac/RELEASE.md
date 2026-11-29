@@ -208,9 +208,19 @@ auto-updating, but not notarized. What changes for testers:
 `make app` stays unhardened until this passes on a Developer ID build
 installed from the DMG; then make `HARDENED_RUNTIME=1` the default.
 
+For the Dec 2/3 device session, test an isolated `HARDENED_RUNTIME=1`
+build first, then repeat with `REMY_CUA_PEER_CHECK=1` after its release pin
+is approved. Separately try
+`REMY_STRICT_LIBRARY_VALIDATION=1` without the self-signed host's
+compatibility exception. If signing without a Team ID prevents the host
+from loading its own frameworks, keep strict mode off until Developer ID
+signing is available.
+
 1. `--release-check` passes.
 2. The wake word and a Live conversation (microphone: Vosk and WebRTC).
-3. A command that clicks or types (Accessibility through cua-driver).
+3. A command that clicks or types and captures its window (Accessibility
+   and Screen Recording through cua-driver). Verify proxy startup and
+   that the daemon exits on liveness EOF.
 4. A command that scripts an app: Spotify, Notes or System Events (Apple
    Events). The first time, macOS asks whether Remy may control it.
 5. A calendar, reminder and contact lookup (EventKit, Contacts).

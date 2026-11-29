@@ -7,6 +7,19 @@
 set -euo pipefail
 
 APP="$1"
+HARDENED_RUNTIME="${HARDENED_RUNTIME:-0}"
+REMY_STRICT_LIBRARY_VALIDATION="${REMY_STRICT_LIBRARY_VALIDATION:-0}"
+case "$HARDENED_RUNTIME:$REMY_STRICT_LIBRARY_VALIDATION" in
+    0:0|1:0|1:1) ;;
+    *) echo "sign-app: expected 0 or 1; strict library validation requires HARDENED_RUNTIME=1" >&2; exit 1 ;;
+esac
+CUA_FETCH="$(cd "$(dirname "$0")/../ThirdParty/Cua" && pwd)/fetch.sh"
+CUA_DRIVER="$APP/Contents/Resources/cua-driver"
+if [ "${REMY_CUA_PEER_CHECK:-0}" = 1 ] && [ "$HARDENED_RUNTIME" != 1 ]; then
+    echo "sign-app: the Cua peer-check build requires the hardened runtime" >&2
+    exit 1
+fi
+"$CUA_FETCH" --verify-executable "$CUA_DRIVER"
 IDENTITY_NAME="Jarvis Local Dev"
 # The identity's name before the product rename. A Mac that already has it
 # keeps signing with it: a new certificate changes the designated
@@ -117,7 +130,6 @@ echo "sign-app: signing with '$SIGN'"
 # gets --options runtime and the entitlements in scripts/release/entitlements
 # (a secure timestamp too under a Developer ID), nested bundles are signed
 # innermost first, and the app is sealed without --deep.
-HARDENED_RUNTIME="${HARDENED_RUNTIME:-0}"
 ENTITLEMENTS="$(cd "$(dirname "$0")" && pwd)/release/entitlements"
 EXECUTABLE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Contents/Info.plist")"
 developer_id=0
@@ -131,12 +143,11 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The entitlements plist one executable gets under the hardened runtime, or
-# nothing. Without a Developer ID there is no team for library validation to
-# match, so an executable would be refused the app's own dylibs and
-# frameworks: those builds also disable library validation.
+# Without a Team ID, only executables that load non-system libraries need
+# the library-validation exception. The host loads Vosk via dlopen as well
+# as its frameworks; the strict opt-in tests it without the exception.
 entitlements_for() {
-    local file="$1" base="" out
+    local file="$1" base="" out linked dlv=0
     [ "$HARDENED_RUNTIME" = 1 ] || return 0
     case "$(file -b "$file")" in *executable*) ;; *) return 0 ;; esac
     case "$file" in
@@ -144,12 +155,24 @@ entitlements_for() {
         */Resources/cua-driver) base="$ENTITLEMENTS/cua-driver.entitlements" ;;
     esac
     out="$work/$(printf '%s' "$file" | shasum | cut -c1-16).entitlements"
+    if [ "$developer_id" != 1 ]; then
+        if [ "$file" = "$EXECUTABLE" ]; then
+            if [ "$REMY_STRICT_LIBRARY_VALIDATION" = 0 ]; then dlv=1; fi
+        else
+            linked="$(otool -L "$file")" || return 1
+            if awk '/^[[:space:]]/ && NF && $1 !~ /^\/(System\/|usr\/lib\/)/ { found=1 } END { exit !found }' <<<"$linked"; then
+                dlv=1
+            fi
+        fi
+    fi
     if [ -n "$base" ]; then
         cp "$base" "$out"
-    else
+    elif [ "$dlv" = 1 ]; then
         printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict/></plist>' > "$out"
+    else
+        return 0
     fi
-    if [ "$developer_id" != 1 ]; then
+    if [ "$dlv" = 1 ]; then
         entitle "$out" com.apple.security.cs.disable-library-validation
     fi
     echo "$out"
@@ -164,11 +187,16 @@ entitle() {
 # executable's entitlements.
 sign() {
     local path="$1" target="$1" entitlements
+    local identifier=()
     case "$path" in
         *.app|*.xpc) target="$path/Contents/MacOS/$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$path/Contents/Info.plist" 2>/dev/null || true)" ;;
     esac
     entitlements="$(entitlements_for "$target")"
-    codesign --force --sign "$SIGN" ${runtime[@]+"${runtime[@]}"} ${entitlements:+--entitlements "$entitlements"} "$path" || {
+    if [ "$path" = "$CUA_DRIVER" ]; then
+        "$CUA_FETCH" --verify-executable "$path"
+        identifier=(--identifier cua-driver)
+    fi
+    codesign --force --sign "$SIGN" ${runtime[@]+"${runtime[@]}"} ${identifier[@]+"${identifier[@]}"} ${entitlements:+--entitlements "$entitlements"} "$path" || {
         echo "sign-app: could not sign $path" >&2
         return 1
     }
@@ -220,6 +248,10 @@ fi
 
 /usr/libexec/PlistBuddy -c "Delete :RemyCuaDriverSHA256" "$APP/Contents/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :RemyCuaDriverSHA256 string $(shasum -a 256 "$APP/Contents/Resources/cua-driver" | cut -d' ' -f1)" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Delete :RemyCuaPeerCheck" "$APP/Contents/Info.plist" 2>/dev/null || true
+if [ "${REMY_CUA_PEER_CHECK:-0}" = 1 ]; then
+    /usr/libexec/PlistBuddy -c "Add :RemyCuaPeerCheck bool true" "$APP/Contents/Info.plist"
+fi
 if [ "$HARDENED_RUNTIME" = 1 ]; then
     sign "$APP"
 else

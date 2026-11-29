@@ -9,8 +9,9 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${REMY_EVAL_HOME:-$HOME/remy-eval}"
 APP="$OUT/Remy Eval.app"
 cd "$HERE"
-[ -d build/vendor/WebRTC/LiveKitWebRTC.xcframework ] || python3 -I ThirdParty/WebRTC/fetch.py build/vendor/WebRTC
-[ -x build/vendor/cua-driver ] || ThirdParty/Cua/fetch.sh build/vendor
+export REMY_CUA_PEER_CHECK=0 REMY_STRICT_LIBRARY_VALIDATION=0
+python3 -I ThirdParty/WebRTC/fetch.py build/vendor/WebRTC
+ThirdParty/Cua/fetch.sh build/vendor
 if [ "${1:-}" = --bundle-only ]; then :
 elif [ -n "${SWIFT_BUILD_LOCK:-}" ]; then /usr/bin/lockf -k "$SWIFT_BUILD_LOCK" swift build --product Remy; else swift build --product Remy; fi
 rm -rf "$APP"

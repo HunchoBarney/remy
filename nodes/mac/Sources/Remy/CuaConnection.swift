@@ -202,10 +202,7 @@ actor CuaConnection {
         guard process == nil, !initialized else {
             throw DriverConnectionError.remote("Cua connection already started.")
         }
-        let expected = executable == CuaDependency.bundledExecutable
-            ? (CuaDependency.bundledSHA256 ?? CuaDependency.executableSHA256)
-            : CuaDependency.executableSHA256
-        try CuaDependency.verify(executable, expectedSHA256: expected)
+        try CuaDependency.verifyExecutable(executable)
         boundSocket = socket
         do {
             try await startProxy(socket: socket)

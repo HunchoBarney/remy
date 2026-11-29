@@ -13,7 +13,14 @@ SHA256="1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
 TOOLS="c37679f98d9121981cf7b2d18592fdc8b44931bffa604acf10c9e11791b6222e  bin/generate_keys
 43c249771bafc3aa581228abae00731a012d324691b8292860896635050be76b  bin/sign_update"
 
-verified() { [ -d "$1" ] && (cd "$1" && printf '%s\n' "$TOOLS" | shasum -a 256 -c --status -); }
+verified() (
+    [ -d "$1" ] && [ ! -L "$1" ] && cd "$1" || return 1
+    [ -d bin ] && [ ! -L bin ] || return 1
+    for tool in bin/generate_keys bin/sign_update; do
+        [ -f "$tool" ] && [ ! -L "$tool" ] && [ -x "$tool" ] || return 1
+    done
+    printf '%s\n' "$TOOLS" | shasum -a 256 -c --status -
+)
 
 if verified "$DEST"; then exit 0; fi
 
