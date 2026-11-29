@@ -176,8 +176,9 @@ export class RemyClient {
     this.listeners.forEach((listener) => listener())
   }
 
-  send(message: Write, target = message.type === "open" ? "open" : undefined) {
+  send(message: Write, target?: string) {
     const id = message.id ?? nextId()
+    if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)
       if (message.type === "billing.open") this.billingPending.set(id, message.action)

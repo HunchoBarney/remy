@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { Ellipsis, Keyboard, Mic } from "lucide-react"
-import { toast } from "sonner"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -24,6 +23,7 @@ export function Chat() {
   const anchor = useRef<{ top: number; height: number } | null>(null)
   const last = turns[turns.length - 1]?.id
   const [doomed, setDoomed] = useState<string | null>(null)
+  const sections = new Set<string>()
 
   useLayoutEffect(() => {
     const el = scroller.current
@@ -80,19 +80,21 @@ export function Chat() {
                 {turns.map((turn, i) => {
                   const newDay = i === 0 || dayLabel(turns[i - 1].at) !== dayLabel(turn.at)
                   const newConversation = i === 0 || turns[i - 1].conversation !== turn.conversation
+                  const continued = sections.has(turn.conversation)
+                  sections.add(turn.conversation)
                   return (
                     <Fragment key={turn.id}>
                       {newConversation && (
                         <li className="group/conv flex items-center justify-center gap-1 pt-2 pb-1 text-[11.5px] font-medium text-faint">
-                          <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}{turn.conversation.startsWith("mac-local-") ? " · This session" : ""}</span>
-                          <DropdownMenu>
+                          <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}{turn.conversation.startsWith("mac-local-") ? " · This session" : continued ? " · Continued" : ""}</span>
+                          {!continued && <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button size="icon-xs" variant="ghost" aria-label="Conversation options" className="size-5 rounded-full text-faint opacity-0 transition-opacity group-hover/conv:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><Ellipsis /></Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="center">
                               <DropdownMenuItem variant="destructive" onSelect={() => setDoomed(turn.conversation)}>Delete this conversation</DropdownMenuItem>
                             </DropdownMenuContent>
-                          </DropdownMenu>
+                          </DropdownMenu>}
                         </li>
                       )}
                       <motion.li initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
@@ -147,14 +149,13 @@ export function Chat() {
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this conversation?</AlertDialogTitle>
-            <AlertDialogDescription>{doomed?.startsWith("mac-local-") ? "This conversation is only on this Mac." : "Remy also forgets what it learned from it."}</AlertDialogDescription>
+            <AlertDialogDescription>{doomed?.startsWith("mac-local-") ? "This conversation is only on this Mac." : "Deletes all saved messages in this conversation and what Remy learned from them. Session-only messages stay."}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction variant="destructive" onClick={() => {
               if (!doomed) return
               client.send({ type: "history.delete", conversation: doomed }, "global")
-              if (!doomed.startsWith("mac-local-")) toast("Conversation deleted")
             }}>Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

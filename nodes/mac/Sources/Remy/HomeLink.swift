@@ -180,7 +180,10 @@ final class HomeLink {
                 turn(id: id, who: "you", text: request.text, at: request.at, via: "typed", conversation: conversation),
                 turn(id: id + ".remy", who: "remy", text: text, at: now, conversation: conversation),
             ]
-            if sessionChat.count == 100 { sessionChat.removeFirst() }
+            if sessionChat.count == 100 {
+                let evicted = sessionChat.removeFirst()
+                window.send(["type": "history.deleted", "turns": evicted.turns.compactMap { $0["id"] as? String }])
+            }
             sessionChat.append((conversation, turns))
             for turn in turns { window.send(["type": "turn", "turn": turn]) }
             return
