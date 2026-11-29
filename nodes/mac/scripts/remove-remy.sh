@@ -33,7 +33,14 @@ reset_permissions=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --yes) assume_yes=1 ;;
-        --app) app="$2"; shift ;;
+        --app)
+            if [ -z "${2:-}" ]; then
+                echo "remove-remy: --app requires a path" >&2
+                exit 2
+            fi
+            app="$2"
+            shift
+            ;;
         --bundle-id) bundle_id="$2"; shift ;;
         --after-quit) after_quit="$2"; shift ;;
         --reset-permissions) reset_permissions=1 ;;
@@ -48,17 +55,23 @@ if [ -z "$after_quit" ] && [ -z "$app" ]; then
         if [ -x "$candidate/Contents/MacOS/Remy" ]; then app="$candidate"; break; fi
     done
 fi
-if [ -n "$bundle_id" ]; then
-    BUNDLE_ID="$bundle_id"
-elif [ -n "$app" ] && [ -f "$app/Contents/Info.plist" ]; then
-    BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
+if [ -n "$bundle_id" ] && [ "$bundle_id" != "$BUNDLE_ID" ]; then
+    echo "remove-remy: refusing to remove another app's data ($bundle_id)" >&2
+    exit 2
+fi
+if [ -n "$app" ]; then
+    if [ ! -f "$app/Contents/MacOS/Remy" ] || [ ! -x "$app/Contents/MacOS/Remy" ] ||
+        ! app_bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" ||
+        [ "$app_bundle_id" != "$BUNDLE_ID" ]; then
+        echo "remove-remy: $app is not the Remy app ($BUNDLE_ID)" >&2
+        exit 2
+    fi
 fi
 
 library="$home/Library"
 data_paths=(
     "$library/Logs/Remy"
     "$library/Application Support/Remy"
-    "$library/Application Support/Jarvis"
     "$library/Caches/$BUNDLE_ID"
     "$library/HTTPStorages/$BUNDLE_ID"
     "$library/HTTPStorages/$BUNDLE_ID.binarycookies"
@@ -90,7 +103,7 @@ else
         for _ in $(seq 60); do pid_alive "$running" || break; sleep 0.5; done
         if pid_alive "$running"; then kill -TERM "$running" 2>/dev/null || true; sleep 2; fi
     fi
-    if [ -n "$app" ] && [ -x "$app/Contents/MacOS/Remy" ]; then
+    if [ -n "$app" ]; then
         # Login item, Keychain items and the move to the Trash.
         "$app/Contents/MacOS/Remy" --remove-remy || echo "remove-remy: the app could not finish its part (see above)" >&2
     else

@@ -318,7 +318,7 @@ enum CuaPolicy {
     /// driver's own data.
     static var supportDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Jarvis", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/Remy", isDirectory: true)
     }
 
     /// Where the daemon-facing consent state lives. Agent cua children
