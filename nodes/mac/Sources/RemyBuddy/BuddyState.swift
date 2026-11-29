@@ -4,7 +4,7 @@ public enum BuddyState: Equatable, Sendable {
     case listening
     case thinking
     case acting(device: String, app: String, step: String)
-    case confirm(prompt: String)
+    case confirm(prompt: String, id: String)
     case done
     case error(String?)
 }

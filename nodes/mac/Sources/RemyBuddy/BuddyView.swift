@@ -28,7 +28,7 @@ struct MarkView: View {
         case .listening: "Listening"
         case .thinking: "Thinking"
         case let .acting(device, app, step): app.isEmpty ? "\(step) on \(device)" : "\(step), in \(app) on \(device)"
-        case let .confirm(prompt): "Asking: \(prompt)"
+        case let .confirm(prompt, _): "Asking: \(prompt)"
         case .done: "Done"
         case let .error(message): message ?? "Something went wrong"
         }
@@ -172,24 +172,24 @@ struct CardView: View {
                             .contentTransition(.opacity)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    stopButton
+                    stopButton()
                 }
                 .padding(.leading, 13)
                 .padding(.trailing, 8)
                 .padding(.vertical, 8)
                 .glassEffect(.regular, in: .rect(cornerRadius: 17))
-            case let .confirm(prompt):
+            case let .confirm(prompt, id):
                 VStack(alignment: .leading, spacing: 10) {
                     Text(prompt)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 6) {
-                        stopButton
+                        stopButton(id)
                         Spacer(minLength: 6)
-                        Button("Not now") { model.onDecline?() }
+                        Button("Not now") { model.onDecline?(id) }
                             .buttonStyle(BuddyButtonStyle())
-                        Button("Approve") { model.onApprove?() }
+                        Button("Approve") { model.onApprove?(id) }
                             .buttonStyle(BuddyButtonStyle(prominent: true))
                     }
                 }
@@ -208,8 +208,8 @@ struct CardView: View {
         }
     }
 
-    private var stopButton: some View {
-        Button { model.onStop?() } label: {
+    private func stopButton(_ id: String? = nil) -> some View {
+        Button { model.onStop?(id) } label: {
             Label("Stop", systemImage: "stop.fill")
                 .labelStyle(.titleAndIcon)
                 .imageScale(.small)

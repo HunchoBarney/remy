@@ -22,17 +22,17 @@ public final class RemyBuddy {
         set { model.level = min(max(newValue, 0), 1) }
     }
 
-    public var onApprove: (() -> Void)? {
+    public var onApprove: ((String) -> Void)? {
         get { model.onApprove }
         set { model.onApprove = newValue }
     }
 
-    public var onDecline: (() -> Void)? {
+    public var onDecline: ((String) -> Void)? {
         get { model.onDecline }
         set { model.onDecline = newValue }
     }
 
-    public var onStop: (() -> Void)? {
+    public var onStop: ((String?) -> Void)? {
         get { model.onStop }
         set { model.onStop = newValue }
     }

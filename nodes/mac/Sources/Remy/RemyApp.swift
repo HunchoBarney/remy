@@ -56,6 +56,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var brain = BrainLink(tools: tools)
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     private let buddy = RemyBuddy()
+    private let buddyConfirmation = BuddyConfirmation()
+    private var buddyStatus: RemyState = .idle
     private lazy var home = HomeLink(brain: brain)
     private let nextEvent = NextEventItem()
     private let place = MacPlace.shared
@@ -102,6 +104,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if up {
                 self?.hasConnected = true
             }
+            if !up { self?.buddyConfirmation.clear() }
             self?.refreshMenuStatus()
             self?.home.connected(up)
             if !up {
@@ -119,6 +122,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object)
                 || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
+            if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
         }
         wireOnboarding()
@@ -140,7 +144,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !self.paused, !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
             self.home.replied(id: id, text: text, state: state)
             guard !self.paused else { return }
-            self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
+            self.show(state == "confirm" ? .idle : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
@@ -166,9 +170,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.buddy.level = self.buddy.state == .listening ? level : 0
             self.onboarding.level = self.buddy.level
         }
-        buddy.onStop = { [weak self] in self?.stopRun() }
-        buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
-        buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
+        buddyConfirmation.onChange = { [weak self] in self?.refreshBuddy() }
+        buddy.onStop = { [weak self] id in
+            if let id {
+                self?.answerBuddy(id: id, yes: false, stop: true)
+            } else {
+                self?.stopRun()
+            }
+        }
+        buddy.onApprove = { [weak self] id in self?.answerBuddy(id: id, yes: true) }
+        buddy.onDecline = { [weak self] id in self?.answerBuddy(id: id, yes: false) }
         buddy.onClick = { [weak self] in self?.home.window.show() }
         if !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey) { buddy.show() }
         home.ask = { [weak self] id, text, receipt in self?.route(id: id, text: text, receipt: receipt) }
@@ -482,10 +493,15 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func show(_ state: RemyState) {
-        buddy.state = state
+        buddyStatus = state
+        refreshBuddy()
         home.show(state)
         if !paused { eyes.follow(state) }
         onboarding.voiceChanged(state)
+    }
+
+    private func refreshBuddy() {
+        buddy.state = buddyConfirmation.current.map { .confirm(prompt: $0.prompt, id: $0.id) } ?? buddyStatus
         refreshMenuStatus()
     }
 
@@ -851,9 +867,18 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return (result, said)
     }
 
-    /// The buddy's Approve and Decline, and Home's Allow and Not now, answer
-    /// the brain's question as if spoken.
-    private func answer(_ text: String, id: String = "buddy-" + UUID().uuidString) {
+    private func answerBuddy(id: String, yes: Bool, stop: Bool = false) {
+        guard !paused, !held, brain.connected, buddyConfirmation.beginAnswer(id: id) else { return }
+        let request = "buddy-" + UUID().uuidString
+        if yes { LocalConsent.shared.tapped(run: request) }
+        brain.forward(["type": "confirm.answer", "id": id, "yes": yes, "request": request]) { [weak self] in
+            self?.buddyConfirmation.answerFailed(id: id)
+        }
+        if stop { stopRun() }
+    }
+
+    /// The fallback for Home connected to a brain that doesn't send confirmations itself.
+    private func answer(_ text: String, id: String) {
         guard !paused else { return }
         show(.thinking)
         brain.request(id: id, text: text)
