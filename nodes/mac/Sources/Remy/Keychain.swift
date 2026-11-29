@@ -37,8 +37,8 @@ enum Keychain {
             if let value = itemRead(account) { return value }
             guard let legacy = toolRead(account) else { return nil }
             let enabled = Bundle.main.object(forInfoDictionaryKey: "RemyMigrateLegacyKeychain") as? Bool == true
-            migrateLegacy(legacy, teamID: teamID, enabled: enabled, add: {
-                itemWrite(account, $0, replacing: false)
+            migrateLegacy(legacy, teamID: teamID, enabled: enabled, withoutUI: withoutKeychainUI, add: {
+                itemAdd(account, Data($0.utf8))
             }, readBack: {
                 itemRead(account)
             }, removeLegacy: {
@@ -50,9 +50,11 @@ enum Keychain {
 
     static func migrateLegacy(
         _ value: String, teamID: String?, enabled: Bool,
+        withoutUI: (() -> Bool) -> Bool,
         add: (String) -> Bool, readBack: () -> String?, removeLegacy: () -> Void
     ) {
-        guard enabled, let teamID, !teamID.isEmpty, add(value), readBack() == value else { return }
+        guard enabled, let teamID, !teamID.isEmpty,
+              withoutUI({ add(value) && readBack() == value }) else { return }
         removeLegacy()
     }
 
@@ -99,32 +101,32 @@ enum Keychain {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard withoutKeychainUI({ SecItemCopyMatching(query as CFDictionary, &result) }) == errSecSuccess,
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
         return value
     }
 
-    private static func itemWrite(_ account: String, _ value: String, replacing: Bool = true) -> Bool {
+    private static func itemWrite(_ account: String, _ value: String, replacing: Bool) -> Bool {
         guard !value.isEmpty else { return false }
         let data = Data(value.utf8)
         if replacing {
-            let status = withoutKeychainUI {
-                SecItemUpdate(itemQuery(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-            }
+            let status = SecItemUpdate(itemQuery(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
             guard status == errSecItemNotFound else { return status == errSecSuccess }
         }
+        return itemAdd(account, data)
+    }
+
+    private static func itemAdd(_ account: String, _ data: Data) -> Bool {
         var item = itemQuery(account)
         item[kSecValueData as String] = data
         item[kSecAttrLabel as String] = "Remy"
-        return withoutKeychainUI { SecItemAdd(item as CFDictionary, nil) } == errSecSuccess
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    private static func withoutKeychainUI(_ operation: () -> OSStatus) -> OSStatus {
+    private static func withoutKeychainUI(_ operation: () -> Bool) -> Bool {
         var allowed: DarwinBoolean = false
-        let status = SecKeychainGetUserInteractionAllowed(&allowed)
-        guard status == errSecSuccess else { return status }
-        let disabled = SecKeychainSetUserInteractionAllowed(false)
-        guard disabled == errSecSuccess else { return disabled }
+        guard SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess,
+              SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return false }
         defer { SecKeychainSetUserInteractionAllowed(allowed.boolValue) }
         return operation()
     }
