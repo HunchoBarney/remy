@@ -77,6 +77,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = UserDefaults.standard.bool(forKey: RemyApp.pausedKey)
+    /// Signed out from Home's Settings: the microphone stays closed until the brain takes this Mac again.
+    private var signedOutHere = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
@@ -94,6 +96,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if up {
                 self?.hasConnected = true
                 self?.needsSignIn = false
+                if self?.signedOutHere == true {
+                    self?.signedOutHere = false
+                    self?.startVoice()
+                }
             }
             self?.refreshMenuStatus()
             self?.home.connected(up)
@@ -228,7 +234,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.setNative = { [weak self] key, on in
             guard let self else { return }
             switch key {
-            case .login: try? OpenAtLogin.set(on)
+            case .login:
+                if OpenAtLogin.state == .approvalRequired { OpenAtLogin.openApprovalSettings() } else { try? OpenAtLogin.set(on) }
             case .crashReports: self.setCrashReports(on)
             case .floating:
                 UserDefaults.standard.set(!on, forKey: Self.buddyHiddenKey)
@@ -312,8 +319,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// `listen` arms the microphone again once it's signed in, after a sign-out closed it.
-    private func showSignIn(listen: Bool = false) {
+    private func showSignIn() {
         askedToSignIn = true
         needsSignIn = true
         onboarding.finish()
@@ -325,20 +331,24 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.askedToSignIn = false
             guard !self.paused else { return }
             self.brain.start()
-            if listen { self.startVoice() }
         }
     }
 
-    /// Home's Settings → Sign Out: the brain signs this Mac out, then its token goes and the microphone closes until
-    /// it signs in again. Its device key stays, so its invite can sign it back in (docs/node-protocol.md).
+    /// Home's Settings → Sign Out: the brain signs this Mac out, then its token goes, its local work stops and the
+    /// microphone stays closed until the brain takes it again after a sign-in. Its device key stays, so its invite can
+    /// sign it back in (docs/node-protocol.md).
     private func signOut() async -> Account.SignOut {
         let result = await Account.signOut()
         guard result == .signedOut else { return result }
         Services.forgetInstallToken()
-        brain.stopRun()
+        signedOutHere = true
         voice.disarm()
+        cancelLocalWork("You signed out before this request finished.")
+        brain.stopRun()
+        sentToBrain.removeAll()
+        local.removeAll()
         show(.idle)
-        showSignIn(listen: true)
+        showSignIn()
         return result
     }
 
@@ -360,7 +370,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The one place the microphone opens: never while paused, signed out of
     /// this Mac, or with Listen for "Hey Remy" off.
     private func startVoice() {
-        guard !paused, movedSignInMessage == nil else { return }
+        guard !paused, movedSignInMessage == nil, !signedOutHere else { return }
         guard wake.on else { return show(.idle) }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             standbyIssue = "Microphone access needed"
@@ -522,15 +532,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             voice.disarm()
             place.stop()
             eyes.pause()
-            LocalConsent.shared.clear()
-            laneGeneration += 1
-            let pending = laneTasks
-            laneTasks.removeAll()
-            for (id, lane) in pending {
-                lane.cancel()
-                home.replied(id: id, text: "Remy paused before this request finished.", state: "error", onMac: true)
-            }
-            tools.stopLocalWork()
+            cancelLocalWork("Remy paused before this request finished.")
             brain.stop(pausing: true)
             sentToBrain.removeAll()
             local.removeAll()
@@ -542,6 +544,19 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             startServices()
             refreshMenuStatus()
         }
+    }
+
+    /// Stops every request running on this Mac, telling Home why.
+    private func cancelLocalWork(_ why: String) {
+        LocalConsent.shared.clear()
+        laneGeneration += 1
+        let pending = laneTasks
+        laneTasks.removeAll()
+        for (id, lane) in pending {
+            lane.cancel()
+            home.replied(id: id, text: why, state: "error", onMac: true)
+        }
+        tools.stopLocalWork()
     }
 
     private func refreshPauseMenu() {

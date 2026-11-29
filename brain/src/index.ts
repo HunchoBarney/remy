@@ -17,7 +17,7 @@ import { ApprovalKeys, fingerprint } from "./approval-keys.ts";
 import { billingAccounts, billingAction, billingEnabled, BillingHandoffs, type BillingAction, type BillingResult, billingSession, billingSite, type BillingView, fetchBilling, type Offer } from "./billing.ts";
 import { DeviceKeys, type ProofPurpose, type SentProof } from "./device-keys.ts";
 import { OwnerPasskeys } from "./passkeys.ts";
-import { admin, type AdminVia, api, type ApiDeps, relinkOpen, revokeAll } from "./api.ts";
+import { admin, type AdminVia, api, type ApiDeps, finishSignOut, relinkOpen, revokeAll } from "./api.ts";
 import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
@@ -282,6 +282,8 @@ const MEMORY_PAGE = 200;
 const CALENDAR_DAYS = 7;
 /** How often the Directory drops request rollups past their 30 days. */
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
+/** How soon the Directory's alarm retries a sign-out that didn't finish. */
+const SIGN_OUT_RETRY_MS = 60 * 1000;
 /** A run with no finished step for this long is shown as stuck. */
 const STUCK_MS = 90_000;
 /** How many feed items one feed.draft drafts. */
@@ -309,7 +311,7 @@ const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perM
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
-const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
+const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
 export function limitKey(ip: string): string {
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
@@ -644,9 +646,16 @@ export class Directory extends DurableObject<Env> {
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
   }
 
-  /** Once a day while any request rollup is kept, drops what is past its 30 days (src/requests.ts). */
+  /**
+   * Once a day while any request rollup is kept, drops what is past its 30 days (src/requests.ts); and every minute while
+   * a Mac's sign-out hasn't finished, finishes it (src/api.ts finishSignOut).
+   */
   async alarm(): Promise<void> {
-    if (this.requests.prune()) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+    const deps = this.deps();
+    let pending = false;
+    for (const install of this.accounts.signOuts()) if (!(await finishSignOut(deps, install))) pending = true;
+    const kept = this.requests.prune();
+    if (pending || kept) await this.ctx.storage.setAlarm(Date.now() + (pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS));
   }
 
   milestone(home: string, kind: Milestone): void {
@@ -683,6 +692,10 @@ export class Directory extends DurableObject<Env> {
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
       installSignedOut: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install),
+      retrySignOuts: async () => {
+        const at = await this.ctx.storage.getAlarm();
+        if (at === null || at > Date.now() + SIGN_OUT_RETRY_MS) await this.ctx.storage.setAlarm(Date.now() + SIGN_OUT_RETRY_MS);
+      },
       links: this.links,
       askJoin: (ask) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(this.offer(ask)),
       setPlan: (id, plan) => {

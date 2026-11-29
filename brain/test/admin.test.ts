@@ -79,6 +79,12 @@ test("KAR-269: the dashboard's BrainAdmin binding serves /admin as the binding a
   assert.deepEqual(reached, ["admin binding /admin/owner-code", "fetch /v1/feedback"]);
 });
 
+test("KAR-351: the Worker sends a Mac's sign-out to the Directory", async () => {
+  const { env: bound, reached } = env(() => true);
+  assert.equal((await worker.fetch(from("/v1/account/sign-out"), bound)).status, 200);
+  assert.deepEqual(reached, ["fetch /v1/account/sign-out"]);
+});
+
 test("V-04: only the Worker marks a connection keyed; a client's own x-remy-device-keyed never reaches the home", async () => {
   for (const keyed of [false, true]) {
     let reached: Request | undefined;

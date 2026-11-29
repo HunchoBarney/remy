@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts.ts";
-import { api, type ApiDeps } from "../src/api.ts";
+import { api, type ApiDeps, finishSignOut } from "../src/api.ts";
 import { ApprovalKeys } from "../src/approval-keys.ts";
 import { DEVICE_KEY, DEVICE_PROOF, DeviceKeys, type ProofPurpose, proofMessage } from "../src/device-keys.ts";
 import { sha256 } from "../src/homes.ts";
@@ -27,6 +27,7 @@ function brain() {
   const closed: string[][] = [];
   let canRevoke = true;
   let closeFails = false;
+  let retries = 0;
   const admission = {
     getInstall: async ({ tokenHash }: { tokenHash: string }) => ({ ok: true, installID: tokenHash, tier: null, plan: null, revoked: revoked.has(tokenHash), trialEndsAt: null }),
     revoke: async ({ tokenHash }: { tokenHash: string }) => {
@@ -35,7 +36,10 @@ function brain() {
       revoked.add(tokenHash);
       return { ok: true };
     },
-    setTier: async () => ({ ok: true }),
+    setTier: async (ref: string | { tokenHash: string }, tier: string) => {
+      calls.push(`tier ${(typeof ref === "string" ? await sha256(ref) : ref.tokenHash).slice(0, 6)} ${tier}`);
+      return { ok: true };
+    },
   };
   const deps: ApiDeps = {
     checkInstall: async (sent) => (revoked.has(await sha256(sent)) ? 401 : 200), accounts: new Accounts(sql), devices: new DeviceKeys(sql),
@@ -45,6 +49,7 @@ function brain() {
       if (closeFails) throw new Error("home unreachable");
       closed.push([home, install]);
     },
+    retrySignOuts: async () => { retries++; },
   };
   const call = async (method: string, path: string, sent: string, init: { body?: unknown; headers?: Record<string, string> } = {}) => {
     const reply = await api(new Request(`https://brain${path}`, {
@@ -62,7 +67,7 @@ function brain() {
     call("POST", "/v1/account/redeem", sent, { body: { code }, ...(key ? { headers: await proof(sent, key, "redeem") } : {}) });
   const signOut = async (sent: string, key?: Enclave, init: { body?: unknown; purpose?: ProofPurpose } = {}) =>
     call("POST", "/v1/account/sign-out", sent, { body: init.body, ...(key ? { headers: await proof(sent, key, init.purpose ?? "sign_out") } : {}) });
-  return { sql, deps, call, redeem, signOut, calls, closed,
+  return { sql, deps, call, redeem, signOut, calls, closed, retries: () => retries,
     age: (install: string) => sql.exec("UPDATE homes SET at = ? WHERE install = ?", Date.now() - 2 * 86_400_000, install),
     allowRevoke: (allowed: boolean) => { canRevoke = allowed; },
     failClose: (fails: boolean) => { closeFails = fails; } };
@@ -142,8 +147,8 @@ test("when jarvis-keys can't revoke the token, nothing is signed out and a retry
   assert.equal(deps.accounts.home(install), null);
 });
 
-test("once the token is revoked a failure closing its sockets still signs it out, and a retry reads unknown_install", async () => {
-  const { deps, redeem, signOut, failClose } = brain();
+test("once the token is revoked, a sign-out whose home can't close its sockets stays pending and the alarm finishes it", async () => {
+  const { deps, redeem, signOut, failClose, closed, retries } = brain();
   const sam = await deps.accounts.invite({});
   const mac = await enclave();
   await redeem(token(1), sam.code, mac);
@@ -152,15 +157,59 @@ test("once the token is revoked a failure closing its sockets still signs it out
   assert.deepEqual(await signOut(token(1), mac), { status: 200, body: { signed_out: true } });
   assert.equal(deps.accounts.home(install), null);
   assert.equal(deps.devices.key(install), null);
+  assert.deepEqual(deps.accounts.signingOut(install)?.home, sam.account.id, "still pending, without the bearer");
+  assert.equal(retries(), 1, "the alarm was asked to finish it");
   assert.deepEqual(await signOut(token(1), mac), { status: 401, body: { error: "unknown_install" } });
+  assert.equal(await finishSignOut(deps, install), false, "the home is still out of reach");
+  failClose(false);
+  assert.equal(await finishSignOut(deps, install), true);
+  assert.deepEqual(closed, [[sam.account.id, install]]);
+  assert.equal(deps.accounts.signingOut(install), null);
+  assert.deepEqual(deps.accounts.signOuts(), []);
 });
 
-test("the signed-out Mac redeems its spent invite again from a new token with the same key, and no other device can", async () => {
-  const { sql, deps, redeem, signOut } = brain();
+test("a sign-out whose request died before the revoke is revoked and finished by the alarm, and waits while jarvis-keys is down", async () => {
+  const { deps, redeem, calls, closed, allowRevoke } = brain();
+  const sam = await deps.accounts.invite({});
+  const mac = await enclave();
+  await redeem(token(1), sam.code, mac);
+  const install = await sha256(token(1));
+  assert.ok(deps.accounts.beginSignOut(install, deps.devices.key(install)));
+  assert.equal(deps.accounts.beginSignOut(install, deps.devices.key(install)), false, "one sign-out at a time");
+  assert.deepEqual(await deps.accounts.relinkCode(install, mac.header), { error: "no_account" }, "it can't re-link meanwhile");
+  calls.length = 0;
+  allowRevoke(false);
+  assert.equal(await finishSignOut(deps, install), false);
+  assert.equal(deps.accounts.home(install), sam.account.id, "nothing leaves before the token is revoked");
+  allowRevoke(true);
+  assert.equal(await finishSignOut(deps, install), true);
+  assert.deepEqual(calls, [`revoke ${install.slice(0, 6)}`, `revoke ${install.slice(0, 6)}`]);
+  assert.equal(deps.accounts.home(install), null);
+  assert.deepEqual(closed, [[sam.account.id, install]]);
+});
+
+test("without the jarvis-keys binding a sign-out is refused and nothing changes", async () => {
+  const { deps, redeem, signOut } = brain();
+  const sam = await deps.accounts.invite({});
+  const mac = await enclave();
+  await redeem(token(1), sam.code, mac);
+  deps.admission = undefined;
+  assert.deepEqual(await signOut(token(1), mac), { status: 503, body: { error: "unavailable" } });
+  assert.equal(deps.accounts.home(await sha256(token(1))), sam.account.id);
+  assert.deepEqual(deps.accounts.signOuts(), []);
+});
+
+test("the signed-out Mac redeems its spent invite again from a new token with the same key, no other device can, and a linked peer keeps everything", async () => {
+  const { sql, deps, redeem, signOut, calls } = brain();
   const sam = await deps.accounts.invite({ name: "Sam" });
   const mac = await enclave();
   await redeem(token(1), sam.code, mac);
+  const peer = await sha256(token(9));
+  const peerKey = await enclave();
+  sql.exec("INSERT INTO homes (install, home, at) VALUES (?, ?, ?)", peer, sam.account.id, Date.now());
+  assert.ok(deps.devices.register(peer, peerKey.header));
   assert.equal((await signOut(token(1), mac)).status, 200);
+  calls.length = 0;
   assert.deepEqual(await redeem(token(2), sam.code), { status: 410, body: { error: "used_up" } }, "no proof");
   assert.deepEqual(await redeem(token(3), sam.code, await enclave()), { status: 410, body: { error: "used_up" } }, "a leaked code on another device");
   const back = await redeem(token(4), sam.code, mac);
@@ -168,6 +217,9 @@ test("the signed-out Mac redeems its spent invite again from a new token with th
   assert.equal(deps.accounts.home(await sha256(token(4))), sam.account.id);
   assert.deepEqual(await redeem(token(5), sam.code, mac), { status: 410, body: { error: "used_up" } }, "spent again once it's used");
   assert.equal(sql.exec("SELECT COUNT(*) AS n FROM sign_out_rearms").toArray()[0]?.n, 0);
+  assert.equal(deps.accounts.home(peer), sam.account.id, "the linked peer stays in the home");
+  assert.equal(deps.devices.key(peer), peerKey.header, "with its key");
+  assert.ok(!calls.includes(`tier ${peer.slice(0, 6)} none`), "and its grant");
 });
 
 test("the re-armed invite lapses after 24 hours", async () => {
@@ -191,5 +243,6 @@ test("a keyless Mac that signs out leaves its invite spent and its unused re-lin
   assert.ok("code" in issued);
   assert.deepEqual(await signOut(token(1)), { status: 200, body: { signed_out: true } });
   assert.equal((await redeem(token(2), issued.code, mac)).status, 400, "the re-link code is gone");
+  assert.deepEqual(await deps.accounts.relinkCode(install, mac.header), { error: "no_account" }, "and none comes after");
   assert.deepEqual(await redeem(token(3), sam.code, mac), { status: 410, body: { error: "used_up" } });
 });

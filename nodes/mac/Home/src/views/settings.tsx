@@ -227,6 +227,7 @@ function Permissions() {
   const client = useClient()
   const { settings } = useRemyState()
   const [asked, setAsked] = useState<string[]>([])
+  useEffect(() => setAsked([]), [settings])
   if (!settings) return null
   const list = [...settings.apps, ...(settings.eyes?.on ? [{ app: "Camera", granted: settings.eyes.camera === "allowed" }] : [])]
   const missing = list.filter((p) => !p.granted).length
@@ -397,7 +398,7 @@ function General() {
       <Group title="Startup">
         <Row label="Open at login" hint={login === "approval" ? "Waiting for your OK in System Settings → General → Login Items." : undefined}>
           {login === "approval" ? (
-            <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "open", target: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" }, "settings")}>Open Login Items…</Button>
+            <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => set("login", true)}>Open Login Items…</Button>
           ) : (
             <Switch checked={login === "on"} onCheckedChange={(on) => set("login", on)} aria-label="Open at login" />
           )}

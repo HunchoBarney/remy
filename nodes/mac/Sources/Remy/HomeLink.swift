@@ -292,8 +292,8 @@ final class HomeLink {
             Task {
                 switch await signOut?() ?? .failed {
                 case .signedOut:
-                    signedIn = nil
                     ok(id)
+                    forgetHome()
                     window.close()
                 case .ownerHome:
                     window.send(["type": "error", "id": id, "error": "This is the owner's Mac. Remove it from the dashboard instead."])
@@ -399,6 +399,20 @@ final class HomeLink {
             signedIn = named
             settingsChanged()
         }
+    }
+
+    /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
+    private func forgetHome() {
+        signedIn = nil
+        sessionChat = []
+        made = []
+        runs = [:]
+        runOrder = []
+        typed = []
+        asked = [:]
+        question = nil
+        place = nil
+        features = nil
     }
 
     private func make(_ message: [String: Any]) {

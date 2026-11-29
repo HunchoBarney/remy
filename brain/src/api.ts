@@ -35,6 +35,8 @@ export interface ApiDeps {
   signOut?(home: string): Promise<void>;
   /** Closes one install's sockets in its home (4003) after it signed itself out, and drops its push token and tools there. */
   installSignedOut?(home: string, install: string): Promise<void>;
+  /** Has the Directory's alarm finish sign-outs that are still pending (finishSignOut) in a minute. */
+  retrySignOuts?(): Promise<void>;
   /** Tells a home that bind-owner added an install to it, of the kind it was registered as if any. */
   added?(home: string, install: string, kind: Kind | null): Promise<void>;
   /** Device links (src/links.ts): a 6-character code a signed-in device minted, redeemed where an invite would be. */
@@ -160,6 +162,29 @@ async function relink(deps: ApiDeps, install: string, code: NonNullable<Awaited<
 export function relinkOpen(until: string | undefined, keysRequired = false, now = Date.now()): boolean {
   const cutoff = until ? Date.parse(until) : NaN;
   return !keysRequired && cutoff > now && cutoff <= now + 7 * 86_400_000;
+}
+
+/**
+ * Finishes an install's own sign-out once its token is revoked, revoking it first when `revoked` is false (an alarm
+ * resuming one whose request didn't finish). Each step is safe to run again, and the sign-out is dropped only once its
+ * home has closed the install's sockets; false while it's still pending.
+ */
+export async function finishSignOut(deps: ApiDeps, install: string, revoked = false): Promise<boolean> {
+  const pending = deps.accounts.signingOut(install);
+  if (!pending) return true;
+  if (!revoked && (!deps.admission || (await revokeAll(deps.admission, [install])))) return false;
+  deps.accounts.leave(install);
+  deps.devices.forget([install]);
+  await dropApprovals(deps, [install]);
+  try {
+    await deps.installSignedOut?.(pending.home, install);
+  } catch {
+    console.error(JSON.stringify({ event: "sign_out_close_failed", install: install.slice(0, 12) }));
+    return false;
+  }
+  deps.accounts.signedOut(install);
+  console.log(JSON.stringify({ event: "account_signed_out", install: install.slice(0, 12) }));
+  return true;
 }
 
 /** Drops installs' approval keys, and tells the owner's devices when that locked his home. */
@@ -291,21 +316,24 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       return account ? json({ account, device_key: deps.devices.key(install) ? "registered" : "none" }) : error(404, "no_account");
     }
     case "POST /v1/account/sign-out": {
+      if (!deps.admission) return error(503, "unavailable");
       const home = deps.accounts.home(install);
       if (!home || !deps.accounts.account(install)) return error(403, "no_account");
       if (home === OWNER) return error(409, "owner_home");
       const checked = await deps.devices.check(install, "sign_out", sentProof(request), deps.deviceKeysRequired ?? false);
       if ("refused" in checked) return error(401, checked.refused);
-      if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
-      deps.accounts.signOut(install, deps.devices.key(install));
-      deps.devices.forget([install]);
-      await dropApprovals(deps, [install]);
+      if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
+      if (!deps.accounts.beginSignOut(install, deps.devices.key(install))) return error(409, "signing_out");
       try {
-        await deps.installSignedOut?.(home, install);
+        await deps.retrySignOuts?.();
       } catch {
-        console.error(JSON.stringify({ event: "sign_out_close_failed", install: install.slice(0, 12) }));
+        console.error(JSON.stringify({ event: "sign_out_retry_unscheduled", install: install.slice(0, 12) }));
       }
-      console.log(JSON.stringify({ event: "account_signed_out", install: install.slice(0, 12) }));
+      if (await revokeAll(deps.admission, [install])) {
+        deps.accounts.abandonSignOut(install);
+        return error(502, "keys_unavailable");
+      }
+      await finishSignOut(deps, install, true);
       return json({ signed_out: true });
     }
     case "POST /v1/account/redeem": {
