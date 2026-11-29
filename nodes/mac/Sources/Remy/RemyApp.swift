@@ -58,6 +58,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let buddy = RemyBuddy()
     private let buddyConfirmation = BuddyConfirmation()
     private var buddyStatus: RemyState = .idle
+    private var relinkTask: Task<Void, Never>?
     private lazy var home = HomeLink(brain: brain)
     private let nextEvent = NextEventItem()
     private let place = MacPlace.shared
@@ -343,10 +344,22 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// A keyless install moves onto a token its device key signed in (`Relink`), then reconnects with it.
     private func relinkIfNeeded() {
-        Task {
-            guard await Relink.runIfNeeded(code: { [weak self] in await self?.brain.relinkCode() }) else { return }
-            brain.stop()
-            if !paused, !held { brain.start() }
+        guard relinkTask == nil else { return }
+        relinkTask = Task { [weak self] in
+            defer { self?.relinkTask = nil }
+            var backoff = 60
+            while let self, brain.connected, !paused, !held {
+                switch await Relink.runIfNeeded(code: { [weak self] in await self?.brain.relinkCode() ?? .retry }) {
+                case .adopted:
+                    brain.stop()
+                    if !paused, !held { brain.start() }
+                    return
+                case .none: return
+                case .retry:
+                    do { try await Task.sleep(for: .seconds(backoff)) } catch { return }
+                    backoff = min(backoff * 2, 600)
+                }
+            }
         }
     }
 
