@@ -14,6 +14,12 @@ const mac = (options: Partial<NodeLink> = {}): NodeLink => ({
   ...options,
 });
 
+function getTool(agent: ReturnType<typeof buildAgent>, name: string) {
+  const found = agent.tools.find((tool) => tool.name === name);
+  assert.ok(found?.type === "function", name);
+  return found;
+}
+
 function fixture(request: string, options: Partial<NodeLink> = {}, limit?: string, others: NodeLink[] = [], pending?: Pick<Turn, "pending" | "pendingToken">) {
   const turn = new Turn(mac(options), request);
   turn.others = others;
@@ -96,11 +102,6 @@ test("phone-only intents and the approved second turn retain the phone at 32", a
     },
   });
   const input = JSON.stringify({ action: "tap", text: "Confirm" });
-  const getTool = (agent: typeof ask.agent, name: string) => {
-    const found = agent.tools.find((tool) => tool.name === name);
-    assert.ok(found?.type === "function", name);
-    return found;
-  };
   await getTool(ask.agent, "phone").invoke({} as never, input);
   assert.equal(ask.turn.consent, "Press Confirm on the iPhone?");
   assert.ok(ask.turn.abort.signal.aborted);
@@ -117,5 +118,37 @@ test("phone-only intents and the approved second turn retain the phone at 32", a
   assert.equal(yes.agent.tools.length, 32);
   assert.deepEqual(calls.map(({ name, args }) => [name, args.approval]), [
     ["phone_tap", undefined], ["phone_tap", "fixture-consent"],
+  ]);
+});
+
+test("an unrelated unpaired TV does not displace a Mac batch when the owner says yes", async () => {
+  const input = JSON.stringify({ steps: [{ action: "click" }] });
+  const question = "Run the fixture batch?";
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const ask = fixture("Run the fixture batch", {
+    tvPaired: false,
+    async call(name, args) {
+      calls.push({ name, args });
+      return { ok: false, consent: question, consent_token: "fixture-batch" };
+    },
+  });
+  await getTool(ask.agent, "run_steps").invoke({} as never, input);
+  assert.equal(ask.turn.consent, question);
+  assert.ok(!ask.agent.tools.some((t) => t.name === "tv"));
+
+  const yes = fixture("yes", {
+    tvPaired: false, phone: true,
+    async call(name, args) {
+      calls.push({ name, args });
+      return { ok: true, text: "Done" };
+    },
+  }, undefined, [], { pending: ask.turn.consent, pendingToken: ask.turn.consentToken });
+  assert.equal(yes.agent.tools.length, 32);
+  assert.ok(cua.every((name) => yes.agent.tools.some((tool) => tool.name === name)));
+  assert.ok(!yes.agent.tools.some((tool) => tool.name === "web_search" || tool.name === "recall"));
+  assert.match(String(await getTool(yes.agent, "confirm_pending").invoke({} as never, "{}")), /^Approved:/);
+  await getTool(yes.agent, "run_steps").invoke({} as never, input);
+  assert.deepEqual(calls.map(({ name, args }) => [name, args.approval]), [
+    ["run_steps", undefined], ["run_steps", "fixture-batch"],
   ]);
 });
