@@ -14,9 +14,10 @@ const mac = (options: Partial<NodeLink> = {}): NodeLink => ({
   ...options,
 });
 
-function fixture(request: string, options: Partial<NodeLink> = {}, limit?: string, others: NodeLink[] = []) {
+function fixture(request: string, options: Partial<NodeLink> = {}, limit?: string, others: NodeLink[] = [], pending?: Pick<Turn, "pending" | "pendingToken">) {
   const turn = new Turn(mac(options), request);
   turn.others = others;
+  Object.assign(turn, pending);
   let body: { tools: { type: string; name?: string }[] } | undefined;
   const client = keysClient({ KEYS_URL: "https://keys.invalid", KEYS_TOKEN: "fixture", KEYS: { async fetch(request: Request) {
     body = await request.json();
@@ -28,13 +29,13 @@ function fixture(request: string, options: Partial<NodeLink> = {}, limit?: strin
     });
   } } } as Parameters<typeof keysClient>[0]);
   const agent = buildAgent(client, "gpt-6.2-sol", turn, { RESPONSES_MAX_TOOLS: limit }, "UTC", {} as never, {} as never, {} as never, {} as never);
-  return { agent, body: () => body };
+  return { agent, turn, body: () => body };
 }
 
-test("Screen Recording and legacy TV hello stay within the gateway budget and finish the turn", async (t) => {
+test("Screen Recording and unpaired TV stay within the gateway budget and finish the turn", async (t) => {
   const log = t.mock.method(console, "log", () => {});
   const request = "Open the project in the browser";
-  const { agent, body } = fixture(request);
+  const { agent, body } = fixture(request, { tvPaired: false });
   assert.equal((await run(agent, request)).finalOutput, "Done.");
   assert.equal(body()?.tools.length, 32);
   assert.ok(body()?.tools.some((tool) => tool.type === "computer"));
@@ -48,16 +49,19 @@ test("Screen Recording and legacy TV hello stay within the gateway budget and fi
 });
 
 test("explicit TV and saved TV survive overflow; the config can retain the full catalog", () => {
-  const named = fixture("Turn off the TV");
+  const named = fixture("Turn off the TV", { tvPaired: false });
+  const streaming = fixture("Open YouTube Kids");
   const paired = fixture("Open the browser", { phone: true, tvPaired: true }, "33");
   const headroom = fixture("Open the browser", {}, "128");
-  for (const { agent } of [named, paired, headroom]) {
+  for (const { agent } of [named, paired, headroom, streaming]) {
     assert.ok(agent.tools.some((tool) => tool.name === "tv"));
     assert.match(String(agent.instructions), /His TV \(/);
   }
   assert.equal(named.agent.tools.length, 32);
   assert.equal(paired.agent.tools.length, 33);
-  assert.ok(!paired.agent.tools.some((tool) => tool.name === "phone"));
+  assert.ok(paired.agent.tools.some((tool) => tool.name === "phone"));
+  assert.ok(!streaming.agent.tools.some((tool) => tool.name === "run_steps"));
+  assert.equal(streaming.agent.tools.length, 32);
   assert.equal(headroom.agent.tools.length, 33);
 });
 
@@ -76,4 +80,42 @@ test("overflow keeps the selected remote device and the consent tool", () => {
 test("invalid limits fall back to 32 and a small configured limit stays bounded", () => {
   for (const bad of ["0", "-2", "3.5", "bad"]) assert.equal(fixture("Open the browser", {}, bad).agent.tools.length, 32);
   assert.deepEqual(fixture("Open the browser", {}, "1").agent.tools.map((t) => t.name), ["confirm_pending"]);
+});
+
+test("phone-only intents and the approved second turn retain the phone at 32", async () => {
+  const unpaired = { phone: true, tvPaired: false };
+  const codeRequest = fixture("Read my GitHub code from Authenticator", unpaired);
+  assert.ok(codeRequest.agent.tools.some((tool) => tool.name === "phone"));
+
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const ask = fixture("Tap Confirm in the fixture app", {
+    ...unpaired,
+    async call(name, args) {
+      calls.push({ name, args });
+      return { ok: false, consent: "Press Confirm on the iPhone?", consent_token: "fixture-consent" };
+    },
+  });
+  const input = JSON.stringify({ action: "tap", text: "Confirm" });
+  const getTool = (agent: typeof ask.agent, name: string) => {
+    const found = agent.tools.find((tool) => tool.name === name);
+    assert.ok(found?.type === "function", name);
+    return found;
+  };
+  await getTool(ask.agent, "phone").invoke({} as never, input);
+  assert.equal(ask.turn.consent, "Press Confirm on the iPhone?");
+  assert.ok(ask.turn.abort.signal.aborted);
+
+  const yes = fixture("yes", {
+    ...unpaired,
+    async call(name, args) {
+      calls.push({ name, args });
+      return { ok: true, text: "Confirmed" };
+    },
+  }, undefined, [], { pending: ask.turn.consent, pendingToken: ask.turn.consentToken });
+  assert.match(String(await getTool(yes.agent, "confirm_pending").invoke({} as never, "{}")), /^Approved:/);
+  await getTool(yes.agent, "phone").invoke({} as never, input);
+  assert.equal(yes.agent.tools.length, 32);
+  assert.deepEqual(calls.map(({ name, args }) => [name, args.approval]), [
+    ["phone_tap", undefined], ["phone_tap", "fixture-consent"],
+  ]);
 });

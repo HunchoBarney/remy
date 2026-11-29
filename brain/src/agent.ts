@@ -635,14 +635,15 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const limit = Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_RESPONSES_MAX_TOOLS;
   let offeredTools = tools;
   if (tools.length > limit) {
-    const phoneRequested = phone && /\b(?:iPhone|phone)\b/i.test(turn.request);
-    const tvRequested = tv && /\b(?:TV|television|Roku|Chromecast|Netflix|Hulu|Prime Video)\b|\bDisney\+/i.test(turn.request);
+    const unpairedTV = tv && turn.node.tvPaired === false && !turn.pending
+      && !/\b(?:TV|television|Roku|Chromecast|Netflix|YouTube|Hulu|Prime Video)\b|\bDisney\+/i.test(turn.request);
+    const batch = passthrough.find((t) => t.name === "run_steps");
     const priority = [
       ...fixed.filter((t) => t.name === "confirm_pending"),
-      ...elsewhere, ...(turn.screens ? [turn.screens] : []),
-      ...(phoneRequested ? [phone] : []), ...(tv && (tvRequested || turn.node.tvPaired) ? [tv] : []),
-      ...tools.filter((t) => t !== phone && t !== tv),
-      ...(phone ? [phone] : []), ...(tv ? [tv] : []),
+      ...elsewhere, ...(turn.screens ? [turn.screens] : []), ...(phone ? [phone] : []),
+      ...(tv && !unpairedTV ? [tv] : []),
+      ...tools.filter((t) => t !== phone && t !== tv && t !== batch),
+      ...(batch ? [batch] : []), ...(unpairedTV ? [tv] : []),
     ];
     const keep = new Set([...new Set(priority)].slice(0, limit));
     offeredTools = tools.filter((t) => keep.has(t));
