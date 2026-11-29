@@ -634,9 +634,11 @@ export function createApp(deps: Deps) {
       try {
         await next();
       } finally {
+        const returnedResponse = c.get("returnedResponse");
         await ledger.charge({
           installID: result.installID, cents: c.get("spentCents") - reserveCents, now: admittedAt, live, inFlight, slot: slot?.id,
-          returnedResponse: c.get("returnedResponse"),
+          returnedResponse: returnedResponse && result.comparisonGeneration !== undefined
+            ? { ...returnedResponse, generation: result.comparisonGeneration } : undefined,
         });
       }
     })();

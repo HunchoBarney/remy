@@ -1168,11 +1168,11 @@ describe("reservations", () => {
       tokenHash: hashed(a.token), route: "responses", reserveCents: 0, limits: h.config.limits, now: h.now(),
       inFlight: crypto.randomUUID(),
     });
-    expect(admit()).toEqual({ installID: a.installID });
-    expect(admit()).toEqual({ installID: a.installID });
+    expect(admit()).toEqual({ installID: a.installID, comparisonGeneration: 1 });
+    expect(admit()).toEqual({ installID: a.installID, comparisonGeneration: 1 });
     expect(admit()).toMatchObject({ code: "too_many_in_flight" });
     h.advance(10 * 60_000 + 1);
-    expect(admit()).toEqual({ installID: a.installID });
+    expect(admit()).toEqual({ installID: a.installID, comparisonGeneration: 1 });
   });
 
   it("settles a Responses call in waitUntil, so a client that hangs up can't skip settlement", async () => {
@@ -2520,6 +2520,16 @@ describe("brain admin interface (KAR-213)", () => {
 describe("prompt-cache comparisons (KAR-371)", () => {
   const responseID = (n: number) => `resp_${n.toString(16).padStart(48, "0")}`;
   const request = (id: unknown) => ({ ...sol, prompt_cache_options: { comparison_response_id: id } });
+  const seed = async (h: ReturnType<typeof harness>, token: string, n: number) => {
+    h.setReply(() => Response.json({ id: responseID(n), usage: {} }));
+    expect((await h.request("/v1/responses", { token, body: sol })).status).toBe(200);
+    h.setReply(() => Response.json({ usage: {} }));
+  };
+  const compare = async (h: ReturnType<typeof harness>, token: string, n: number, owned: boolean) => {
+    const response = await h.request("/v1/responses", { token, body: request(responseID(n)) });
+    expect(response.status).toBe(owned ? 200 : 400);
+    if (!owned) expect((await body(response)).error.code).toBe("comparison_not_owned");
+  };
 
   it("accepts a comparison to the same install's earlier response and passes diagnostics through unchanged", async () => {
     const h = harness();
@@ -2610,6 +2620,86 @@ describe("prompt-cache comparisons (KAR-371)", () => {
     expect(response.status).toBe(400);
     expect((await body(response)).error.code).toBe("comparison_not_owned");
     expect(h.calls).toHaveLength(1);
+  });
+
+  it("clears history on a Google account change or sign-out, not on idempotent updates", async () => {
+    const h = harness();
+    const { installID, token } = await h.signedIn();
+    h.local.setTier({ installID, tier: "developer" });
+    await seed(h, token, 1);
+    h.link(installID);
+    await compare(h, token, 1, true);
+    h.link(installID, "google:other");
+    h.local.setAccountTier({ email: "other@example.com", tier: "jarvis" });
+    await compare(h, token, 1, false);
+    await seed(h, token, 2);
+    expect((await h.request("/v1/account/sign-out", { token })).status).toBe(200);
+    await compare(h, token, 2, false);
+    await seed(h, token, 3);
+    expect((await h.request("/v1/account/sign-out", { token })).status).toBe(200);
+    await compare(h, token, 3, true);
+  });
+
+  it.each([false, true])("clears history on real brain account changes (billing link: %s)", async (billingLink) => {
+    const h = harness();
+    const { installID, token } = await h.signedIn();
+    const set = (account: string | null) => h.local.setTier({ installID, tier: "developer", account });
+    await seed(h, token, 1);
+    if (billingLink) {
+      expect(h.local.linkBillingInstall({ installID, account: "acct_a" })).toBe(true);
+      expect(h.db.prepare("SELECT id_hash FROM response_comparisons").all()).toEqual([]);
+    }
+    expect(set("acct_a")).toBe(true);
+    await compare(h, token, 1, false);
+    await seed(h, token, 2);
+    expect(h.local.linkBillingInstall({ installID, account: "acct_a" })).toBe(true);
+    expect(h.local.linkBillingInstall({ installID, account: "acct_b" })).toBe("linked_to_account");
+    expect(set("acct_a")).toBe(true);
+    await compare(h, token, 2, true);
+    expect(set("acct_b")).toBe(true);
+    await compare(h, token, 2, false);
+    await seed(h, token, 3);
+    expect(set(null)).toBe(true);
+    await compare(h, token, 3, false);
+  });
+
+  it.each(["account", "revocation"] as const)("settles but doesn't remember an in-flight response after %s transition and reversal", async (change) => {
+    const h = harness();
+    const { installID, token } = await h.signedIn();
+    await seed(h, token, 1);
+    let release!: (reply: Response) => void;
+    h.setReply(() => new Promise((resolve) => { release = resolve; }));
+    const pending = h.request("/v1/responses", { token, body: sol });
+    await vi.waitFor(() => expect(h.calls).toHaveLength(2));
+    expect(h.local.usage(h.now()).globalCents).toBe(5);
+    if (change === "account") {
+      h.link(installID, "google:other");
+      h.link(installID);
+    } else {
+      expect((await h.admin(`/admin/installs/${installID}/revoke`)).status).toBe(200);
+      expect((await h.admin(`/admin/installs/${installID}/revoke`)).status).toBe(200);
+      expect((await h.admin(`/admin/installs/${installID}/restore`)).status).toBe(200);
+    }
+    release(Response.json({ id: responseID(2), usage: { input_tokens: 10_000, output_tokens: 1000 } }));
+    expect((await pending).status).toBe(200);
+    expect(h.local.usage(h.now()).globalCents).toBe(3);
+    expect(h.db.prepare("SELECT id FROM in_flight").all()).toEqual([]);
+    expect(h.db.prepare("SELECT id_hash FROM response_comparisons").all()).toEqual([]);
+    h.setReply(() => Response.json({ usage: {} }));
+    await compare(h, token, 1, false);
+    await compare(h, token, 2, false);
+    await seed(h, token, 3);
+    await compare(h, token, 3, true);
+  });
+
+  it("reclaims expired hashes across installs on a new response without the cron", async () => {
+    const h = harness();
+    const old = await h.signedIn();
+    const next = await h.signedIn();
+    await seed(h, old.token, 1);
+    h.advance(3_600_000);
+    await seed(h, next.token, 2);
+    expect(h.db.prepare("SELECT id_hash FROM response_comparisons").all()).toEqual([{ id_hash: hashed(responseID(2)) }]);
   });
 
   it("keeps only the newest 64 IDs per install, including when responses share a timestamp", async () => {

@@ -102,7 +102,8 @@ ID gets 400 `field_not_allowed`. A valid ID must be one of the last 64 the
 Worker returned to that install within an hour, or it gets 400
 `comparison_not_owned` before any provider call or charge. The Worker
 stores response IDs only as hashes and forwards OpenAI's
-`prompt_cache_diagnostics` unchanged.
+`prompt_cache_diagnostics` unchanged. A change to the install's linked
+account or a revoke clears its comparison history.
 
 Errors are `{ "error": { "code", "message" } }`, with `Retry-After` on 429
 and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
