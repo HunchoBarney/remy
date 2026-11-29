@@ -38,7 +38,10 @@ public final class RemyBuddy {
     }
 
     /// A press that moved the mark less than 4 points: a click, not a drag.
-    public var onClick: (() -> Void)?
+    public var onClick: (() -> Void)? {
+        get { model.onOpenHome }
+        set { model.onOpenHome = newValue }
+    }
 
     private let model: BuddyModel
     private let defaults: UserDefaults

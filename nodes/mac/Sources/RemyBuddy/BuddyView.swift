@@ -20,6 +20,18 @@ struct MarkView: View {
             .accessibilityElement()
             .accessibilityLabel("Remy")
             .accessibilityValue(description)
+            .accessibilityActions {
+                Button("Open Home") { model.onOpenHome?() }
+                switch model.state {
+                case let .confirm(_, id):
+                    Button("Approve") { model.onApprove?(id) }
+                    Button("Not now") { model.onDecline?(id) }
+                    Button("Stop") { model.onStop?(id) }
+                case .acting:
+                    Button("Stop") { model.onStop?(nil) }
+                default: EmptyView()
+                }
+            }
     }
 
     private var description: String {

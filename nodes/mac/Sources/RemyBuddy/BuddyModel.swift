@@ -48,6 +48,7 @@ final class BuddyModel {
     @ObservationIgnored var onApprove: ((String) -> Void)?
     @ObservationIgnored var onDecline: ((String) -> Void)?
     @ObservationIgnored var onStop: ((String?) -> Void)?
+    @ObservationIgnored var onOpenHome: (() -> Void)?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var blinker: Task<Void, Never>?
 

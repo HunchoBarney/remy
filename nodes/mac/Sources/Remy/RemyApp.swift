@@ -74,6 +74,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hasConnected = false
     private var standbyIssue: String?
     private lazy var pauseItem = NSMenuItem(title: "Pause Remy", action: #selector(togglePause), keyEquivalent: "")
+    private let approvalPrompt = NSMenuItem()
+    private lazy var approvalActions = [
+        menuItem("Approve", #selector(approveBuddyFromMenu(_:))),
+        menuItem("Not now", #selector(declineBuddyFromMenu(_:))),
+        menuItem("Stop", #selector(stopBuddyFromMenu(_:))),
+    ]
+    private let approvalDivider = NSMenuItem.separator()
     private let wake = ListenForWake()
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
@@ -527,6 +534,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         connectionLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(connectionLine)
+        approvalPrompt.isEnabled = false
+        for row in [approvalPrompt] + approvalActions + [approvalDivider] {
+            row.isHidden = true
+            menu.addItem(row)
+        }
         recoveryItem.isHidden = true
         menu.addItem(recoveryItem)
         menu.addItem(.separator())
@@ -627,6 +639,18 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         refreshMenuStatus()
         showEyesMenu()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        let question = buddyConfirmation.current
+        approvalPrompt.title = question?.prompt ?? ""
+        approvalPrompt.isHidden = question == nil
+        approvalDivider.isHidden = question == nil
+        for action in approvalActions {
+            action.isHidden = question == nil
+            action.representedObject = question?.id
+        }
     }
 
     /// Recalibrate shows only while eyes are on and the camera is allowed and there.
@@ -877,6 +901,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if stop { stopRun() }
     }
 
+    @objc private func approveBuddyFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        answerBuddy(id: id, yes: true)
+    }
+
+    @objc private func declineBuddyFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        answerBuddy(id: id, yes: false)
+    }
+
+    @objc private func stopBuddyFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        answerBuddy(id: id, yes: false, stop: true)
+    }
+
     /// The fallback for Home connected to a brain that doesn't send confirmations itself.
     private func answer(_ text: String, id: String) {
         guard !paused else { return }
@@ -897,6 +936,8 @@ extension RemyApp: NSMenuItemValidation {
             return state != .unavailable
         case #selector(toggleCrashReports): item.state = UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey) ? .on : .off
         case #selector(checkForUpdates): return updates.canCheckForUpdates
+        case #selector(approveBuddyFromMenu(_:)), #selector(declineBuddyFromMenu(_:)), #selector(stopBuddyFromMenu(_:)):
+            return !paused && !held && brain.connected && buddyConfirmation.current != nil
         case #selector(stopRun): return !paused
         default: break
         }
