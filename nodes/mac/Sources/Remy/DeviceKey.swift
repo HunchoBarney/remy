@@ -26,6 +26,11 @@ enum DeviceKey {
         try await headers("redeem", token: token)
     }
 
+    /// Headers for POST /v1/account/sign-out with `token`, this Mac's install token.
+    static func signOutHeaders(token: String) async throws -> [String: String] {
+        try await headers("sign_out", token: token)
+    }
+
     /// Headers for the /v1/node upgrade with `token`, the install token the socket carries.
     static func connectHeaders(token: String) async throws -> [String: String] {
         try await headers("node", token: token)
@@ -41,7 +46,7 @@ enum DeviceKey {
         KeyFingerprint.of(encodedKey: keyHeader)
     }
 
-    /// The text a proof signs: `remy-device-v1\n<node|redeem>\n<nonce>\n<install sha256>`.
+    /// The text a proof signs: `remy-device-v1\n<node|redeem|sign_out>\n<nonce>\n<install sha256>`.
     static func message(_ purpose: String, nonce: String, token: String) -> Data {
         let install = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
         return Data("remy-device-v1\n\(purpose)\n\(nonce)\n\(install)".utf8)

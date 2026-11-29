@@ -29,6 +29,11 @@ enum Services {
         return try await task.value
     }
 
+    /// Signed out: the next use registers a new token. The device key stays, so this Mac can sign back in.
+    @MainActor static func forgetInstallToken() {
+        Keychain.delete(installAccount)
+    }
+
     private static func register() async throws -> String {
         let token = try await mintToken()
         Keychain.write(installAccount, token)

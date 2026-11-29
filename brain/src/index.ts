@@ -682,6 +682,7 @@ export class Directory extends DurableObject<Env> {
       signOut: async (home) => { await this.env.HOME.get(this.env.HOME.idFromName(home)).signOut(); },
       added: (home, install, kind) => this.env.HOME.get(this.env.HOME.idFromName(home)).deviceAdded(install, kind),
       reverify: (home, install, retired) => this.env.HOME.get(this.env.HOME.idFromName(home)).reverify(install, retired),
+      installSignedOut: (home, install) => this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install),
       links: this.links,
       askJoin: (ask) => this.env.HOME.get(this.env.HOME.idFromName(ask.home)).joinAsk(this.offer(ask)),
       setPlan: (id, plan) => {
@@ -1065,6 +1066,24 @@ export class Home extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) await this.signedOut(ws);
     for (const run of this.runs.values()) run.turn.abort.abort();
     return this.screenSweep();
+  }
+
+  /**
+   * One of the home's installs signed itself out (POST /v1/account/sign-out): its sockets close with 4003, its runs stop,
+   * and its push token, tools and last-seen entry go, as when another device removes it.
+   */
+  async installSignedOut(node: string): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (attached(ws).node !== node) continue;
+      this.dropped(ws);
+      await this.signedOut(ws);
+    }
+    for (const run of this.runs.values()) if (run.node === node) run.turn.abort.abort();
+    const { [node]: _gone, ...kept } = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
+    await this.ctx.storage.put(NODES_SEEN, kept);
+    await this.ctx.storage.delete([toolsKey(node), pushKey(node)]);
+    await this.pushDevices();
+    await this.screenSweep();
   }
 
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */

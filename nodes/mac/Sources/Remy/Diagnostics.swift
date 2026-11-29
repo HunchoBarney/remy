@@ -42,7 +42,7 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
         return urls.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
-    /// Writes "Remy Logs <time>.zip" to the Desktop and shows it in Finder:
+    /// Writes "Remy Logs <time>.zip" to Downloads and shows it in Finder:
     /// a report (version, this launch's logs, MetricKit reports) and the
     /// request log. Nothing is sent; the person reads it and decides.
     @MainActor
@@ -50,7 +50,7 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
         let manager = FileManager.default
         let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
         let folder = manager.temporaryDirectory.appending(path: "Remy Logs \(stamp)", directoryHint: .isDirectory)
-        let zip = manager.homeDirectoryForCurrentUser.appending(path: "Desktop/Remy Logs \(stamp).zip")
+        let zip = manager.homeDirectoryForCurrentUser.appending(path: "Downloads/Remy Logs \(stamp).zip")
         defer { try? manager.removeItem(at: folder) }
         do {
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)

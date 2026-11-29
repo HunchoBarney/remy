@@ -94,7 +94,12 @@ enum Uninstaller {
         remove.keyEquivalent = ""
         confirm.addButton(withTitle: "Cancel")
         guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        remove()
+    }
 
+    /// Removes Remy without asking: Home's Settings asked already.
+    @MainActor
+    static func remove() {
         guard let script = Bundle.main.url(forResource: "remove-remy", withExtension: "sh") else {
             let missing = NSAlert()
             missing.messageText = "This copy of Remy can't remove itself."

@@ -224,6 +224,28 @@ enum Account {
         return status == 404 && reply["error"] as? String == "no_account" ? .signedOut : .unknown
     }
 
+    enum SignOut: Equatable { case signedOut, ownerHome, failed }
+
+    /// The account this install is signed in to, as GET /v1/account names it (`{id, name?}`); nil when it isn't or the brain is out of reach.
+    static func details() async -> [String: Any]? {
+        guard let (status, reply) = await call("v1/account", method: "GET"), status == 200 else { return nil }
+        return reply["account"] as? [String: Any]
+    }
+
+    /// Signs this install out of its home (POST /v1/account/sign-out, with a sign_out proof when the Secure Enclave can
+    /// give one): the brain revokes its token and unbinds it, and no other device. A token the brain already refuses or
+    /// that's in no home counts as signed out; the owner's Mac is removed from the dashboard instead.
+    static func signOut() async -> SignOut {
+        guard let token = try? await Services.installToken() else { return .failed }
+        let proof = (try? await DeviceKey.signOutHeaders(token: token)) ?? [:]
+        guard let (status, reply) = await call("v1/account/sign-out", method: "POST", headers: proof, token: token) else { return .failed }
+        switch (status, reply["error"] as? String) {
+        case (200, _), (401, "unknown_install"), (403, "no_account"): return .signedOut
+        case (409, "owner_home"): return .ownerHome
+        default: return .failed
+        }
+    }
+
     /// Whether this install is signed in without a registered device key, so it should re-link (`Relink`); false when unsure.
     static func keyless(token: String? = nil) async -> Bool {
         guard let (status, reply) = await call("v1/account", method: "GET", token: token) else { return false }

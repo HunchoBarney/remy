@@ -195,10 +195,9 @@ function seed(now: number) {
       { app: "Calendar", granted: true },
       { app: "Reminders", granted: true },
     ],
-    account: { name: "Karanvir Kang", email: "karanvir.kang@example.com", home: "Karanvir's home", mac: "Karanvir's MacBook Pro" },
+    account: { name: "Karanvir Kang", home: "Karanvir's home", mac: "Karanvir's MacBook Pro" },
     version: { version: "0.1.2", build: "4" },
     login: "on",
-    sounds: false,
     crash_reports: true,
     floating: true,
     menu_events: true,
@@ -925,13 +924,7 @@ export class MockBrain implements Bridge {
       case "settings.set":
         d.settings = { ...d.settings, [message.key]: message.key === "login" ? (message.on ? "on" : "off") : message.on }
         return this.emit({ type: "settings", settings: d.settings }, 120)
-      case "update.check": {
-        const version = d.settings.version ?? { version: "0.1.2", build: "4" }
-        d.settings = { ...d.settings, version: { ...version, update: "checking" } }
-        this.emit({ type: "settings", settings: d.settings }, 0)
-        d.settings = { ...d.settings, version: { ...version, update: "current" } }
-        return this.emit({ type: "settings", settings: d.settings }, 1400)
-      }
+      case "update.check":
       case "logs.export":
       case "account.sign_out":
       case "remy.remove":

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import NumberFlow from "@number-flow/react"
 import { ArrowRight, CalendarDays, Camera, Check, Hand, ListChecks, MapPin, Mic, PersonStanding, ScreenShare, WifiOff, Workflow, type LucideIcon } from "lucide-react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -107,7 +107,6 @@ function Account() {
         <span aria-hidden className="grid size-12 shrink-0 place-items-center rounded-full bg-gradient-to-b from-zinc-400 to-zinc-500 text-[17px] font-semibold text-white">{initials(a.name)}</span>
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold tracking-[-0.01em]">{a.name}</p>
-          <p className="truncate text-[12.5px] text-muted-foreground">{a.email}</p>
         </div>
       </div>
       <Group title="Home">
@@ -189,7 +188,6 @@ function Plan() {
 
 function Voice() {
   const client = useClient()
-  const set = useSet()
   const { settings, paused } = useRemyState()
   if (!settings) return null
   return (
@@ -203,9 +201,6 @@ function Voice() {
       <Group title="Voice">
         <Row label="Listen for “Hey Remy”">
           <Switch checked={settings.wake?.on ?? true} onCheckedChange={(on) => client.send({ type: "wake.settings", on }, "settings")} aria-label="Listen for “Hey Remy”" />
-        </Row>
-        <Row label="Sounds" hint="A soft sound when Remy starts and stops listening. Off by default.">
-          <Switch checked={settings.sounds ?? false} onCheckedChange={(on) => set("sounds", on)} aria-label="Sounds" />
         </Row>
         <Row label="Microphone" hint="Remy uses the input chosen in System Settings → Sound."><span className="shrink-0 text-[12px] text-muted-foreground">Mac default</span></Row>
       </Group>
@@ -478,8 +473,6 @@ function About() {
   const { settings } = useRemyState()
   const [feedback, setFeedback] = useState(false)
   const v = settings?.version
-  const update = v?.update
-  const check = () => client.send({ type: "update.check" }, "settings")
   const whatsNew = (v && notes["../../../release-notes/" + v.version + ".md"]?.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2))) ?? []
   return (
     <>
@@ -488,25 +481,7 @@ function About() {
         <p className="mt-3 text-[17px] font-semibold tracking-[-0.01em]">Remy</p>
         {v && <p className="mt-0.5 text-[12px] text-muted-foreground tabular">Version {v.version} ({v.build})</p>}
         <div className="mt-4 grid h-7 place-items-center">
-          <AnimatePresence mode="popLayout" initial={false}>
-            <motion.div key={update ?? "idle"} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15, ease: [0.23, 1, 0.32, 1] }} className="flex items-center gap-2 text-[12.5px]">
-              {update === "checking" ? (
-                <span className="flex items-center gap-1.5 text-muted-foreground"><Spinner className="size-3" /> Checking for updates…</span>
-              ) : update === "current" ? (
-                <>
-                  <span className="flex items-center gap-1 text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime" /> Remy is up to date</span>
-                  <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" onClick={check}>Check Again</Button>
-                </>
-              ) : update === "available" ? (
-                <>
-                  <span>Remy {v?.latest} is ready</span>
-                  <Button size="xs" className="rounded-full px-2.5" onClick={check}>Update…</Button>
-                </>
-              ) : (
-                <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={check}>Check for Updates</Button>
-              )}
-            </motion.div>
-          </AnimatePresence>
+          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => client.send({ type: "update.check" }, "settings")}>Check for Updates</Button>
         </div>
       </div>
       {whatsNew.length > 0 && (

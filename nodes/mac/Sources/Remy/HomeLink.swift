@@ -40,6 +40,15 @@ final class HomeLink {
     var tv: (() -> [String: Any]?)?
     /// Home's TV setup requests: tv.settings, tv.scan, tv.pair, tv.code, tv.cancel and tv.forget.
     var tvRequest: ((_ type: String, _ message: [String: Any]) -> Void)?
+    /// Settings' native part (SettingsSnapshot), and its switches.
+    var native: (() -> SettingsSnapshot)?
+    var setNative: ((SettingsSnapshot.Key, Bool) -> Void)?
+    /// Sparkle's Check for Updates; false when this build has no update feed.
+    var checkUpdates: (() -> Bool)?
+    var exportLogs: (() -> Void)?
+    /// Signs this Mac out, deletes its token and shows sign-in.
+    var signOut: (() async -> Account.SignOut)?
+    var remove: (() -> Void)?
 
     private let brain: BrainLink
     /// Set by the first Home message from the brain: from then on it sends
@@ -57,6 +66,8 @@ final class HomeLink {
     /// opens: a window that was shut, or reopened, would otherwise miss it.
     private(set) var made: [[String: Any]] = []
     private var paused = false
+    /// Who this Mac is signed in as, read from the brain when Home starts.
+    private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
     private let eventKit = HomeEventKit()
     private var range: (from: Int, to: Int)?
@@ -236,6 +247,35 @@ final class HomeLink {
             setWake?(on)
             settingsChanged()
             ok(id)
+        case "settings.set":
+            guard let key = (message["key"] as? String).flatMap(SettingsSnapshot.Key.init(rawValue:)), let on = Self.wakeSetting(message["on"]) else {
+                return window.send(["type": "error", "id": id, "error": "Remy can't change that on this Mac."])
+            }
+            setNative?(key, on)
+            settingsChanged()
+            ok(id)
+        case "update.check":
+            guard checkUpdates?() == true else { return window.send(["type": "error", "id": id, "error": "This copy of Remy can't check for updates."]) }
+            ok(id)
+        case "logs.export":
+            exportLogs?()
+            ok(id)
+        case "account.sign_out":
+            Task {
+                switch await signOut?() ?? .failed {
+                case .signedOut:
+                    signedIn = nil
+                    ok(id)
+                    window.close()
+                case .ownerHome:
+                    window.send(["type": "error", "id": id, "error": "This is the owner's Mac. Remove it from the dashboard instead."])
+                case .failed:
+                    window.send(["type": "error", "id": id, "error": "Couldn't sign out. Check your connection and try again."])
+                }
+            }
+        case "remy.remove":
+            ok(id)
+            remove?()
         case "eyes.calibrate":
             calibrateEyes?()
             ok(id)
@@ -315,6 +355,11 @@ final class HomeLink {
         made.forEach(window.send)
         runOrder.compactMap { runs[$0] }.forEach { window.send($0.merging(["type": "run"]) { $1 }) }
         Task { window.send(["type": "agenda", "items": await agenda()]) }
+        Task {
+            guard let account = await Account.details(), let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
+            signedIn = named
+            settingsChanged()
+        }
     }
 
     private func make(_ message: [String: Any]) {
@@ -350,6 +395,10 @@ final class HomeLink {
         ]
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
         if let tv = tv?() ?? nil { settings["tv"] = tv }
+        if var native = native?() {
+            native.account = signedIn
+            settings.merge(native.fields) { $1 }
+        }
         return settings
     }
 

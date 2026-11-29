@@ -33,6 +33,8 @@ export interface ApiDeps {
   usage?(): unknown;
   /** Signs out the nodes connected to a revoked account's home. */
   signOut?(home: string): Promise<void>;
+  /** Closes one install's sockets in its home (4003) after it signed itself out, and drops its push token and tools there. */
+  installSignedOut?(home: string, install: string): Promise<void>;
   /** Tells a home that bind-owner added an install to it, of the kind it was registered as if any. */
   added?(home: string, install: string, kind: Kind | null): Promise<void>;
   /** Device links (src/links.ts): a 6-character code a signed-in device minted, redeemed where an invite would be. */
@@ -270,7 +272,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
   const { pathname } = new URL(request.url);
   const method = request.method;
   const route = `${method} ${pathname}`;
-  if (!["GET /v1/account", "POST /v1/account/redeem", "POST /v1/device/challenge", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
+  if (!["GET /v1/account", "POST /v1/account/sign-out", "POST /v1/account/redeem", "POST /v1/device/challenge", "POST /v1/feedback", "POST /v1/crash-reports"].includes(route)) return null;
   const token = bearer(request);
   if (!INSTALL_TOKEN.test(token)) return error(401, "unknown_install");
   const install = await sha256(token);
@@ -287,6 +289,24 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     case "GET /v1/account": {
       const account = deps.accounts.account(install);
       return account ? json({ account, device_key: deps.devices.key(install) ? "registered" : "none" }) : error(404, "no_account");
+    }
+    case "POST /v1/account/sign-out": {
+      const home = deps.accounts.home(install);
+      if (!home || !deps.accounts.account(install)) return error(403, "no_account");
+      if (home === OWNER) return error(409, "owner_home");
+      const checked = await deps.devices.check(install, "sign_out", sentProof(request), deps.deviceKeysRequired ?? false);
+      if ("refused" in checked) return error(401, checked.refused);
+      if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
+      deps.accounts.signOut(install, deps.devices.key(install));
+      deps.devices.forget([install]);
+      await dropApprovals(deps, [install]);
+      try {
+        await deps.installSignedOut?.(home, install);
+      } catch {
+        console.error(JSON.stringify({ event: "sign_out_close_failed", install: install.slice(0, 12) }));
+      }
+      console.log(JSON.stringify({ event: "account_signed_out", install: install.slice(0, 12) }));
+      return json({ signed_out: true });
     }
     case "POST /v1/account/redeem": {
       const body = await readJSON(request, JSON_BYTES);
@@ -329,7 +349,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       if (needsRegisteredProof) return error(401, "device_key_required");
       let claimed = false;
       const claim = () => !key || !fresh || (claimed = deps.devices.register(install, key));
-      const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim);
+      const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim, key);
       if (!("account" in redeemed)) return error(redeemed.status, redeemed.error);
       const moved = deps.accounts.relinkRefusal(install);
       if (moved) return error(moved.status, moved.error);

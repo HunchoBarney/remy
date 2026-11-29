@@ -81,12 +81,12 @@ export interface Tv { name: string; host: string; brand?: TvBrand }
 export interface TvSettings { on: boolean; tv?: Tv }
 /** Where a pairing is. The native side keeps re-checking through needs_debugging and waiting_for_allow, so each moves on by itself. */
 export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "needs_code" | "connected" | "failed"
-export interface Account { name: string; email: string; home: string; mac: string }
+export interface Account { name: string; home: string; mac: string }
 /** The installed build and the last update check. */
-export interface AppVersion { version: string; build: string; update?: "checking" | "current" | "available"; latest?: string }
-export type SettingKey = "login" | "sounds" | "crash_reports" | "floating" | "menu_events"
+export interface AppVersion { version: string; build: string }
+export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events"
 /** login is "approval" while macOS still waits for the person's OK in Login Items. */
-export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval"; sounds?: boolean; crash_reports?: boolean; floating?: boolean; menu_events?: boolean }
+export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"

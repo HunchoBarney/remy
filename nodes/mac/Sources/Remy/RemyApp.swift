@@ -4,11 +4,15 @@ import AVFoundation
 import Carbon.HIToolbox
 import os
 import RemyBuddy
+import ServiceManagement
+import SystemConfiguration
 
 @main
 @MainActor
 final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
+    /// Home's Settings → Show Remy on screen, off.
+    private static let buddyHiddenKey = "buddy.hidden"
 
     static func main() {
         #if DEBUG
@@ -137,7 +141,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buddy.onApprove = { [weak self] in self?.answer("Yes, go ahead.") }
         buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
         buddy.onClick = { [weak self] in self?.home.window.show() }
-        buddy.show()
+        if !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey) { buddy.show() }
         home.ask = { [weak self] id, text in self?.route(id: id, text: text) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
@@ -195,6 +199,34 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, on != self.paused else { return }
             self.togglePause()
         }
+        home.native = { [weak self] in
+            SettingsSnapshot(
+                mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
+                version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
+                login: SMAppService.mainApp.status,
+                crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
+                floating: !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey),
+                menuEvents: self?.nextEvent.on ?? true)
+        }
+        home.setNative = { [weak self] key, on in
+            guard let self else { return }
+            switch key {
+            case .login: OpenAtLogin.set(on)
+            case .crashReports: self.setCrashReports(on)
+            case .floating:
+                UserDefaults.standard.set(!on, forKey: Self.buddyHiddenKey)
+                if on { self.buddy.show() } else { self.buddy.hide() }
+            case .menuEvents: self.nextEvent.on = on
+            }
+        }
+        home.checkUpdates = { [weak self] in
+            guard let self, self.updates.available else { return false }
+            self.updates.checkForUpdates()
+            return true
+        }
+        home.exportLogs = { [weak self] in self?.diagnostics.exportLogs() }
+        home.signOut = { [weak self] in await self?.signOut() ?? .failed }
+        home.remove = { Uninstaller.remove() }
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
         let start = { [weak self] in
             guard let self, !self.started else { return }
@@ -254,16 +286,37 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             guard status == .signedOut, !askedToSignIn else { return }
-            askedToSignIn = true
-            onboarding.finish()
-            brain.stop()
-            onboarding = Onboarding(tv: tvPairing)
-            wireOnboarding()
-            onboarding.show([.signIn]) { [weak self] in
-                guard let self, !self.paused else { return }
-                self.brain.start()
-            }
+            showSignIn()
         }
+    }
+
+    /// `listen` arms the microphone again once it's signed in, after a sign-out closed it.
+    private func showSignIn(listen: Bool = false) {
+        askedToSignIn = true
+        onboarding.finish()
+        brain.stop()
+        onboarding = Onboarding(tv: tvPairing)
+        wireOnboarding()
+        onboarding.show([.signIn]) { [weak self] in
+            guard let self else { return }
+            self.askedToSignIn = false
+            guard !self.paused else { return }
+            self.brain.start()
+            if listen { self.startVoice() }
+        }
+    }
+
+    /// Home's Settings → Sign Out: the brain signs this Mac out, then its token goes and the microphone closes until
+    /// it signs in again. Its device key stays, so its invite can sign it back in (docs/node-protocol.md).
+    private func signOut() async -> Account.SignOut {
+        let result = await Account.signOut()
+        guard result == .signedOut else { return result }
+        Services.forgetInstallToken()
+        brain.stopRun()
+        voice.disarm()
+        show(.idle)
+        showSignIn(listen: true)
+        return result
     }
 
     @objc private func recoverSignIn() {
@@ -346,11 +399,18 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    @objc private func toggleOpenAtLogin() { OpenAtLogin.set(!OpenAtLogin.isOn) }
+    @objc private func toggleOpenAtLogin() {
+        OpenAtLogin.set(!OpenAtLogin.isOn)
+        home.settingsChanged()
+    }
 
     @objc private func toggleCrashReports() {
+        setCrashReports(!UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey))
+        home.settingsChanged()
+    }
+
+    private func setCrashReports(_ on: Bool) {
         let defaults = UserDefaults.standard
-        let on = !defaults.bool(forKey: CrashReportUploader.consentKey)
         defaults.set(on, forKey: CrashReportUploader.consentKey)
         if !on { defaults.removeObject(forKey: CrashReportUploader.installKey) }
     }
