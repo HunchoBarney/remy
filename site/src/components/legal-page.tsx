@@ -25,7 +25,8 @@ export function LegalPage({
         <strong className="font-medium text-fg">
           Draft, needs lawyer review.
         </strong>{" "}
-        This is a working draft for the private beta and isn&rsquo;t final.
+        Proposed for the December 15 waitlist and the private beta. Anything
+        marked Pending still needs the owner&rsquo;s approval.
       </p>
       <Prose>
         <Content components={proseComponents} />

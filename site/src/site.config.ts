@@ -72,7 +72,6 @@ export const siteConfig = {
         { label: "FAQ", href: "/faq" },
         { label: "What's included", href: "/whats-included" },
         { label: "Support", href: "/support" },
-        { label: "Email us", href: `mailto:support@${DOMAIN}` },
       ],
     },
     {

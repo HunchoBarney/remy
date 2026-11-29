@@ -262,6 +262,20 @@ label {
   }
 }
 
+/* Copy that waits on an owner decision: visible on purpose, so nobody reads
+   it as final. */
+.pending {
+  padding: 0.05em 0.4em;
+  border-radius: 6px;
+  outline: 1px dashed #c98f00;
+  outline-offset: -1px;
+  background: #fff4d6;
+  color: #5c3f00;
+  font-weight: 500;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
 /* Press feedback for buttons and button-like links: in fast, out slow. */
 .pressable {
   transition:

@@ -17,6 +17,7 @@ import { Route as SiteDevicesRouteImport } from './routes/_site/devices'
 import { Route as SiteDownloadRouteImport } from './routes/_site/download'
 import { Route as SiteFaqRouteImport } from './routes/_site/faq'
 import { Route as SiteFeaturesRouteImport } from './routes/_site/features'
+import { Route as SiteLeaveRouteImport } from './routes/_site/leave'
 import { Route as SitePricingRouteImport } from './routes/_site/pricing'
 import { Route as SitePrivacyRouteImport } from './routes/_site/privacy'
 import { Route as SiteSupportRouteImport } from './routes/_site/support'
@@ -64,6 +65,11 @@ const SiteFeaturesRoute = SiteFeaturesRouteImport.update({
   path: '/features',
   getParentRoute: () => SiteRoute,
 } as any)
+const SiteLeaveRoute = SiteLeaveRouteImport.update({
+  id: '/leave',
+  path: '/leave',
+  getParentRoute: () => SiteRoute,
+} as any)
 const SitePricingRoute = SitePricingRouteImport.update({
   id: '/pricing',
   path: '/pricing',
@@ -108,6 +114,7 @@ export interface FileRoutesByFullPath {
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
   '/features': typeof SiteFeaturesRoute
+  '/leave': typeof SiteLeaveRoute
   '/pricing': typeof SitePricingRoute
   '/privacy': typeof SitePrivacyRoute
   '/support': typeof SiteSupportRoute
@@ -124,6 +131,7 @@ export interface FileRoutesByTo {
   '/download': typeof SiteDownloadRoute
   '/faq': typeof SiteFaqRoute
   '/features': typeof SiteFeaturesRoute
+  '/leave': typeof SiteLeaveRoute
   '/pricing': typeof SitePricingRoute
   '/privacy': typeof SitePrivacyRoute
   '/support': typeof SiteSupportRoute
@@ -142,6 +150,7 @@ export interface FileRoutesById {
   '/_site/download': typeof SiteDownloadRoute
   '/_site/faq': typeof SiteFaqRoute
   '/_site/features': typeof SiteFeaturesRoute
+  '/_site/leave': typeof SiteLeaveRoute
   '/_site/pricing': typeof SitePricingRoute
   '/_site/privacy': typeof SitePrivacyRoute
   '/_site/support': typeof SiteSupportRoute
@@ -160,6 +169,7 @@ export interface FileRouteTypes {
     | '/download'
     | '/faq'
     | '/features'
+    | '/leave'
     | '/pricing'
     | '/privacy'
     | '/support'
@@ -176,6 +186,7 @@ export interface FileRouteTypes {
     | '/download'
     | '/faq'
     | '/features'
+    | '/leave'
     | '/pricing'
     | '/privacy'
     | '/support'
@@ -193,6 +204,7 @@ export interface FileRouteTypes {
     | '/_site/download'
     | '/_site/faq'
     | '/_site/features'
+    | '/_site/leave'
     | '/_site/pricing'
     | '/_site/privacy'
     | '/_site/support'
@@ -268,6 +280,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SiteFeaturesRouteImport
       parentRoute: typeof SiteRoute
     }
+    '/_site/leave': {
+      id: '/_site/leave'
+      path: '/leave'
+      fullPath: '/leave'
+      preLoaderRoute: typeof SiteLeaveRouteImport
+      parentRoute: typeof SiteRoute
+    }
     '/_site/pricing': {
       id: '/_site/pricing'
       path: '/pricing'
@@ -326,6 +345,7 @@ interface SiteRouteChildren {
   SiteDownloadRoute: typeof SiteDownloadRoute
   SiteFaqRoute: typeof SiteFaqRoute
   SiteFeaturesRoute: typeof SiteFeaturesRoute
+  SiteLeaveRoute: typeof SiteLeaveRoute
   SitePricingRoute: typeof SitePricingRoute
   SitePrivacyRoute: typeof SitePrivacyRoute
   SiteSupportRoute: typeof SiteSupportRoute
@@ -339,6 +359,7 @@ const SiteRouteChildren: SiteRouteChildren = {
   SiteDownloadRoute: SiteDownloadRoute,
   SiteFaqRoute: SiteFaqRoute,
   SiteFeaturesRoute: SiteFeaturesRoute,
+  SiteLeaveRoute: SiteLeaveRoute,
   SitePricingRoute: SitePricingRoute,
   SitePrivacyRoute: SitePrivacyRoute,
   SiteSupportRoute: SiteSupportRoute,

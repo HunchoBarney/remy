@@ -1,12 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { SupportContact } from "@/components/pending";
 import { buildPageSeo } from "@/lib/seo";
-import { siteConfig } from "@/site.config";
 
 export const Route = createFileRoute("/_site/support")({
   head: () =>
     buildPageSeo({
       title: "Support",
-      description: `Get help with Remy. Email ${siteConfig.supportEmail}.`,
+      description: "Get help with Remy, the beta and your waitlist entry.",
       path: "/support",
     }),
   component: Support,
@@ -24,15 +24,12 @@ function Support() {
         </p>
       </header>
 
-      <a
-        href={`mailto:${siteConfig.supportEmail}`}
-        className="pressable block rounded-[28px] border border-border bg-bg-raised p-7 hover:border-fg/30 md:p-9"
-      >
+      <div className="block rounded-[28px] border border-border bg-bg-raised p-7 md:p-9">
         <span className="text-sm text-fg-muted">Email</span>
-        <span className="mt-1 block text-2xl font-semibold tracking-tight break-all md:text-3xl">
-          {siteConfig.supportEmail}
+        <span className="mt-1 block text-2xl font-semibold tracking-tight md:text-3xl">
+          <SupportContact />
         </span>
-      </a>
+      </div>
 
       <div className="mt-12 grid gap-8 sm:grid-cols-2">
         <section>
@@ -45,7 +42,9 @@ function Support() {
         <section>
           <h2 className="font-semibold">Your data</h2>
           <p className="mt-2 text-fg-muted">
-            To see or delete what we hold about you, email us. The{" "}
+            To leave the waitlist, open the private leave link you got when you
+            joined. To see or delete anything else we hold about you, email us.
+            The{" "}
             <Link to="/privacy" className="underline underline-offset-3">
               privacy policy
             </Link>{" "}

@@ -67,9 +67,9 @@ const faqs = [
       "A task Remy carries out from start to finish, often across several apps, like sorting your inbox or booking a meeting. The numbers on the cards describe expected usage, not a fixed task cap. Quick questions and short commands use less of your allowance.",
   },
   {
-    question: "How do I cancel?",
+    question: "How do I leave the waitlist?",
     answer:
-      "Once paid plans open, cancel before the 7-day trial ends to avoid the first charge. Joining the waitlist or reserving a spot does not start a trial.",
+      "Open the private leave link you got when you joined. It deletes your entry and any reservation. You can also email our support inbox (address pending). If we\u2019ve sent you a launch update, you can use its unsubscribe link to stop those emails. Unsubscribing from email does not by itself delete your waitlist data.",
   },
   {
     question: "Does my plan change what Remy sees?",
@@ -124,9 +124,11 @@ function Pricing() {
             When paid plans open
           </h2>
           <p className="mt-3 text-fg-muted">
-            A 7-day free trial will require a card when you start it. Joining
-            the waitlist or reserving a spot doesn&rsquo;t take a card, start a
-            trial or charge you anything.
+            Paid plans aren&rsquo;t available yet. Any trial or subscription
+            will require a separate signup. We&rsquo;ll show you the price,
+            trial and cancellation terms before you decide. Joining the waitlist
+            or reserving a spot does not take a card, start a trial or charge
+            you.
           </p>
         </section>
 
