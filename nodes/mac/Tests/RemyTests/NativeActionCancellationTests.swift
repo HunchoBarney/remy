@@ -3,7 +3,7 @@ import Testing
 
 @MainActor
 struct NativeActionCancellationTests {
-    @Test func cancelledPermissionGrantDoesNotRunTheCalendarOrReminderWrite() async {
+    @Test nonisolated func cancelledPermissionGrantDoesNotRunTheCalendarOrReminderWrite() async {
         let task = Task {
             var wrote = false
             let result = await AppIntegrations.withWriteAccess({
