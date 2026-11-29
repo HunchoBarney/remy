@@ -65,6 +65,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private let brainLine = NSMenuItem(title: "Brain: connecting…", action: nil, keyEquivalent: "")
     private lazy var pauseItem = NSMenuItem(title: "Pause Remy", action: #selector(togglePause), keyEquivalent: "")
+    private let wake = ListenForWake()
+    private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = false
 
@@ -145,6 +147,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.brain.stopRun(run)
         }
         home.listen = { [weak self] in self?.voice.listenNow() }
+        home.wake = { [weak self] in self?.wake.on ?? true }
+        home.setWake = { [weak self] on in self?.setListening(on) }
         home.eyes = { [weak self] in self?.eyes.settings }
         home.setEyes = { [weak self] on in self?.eyes.setEnabled(on) }
         home.calibrateEyes = { [weak self] in self?.eyes.calibrate() }
@@ -278,6 +282,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startVoice() {
+        guard wake.on else { return show(.idle) }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             show(.error("Remy needs the microphone. Allow it in System Settings → Privacy & Security."))
             return
@@ -295,7 +300,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.show(state)
         if !paused { eyes.follow(state) }
         onboarding.voiceChanged(state)
-        statusLine.title = paused ? "Paused" : state.line
+        statusLine.title = if paused { "Paused" } else if case .idle = state, !wake.on { "Not listening" } else { state.line }
     }
 
     private func buildMenu() {
@@ -309,6 +314,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recoveryItem.isHidden = true
         menu.addItem(recoveryItem)
         menu.addItem(.separator())
+        showListen()
+        menu.addItem(listenItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
         let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopRun), keyEquivalent: "")
@@ -362,6 +369,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func togglePause() {
         paused.toggle()
         pauseItem.title = paused ? "Resume Remy" : "Pause Remy"
+        showListen()
         home.paused(paused)
         if paused {
             brain.stopRun()
@@ -377,6 +385,32 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             brain.start()
             startVoice()
         }
+    }
+
+    /// "Listen for Hey Remy" on this Mac. Off closes the microphone and stops
+    /// the wake listener; Home, ⌃⌥Space and typed requests still reach Remy.
+    @objc private func toggleListen() { setListening(!wake.on) }
+
+    private func setListening(_ on: Bool) {
+        guard on != wake.on else { return }
+        wake.on = on
+        showListen()
+        home.settingsChanged()
+        guard started, !paused, movedSignInMessage == nil else { return }
+        if on {
+            startVoice()
+        } else {
+            voice.disarm()
+            show(.idle)
+        }
+    }
+
+    /// The subtitle says why the mic dot is on, or how to reach Remy without it.
+    private func showListen() {
+        listenItem.state = wake.on ? .on : .off
+        listenItem.subtitle = paused ? nil : wake.on
+            ? "Keeps the mic dot on. Nothing leaves your Mac until you say it."
+            : "Mic off. Open Remy with ⌃⌥Space."
     }
 
     @objc private func stopRun() {

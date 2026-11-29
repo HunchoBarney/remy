@@ -216,7 +216,7 @@ function DayTimeline() {
 /** A first day: asks to try, picked from what's connected, and how to call Remy. Gone once he has asked anything. */
 function Starters({ go }: { go: (view: View) => void }) {
   const client = useClient()
-  const { apps, turns, loaded } = useRemyState()
+  const { apps, turns, loaded, settings } = useRemyState()
   if (!loaded.node || turns.length) return null
   const has = (slug: string) => apps.some((a) => a.slug === slug && a.status === "connected")
   const asks = [
@@ -228,7 +228,7 @@ function Starters({ go }: { go: (view: View) => void }) {
   ].filter((a): a is string => Boolean(a)).slice(0, 4)
   return (
     <section aria-label="Try Remy" className="mt-4">
-      <p className="px-0.5 text-small text-muted-foreground">Say “Hey Remy” anytime, or tap one to try it.</p>
+      <p className="px-0.5 text-small text-muted-foreground">{settings?.wake?.on === false ? "Tap one to try it." : "Say “Hey Remy” anytime, or tap one to try it."}</p>
       <div className="mt-2 flex flex-wrap gap-2">
         {asks.map((a) => (
           <Button key={a} size="sm" variant="pill" className="btn-frost h-8 rounded-full px-3.5 text-[13px] active:scale-[0.97]" onClick={() => { client.ask(a); go("chat") }}>

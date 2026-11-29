@@ -2,6 +2,18 @@ import AVFoundation
 import Foundation
 import os
 
+/// "Listen for Hey Remy" on this Mac, on until he turns it off here. Off,
+/// Remy doesn't open the microphone at all.
+struct ListenForWake {
+    static let key = "wake.enabled"
+    var defaults = UserDefaults.standard
+
+    var on: Bool {
+        get { defaults.object(forKey: Self.key) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Self.key) }
+    }
+}
+
 /// The voice front end: Vosk hears "Hey Remy" on the Mac, then Apple's
 /// transcriber hears the rest of the breath on the Mac until the pause. One
 /// exact command ("open Safari") runs there with no session and nothing said

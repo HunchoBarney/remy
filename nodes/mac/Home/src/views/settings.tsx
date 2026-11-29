@@ -118,8 +118,8 @@ export function SettingsView({ go }: { go?: (view: View) => void }) {
       <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
       <div className="h-4" />
       <Group title="Voice">
-        <Row label="Wake phrase">
-          <span className="text-[13px] text-muted-foreground">Hey Remy</span>
+        <Row label="Listen for “Hey Remy”">
+          <Switch checked={settings.wake?.on ?? true} onCheckedChange={(on) => client.send({ type: "wake.settings", on }, "settings")} aria-label="Listen for “Hey Remy”" />
         </Row>
       </Group>
 

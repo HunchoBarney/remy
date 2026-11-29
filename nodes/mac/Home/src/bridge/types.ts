@@ -81,7 +81,7 @@ export interface Tv { name: string; host: string; brand?: TvBrand }
 export interface TvSettings { on: boolean; tv?: Tv }
 /** Where a pairing is. The native side keeps re-checking through needs_debugging and waiting_for_allow, so each moves on by itself. */
 export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "needs_code" | "connected" | "failed"
-export interface Settings { hotkey: string; apps: AppPermission[]; eyes?: EyesSettings; tv?: TvSettings }
+export interface Settings { hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -197,6 +197,7 @@ export type NodeOut =
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
   | { type: "pause"; id: string; on: boolean }
+  | { type: "wake.settings"; id: string; on: boolean }
   | { type: "eyes.settings"; id: string; on: boolean }
   | { type: "eyes.calibrate"; id: string }
   | { type: "tv.settings"; id: string; on: boolean }

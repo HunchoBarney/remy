@@ -28,6 +28,9 @@ final class HomeLink {
     var stop: ((String?) -> Void)?
     var listen: (() -> Void)?
     var pause: ((Bool) -> Void)?
+    /// Listen for "Hey Remy" on this Mac, and its switch.
+    var wake: (() -> Bool)?
+    var setWake: ((Bool) -> Void)?
     /// Eye tracking's settings, its one toggle and its calibration.
     var eyes: (() -> [String: Any]?)?
     var setEyes: ((Bool) -> Void)?
@@ -227,6 +230,10 @@ final class HomeLink {
             setEyes?(message["on"] as? Bool ?? false)
             settingsChanged()
             ok(id)
+        case "wake.settings":
+            setWake?(message["on"] as? Bool ?? true)
+            settingsChanged()
+            ok(id)
         case "eyes.calibrate":
             calibrateEyes?()
             ok(id)
@@ -332,6 +339,7 @@ final class HomeLink {
         var settings: [String: Any] = [
             "hotkey": "⌃⌥Space",
             "apps": apps,
+            "wake": ["on": wake?() ?? true],
         ]
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
         if let tv = tv?() ?? nil { settings["tv"] = tv }
