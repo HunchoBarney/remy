@@ -48,17 +48,22 @@ if [ -z "$after_quit" ] && [ -z "$app" ]; then
         if [ -x "$candidate/Contents/MacOS/Remy" ]; then app="$candidate"; break; fi
     done
 fi
-if [ -n "$bundle_id" ]; then
-    BUNDLE_ID="$bundle_id"
-elif [ -n "$app" ] && [ -f "$app/Contents/Info.plist" ]; then
-    BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
+if [ -n "$bundle_id" ] && [ "$bundle_id" != "$BUNDLE_ID" ]; then
+    echo "remove-remy: refusing to remove another app's data ($bundle_id)" >&2
+    exit 2
+fi
+if [ -n "$app" ] && [ -x "$app/Contents/MacOS/Remy" ]; then
+    if ! app_bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" ||
+        [ "$app_bundle_id" != "$BUNDLE_ID" ]; then
+        echo "remove-remy: $app is not the Remy app ($BUNDLE_ID)" >&2
+        exit 2
+    fi
 fi
 
 library="$home/Library"
 data_paths=(
     "$library/Logs/Remy"
     "$library/Application Support/Remy"
-    "$library/Application Support/Jarvis"
     "$library/Caches/$BUNDLE_ID"
     "$library/HTTPStorages/$BUNDLE_ID"
     "$library/HTTPStorages/$BUNDLE_ID.binarycookies"
