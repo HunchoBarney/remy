@@ -1,5 +1,4 @@
 import Foundation
-import ServiceManagement
 import Testing
 @testable import Remy
 
@@ -7,7 +6,7 @@ import Testing
 struct SettingsSnapshotTests {
     @Test func homeGetsTheNativeFieldsWithoutAnEmail() {
         let snapshot = SettingsSnapshot(account: .init(name: "Sam Lee", home: "Sam's home"), mac: "Sam's MacBook Air", version: ("0.1.3", "42"),
-                                        login: .requiresApproval, crashReports: false, floating: true, menuEvents: false)
+                                        login: .approvalRequired, crashReports: false, floating: true, menuEvents: false)
         let fields = snapshot.fields
         #expect(fields["account"] as? [String: String] == ["name": "Sam Lee", "home": "Sam's home", "mac": "Sam's MacBook Air"])
         #expect(fields["version"] as? [String: String] == ["version": "0.1.3", "build": "42"])
@@ -19,7 +18,7 @@ struct SettingsSnapshotTests {
     }
 
     @Test func aSignedOutMacSendsNoAccount() {
-        let snapshot = SettingsSnapshot(mac: "Mac", version: nil, login: .notRegistered, crashReports: true, floating: false, menuEvents: true)
+        let snapshot = SettingsSnapshot(mac: "Mac", version: nil, login: .unavailable, crashReports: true, floating: false, menuEvents: true)
         #expect(snapshot.fields["account"] == nil)
         #expect(snapshot.fields["version"] == nil)
         #expect(snapshot.fields["login"] as? String == "off")

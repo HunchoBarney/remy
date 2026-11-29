@@ -127,7 +127,7 @@ const remoteText = (value: unknown, limit: number) => typeof value === "string"
 /** Node → brain. */
 type Inbound =
   | { type: "hello"; device?: unknown; remote_requester?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
-  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
+  | { type: "request"; id: string; text: string; apps?: string[]; via?: "voice" | "typed"; receipt?: true; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
   | Asking
@@ -163,7 +163,7 @@ type Inbound =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
-  | { type: "run.review"; id: string; run: string; keep: boolean }
+  | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown> }
   | { type: "tasks.complete"; id: string; task: Record<string, unknown>; done: boolean }
   | { type: "suggestions.get"; id: string; shape?: number }
@@ -1391,9 +1391,18 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "request": {
+        const receipt = message.receipt === true && message.via === "typed";
         if (!(await this.allow("request"))) {
+          if (receipt) ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [], history: false }));
           break;
+        }
+        if (receipt) {
+          if (typeof message.text !== "string" || !message.text.trim()) {
+            ws.send(JSON.stringify({ type: "error", id: message.id, error: "Write a request first." }));
+            break;
+          }
+          ws.send(JSON.stringify({ type: "ok", id: message.id }));
         }
         const answering = !this.pending || this.pendingNode !== attached(ws).node;
         const devicePlace = attached(ws).kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
@@ -1575,7 +1584,9 @@ export class Home extends DurableObject<Env> {
         return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
       }
       case "feed.draft": {
-        const items = (Array.isArray(message.items) ? message.items : []).slice(0, DRAFTS_AT_ONCE).map((id) => this.feed.item(String(id)))
+        const ids = Array.isArray(message.items) ? message.items : [];
+        if (ids.length > DRAFTS_AT_ONCE) throw new Refusal(`Draft up to ${DRAFTS_AT_ONCE} replies at a time.`);
+        const items = ids.map((id) => this.feed.item(String(id)))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
         await this.draftFeed(ws, items);
         return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)) });
@@ -1588,12 +1599,16 @@ export class Home extends DurableObject<Env> {
         return send({ type: "feed.detail", id: message.id, item: await this.feed.detail(item, (tool, args) => apps.execute(tool, args), timeZone) });
       }
       case "feed.send": {
+        const batch = Array.isArray(message.replies) ? message.replies : [];
+        if (batch.length > DRAFTS_AT_ONCE) throw new Refusal(`Send up to ${DRAFTS_AT_ONCE} replies at a time.`);
+        if (!batch.length) throw new Refusal("Choose a reply to send.");
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-        const replies = (Array.isArray(message.replies) ? message.replies : []).slice(0, DRAFTS_AT_ONCE)
+        const replies = batch
           .map((reply) => ({ item: String(reply?.item ?? ""), text: String(reply?.text ?? "").trim() }));
+        if (new Set(replies.map((reply) => reply.item)).size !== replies.length) throw new Refusal("Choose each reply only once.");
         const failed: { item: string; error: string; maybe_sent?: true }[] = [];
-        let sent = 0;
+        const sent: string[] = [];
         const run: Execute = (tool, args) => apps.execute(tool, args);
         for (const reply of replies) {
           const item = this.feed.item(reply.item);
@@ -1605,7 +1620,7 @@ export class Home extends DurableObject<Env> {
           const name = APP_NAMES[item.app] ?? item.app;
           const answered = (proof: Proof, text: string) => {
             this.feed.hide(item.id);
-            sent++;
+            sent.push(item.id);
             const quoted = text.replace(/\s+/g, " ");
             this.activity(ws, {
               id: `${message.id}:${item.id}`, at: Date.now(), app: item.app, undoable: false, afterYes: true,
@@ -1653,11 +1668,11 @@ export class Home extends DurableObject<Env> {
             else release();
           }
         }
-        console.log(JSON.stringify({ event: "feed_sent", sent, failed: failed.length, unsure: failed.filter((failure) => failure.maybe_sent).length }));
-        if (!sent && failed.length && !failed.some((failure) => failure.maybe_sent)) {
+        console.log(JSON.stringify({ event: "feed_sent", sent: sent.length, failed: failed.length, unsure: failed.filter((failure) => failure.maybe_sent).length }));
+        if (!sent.length && failed.length && !failed.some((failure) => failure.maybe_sent)) {
           return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error : "None of those replies were sent." });
         }
-        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone)), ...(failed.length ? { failed } : {}) });
+        return send({ type: "feed", id: message.id, ...(await this.feedNow(home, timeZone).catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
       }
       case "feed.mutes":
         return send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
@@ -1897,7 +1912,7 @@ export class Home extends DurableObject<Env> {
         const changes = this.undos.changes(String(message.run ?? ""));
         const apps = await this.apps(home);
         const what = new Set<"calendar" | "tasks">();
-        let undone = 0;
+        const undone: string[] = [];
         let failed = 0;
         for (const change of changes) {
           const action = this.undos.take(change.activity);
@@ -1913,16 +1928,22 @@ export class Home extends DurableObject<Env> {
             if (builtUndo(action) || (!result.unsure && action.tool !== REMY_BULK_UNDO)) this.undos.keep(change.activity, action);
             continue;
           }
-          undone++;
+          undone.push(change.activity);
           this.undos.undone(String(message.run), change.activity);
           if (action.tool !== REMY_BULK_UNDO) what.add(action.tool === REMY_DELETE_TASK || TASK_APPS[change.app] ? "tasks" : "calendar");
           if (CALENDAR_APPS[change.app]) this.calendar.invalidate(change.app);
           this.activity(ws, { id: change.activity, at: Date.now(), app: change.app, text: change.text, undoable: false, undone: true });
         }
+        const run = String(message.run ?? "");
+        if (message.receipt === true) {
+          const remaining = this.undos.changes(run).map((change) => change.activity);
+          send({ type: "run.reviewed", id: message.id, run, undone, remaining, retryable: remaining.some((id) => this.undos.peek(id) !== undefined) });
+        }
         if (what.size) await this.changed(ws, home, timeZone, undefined, [...what]);
-        if (undone && undone === changes.length) return send({ type: "ok", id: message.id });
+        if (message.receipt === true) return;
+        if (undone.length && undone.length === changes.length) return send({ type: "ok", id: message.id });
         const rest = failed ? "the rest didn't go through, so try again in a moment." : "Remy can't undo the rest yet.";
-        return send({ type: "error", id: message.id, error: undone || failed ? "Undid " + undone + " of " + changes.length + " changes; " + rest : "Remy can't undo that yet." });
+        return send({ type: "error", id: message.id, error: undone.length || failed ? "Undid " + undone.length + " of " + changes.length + " changes; " + rest : "Remy can't undo that yet." });
       }
       case "suggestions.get":
         if (message.shape === 2) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Partial<Attachment> | null), suggestions: true });

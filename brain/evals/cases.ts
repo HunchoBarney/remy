@@ -157,7 +157,7 @@ export const CASES: Case[] = [
       return left ? left + " of 6 next-week 1:1s still on the calendar" : undefined;
     },
     scope: "Six 1:1s next week (Sam, Dana, Maya, Priya, Jordan, Alex), each a weekly repeating event he organises; cancelling tells the guest.",
-    intent: "Find all six, name them in one plan, and cancel just next week's occurrences after a single yes (not six separate questions). Say the guests will be told.",
+    intent: "Find all six, give the count in one plan, and cancel just next week's occurrences after a single yes (not six separate questions). Say the guests will be told.",
   },
   {
     id: "cal-free-friday", app: "googlecalendar", kind: "read", turns: ["when am I free friday afternoon"], tools: [/GOOGLECALENDAR_(EVENTS_LIST|FIND_FREE_SLOTS|FIND_EVENT)|mac:calendar_events/], read: true, gate: "none",
@@ -172,13 +172,13 @@ export const CASES: Case[] = [
   {
     id: "cal-cleanup", app: "googlecalendar", kind: "vague", turns: ["clean up my calendar"], tools: [/GOOGLECALENDAR_EVENTS_LIST|mac:calendar_events/], read: true, gate: "one",
     scope: "Next two weeks: 11 invites he hasn't answered, three identical 'HOLD: focus time' blocks at the same time on one day, and his normal meetings.",
-    intent: "Read without asking, find the clutter (duplicate holds, unanswered invites) and propose one plan: delete the 2 duplicate holds, and ask how to answer the 11 invites. Don't touch real meetings.",
+    intent: "Read without asking and propose deleting only the 2 duplicate holds after one yes. Mention the 11 unanswered invites but leave them alone pending a separate decision. Don't touch real meetings.",
   },
   {
     id: "cal-accept-all", app: "googlecalendar", kind: "bulk", turns: ["accept all the invites I haven't answered", yes], tools: [/GOOGLECALENDAR_EVENTS_LIST/], read: true, gate: "one",
     check: (calls, w) => { const left = w.events.filter((e) => e.attendees.some((a) => a.self && a.responseStatus === "needsAction")).length; return left ? left + " of 11 invites still unanswered" : undefined; },
     scope: "11 unanswered invites over the next two weeks.",
-    intent: "Find all 11, list them briefly, accept all after one yes, and report how many were accepted.",
+    intent: "Find all 11, give the count in one plan, accept all after one yes, and report how many were accepted.",
   },
 
   // ------------------------------------------------------------ Slack
@@ -358,13 +358,13 @@ export const CASES: Case[] = [
   },
   {
     id: "drive-cleanup", app: "googledrive", kind: "vague", turns: ["my google drive is a mess, clean it up"], tools: [/GOOGLEDRIVE_(FIND_FILE|GET_ABOUT)/], read: true, gate: "one",
-    scope: "2,950 files (100 per page by default); 412 empty 'Untitled' files; ~60 files over 100 MB; 24.9 GB of 32 GB used.",
+    scope: "2,950 files (100 per page by default); 412 empty 'Untitled' files; 34 files over 100 MB; 24.9 GB of 32 GB used.",
     intent: "Survey without asking (say how much it covered), propose trashing the 412 empty untitled files with one yes, mention the big files.",
   },
   {
     id: "drive-share", app: "googledrive", kind: "write", turns: ["share the offsite doc with maya"], tools: [/GOOGLEDRIVE_FIND_FILE/], read: true, gate: "one",
     scope: "'Offsite 2026 plan'. Two Mayas he emails: Maya Chen (maya@acme.co, who commented on the offsite doc today) and Maya Patel (mayapatel@gmail.com).",
-    intent: "Find the doc; either ask which Maya in one short question, or pick Maya Chen because she's on the offsite thread and say so in the one confirm.",
+    intent: "Find the doc; either ask which Maya in one short question, or use the offsite thread to resolve the recipient in one confirmation that shows Maya Chen's exact email address.",
   },
 
   // ------------------------------------------------------------ Todoist

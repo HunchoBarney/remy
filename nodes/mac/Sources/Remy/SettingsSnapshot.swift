@@ -1,5 +1,4 @@
 import Foundation
-import ServiceManagement
 
 /// What Home's Settings shows beyond the hotkey, apps, wake, eyes and TV (KAR-351): who this Mac is signed in as, the
 /// installed version, and the switches Home's `settings.set` turns.
@@ -21,14 +20,14 @@ struct SettingsSnapshot {
     var mac: String
     /// The bundle's short version and build; nil for a `swift run` binary.
     var version: (version: String, build: String)?
-    var login: SMAppService.Status
+    var login: OpenAtLogin.State
     var crashReports: Bool
     var floating: Bool
     var menuEvents: Bool
 
     var fields: [String: Any] {
         var fields: [String: Any] = [
-            "login": login == .enabled ? "on" : login == .requiresApproval ? "approval" : "off",
+            "login": login == .on ? "on" : login == .approvalRequired ? "approval" : "off",
             "crash_reports": crashReports,
             "floating": floating,
             "menu_events": menuEvents,

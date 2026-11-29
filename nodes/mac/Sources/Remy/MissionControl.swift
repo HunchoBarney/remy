@@ -41,18 +41,26 @@ enum MissionControl {
     /// button, then Escape, and only if both fail the Mission Control app,
     /// which toggles it. True once the Dock's tree shows it gone.
     static func close() async -> Bool {
-        guard isOpen else { return true }
-        if let layout = Desktops.layout(), let index = layout.spaces.firstIndex(where: { $0.id == layout.active }),
-           let button = spaceButton(at: index, of: layout.spaces.count) {
-            AXUIElementPerformAction(button, kAXPressAction as CFString)
-            if await settle(open: false) { return true }
+        await close(isOpen: { isOpen }, settle: { await settle(open: false) }, attempts: [
+            {
+                guard let layout = Desktops.layout(), let index = layout.spaces.firstIndex(where: { $0.id == layout.active }),
+                      let button = spaceButton(at: index, of: layout.spaces.count) else { return false }
+                AXUIElementPerformAction(button, kAXPressAction as CFString)
+                return true
+            },
+            { pressEscape(); return true },
+            launch,
+        ])
+    }
+
+    static func close(isOpen: () -> Bool, settle: @MainActor () async -> Bool,
+                      attempts: [@MainActor () async -> Bool]) async -> Bool {
+        for attempt in attempts {
+            guard !Task.isCancelled else { return false }
+            guard isOpen() else { return true }
+            if await attempt(), await settle() { return true }
         }
-        if isOpen {
-            pressEscape()
-            if await settle(open: false) { return true }
-        }
-        if isOpen, await launch() { return await settle(open: false) }
-        return !isOpen
+        return !Task.isCancelled && !isOpen()
     }
 
     /// Mission Control's button for the space at `index` of the active
@@ -75,8 +83,9 @@ enum MissionControl {
     /// Waits up to 1.5 s for Mission Control to reach the state.
     static func settle(open: Bool) async -> Bool {
         for _ in 0..<15 {
+            guard !Task.isCancelled else { return false }
             if isOpen == open { return true }
-            try? await Task.sleep(for: .milliseconds(100))
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
         }
         return isOpen == open
     }
@@ -87,6 +96,7 @@ enum MissionControl {
 
     /// Apple's Mission Control app, which shows or hides Mission Control.
     private static func launch() async -> Bool {
+        guard !Task.isCancelled else { return false }
         let launcher = URL(fileURLWithPath: "/System/Applications/Mission Control.app")
         guard Bundle(url: launcher)?.bundleIdentifier == "com.apple.exposelauncher" else { return false }
         return (try? await NSWorkspace.shared.openApplication(at: launcher, configuration: NSWorkspace.OpenConfiguration())) != nil

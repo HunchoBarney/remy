@@ -4,7 +4,6 @@ import AVFoundation
 import Carbon.HIToolbox
 import os
 import RemyBuddy
-import ServiceManagement
 import SystemConfiguration
 
 @main
@@ -13,6 +12,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "app")
     /// Home's Settings → Show Remy on screen, off.
     private static let buddyHiddenKey = "buddy.hidden"
+    private static let pausedKey = "remy.paused"
 
     static func main() {
         #if DEBUG
@@ -66,19 +66,24 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let diagnostics = Diagnostics()
     private lazy var updates = Updates()
     private var statusItem: NSStatusItem?
+    private var settingsKeyMonitor: Any?
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
-    private let brainLine = NSMenuItem(title: "Brain: connecting…", action: nil, keyEquivalent: "")
+    private let connectionLine = NSMenuItem(title: "Connecting…", action: nil, keyEquivalent: "")
+    private var hasConnected = false
+    private var needsSignIn = false
+    private var standbyIssue: String?
     private lazy var pauseItem = NSMenuItem(title: "Pause Remy", action: #selector(togglePause), keyEquivalent: "")
     private let wake = ListenForWake()
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
-    private var paused = false
+    private var paused = UserDefaults.standard.bool(forKey: RemyApp.pausedKey)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         LegacyDefaults.migrateOnce()
         diagnostics.start()
         OpenAtLogin.turnOnOnce()
+        home.paused(paused)
         buildMenu()
         nextEvent.openHome = { [weak self] in self?.home.window.show() }
         nextEvent.start()
@@ -86,7 +91,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onStatus = { [weak self] state in self?.show(state) }
         place.onChange = { [weak self] place in self?.reportPlace(place) }
         brain.onConnected = { [weak self] up in
-            self?.brainLine.title = up ? "Brain: connected" : "Brain: reconnecting…"
+            if up {
+                self?.hasConnected = true
+                self?.needsSignIn = false
+            }
+            self?.refreshMenuStatus()
             self?.home.connected(up)
             if !up {
                 self?.deviceJoins.disconnected()
@@ -121,8 +130,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onReplyWithoutHistory = { [weak self] id in self?.home.replyWithoutHistory(id: id) }
         brain.onReply = { [weak self] id, text, state, _, quiet, brain in
             guard let self, !self.local.contains(id) else { return }
-            if !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
+            if !self.paused, !self.home.isTyped(id) { self.voice.reply(to: id, text: text, quiet: quiet, brain: brain) }
             self.home.replied(id: id, text: text, state: state)
+            guard !self.paused else { return }
             self.show(state == "confirm" ? .confirm(prompt: text) : state == "error" ? .error(text) : .done)
             if state != "confirm" { Task { await self.tools.endRun() } }
         }
@@ -146,15 +156,18 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buddy.onDecline = { [weak self] in self?.answer("No, don't do that.") }
         buddy.onClick = { [weak self] in self?.home.window.show() }
         if !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey) { buddy.show() }
-        home.ask = { [weak self] id, text in self?.route(id: id, text: text) }
+        home.ask = { [weak self] id, text, receipt in self?.route(id: id, text: text, receipt: receipt) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
-            guard let self else { return }
+            guard let self, !self.paused else { return }
             guard let run else { return self.stopRun() }
             self.voice.cancelRequest(run)
             self.brain.stopRun(run)
         }
-        home.listen = { [weak self] in self?.voice.listenNow() }
+        home.listen = { [weak self] in
+            guard let self, !self.paused else { return }
+            self.voice.listenNow()
+        }
         home.wake = { [weak self] in self?.wake.on ?? true }
         home.setWake = { [weak self] on in self?.setListening(on) }
         home.eyes = { [weak self] in self?.eyes.settings }
@@ -207,7 +220,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SettingsSnapshot(
                 mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
                 version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
-                login: SMAppService.mainApp.status,
+                login: OpenAtLogin.state,
                 crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
                 floating: !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey),
                 menuEvents: self?.nextEvent.on ?? true)
@@ -215,7 +228,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.setNative = { [weak self] key, on in
             guard let self else { return }
             switch key {
-            case .login: OpenAtLogin.set(on)
+            case .login: try? OpenAtLogin.set(on)
             case .crashReports: self.setCrashReports(on)
             case .floating:
                 UserDefaults.standard.set(!on, forKey: Self.buddyHiddenKey)
@@ -235,8 +248,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let start = { [weak self] in
             guard let self, !self.started else { return }
             self.started = true
-            self.brain.start()
-            self.startVoice()
+            self.startServices()
         }
         Task { [weak self] in
             let steps = await Onboarding.steps()
@@ -246,6 +258,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 start()
             } else { self.onboarding.show(steps, start: start) }
         }
+    }
+
+    private func startServices() {
+        guard started, !paused, movedSignInMessage == nil else { return }
+        brain.start()
+        startVoice()
     }
 
     /// First run's steps that talk to the brain, over its socket.
@@ -297,6 +315,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `listen` arms the microphone again once it's signed in, after a sign-out closed it.
     private func showSignIn(listen: Bool = false) {
         askedToSignIn = true
+        needsSignIn = true
         onboarding.finish()
         brain.stop()
         onboarding = Onboarding(tv: tvPairing)
@@ -344,13 +363,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !paused, movedSignInMessage == nil else { return }
         guard wake.on else { return show(.idle) }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            standbyIssue = "Microphone access needed"
             show(.error("Remy needs the microphone. Allow it in System Settings → Privacy & Security."))
             return
         }
         do {
             try voice.arm()
+            standbyIssue = nil
             show(.idle)
         } catch {
+            standbyIssue = "Microphone unavailable"
             show(.error(error.localizedDescription))
         }
     }
@@ -360,21 +382,38 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.show(state)
         if !paused { eyes.follow(state) }
         onboarding.voiceChanged(state)
-        statusLine.title = if paused { "Paused" } else if case .idle = state, !wake.on { "Not listening" } else { state.line }
+        refreshMenuStatus()
+    }
+
+    private func refreshMenuStatus() {
+        let state = buddy.state
+        let standby = if !wake.on { "Not listening" } else if let standbyIssue { standbyIssue } else if started { "Say “Hey Remy”" } else { "Starting…" }
+        statusLine.title = if paused { "Paused" }
+            else if movedSignInMessage != nil || needsSignIn { "Sign-in needed" }
+            else if case .idle = state { standby }
+            else if case .error = state, wake.on, let standbyIssue { standbyIssue }
+            else { state.menuLine }
+        connectionLine.title = hasConnected ? "Reconnecting…" : "Connecting…"
+        connectionLine.isHidden = paused || !started || brain.connected || movedSignInMessage != nil || needsSignIn
     }
 
     private func buildMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Remy")
+        item.button?.image = RemyMenuIcon.make()
+        item.button?.setAccessibilityLabel("Remy")
         let menu = NSMenu()
         statusLine.isEnabled = false
-        brainLine.isEnabled = false
+        connectionLine.isEnabled = false
         menu.addItem(statusLine)
-        menu.addItem(brainLine)
+        menu.addItem(connectionLine)
         recoveryItem.isHidden = true
         menu.addItem(recoveryItem)
         menu.addItem(.separator())
-        showListen()
+        menu.addItem(menuItem("Open Remy", #selector(openRemy)))
+        menu.addItem(menuItem("Settings…", #selector(openSettings), key: ","))
+        menu.addItem(menuItem("About Remy", #selector(showAbout)))
+        menu.addItem(.separator())
+        refreshPauseMenu()
         menu.addItem(listenItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
@@ -385,26 +424,65 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showEyesMenu()
         menu.addItem(.separator())
         menu.addItem(menuItem("Open at Login", #selector(toggleOpenAtLogin)))
-        if diagnostics.uploader != nil { menu.addItem(menuItem("Send Crash Reports", #selector(toggleCrashReports))) }
-        if updates.available { menu.addItem(menuItem("Check for Updates…", #selector(checkForUpdates))) }
-        menu.addItem(menuItem("Send Feedback…", #selector(sendFeedback)))
-        menu.addItem(menuItem("Export Logs…", #selector(exportLogs)))
-        menu.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
+        let support = NSMenu(title: "Support")
+        if updates.available { support.addItem(menuItem("Check for Updates…", #selector(checkForUpdates))) }
+        support.addItem(menuItem("Send Feedback…", #selector(sendFeedback)))
+        support.addItem(menuItem("Export Logs…", #selector(exportLogs)))
+        if diagnostics.uploader != nil {
+            support.addItem(.separator())
+            support.addItem(menuItem("Send Crash Reports", #selector(toggleCrashReports)))
+        }
+        support.addItem(.separator())
+        support.addItem(menuItem("Remove Remy…", #selector(removeRemy)))
+        let supportItem = NSMenuItem(title: support.title, action: nil, keyEquivalent: "")
+        menu.addItem(supportItem)
+        menu.setSubmenu(support, for: supportItem)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Remy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        refreshMenuStatus()
+        settingsKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            guard let self, modifiers == .command, event.charactersIgnoringModifiers == "," else { return event }
+            if !event.isARepeat { self.openSettings() }
+            return nil
+        }
     }
 
-    private func menuItem(_ title: String, _ action: Selector) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+    private func menuItem(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.target = self
         return item
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
+    }
+
+    @objc private func openRemy() { home.window.show() }
+    @objc private func openSettings() { home.window.showSettings() }
+    @objc private func showAbout() {
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(nil)
+    }
+
     @objc private func toggleOpenAtLogin() {
-        OpenAtLogin.set(!OpenAtLogin.isOn)
+        do {
+            switch OpenAtLogin.state {
+            case .off: try OpenAtLogin.set(true)
+            case .on: try OpenAtLogin.set(false)
+            case .approvalRequired: OpenAtLogin.openApprovalSettings()
+            case .unavailable: return
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t change Open at Login"
+            alert.informativeText = error.localizedDescription
+            NSApp.activate()
+            alert.runModal()
+        }
         home.settingsChanged()
     }
 
@@ -425,8 +503,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func recalibrateEyes() { eyes.calibrate() }
 
-    /// The lid may have closed since the menu last showed, with no notification.
-    func menuWillOpen(_ menu: NSMenu) { showEyesMenu() }
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshMenuStatus()
+        showEyesMenu()
+    }
 
     /// Recalibrate shows only while eyes are on and the camera is allowed and there.
     private func showEyesMenu() { recalibrateItem.isHidden = !(eyes.enabled && GazeCamera.status == "allowed") }
@@ -435,23 +515,38 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.
     @objc private func togglePause() {
         paused.toggle()
-        pauseItem.title = paused ? "Resume Remy" : "Pause Remy"
-        showListen()
+        UserDefaults.standard.set(paused, forKey: Self.pausedKey)
+        refreshPauseMenu()
         home.paused(paused)
         if paused {
-            brain.stopRun()
-            place.stop()
-            brain.stop()
             voice.disarm()
+            place.stop()
             eyes.pause()
+            LocalConsent.shared.clear()
+            laneGeneration += 1
+            let pending = laneTasks
+            laneTasks.removeAll()
+            for (id, lane) in pending {
+                lane.cancel()
+                home.replied(id: id, text: "Remy paused before this request finished.", state: "error", onMac: true)
+            }
+            tools.stopLocalWork()
+            brain.stop(pausing: true)
+            sentToBrain.removeAll()
+            local.removeAll()
             show(.idle)
         } else if let message = movedSignInMessage {
             show(.error(message))
             recoverSignIn()
         } else {
-            brain.start()
-            startVoice()
+            startServices()
+            refreshMenuStatus()
         }
+    }
+
+    private func refreshPauseMenu() {
+        pauseItem.title = paused ? "Resume Remy" : "Pause Remy"
+        showListen()
     }
 
     /// "Listen for Hey Remy" on this Mac. Off closes the microphone and stops
@@ -480,6 +575,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func stopRun() {
+        guard !paused else { return }
         voice.sleep()
         brain.stopRun()
         tools.stopScrolling()
@@ -493,11 +589,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Requests the Mac runs itself, by delegation id: their brain replies, if any, are dropped.
     private var local: Set<String> = []
     private var sentToBrain: Set<String> = []
+    private var laneTasks: [String: Task<Void, Never>] = [:]
+    private var laneGeneration = 0
 
     /// A spoken request. While numbered badges are up, "next" steps through
     /// them here and a number goes to the brain as the target he picked;
     /// otherwise the request carries where he was looking.
     private func request(id: String, text: String, aside: String, trust: SpeechTrust) {
+        guard !paused else { return }
         switch eyes.reply(id: id, text: text) {
         case .next(let said)?:
             home.requested(id: id, text: text)
@@ -514,23 +613,30 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// A short command (scroll, Back, sleep, open an app) runs here at once;
     /// anything else goes to the brain.
-    private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil) {
+    private func route(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
+        guard !paused else { return }
         home.requested(id: id, text: text)
         guard let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else {
             local.remove(id)
             tools.stopScrolling()
             sentToBrain.insert(id)
-            brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside, speech: speech)
+            brain.request(id: id, text: text, lookingAt: lookingAt, aside: aside, speech: speech, receipt: receipt)
             return
         }
         if sentToBrain.remove(id) != nil { brain.stopRun(id) }
         local.insert(id)
+        guard laneTasks[id] == nil else { return }
         let typed = home.isTyped(id)
-        Task {
+        if receipt { home.ok(id) }
+        let generation = laneGeneration
+        laneTasks[id] = Task {
+            guard !Task.isCancelled else { return }
             let (result, said) = await runLane(command, id: id, text: text)
+            guard !Task.isCancelled, laneGeneration == generation else { return }
             if !typed { voice.reply(to: id, text: said, quiet: result.ok && command != .sleep) }
             if command == .sleep {
-                try? await Task.sleep(for: .seconds(3))
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard laneGeneration == generation else { return }
                 voice.sleep()
             }
         }
@@ -546,6 +652,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, app: appNamed) else { return nil }
         if case .keepScrolling = command { return nil }
         let (result, said) = await runLane(command, id: id, text: text, shown: false)
+        guard !Task.isCancelled, !paused else { return nil }
         home.ranOnMac(id: id, text: text, reply: said, ok: result.ok)
         return result.ok
     }
@@ -588,14 +695,18 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RequestLog.shared.write("lane", ["id": id, "text": text, "command": String(describing: command), "ok": result.ok, "ms": ms,
                                          "result": result.text ?? result.error ?? ""])
         let said = result.ok ? (result.text ?? "Done.") : "That didn't work: \(result.error ?? "unknown error")"
-        if shown { home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true) }
-        await tools.endRun()
+        if shown, !Task.isCancelled {
+            laneTasks[id] = nil
+            home.replied(id: id, text: said, state: result.ok ? "done" : "error", onMac: true)
+        }
+        if !Task.isCancelled { await tools.endRun() }
         return (result, said)
     }
 
     /// The buddy's Approve and Decline, and Home's Allow and Not now, answer
     /// the brain's question as if spoken.
     private func answer(_ text: String, id: String = "buddy-" + UUID().uuidString) {
+        guard !paused else { return }
         show(.thinking)
         brain.request(id: id, text: text)
     }
@@ -605,9 +716,15 @@ extension RemyApp: NSMenuItemValidation {
     /// The toggles show what's true now, including a change made in System Settings.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(toggleOpenAtLogin): item.state = OpenAtLogin.isOn ? .on : .off
+        case #selector(toggleOpenAtLogin):
+            let state = OpenAtLogin.state
+            item.state = state == .on ? .on : state == .approvalRequired ? .mixed : .off
+            item.subtitle = state == .approvalRequired ? "Approve in System Settings"
+                : state == .unavailable ? "Unavailable for this copy of Remy" : nil
+            return state != .unavailable
         case #selector(toggleCrashReports): item.state = UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey) ? .on : .off
         case #selector(checkForUpdates): return updates.canCheckForUpdates
+        case #selector(stopRun): return !paused
         default: break
         }
         return true

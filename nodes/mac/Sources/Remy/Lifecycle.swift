@@ -7,30 +7,42 @@ import ServiceManagement
 /// person's choice and Remy never turns it back on by itself. A copy run
 /// from a build folder never registers, so crew builds don't add login items.
 enum OpenAtLogin {
+    enum State {
+        case off, on, approvalRequired, unavailable
+    }
+
     private static let defaultedKey = "openAtLogin.defaulted"
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "login-item")
 
-    static var isOn: Bool { [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) }
+    static var state: State {
+        switch SMAppService.mainApp.status {
+        case .notRegistered: .off
+        case .enabled: .on
+        case .requiresApproval: .approvalRequired
+        case .notFound: .unavailable
+        @unknown default: .unavailable
+        }
+    }
 
     static func turnOnOnce(bundleURL: URL = Bundle.main.bundleURL, defaults: UserDefaults = .standard) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let installed = ["/Applications/", home + "/Applications/", home + "/remy-local/"].contains { bundleURL.path.hasPrefix($0) }
         guard installed, !defaults.bool(forKey: defaultedKey) else { return }
-        defaults.set(true, forKey: defaultedKey)
-        set(true)
-    }
-
-    static func set(_ on: Bool) {
         do {
-            if on {
-                try SMAppService.mainApp.register()
-            } else if SMAppService.mainApp.status != .notRegistered {
-                try SMAppService.mainApp.unregister()
-            }
+            if state == .off { try SMAppService.mainApp.register() }
+            if state == .on || state == .approvalRequired { defaults.set(true, forKey: defaultedKey) }
         } catch {
-            log.error("open at login \(on, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            log.error("default open at login failed: \(error.localizedDescription, privacy: .public)")
         }
     }
+
+    static func set(_ on: Bool, defaults: UserDefaults = .standard) throws {
+        if on { try SMAppService.mainApp.register() }
+        else { try SMAppService.mainApp.unregister() }
+        defaults.set(true, forKey: defaultedKey)
+    }
+
+    static func openApprovalSettings() { SMAppService.openSystemSettingsLoginItems() }
 }
 
 /// When the bundle id moves off the old app's (the Developer ID release),
