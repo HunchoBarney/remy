@@ -187,13 +187,21 @@ function seed(now: number) {
     hotkey: "⌃⌥Space",
     wake: { on: true },
     apps: [
+      { app: "Microphone", granted: true },
+      { app: "Accessibility", granted: true },
+      { app: "Screen Recording", granted: false },
+      { app: "Automation", granted: true },
+      { app: "Location", granted: true },
       { app: "Calendar", granted: true },
       { app: "Reminders", granted: true },
-      { app: "Mail", granted: true },
-      { app: "Messages", granted: false },
-      { app: "Spotify", granted: true },
-      { app: "Safari", granted: true },
     ],
+    account: { name: "Karanvir Kang", email: "karanvir.kang@example.com", home: "Karanvir's home", mac: "Karanvir's MacBook Pro" },
+    version: { version: "0.1.2", build: "4" },
+    login: "on",
+    sounds: false,
+    crash_reports: true,
+    floating: true,
+    menu_events: true,
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
     tv: { on: true, tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
   }
@@ -517,7 +525,7 @@ export class MockBrain implements Bridge {
     if (mode === "empty") {
       this.devices = this.devices.filter((x) => x.this)
       this.states = { mac: this.states.mac }
-      this.data.settings = { ...this.data.settings, tv: { on: false } }
+      this.data.settings = { ...this.data.settings, tv: { on: false }, login: "approval", apps: this.data.settings.apps.map((a) => ({ ...a, granted: a.app === "Microphone" || a.app === "Accessibility" })) }
       this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
     this.usage = mode === "empty" ? null : planUsage(45)
@@ -566,7 +574,7 @@ export class MockBrain implements Bridge {
       this.pendingBoot.push(message)
       return
     }
-    const writes = ["device.control", "reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "tv.settings", "tv.forget", "feedback.send"]
+    const writes = ["device.control", "reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "tv.settings", "tv.forget", "feedback.send", "settings.set", "update.check", "logs.export", "account.sign_out", "remy.remove"]
     if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
       const text = this.mode === "offline" ? "Remy is offline. It'll retry when your Mac reconnects." : "Remy couldn't reach your Mac. Try again in a moment."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
@@ -914,6 +922,20 @@ export class MockBrain implements Bridge {
         return this.heyRemy()
       case "feedback.send":
         return this.emit({ type: "ok", id: message.id }, 600)
+      case "settings.set":
+        d.settings = { ...d.settings, [message.key]: message.key === "login" ? (message.on ? "on" : "off") : message.on }
+        return this.emit({ type: "settings", settings: d.settings }, 120)
+      case "update.check": {
+        const version = d.settings.version ?? { version: "0.1.2", build: "4" }
+        d.settings = { ...d.settings, version: { ...version, update: "checking" } }
+        this.emit({ type: "settings", settings: d.settings }, 0)
+        d.settings = { ...d.settings, version: { ...version, update: "current" } }
+        return this.emit({ type: "settings", settings: d.settings }, 1400)
+      }
+      case "logs.export":
+      case "account.sign_out":
+      case "remy.remove":
+        return this.emit({ type: "ok", id: message.id }, 700)
       case "usage.get":
         return this.emit({ type: "usage", id: message.id, usage: this.usage }, 180)
       case "request":
