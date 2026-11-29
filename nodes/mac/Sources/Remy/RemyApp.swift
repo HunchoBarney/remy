@@ -180,11 +180,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         buddyConfirmation.onChange = { [weak self] in self?.refreshBuddy() }
         buddy.onStop = { [weak self] id in
-            if let id {
-                self?.answerBuddy(id: id, yes: false, stop: true)
-            } else {
-                self?.stopRun()
-            }
+            if let id { self?.answerBuddy(id: id, yes: false) }
+            self?.stopRun()
         }
         buddy.onApprove = { [weak self] id in self?.answerBuddy(id: id, yes: true) }
         buddy.onDecline = { [weak self] id in self?.answerBuddy(id: id, yes: false) }
@@ -904,14 +901,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return (result, said)
     }
 
-    private func answerBuddy(id: String, yes: Bool, stop: Bool = false) {
+    private func answerBuddy(id: String, yes: Bool) {
         guard !paused, !held, brain.connected, buddyConfirmation.beginAnswer(id: id) else { return }
         let request = "buddy-" + UUID().uuidString
         if yes { LocalConsent.shared.tapped(run: request) }
         brain.forward(["type": "confirm.answer", "id": id, "yes": yes, "request": request]) { [weak self] in
             self?.buddyConfirmation.answerFailed(id: id)
         }
-        if stop { stopRun() }
     }
 
     @objc private func approveBuddyFromMenu(_ sender: NSMenuItem) {
@@ -925,8 +921,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func stopBuddyFromMenu(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        answerBuddy(id: id, yes: false, stop: true)
+        if let id = sender.representedObject as? String { answerBuddy(id: id, yes: false) }
+        stopRun()
     }
 
     /// The fallback for Home connected to a brain that doesn't send confirmations itself.
