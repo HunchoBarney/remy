@@ -64,13 +64,14 @@ enum Desktops {
         let closed = leftMissionControl ? "Closed Mission Control. " : ""
         if target == from { return NodeResult(text: closed + "Already on that desktop.") }
         for _ in 0..<abs(target - from) {
+            guard !Task.isCancelled else { return .failed("The desktop switch was stopped.") }
             press(target > from ? 124 : 123)
-            try? await Task.sleep(for: .milliseconds(120))
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return .failed("The desktop switch was stopped.") }
         }
         let wanted = spaces[target].id
         for _ in 0..<20 {
             if layout()?.active == wanted { break }
-            try? await Task.sleep(for: .milliseconds(100))
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return .failed("The desktop switch was stopped.") }
         }
         guard let now = layout()?.active, now == wanted else { return .failed(closed + "The Mac didn't switch desktops.") }
         let number = (desktops.firstIndex(of: target) ?? 0) + 1

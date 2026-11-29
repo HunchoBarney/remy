@@ -218,8 +218,8 @@ function DayTimeline() {
 /** A first day: asks to try, picked from what's connected, and how to call Remy. Gone once he has asked anything. */
 function Starters({ go }: { go: (view: View) => void }) {
   const client = useClient()
-  const { apps, turns, loaded, settings } = useRemyState()
-  if (!loaded.node || turns.length) return null
+  const { apps, turns, loaded, settings, paused } = useRemyState()
+  if (paused || !loaded.node || turns.length) return null
   const has = (slug: string) => apps.some((a) => a.slug === slug && a.status === "connected")
   const asks = [
     has("gmail") && "Draft replies to my unread email",

@@ -164,7 +164,7 @@ const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks
 
 export function Shell({ native }: { native: boolean }) {
   const client = useClient()
-  const { learning, connection, loaded, link, quick, settings } = useRemyState()
+  const { learning, connection, loaded, link, quick, settings, paused } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
   const [root, setRoot] = useState<HTMLElement | null>(null)
@@ -285,12 +285,12 @@ export function Shell({ native }: { native: boolean }) {
           {quick.length > 0 && (
             <CommandGroup heading="You ask often">
               {[...quick].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.count - a.count).slice(0, 5).map((q) => (
-                <CommandItem key={q.text} value={q.text} onSelect={() => run(() => { client.ask(q.text); setView("chat") })}>{q.text}</CommandItem>
+                <CommandItem key={q.text} value={q.text} disabled={paused} onSelect={() => run(() => { client.ask(q.text); setView("chat") })}>{q.text}</CommandItem>
               ))}
             </CommandGroup>
           )}
           <CommandGroup heading="Actions">
-            <CommandItem value="Talk to Remy" disabled={settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>
+            <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>
             <CommandItem value="Stop everything" onSelect={() => run(() => { client.send({ type: "stop" }, "stop-all"); toast("Stopped everything Remy was doing") })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
@@ -298,7 +298,7 @@ export function Shell({ native }: { native: boolean }) {
           </CommandGroup>
           {query.trim() && (
             <CommandGroup heading="Ask">
-              <CommandItem value={`ask ${query}`} onSelect={() => run(() => { client.ask(query.trim()); setView("chat") })}>
+              <CommandItem value={`ask ${query}`} disabled={paused} onSelect={() => run(() => { client.ask(query.trim()); setView("chat") })}>
                 <MessageCircle /> Ask Remy “{query.trim()}”
               </CommandItem>
             </CommandGroup>

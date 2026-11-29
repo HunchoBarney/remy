@@ -100,10 +100,18 @@ final class NodeTools {
 
     func cua() async throws -> CuaConnection {
         if finished { throw RunEnded() }
-        if let connection, await connection.connected { return connection }
+        if let connection, await connection.connected {
+            if finished { throw RunEnded() }
+            return connection
+        }
         let socket = try await CuaDaemonHost.shared.socket()
+        if finished { throw RunEnded() }
         let fresh = CuaConnection()
         try await fresh.connect(socket: socket)
+        if finished {
+            await fresh.close()
+            throw RunEnded()
+        }
         connection = fresh
         return fresh
     }
@@ -121,7 +129,7 @@ final class NodeTools {
     // MARK: dispatch
 
     func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
-        guard !finished else { return .failed("This request was stopped or ended.") }
+        guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
         var result = await perform(tool, args)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
@@ -618,7 +626,9 @@ final class NodeTools {
         try claim(window.pid)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-scroll-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: file) }
-        _ = try await cua().callResult("get_window_state", arguments: [
+        let connection = try await cua()
+        try Task.checkCancellation()
+        _ = try await connection.callResult("get_window_state", arguments: [
             "pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
             "include_accessibility_tree": .bool(false), "max_image_dimension": .number(Double(Self.screenshotEdge)),
             "screenshot_out_file": .string(file.path), "session": .string(session)])
@@ -685,9 +695,14 @@ final class NodeTools {
     /// the screen. A continuous scroll keeps it until it stops.
     func endRun() async {
         guard scroller == nil else { return }
+        let ended = advanceSession()
+        _ = try? await cua().callResult("end_session", arguments: ["session": .string(ended)])
+    }
+
+    private func advanceSession() -> String {
         let ended = session
         session = "remy-\(UUID().uuidString.prefix(8).lowercased())"
-        _ = try? await cua().callResult("end_session", arguments: ["session": .string(ended)])
+        return ended
     }
 
     /// This agent run is over: its windows are free, its cursor leaves the
@@ -705,6 +720,7 @@ final class NodeTools {
     func invalidate() { finished = true }
 
     private var scroller: Task<Void, Never>?
+    private var scrollGeneration = 0
     /// Notches per step of a continuous scroll; "faster" and "slower" change it.
     private(set) var scrollRate = 1
 
@@ -713,9 +729,12 @@ final class NodeTools {
     /// Keeps scrolling, a notch or a few at a time, until `stopScrolling`,
     /// the way Talon's "wheel downer" or Dragon's "start scrolling" do.
     func startScrolling(_ direction: String) async throws -> NodeResult {
+        scrollGeneration += 1
+        let generation = scrollGeneration
         scroller?.cancel()
         scroller = nil
         guard let target = try await scrollTarget()?.args else { return .failed("There's no window to scroll.") }
+        guard generation == scrollGeneration, !Task.isCancelled else { return .failed("Scrolling was stopped.") }
         scrollRate = 1
         scroller = Task { [weak self] in
             let started = ContinuousClock.now
@@ -737,10 +756,23 @@ final class NodeTools {
     }
 
     func stopScrolling() {
-        guard let scroller else { return }
+        guard cancelScrolling() else { return }
+        Task { await endRun() }
+    }
+
+    func stopLocalWork() {
+        _ = cancelScrolling()
+        let ended = advanceSession()
+        guard let connection else { return }
+        Task { _ = try? await connection.callResult("end_session", arguments: ["session": .string(ended)]) }
+    }
+
+    private func cancelScrolling() -> Bool {
+        scrollGeneration += 1
+        guard let scroller else { return false }
         scroller.cancel()
         self.scroller = nil
-        Task { await endRun() }
+        return true
     }
 
     /// Back in the working window's history (a browser's Back).
@@ -771,7 +803,10 @@ final class NodeTools {
     }
 
     private func cuaCall(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
-        let result = try await cua().callResult(tool, arguments: args)
+        let connection = try await cua()
+        try Task.checkCancellation()
+        if finished { throw RunEnded() }
+        let result = try await connection.callResult(tool, arguments: args)
         let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
         return NodeResult(text: String(text.prefix(4000)), effect: result.structured["effect"]?.string)
     }
@@ -1326,6 +1361,7 @@ final class NodeTools {
     // MARK: apps and links
 
     private func open(_ arguments: [String]) async -> Bool {
+        guard !finished, !Task.isCancelled else { return false }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         process.arguments = arguments
@@ -1592,7 +1628,9 @@ final class NodeTools {
         }
         let command: PlayerScript.Command? = ["play": .play, "pause": .pause, "next": .next, "previous": .previous][key]
         guard let command else { return .failed("Unknown media key \(key).") }
-        for player in PlayerScript.all where await player.send(command, integrations) {
+        for player in PlayerScript.all {
+            guard !finished, !Task.isCancelled else { return .failed("This request was stopped.") }
+            guard await player.send(command, integrations) else { continue }
             try? await Task.sleep(for: .milliseconds(400))
             guard let state = await player.state(integrations) else { return .failed("\(player.name) stopped answering.") }
             if command == .pause && state.playing { return .failed("\(player.name) is still playing.") }
