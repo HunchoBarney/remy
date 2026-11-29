@@ -257,7 +257,7 @@ export function Home({ go }: { go: (view: View) => void }) {
         <DayTimeline />
         <ToDo go={go} />
       </aside>
-      <div className="min-h-0 overflow-y-auto px-6 pt-1 pb-12">
+      <div className="@container/home min-h-0 overflow-y-auto px-6 pt-1 pb-12">
         <Composer />
         <AnswerPeek go={go} />
         <Starters go={go} />

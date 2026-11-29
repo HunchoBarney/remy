@@ -260,7 +260,7 @@ export function Shell({ native }: { native: boolean }) {
         <div className="relative min-h-0 flex-1">
             <div
               key={view}
-              className={cn("absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
+              className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <CalendarView />}
