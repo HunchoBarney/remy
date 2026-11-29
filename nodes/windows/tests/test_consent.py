@@ -524,8 +524,12 @@ def test_every_asking_sets_a_kind(origin, label, kind):
     async def body():
         desktop = FakeDesktop()
         desktop.label = label
-        async with session("yes", desktop) as (brain, _, _, _):
+        async with session("yes", desktop) as (brain, _, surface, _):
             call_id = await brain.call("computer", {"action": CLICK}, run="r1", origin=origin)
+            if origin is None and kind == "pay":
+                assert (await brain.result(call_id))["error"] == "declined"
+                assert not surface.asked
+                return
             asking = await brain.asking(call_id)
             assert asking["kind"] == kind and (("prompt" in asking) == bool(origin))
     run(body())
@@ -583,7 +587,7 @@ def test_an_asking_names_the_front_app_and_leaves_out_host_outside_a_browser(ori
 def test_an_asking_in_a_browser_carries_the_page_host(origin):
     async def body():
         desktop = FakeDesktop()
-        desktop.label = "Place order"
+        desktop.label = "Send"
         desktop.front = desktop.at = WindowInfo(pid=9, process="chrome.exe", class_name="Chrome_WidgetWin_1",
                                                 title="Shop", hwnd=1)
         desktop.host = "xn--bcher-kva.de"
