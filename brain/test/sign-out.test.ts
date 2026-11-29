@@ -125,6 +125,8 @@ test("while ACCOUNT_SIGN_OUT is off, the route signs nothing out", async () => {
   assert.equal(deps.accounts.retired(install), false);
   assert.ok(!calls.some((call) => call.startsWith("revoke")));
   assert.deepEqual(closed, []);
+  assert.ok(deps.accounts.beginSignOut(install, mac.header));
+  assert.deepEqual(await signOut(token(1)), { status: 409, body: { error: "signing_out" } }, "one turned off mid sign-out still reads pending, never a refusal");
 });
 
 test("a sign-out needs a fresh sign_out proof by the key the install registered", async () => {

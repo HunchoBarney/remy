@@ -337,9 +337,9 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       return account ? json({ account, device_key: deps.devices.key(install) ? "registered" : "none" }) : error(404, "no_account");
     }
     case "POST /v1/account/sign-out": {
+      if (deps.accounts.signingOut(install)) return error(409, "signing_out");
       if (!deps.signOutEnabled) return error(404, "not_found");
       if (!deps.admission || !deps.retrySignOuts) return error(503, "unavailable");
-      if (deps.accounts.signingOut(install)) return error(409, "signing_out");
       const home = deps.accounts.home(install);
       if (!home || !deps.accounts.account(install)) return error(403, "no_account");
       if (home === OWNER) return error(409, "owner_home");

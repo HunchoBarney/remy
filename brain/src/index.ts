@@ -657,6 +657,7 @@ export class Directory extends DurableObject<Env> {
     const deps = this.deps();
     let pending = false;
     for (const install of this.accounts.signOuts()) if (!(await finishSignOut(deps, install))) pending = true;
+    if (this.accounts.signOuts().length) pending = true;
     const kept = this.requests.prune();
     if (pending || kept) await this.ctx.storage.setAlarm(Date.now() + (pending ? SIGN_OUT_RETRY_MS : PRUNE_EVERY_MS));
   }
