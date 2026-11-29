@@ -10,7 +10,9 @@
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { buildAgent, cacheable, Turn } from "../src/agent.ts";
-import { keysClient, replyCents } from "../src/keys.ts";
+import { type Budget, keysClient, replyCents } from "../src/keys.ts";
+import { sha256 } from "../src/homes.ts";
+import { PromptCache } from "../src/prompt-cache.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { untrusted } from "../src/untrusted.ts";
 import { spoken } from "../src/tools/web-search.ts";
@@ -37,12 +39,26 @@ const tokenFile = process.env.REMY_KEYS_TOKEN_FILE;
 const token = process.env.REMY_KEYS_TOKEN ?? (tokenFile ? readFileSync(tokenFile, "utf8").trim() : "");
 if (!token) throw new Error("Set REMY_KEYS_TOKEN_FILE (or REMY_KEYS_TOKEN) to a jarvis-keys install token.");
 const env = { KEYS_URL: process.env.REMY_KEYS_URL ?? "https://jarvis-keys.gokayakusa.workers.dev", KEYS_TOKEN: token };
+const cacheArm = flag("cache-arm");
+if (argv.includes("--cache-arm") && cacheArm !== "control" && cacheArm !== "guide_30m") throw new Error("--cache-arm must be control or guide_30m.");
+const cacheInstall = cacheArm ? await sha256(token) : undefined;
+if (cacheArm && cacheInstall !== process.env.REMY_CACHE_EVAL_INSTALL_SHA256) {
+  throw new Error("The cache A/B requires REMY_CACHE_EVAL_INSTALL_SHA256 to match the capped eval install.");
+}
+const promptCache = new PromptCache({
+  PROMPT_CACHE_GUIDE_AB: cacheArm, PROMPT_CACHE_GUIDE_EVAL_INSTALL: cacheInstall,
+  PROMPT_CACHE_DIAGNOSTICS: cacheArm ? process.env.REMY_PROMPT_CACHE_DIAGNOSTICS : undefined,
+});
 
 let spent = 0;
 /** Charges a case's own tally and the run's, refusing calls once the run is well past its budget. */
 const meter = () => {
   const tally = { cents: 0 };
-  return { tally, budget: { check: async () => (spent >= BUDGET * 1.5 ? "daily_limit" : undefined), charge: (cents: number) => { spent += cents; tally.cents += cents; } } };
+  const budget: Budget = {
+    check: async (held) => spent >= BUDGET * 1.5 ? { refused: "daily_limit" } : { held },
+    charge: (cents) => { spent += cents; tally.cents += cents; },
+  };
+  return { tally, budget };
 };
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** jarvis-keys answers bursts with 429; the eval waits and tries again rather than grading the brain on it. */
@@ -113,7 +129,7 @@ async function play(test: Case): Promise<Result> {
           reply = "Should I use the Gmail cleanup plan as shown, or change what it includes?";
           pending = prior;
         } else {
-          const agent = buildAgent(keysClient(env, token, undefined, undefined, budget), MODEL, turn, env as any, timeZone, memory, apps, undefined, cleanup);
+          const agent = buildAgent(keysClient(env, token, undefined, undefined, budget, promptCache.for(cacheInstall, "agent")), MODEL, turn, env as any, timeZone, memory, apps, undefined, cleanup);
           const result = await new Runner({ tracingDisabled: true, callModelInputFilter: cacheable }).run(agent, [...history, system(notes), user(said)], { signal: turn.abort.signal, maxTurns: 40 });
           reply = spoken(String(result.finalOutput ?? "")) || "Done.";
         }

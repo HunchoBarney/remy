@@ -1,9 +1,10 @@
 import OpenAI from "openai";
+import { type CacheCall, cacheDiagnosis, cacheOptions, markGuide } from "./prompt-cache.ts";
 
 /** The fields jarvis-keys accepts on /v1/responses; anything else the SDK adds is dropped. */
 const ALLOWED = new Set([
   "model", "input", "instructions", "reasoning", "max_output_tokens", "text", "store",
-  "metadata", "truncation", "prompt_cache_key", "safety_identifier",
+  "metadata", "truncation", "prompt_cache_key", "prompt_cache_options", "safety_identifier",
   "tools", "tool_choice", "parallel_tool_calls", "include", "service_tier",
 ]);
 
@@ -194,12 +195,18 @@ export function callTokens(reply: unknown): CallTokens {
 /** A request's model calls: how many, their total time, how many ran on the faster tier, and each answered call's tokens and time. */
 export interface ModelStats { calls: number; ms: number; tiered: number; usage: (CallTokens & { ms: number; tier?: string })[] }
 
+const cacheModel = /^gpt-(?:5\.6|6)(?:[.-]|$)/;
+const modelLabel = (value: unknown) => typeof value === "string" && /^gpt-[\w.-]{1,60}$/.test(value) ? value : undefined;
+const tiers = new Set(["default", "auto", "standard", "fast", "priority", "ultrafast", "flex", "scale"]);
+const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(value) ? value : undefined;
+
 /**
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
  * brain's own. Its calls run on `tier` (or the model and tier the budget picks), unless a call asks for another tier.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall): OpenAI {
   const send = keysFetch(env);
+  let cacheCalls = 0;
   const shaped: typeof fetch = async (input, init) => {
     let body = init?.body;
     let model = "";
@@ -222,11 +229,21 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     if (admitted && "refused" in admitted) return refusal(admitted.refused);
     if (admitted) hold = admitted.held;
     const light = admitted?.model;
+    let trial: CacheCall["arm"];
     if (parsed) {
       if (light) model = String(parsed.model = light);
       const chosen = light ? undefined : admitted ? admitted.tier : tier;
       if (chosen && (asked === undefined || asked === chosen)) parsed.service_tier = chosen;
       if (stats && parsed.service_tier) stats.tiered++;
+      if (cache?.arm && cache.family === "agent" && model === "gpt-6.2-sol" && markGuide(parsed, cache.arm)) trial = cache.arm;
+    }
+    const observed = cache && parsed && cacheModel.test(model) ? cache : undefined;
+    const ordinal = observed ? ++cacheCalls : 0;
+    const before = Date.now();
+    let baseline = observed?.prior(before);
+    let comparisonRejected = false;
+    if (parsed) {
+      if (baseline) parsed.prompt_cache_options = { ...cacheOptions(parsed), comparison_response_id: baseline.id };
       body = JSON.stringify(parsed);
     }
     const started = Date.now();
@@ -234,18 +251,44 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     let cost = 0;
     let premium = 0;
     try {
-      for (let attempt = 0; ; attempt++) {
+      for (let attempt = 0; ;) {
         const reply = await send(new Request(input as RequestInfo, { ...init, body }));
+        if (baseline && parsed && reply.status === 400) {
+          const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
+          if (refused?.error?.code === "comparison_not_owned") {
+            observed?.forget(baseline);
+            baseline = undefined;
+            comparisonRejected = true;
+            const { comparison_response_id: _stale, ...options } = cacheOptions(parsed);
+            if (Object.keys(options).length) parsed.prompt_cache_options = options;
+            else delete parsed.prompt_cache_options;
+            body = JSON.stringify(parsed);
+            await reply.body?.cancel();
+            continue;
+          }
+        }
         const wait = Number(reply.headers.get("retry-after")) || 2;
         if (attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
           const ms = Date.now() - started;
           if (stats) stats.ms += ms;
-          const json = reply.ok && (budget || stats) ? (await reply.clone().json().catch(() => null)) as { service_tier?: string; output?: { type?: string }[] } | null : null;
+          const json = reply.ok && (budget || stats || observed) ? (await reply.clone().json().catch(() => null)) as {
+            id?: unknown; status?: unknown; model?: unknown; service_tier?: string; prompt_cache_diagnostics?: unknown; output?: { type?: string }[];
+          } | null : null;
           if (budget && reply.ok) {
             cost = replyCents(model, json);
             premium = json?.service_tier && json.service_tier !== "default" ? cost - replyCents(model, { ...json, service_tier: "default" }) : 0;
           }
           if (stats && json) stats.usage.push({ ...callTokens(json), ms, ...(json.service_tier && json.service_tier !== "default" ? { tier: json.service_tier } : {}) });
+          if (observed && json) {
+            observed.remember(json, Date.now());
+            console.log(JSON.stringify({
+              event: "prompt_cache_call", family: observed.family, ordinal, trial, requested_model: modelLabel(model), served_model: modelLabel(json.model),
+              requested_tier: tierLabel(parsed?.service_tier) ?? "default", served_tier: tierLabel(json.service_tier), ms,
+              ...callTokens(json), cents: replyCents(model, json),
+              ...(baseline ? { comparison_age_ms: Math.max(0, before - baseline.at) } : {}),
+              ...(comparisonRejected ? { diagnosis: "comparison_not_owned" } : cacheDiagnosis(json.prompt_cache_diagnostics)),
+            }));
+          }
           const steps = Array.isArray(json?.output) ? json.output.filter((item) => STEPS.has(item?.type ?? "")).length : 0;
           const stopped = budget?.steps && steps ? budget.steps(steps, Boolean(light)) : undefined;
           if (!stopped) return reply;
@@ -253,6 +296,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
           return refusal(stopped);
         }
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+        attempt++;
       }
     } finally {
       budget?.charge(cost, hold, checkedAt, premium);

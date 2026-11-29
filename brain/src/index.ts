@@ -22,6 +22,7 @@ import { type JoinAsk, linkCode, Links } from "./links.ts";
 import { Inbox } from "./inbox.ts";
 import { type Extract, promiseReader } from "./promises.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
+import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
 import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type PlanUsage, type Service, Spend } from "./spend.ts";
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
@@ -49,7 +50,7 @@ import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAIL
 
 setTracingDisabled(true);
 
-interface Env extends KeysEnv, BrainEnv, PushEnv {
+interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   HOME: DurableObjectNamespace<Home>;
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
@@ -785,6 +786,7 @@ export class Home extends DurableObject<Env> {
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
   private readonly turns = new TurnLog(this.ctx.storage.sql);
+  private readonly promptCache = new PromptCache(this.env);
   /** The screens showing now, by session id (src/screens.ts). */
   private readonly screenSessions = new Map<string, Session>();
   /** Screen messages are handled one at a time, so an offer is relayed before the candidates sent after it. */
@@ -3467,13 +3469,15 @@ export class Home extends DurableObject<Env> {
     const waited = () => !handoff && [...this.runs.values()].filter((other) => !HANDOFF.test(other.request)).at(-1) === run;
     let cents = 0;
     const budget = this.budget(attachment.home, { waited, handoff });
-    const client = keysClient(this.env, attachment.install, model, undefined, budget && {
+    const callBudget: Budget | undefined = budget && {
       ...budget,
       charge: (spent, hold, checkedAt, premium) => {
         cents += spent;
         budget.charge(spent, hold, checkedAt, premium);
       },
-    });
+    };
+    const clientFor = (family: CacheFamily) => keysClient(this.env, attachment.install, model, undefined, callBudget,
+      this.promptCache.for(attachment.install ? attachment.node : undefined, family));
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
@@ -3482,7 +3486,7 @@ export class Home extends DurableObject<Env> {
     if (lane === "weather") {
       const weather = await forecast;
       link.status({ state: "thinking" });
-      simple = weather && await simpleAnswer(client, this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, weatherZone, false), text, turn.abort.signal)
+      simple = weather && await simpleAnswer(clientFor("simple"), this.env.SIMPLE_MODEL!, this.env.SIMPLE_EFFORT ?? "none", lane, weatherNote(weather, weatherZone, false), text, turn.abort.signal)
         .catch((error) => {
           if (!turn.abort.signal.aborted) console.error(JSON.stringify({ event: "simple_failed", lane, error: error instanceof Error ? error.name : "error" }));
           return undefined;
@@ -3523,10 +3527,11 @@ export class Home extends DurableObject<Env> {
         }
       } else if (simple) reply = spoken(simple);
       else {
+        const client = clientFor("agent");
         const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
         turn.abort.signal.throwIfAborted();
         const input = [...history, system(notes), user(text)];
-        const check = windowCheck(client, this.env.MODEL, turn, goal(history, text));
+        const check = windowCheck(clientFor("judge"), this.env.MODEL, turn, goal(history, text));
         const attempt = (agent: Agent, input: AgentInputItem[]) =>
           checkedRun(turn, (input) => runner.run(agent, input, { signal: turn.abort.signal, maxTurns: 40 }), input, check);
         let answer: string | undefined;
