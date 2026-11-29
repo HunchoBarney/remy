@@ -25,9 +25,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--onboarding-shots") || CommandLine.arguments.contains("--onboarding-film") { OnboardingHarness.run(CommandLine.arguments) }
         #endif
         let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        if let installer = RemyInstall.intercept(Bundle.main) {
+            app.delegate = installer
+            withExtendedLifetime(installer) { app.run() }
+            return
+        }
         let delegate = RemyApp()
         app.delegate = delegate
-        app.setActivationPolicy(.accessory)
         app.run()
     }
 
