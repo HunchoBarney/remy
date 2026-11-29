@@ -43,6 +43,38 @@ struct CuaUpgradeTests {
         }
     }
 
+    @Test func tokenCreatingReadsRequestAndRetainStructuredRows() throws {
+        for args: [String: JSONValue] in [[:], ["since": .string("latest")], ["full_output": .bool(false)], ["tree_format": .string("markdown")]] {
+            #expect(CuaConnection.argumentsForTool("get_window_state", args)["tree_format"] == .string("both"))
+        }
+        #expect(CuaConnection.argumentsForTool("get_window_state", [:])["full_output"] == .bool(true))
+        let tools = NodeTools()
+        sawWindow(tools)
+        #expect(try tools.bindRead("click", ["element_token": token])["ui_tree_revision"] == .number(42))
+    }
+
+    @Test func executingACheckUsesAPrivateReadSessionWithoutRewritingTheAction() async throws {
+        let tools = NodeTools()
+        sawWindow(tools)
+        let plan = try tools.boundBatch(["steps": .array([.object([
+            "tool": .string("click"), "args": .object(["element_token": token]),
+            "wait_for": .object(["text": .string("ready")]),
+        ])])])
+        let step = try #require(plan.steps.first)
+        let wait = try #require(step["wait_for"])
+        var observed: [String: JSONValue]?
+        try await NodeTools.runBatchCheck("wait_for", wait, target: plan.target) { args in
+            observed = args
+            return CuaToolResult(structured: .object(["ok": .bool(true)]), content: [])
+        }
+        let request = try #require(observed)
+        #expect(request["session"] == nil)
+        #expect(request["steps"]?.array?.first?["tool"] == nil)
+        #expect(request["steps"]?.array?.first?["wait_for"]?["window_id"] == .number(19))
+        #expect(step["args"]?["element_token"] == token)
+        #expect(step["args"]?["ui_tree_revision"] == .number(42))
+    }
+
     @Test func tokenBatchBindsInheritedStepsAndObservationToTheSameWindow() throws {
         let tools = NodeTools()
         sawWindow(tools)

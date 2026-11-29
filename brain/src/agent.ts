@@ -34,6 +34,7 @@ export interface NodeResult {
   consent?: string;
   consent_token?: string;
   error?: string;
+  error_code?: string;
   busy?: { app: string; run: string };
   /** cua-driver's own verdict on a write: "confirmed" when it read the change back. */
   effect?: string;
@@ -444,9 +445,12 @@ const deviceStep = (name: string, args: Record<string, unknown>) => name === "op
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup): Agent {
-  const report = (result: NodeResult) => result.ok
-    ? untrusted(turn.node.device, turn.text(result))
-    : `Failed: ${untrusted(turn.node.device, result.error ?? "unknown error")}`;
+  const report = (result: NodeResult, device = turn.node.device) => {
+    if (result.ok) return untrusted(device, turn.text(result));
+    const failure = `Failed: ${untrusted(device, result.error ?? "unknown error")}`;
+    if (!result.text || !["stale_revision", "stale_element_token", "target_changed", "stale_target", "stale_observation"].includes(result.error_code ?? "")) return failure;
+    return failure + "\nFresh observation (the action failed; do not replay it): " + untrusted(device, result.text);
+  };
   const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
   const direct: Direct = async (name, args, step) => {
     const { final, ...rest } = args;
@@ -609,7 +613,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     strict: false,
     execute: async (args: any) => {
       const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
-      const said = result.ok ? untrusted(node.device, turn.text(result)) : `Failed: ${untrusted(node.device, result.error ?? "unknown error")}`;
+      const said = report(result, node.device);
       return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
     },
   });

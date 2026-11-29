@@ -1197,7 +1197,11 @@ final class NodeTools {
                 try Task.checkCancellation()
                 guard !finished, connection === driver else { throw RunEnded() }
                 guard ContinuousClock.now < deadline else { throw DriverConnectionError.timedOut }
-                if let wait = step["wait_for"] { try await runBatchCheck("wait_for", wait, target: targetArgs, driver: driver) }
+                if let wait = step["wait_for"] {
+                    try await Self.runBatchCheck("wait_for", wait, target: plan.target) {
+                        try await driver.callResult("run_steps", arguments: $0)
+                    }
+                }
                 let name = step["tool"]?.string
                 if let name, let action = step["args"]?.object {
                     try Task.checkCancellation()
@@ -1205,7 +1209,11 @@ final class NodeTools {
                     _ = try await driver.callResult(name, arguments: action.merging(targetArgs) { _, target in target })
                     writes += 1
                 }
-                if let expect = step["expect"] { try await runBatchCheck("expect", expect, target: targetArgs, driver: driver) }
+                if let expect = step["expect"] {
+                    try await Self.runBatchCheck("expect", expect, target: plan.target) {
+                        try await driver.callResult("run_steps", arguments: $0)
+                    }
+                }
                 report.append("\(index + 1). \(name ?? "check") ok")
             } catch {
                 if error is CancellationError || finished { throw error }
@@ -1237,10 +1245,11 @@ final class NodeTools {
         return NodeResult(text: String(report.joined(separator: "\n").prefix(20_000)))
     }
 
-    private func runBatchCheck(_ key: String, _ check: JSONValue, target: [String: JSONValue], driver: CuaConnection) async throws {
-        let result = try await driver.callResult("run_steps", arguments: target.merging([
+    static func runBatchCheck(_ key: String, _ check: JSONValue, target: CuaWindowBinding,
+                              call: ([String: JSONValue]) async throws -> CuaToolResult) async throws {
+        let result = try await call(target.bind([
             "steps": .array([.object([key: check])]),
-        ]) { $1 })
+        ]))
         guard result.structured["ok"] == .bool(true) else { throw DriverConnectionError.refused("The batch's \(key) check did not hold.") }
     }
 
@@ -1326,9 +1335,6 @@ final class NodeTools {
     private static func readArguments(_ input: [String: JSONValue]) -> [String: JSONValue] {
         var args = input
         if !CGPreflightScreenCaptureAccess() { args["include_screenshot"] = .bool(false) }
-        if args["tree_format"] == .string("markdown") || args["tree_format"] == nil && args["since"] != nil {
-            args["tree_format"] = .string("both")
-        }
         return args
     }
 

@@ -383,12 +383,14 @@ actor CuaConnection {
     }
 
     static func argumentsForTool(_ name: String, _ arguments: [String: JSONValue]) -> [String: JSONValue] {
-        guard name == "get_window_state", arguments["tree_format"] == nil,
-              arguments["full_output"] == nil, arguments["since"] == nil else { return arguments }
-        // 0.38 defaults to Markdown; existing consumers need structured rows
-        // and geometry. Narrow callers can explicitly request elements only.
+        guard name == "get_window_state" else { return arguments }
         var result = arguments
-        result["full_output"] = .bool(true)
+        if arguments["tree_format"] == nil, arguments["full_output"] == nil, arguments["since"] == nil {
+            result["full_output"] = .bool(true)
+        }
+        if arguments["tree_format"] == nil || arguments["tree_format"] == .string("markdown") {
+            result["tree_format"] = .string("both")
+        }
         return result
     }
 
