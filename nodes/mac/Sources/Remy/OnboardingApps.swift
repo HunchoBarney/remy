@@ -33,7 +33,6 @@ final class AppConnections {
     /// Every app the catalog holds for the current search.
     private(set) var total = 0
     private(set) var catalog = Catalog.loading
-    private(set) var featured: [App] = []
     private(set) var states: [String: State] = [:]
     /// The latest failure, in one quiet line.
     private(set) var note: String?
@@ -69,6 +68,11 @@ final class AppConnections {
 
     var anyConnected: Bool { states.values.contains(.connected) }
 
+    var featured: [App] {
+        guard query.isEmpty else { return [] }
+        return Self.featured.compactMap { slug in apps.first { $0.slug == slug } }
+    }
+
     /// The grid under the featured apps.
     var rest: [App] {
         let shown = Set(featured.map(\.slug))
@@ -77,7 +81,7 @@ final class AppConnections {
 
     /// Asks for the first page of the catalog again, for the current search.
     func refresh() {
-        next = nil
+        resetCatalog()
         load(cursor: nil)
     }
 
@@ -118,11 +122,9 @@ final class AppConnections {
                 status(slug, entry["status"] as? String)
                 return App(slug: slug, name: entry["name"] as? String ?? slug, logo: (entry["logo"] as? String).flatMap(URL.init(string:)), ready: auth == "none")
             }
-            let first = askedFirst
-            apps = first ? page : apps + page.filter { app in !apps.contains { $0.slug == app.slug } }
+            apps = askedFirst ? page : apps + page.filter { app in !apps.contains { $0.slug == app.slug } }
             total = message["total"] as? Int ?? apps.count
             next = message["next"] as? String
-            if query.isEmpty, first { featured = Self.featured.compactMap { slug in page.first { $0.slug == slug } } }
             catalog = .loaded
         case "apps.connect":
             guard let id, let slug = pending.removeValue(forKey: id) else { break }
@@ -134,9 +136,7 @@ final class AppConnections {
                 fail(slug, refusal(message["error"] as? String, slug))
             }
         case "error":
-            guard let id, id == asked else { break }
-            asked = nil
-            loadFailed()
+            if let id { loadFailed(id) }
         default:
             break
         }
@@ -153,7 +153,7 @@ final class AppConnections {
     }
 
     private func app(_ slug: String) -> App? {
-        (featured + apps).first { $0.slug == slug }
+        apps.first { $0.slug == slug }
     }
 
     private func status(_ slug: String, _ status: String?) {
@@ -166,12 +166,22 @@ final class AppConnections {
     }
 
     private func search() {
-        searching?.cancel()
+        resetCatalog()
         searching = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            self?.refresh()
+            self?.load(cursor: nil)
         }
+    }
+
+    private func resetCatalog() {
+        searching?.cancel()
+        loadWait?.cancel()
+        asked = nil
+        next = nil
+        apps = []
+        total = 0
+        catalog = .loading
     }
 
     private func load(cursor: String?) {
@@ -179,22 +189,24 @@ final class AppConnections {
         let id = "\(Self.prefix)-catalog-\(count)"
         asked = id
         askedFirst = cursor == nil
-        if cursor == nil, catalog == .failed { catalog = .loading }
         var message: [String: Any] = ["type": "apps.catalog", "id": id, "ready": true, "limit": Self.page]
         if !query.isEmpty { message["query"] = query }
         if let cursor { message["cursor"] = cursor }
         loadWait?.cancel()
         loadWait = Task { [weak self] in
             try? await Task.sleep(for: self?.loadPatience ?? .seconds(12))
-            guard !Task.isCancelled, let self, self.asked == id else { return }
-            self.asked = nil
-            self.loadFailed()
+            guard !Task.isCancelled else { return }
+            self?.loadFailed(id)
         }
-        send(message) {}
+        send(message) { [weak self] in self?.loadFailed(id) }
     }
 
-    private func loadFailed() {
-        if apps.isEmpty { catalog = .failed }
+    private func loadFailed(_ id: String) {
+        guard asked == id else { return }
+        asked = nil
+        next = nil
+        loadWait?.cancel()
+        catalog = .failed
     }
 
     private func wait(_ slug: String, _ duration: Duration) {
@@ -270,7 +282,7 @@ struct AppLogo: View {
 struct AppGrid: View {
     static let width: CGFloat = 456
     /// Gmail's Connect, where the cursor presses.
-    static let target = CGPoint(x: 80, y: 51)
+    static let target = CGPoint(x: 80, y: 85)
 
     @Bindable var apps: AppConnections
     /// How far the demo cursor has pressed Gmail's Connect.
@@ -278,16 +290,6 @@ struct AppGrid: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if apps.catalog != .failed || !apps.featured.isEmpty {
-                HStack(spacing: 8) {
-                    if apps.featured.isEmpty {
-                        ForEach(0..<3, id: \.self) { _ in placeholder }
-                    } else {
-                        ForEach(apps.featured) { app in large(app) }
-                    }
-                }
-                .frame(height: 70)
-            }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(apps.total > 0 ? "Search \(apps.total) apps" : "Search apps", text: $apps.query)
@@ -297,6 +299,16 @@ struct AppGrid: View {
             .padding(.horizontal, 9)
             .frame(height: 26)
             .modifier(Tile())
+            if apps.query.isEmpty, apps.catalog == .loading || !apps.featured.isEmpty {
+                HStack(spacing: 8) {
+                    if apps.featured.isEmpty {
+                        ForEach(0..<3, id: \.self) { _ in placeholder }
+                    } else {
+                        ForEach(apps.featured) { app in large(app) }
+                    }
+                }
+                .frame(height: 70)
+            }
             grid
         }
         .frame(width: Self.width)
@@ -304,19 +316,26 @@ struct AppGrid: View {
 
     @ViewBuilder private var grid: some View {
         switch apps.catalog {
-        case .loading where apps.apps.isEmpty:
+        case .loading:
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed:
-            Text("Remy can't load your apps right now. Connect them later in Home.")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        default:
-            if apps.rest.isEmpty {
-                Text("No apps match “\(apps.query)”.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(apps.query.isEmpty ? "Remy can't load your apps right now." : "Remy can't load search results right now.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Button("Retry") { apps.refresh() }.controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        case .loaded:
+            if apps.rest.isEmpty {
+                if apps.query.isEmpty && !apps.featured.isEmpty {
+                    Spacer(minLength: 0)
+                } else {
+                    Text(apps.query.isEmpty ? "No apps are available right now." : "No apps match “\(apps.query)”.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
             } else {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {

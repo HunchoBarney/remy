@@ -47,6 +47,7 @@ final class Voice {
     var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)?
     var onSettledRequest: ((_ id: String, _ text: String?, _ quiet: Bool) -> Void)?
     var onState: ((RemyState) -> Void)?
+    var onConfirmedWake: (() -> Void)?
     var onLevel: ((Double) -> Void)?
     /// True while something on the Mac still needs the person's voice, like a
     /// running scroll they'll say "stop" to: the session keeps hearing the room.
@@ -214,7 +215,7 @@ final class Voice {
             case .confirmed(let moment):
                 self.countWake(confirmed: true)
                 self.deafChecks = 0
-                self.wake(at: moment)
+                self.wake(at: moment, confirmed: true)
             }
         }
     }
@@ -251,8 +252,9 @@ final class Voice {
         }
     }
 
-    private func wake(at moment: TimeInterval) {
+    private func wake(at moment: TimeInterval, confirmed: Bool = false) {
         guard armed else { return }
+        if confirmed { onConfirmedWake?() }
         Self.log.notice("wake warm=\(self.session != nil, privacy: .public)")
         wakeWord.stop()
         awaitingConfirm = false
@@ -369,8 +371,7 @@ final class Voice {
             } catch {
                 Self.log.error("live_start_failed \(error.localizedDescription, privacy: .public)")
                 guard let self, self.session === session else { return }
-                self.onState?(.error("Remy's voice couldn't connect."))
-                self.ended()
+                self.ended(closing: session, state: .error("Remy's voice couldn't connect. Try again."))
             }
         }
     }
@@ -434,8 +435,8 @@ final class Voice {
             Self.log.error("live_error \(error.type, privacy: .public) \(error.message, privacy: .public)")
         case .usage(let usage):
             logUsage(usage, closed: nil)
-        case .closed:
-            ended()
+        case .closed(let reason, _):
+            ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated))
         case .started, .paused:
             break
         }
@@ -491,7 +492,12 @@ final class Voice {
         }
     }
 
-    private func ended(closing: LiveSession? = nil) {
+    static func stateAfterLiveClosed(_ reason: LiveCloseReason, listening: Bool) -> RemyState {
+        if reason == .connectionLost, listening { return .error("Remy's voice lost its connection. Try again.") }
+        return .idle
+    }
+
+    private func ended(closing: LiveSession? = nil, state: RemyState = .idle) {
         record(turns.end())
         onMac?.cancel()
         onMac = nil
@@ -507,7 +513,7 @@ final class Voice {
         working.removeAll()
         wokeAt = nil
         microphone.relay.stop()
-        onState?(.idle)
+        onState?(state)
         Task { [weak self] in
             _ = await closing?.close()
             guard let self, self.armed, self.session == nil else { return }

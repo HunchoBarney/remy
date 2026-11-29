@@ -43,11 +43,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Other devices asking to join with this Mac's code.
     private let deviceJoins = DeviceJoins()
     private let remoteConfirmations = RemoteConfirmations()
-    /// Sign-in reopens at most once a launch, so closing it doesn't loop.
-    private var askedToSignIn = false
-    private var movedSignInMessage: String?
+    private var checkingSignIn = false
+    private var signInProblem: Account.Status?
+    private var signInMessage: String? { signInProblem?.signInMessage }
     private lazy var recoveryOnboarding = Onboarding(tv: tvPairing)
-    private lazy var recoveryItem = menuItem("Recover sign-in…", #selector(recoverSignIn))
+    private lazy var recoveryItem = menuItem("Sign In…", #selector(recoverSignIn))
     private let feedback = FeedbackWindow()
     private var started = false
     private lazy var brain = BrainLink(tools: tools)
@@ -67,7 +67,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private let connectionLine = NSMenuItem(title: "Connecting…", action: nil, keyEquivalent: "")
     private var hasConnected = false
-    private var needsSignIn = false
     private var standbyIssue: String?
     private lazy var pauseItem = NSMenuItem(title: "Pause Remy", action: #selector(togglePause), keyEquivalent: "")
     private let wake = ListenForWake()
@@ -90,7 +89,6 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onConnected = { [weak self] up in
             if up {
                 self?.hasConnected = true
-                self?.needsSignIn = false
             }
             self?.refreshMenuStatus()
             self?.home.connected(up)
@@ -143,6 +141,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
+        voice.onConfirmedWake = { [weak self] in self?.onboarding.confirmedWake() }
         voice.onLevel = { [weak self] level in
             guard let self else { return }
             self.buddy.level = self.buddy.state == .listening ? level : 0
@@ -214,23 +213,42 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.togglePause()
         }
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
-        let start = { [weak self] in
-            guard let self, !self.started else { return }
-            self.started = true
-            self.startServices()
-        }
         Task { [weak self] in
-            let steps = await Onboarding.steps()
-            guard let self else { return }
-            if steps.isEmpty {
-                UserDefaults.standard.set(true, forKey: Onboarding.doneKey)
-                start()
-            } else { self.onboarding.show(steps, start: start) }
+            var account = await Account.status()
+            guard let self, self.signInProblem == nil else { return }
+            if account.needsReplacement {
+                switch await Relink.recover() {
+                case .adopted: account = .signedIn
+                case .retry: account = .unknown
+                case .none:
+                    self.requireSignIn(account)
+                    return
+                }
+            }
+            if account == .signedOut { self.markSignInProblem(account) }
+            self.showSetup(account: account)
         }
     }
 
+    private func showSetup(account: Account.Status) {
+        let steps = Onboarding.steps(account: account)
+        if steps.isEmpty {
+            UserDefaults.standard.set(true, forKey: Onboarding.doneKey)
+            startAfterSetup()
+        } else {
+            onboarding.wakeEnabled = wake.on
+            onboarding.onSignedIn = { [weak self] in self?.clearSignInProblem() }
+            onboarding.show(steps) { [weak self] in self?.startAfterSetup() }
+        }
+    }
+
+    private func startAfterSetup() {
+        started = true
+        startServices()
+    }
+
     private func startServices() {
-        guard started, !paused, movedSignInMessage == nil else { return }
+        guard started, !paused, signInProblem == nil else { return }
         brain.start()
         startVoice()
     }
@@ -239,6 +257,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func wireOnboarding() {
         onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        recoveryOnboarding.onInstallRejected = { [weak self] in self?.requireSignIn($0) }
+        onboarding.onInstallRejected = recoveryOnboarding.onInstallRejected
     }
 
     /// A keyless install moves onto a token its device key signed in (`Relink`), then reconnects with it.
@@ -246,61 +266,59 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             guard await Relink.runIfNeeded(code: { [weak self] in await self?.brain.relinkCode() }) else { return }
             brain.stop()
-            if !paused { brain.start() }
+            if !paused, signInProblem == nil { brain.start() }
         }
     }
 
-    /// The brain stopped taking this Mac (its account was signed in on
-    /// another Mac): stop retrying and show the right sign-in step for its account status.
     private func signInAgain() {
-        guard !askedToSignIn else { return }
+        guard signInProblem == nil, !checkingSignIn else { return }
+        checkingSignIn = true
         Task {
+            defer { checkingSignIn = false }
             switch await Relink.recover() {
             case .adopted:
                 brain.stop()
-                if !paused { brain.start() }
+                if !paused, signInProblem == nil { brain.start() }
                 return
             case .retry: return
             case .none: break
             }
             let status = await Account.status()
-            if case .moved(let at) = status, !askedToSignIn {
-                askedToSignIn = true
-                brain.stop()
-                voice.disarm()
-                let time = at.map { " at " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
-                let message = "Your sign-in moved to another device\(time). Contact the Remy team for a new invite code."
-                movedSignInMessage = message
-                recoveryItem.isHidden = false
-                show(.error(message))
-                recoverSignIn()
-                return
-            }
-            guard status == .signedOut, !askedToSignIn else { return }
-            askedToSignIn = true
-            needsSignIn = true
-            onboarding.finish()
-            brain.stop()
-            onboarding = Onboarding(tv: tvPairing)
-            wireOnboarding()
-            onboarding.show([.signIn]) { [weak self] in
-                guard let self, !self.paused else { return }
-                self.brain.start()
-            }
+            guard signInProblem == nil, status.signInMessage != nil else { return }
+            requireSignIn(status)
         }
     }
 
+    private func markSignInProblem(_ status: Account.Status) {
+        guard let message = status.signInMessage else { return }
+        signInProblem = status
+        recoveryItem.isHidden = false
+        show(.error(message))
+    }
+
+    private func requireSignIn(_ status: Account.Status) {
+        markSignInProblem(status)
+        brain.stop()
+        voice.disarm()
+        onboarding.suspend()
+        recoverSignIn()
+    }
+
+    private func clearSignInProblem() {
+        signInProblem = nil
+        recoveryItem.isHidden = true
+        show(.idle)
+    }
+
     @objc private func recoverSignIn() {
-        guard let message = movedSignInMessage else { return }
-        recoveryOnboarding.showRecovery(message) { [weak self] in
+        guard let status = signInProblem, let message = status.signInMessage, !onboarding.focusSignIn() else { return }
+        recoveryOnboarding.showRecovery(message, requiresInvite: status.needsReplacement) { [weak self] in
             guard let self else { return }
-            self.movedSignInMessage = nil
-            self.recoveryItem.isHidden = true
-            self.askedToSignIn = false
-            self.show(.idle)
-            if !self.paused {
-                self.brain.start()
-                self.startVoice()
+            self.clearSignInProblem()
+            if self.started, !UserDefaults.standard.bool(forKey: Onboarding.resumeKey) {
+                self.startServices()
+            } else {
+                self.showSetup(account: .signedIn)
             }
         }
     }
@@ -308,7 +326,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The one place the microphone opens: never while paused, signed out of
     /// this Mac, or with Listen for "Hey Remy" off.
     private func startVoice() {
-        guard !paused, movedSignInMessage == nil else { return }
+        guard !paused, signInMessage == nil else { return }
         guard wake.on else { return show(.idle) }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             standbyIssue = "Microphone access needed"
@@ -337,12 +355,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let state = buddy.state
         let standby = if !wake.on { "Not listening" } else if let standbyIssue { standbyIssue } else if started { "Say “Hey Remy”" } else { "Starting…" }
         statusLine.title = if paused { "Paused" }
-            else if movedSignInMessage != nil || needsSignIn { "Sign-in needed" }
+            else if signInProblem != nil { "Sign-in needed" }
             else if case .idle = state { standby }
             else if case .error = state, wake.on, let standbyIssue { standbyIssue }
             else { state.menuLine }
         connectionLine.title = hasConnected ? "Reconnecting…" : "Connecting…"
-        connectionLine.isHidden = paused || !started || brain.connected || movedSignInMessage != nil || needsSignIn
+        connectionLine.isHidden = paused || !started || brain.connected || signInProblem != nil
     }
 
     private func buildMenu() {
@@ -478,7 +496,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sentToBrain.removeAll()
             local.removeAll()
             show(.idle)
-        } else if let message = movedSignInMessage {
+        } else if let message = signInMessage {
             show(.error(message))
             recoverSignIn()
         } else {
@@ -499,6 +517,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setListening(_ on: Bool) {
         guard on != wake.on else { return }
         wake.on = on
+        onboarding.wakeEnabled = on
         showListen()
         home.settingsChanged()
         if on {
@@ -506,7 +525,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         voice.disarm()
-        if movedSignInMessage == nil { show(.idle) }
+        if signInMessage == nil { show(.idle) }
     }
 
     /// The subtitle says why the mic dot is on, or how to reach Remy without it.
