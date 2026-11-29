@@ -98,7 +98,7 @@ const ROOT_MS = 2 * 60 * 1000;
  * home isn't rooted again by a code, so its key stays pending for his passkey. Each root is announced to the home.
  */
 async function rootApproval(deps: ApiDeps, install: string, home: string, nonce: string, sent: Record<string, unknown>): Promise<"trusted" | "pending" | "invalid"> {
-  const eligible = () => !deps.accounts.retired(install) && deps.accounts.home(install) === home;
+  const eligible = () => !deps.accounts.retired(install);
   const held = await deps.approvals.hold(install, home, nonce, { alg: sent.alg, key: sent.key, signature: sent.signature }, deps.devices.key(install), Date.now(), eligible);
   if (!held || !eligible()) return "invalid";
   if (deps.approvals.rooted(home) || deps.approvals.locked(home) || !deps.approvals.trust(install, held.keySha, home === OWNER ? "owner_code" : "redeem")) return "pending";

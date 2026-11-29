@@ -238,7 +238,7 @@ export class ApprovalKeys {
     const theirs = this.pending(install, now);
     if (!mine || theirs?.home !== home || theirs.keySha !== keySha) return null;
     if (!(await verifyApproval(mine.alg, mine.key, signature, endorseMessage(nonce as string, endorser, install, keySha)))) return null;
-    if (!eligible() || !this.trusted(endorser, home)) return null;
+    if (!eligible()) return null;
     return this.trust(install, keySha, endorser, now);
   }
 

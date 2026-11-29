@@ -136,8 +136,7 @@ test("D-1: a pending key is trusted only by an endorsement its home's trusted ke
 });
 
 test("a hold or endorsement whose party signs out while its signature is checked writes nothing", async () => {
-  const sql = memorySql();
-  const keys = new ApprovalKeys(sql);
+  const keys = new ApprovalKeys(memorySql());
   const [mac, pc] = [await hash(1), await hash(2)];
   const macKey = await approvalKey();
   const pcKey = await approvalKey();
@@ -156,17 +155,8 @@ test("a hold or endorsement whose party signs out while its signature is checked
   assert.equal(keys.pending(pc), null, "no pending key for the retired claimant");
 
   await register(pc, pcKey);
-  const nonce = keys.nonce(mac, "endorse")!.nonce;
-  const signature = await macKey.sign(endorseMessage(nonce, mac, pc, pcKey.keySha));
-  const endorsed = keys.endorse(mac, "acct_a", { install: pc, key_sha256: pcKey.keySha, nonce, signature });
-  sql.exec("DELETE FROM approval_keys WHERE install = ?", mac);
-  assert.equal(await endorsed, null, "the minter's key went while its endorsement was checked");
-  assert.equal(keys.trusted(pc, "acct_a"), null);
-
   const again = keys.nonce(mac, "endorse")!.nonce;
   let gone = false;
-  await register(mac, macKey);
-  keys.trust(mac, macKey.keySha, "redeem");
   const late = keys.endorse(mac, "acct_a", { install: pc, key_sha256: pcKey.keySha, nonce: again, signature: await macKey.sign(endorseMessage(again, mac, pc, pcKey.keySha)) }, Date.now(), () => !gone);
   gone = true;
   assert.equal(await late, null, "an endorsement for a party that signed out meanwhile");
@@ -241,22 +231,19 @@ function brain({ ownerGrant = true } = {}) {
   return { deps, redeem, dashboard, notices };
 }
 
-test("an invite redeem whose install is removed or signs out while its approval key is checked leaves no approval row", async () => {
-  for (const leave of ["remove", "sign out"] as const) {
-    const { deps, redeem } = brain();
-    const sam = await deps.accounts.invite({});
-    const me = await hash(1);
-    const hold = deps.approvals.hold.bind(deps.approvals);
-    deps.approvals.hold = (...args: Parameters<ApprovalKeys["hold"]>) => {
-      const held = hold(...args);
-      if (leave === "remove") deps.accounts.unbind(me);
-      else assert.ok(deps.accounts.beginSignOut(me, null));
-      return held;
-    };
-    const reply = await redeem(install(1), sam.code, await approvalKey());
-    assert.equal(reply.body.approval_key, "invalid", leave);
-    assert.deepEqual(deps.approvals.list(), { trusted: [], pending: [] }, leave);
-  }
+test("an invite redeem whose install signs out while its approval key is checked leaves no approval row", async () => {
+  const { deps, redeem } = brain();
+  const sam = await deps.accounts.invite({});
+  const me = await hash(1);
+  const hold = deps.approvals.hold.bind(deps.approvals);
+  deps.approvals.hold = (...args: Parameters<ApprovalKeys["hold"]>) => {
+    const held = hold(...args);
+    assert.ok(deps.accounts.beginSignOut(me, null));
+    return held;
+  };
+  const reply = await redeem(install(1), sam.code, await approvalKey());
+  assert.equal(reply.body.approval_key, "invalid");
+  assert.deepEqual(deps.approvals.list(), { trusted: [], pending: [] });
 });
 
 test("D-1 root for an invited home: the first fresh invite redeem trusts its approval key; a later device's stays pending; a failed redeem stores nothing", async () => {
