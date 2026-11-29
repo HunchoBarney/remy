@@ -469,6 +469,7 @@ export class RemyClient {
             this.send({ type: "suggestions.get", shape: 2 })
             this.refreshTasks()
             this.refreshCalendar()
+            this.send({ type: "weather.get" })
           }
           return
         }

@@ -396,7 +396,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
         ) : (
           <div>
             {top.length > 0 && (
-              <motion.div layout className="mb-1 grid grid-cols-2 gap-2 px-3">
+              <motion.div layout className="mb-1 grid grid-cols-1 gap-2 px-3 @[360px]/home:grid-cols-2">
                 <AnimatePresence initial={false} mode="popLayout">
                   {top.map((item) => (
                     <motion.div layout key={item.id} data-item={item.id} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>

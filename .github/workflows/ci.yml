@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      source-pins:
+        description: Also verify the pinned cua-driver source build
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'auto' }}
@@ -118,3 +123,46 @@ jobs:
       - run: swift --version
       - run: make vendor
       - run: swift test
+
+  source-pins:
+    name: source-pins
+    if: github.event_name == 'workflow_dispatch' && inputs.source-pins
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      EXPECTED_DRIVER_SHA256: '94677cbf21836cc9d576a875e54112d46f0611ff18a9dcf4bac28f552e3729a3'
+      RUSTUP_TOOLCHAIN: '1.97.1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: nodes/mac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26.3 (17C529)
+        run: |
+          if [[ ! -d /Applications/Xcode_26.3.app ]]; then
+            echo '::error::Xcode 26.3 (17C529) is missing at /Applications/Xcode_26.3.app'
+            exit 1
+          fi
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          version=$(xcodebuild -version)
+          if [[ "$version" != $'Xcode 26.3\nBuild version 17C529' ]]; then
+            printf '::error::Expected Xcode 26.3 (17C529); got %s\n' "${version//$'\n'/, }"
+            exit 1
+          fi
+      - name: Install pinned Rust and ARM64 target
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin
+      - name: Build, test, and verify cua-driver
+        run: |
+          driver="$RUNNER_TEMP/remy-cua-driver"
+          bash ThirdParty/Cua/build-driver.sh "$driver" --test
+          actual=$(shasum -a 256 "$driver" | cut -d ' ' -f 1)
+          if [[ "$actual" != "$EXPECTED_DRIVER_SHA256" ]]; then
+            printf '::error::cua-driver SHA-256 mismatch: expected %s, got %s\n' "$EXPECTED_DRIVER_SHA256" "$actual"
+            exit 1
+          fi
+          printf 'Verified cua-driver SHA-256: %s\n' "$actual"

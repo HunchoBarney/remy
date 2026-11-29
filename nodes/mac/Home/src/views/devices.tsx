@@ -209,9 +209,9 @@ function Detail({ e }: { e: Entry }) {
   const width = e.kind === "ios" ? 78 : e.kind === "tv" ? 236 : 208
   return (
     <div className="space-y-0">
-      <header className="mb-6 flex items-end gap-6 pt-3">
-        <DeviceShape kind={e.kind} width={width} dim={e.dim || unset}><Screen e={e} state={state} big /></DeviceShape>
-        <div className="min-w-0 flex-1 pb-1">
+      <header className="mb-6 flex flex-col items-start gap-4 pt-3 @[460px]/detail:flex-row @[460px]/detail:items-end @[460px]/detail:gap-6">
+        <DeviceShape kind={e.kind} width={width} dim={e.dim || unset} className="max-w-full"><Screen e={e} state={state} big /></DeviceShape>
+        <div className="w-full min-w-0 flex-1 pb-1">
           <h2 className="line-clamp-2 text-[22px] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words">{e.name}</h2>
           <p className={cn("mt-1 line-clamp-2 text-[13.5px]", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.kind === "tv" && state?.playing ? (state.playing.paused ? "Paused" : "Playing") : e.status}</p>
           {tv && <Button data-morph={morphId(tvSetup)} size="sm" variant={unset ? "default" : "outline"} className="mt-3 rounded-full px-3.5 active:scale-[0.97]" onClick={() => openDetail(tvSetup)}>{unset ? "Set up…" : "Change…"}</Button>}
@@ -278,7 +278,7 @@ export function DevicesView() {
   const online = (seen ?? []).filter((s) => s.online).length
   const canAdd = features.includes("devices.link") && !offline
   return (
-    <div className="grid h-full min-h-0 grid-cols-[292px_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col border-r px-3 pt-1 pb-4">
         <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{!seen || offline ? "" : online + " of " + seen.length + " online"}</p>
         <nav aria-label="Your devices" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
@@ -290,9 +290,9 @@ export function DevicesView() {
           </button>
         )}
       </aside>
-      <div className="min-h-0 overflow-y-auto px-8 pt-1 pb-12">
+      <div className="@container/detail min-h-0 overflow-y-auto px-5 pt-1 pb-12 @[760px]/view:px-8">
         <div className="mx-auto max-w-[620px]">
-          {!seen ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
+          {!seen ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div key={adding ? "add" : current?.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} style={{ willChange: "transform" } as CSSProperties}>
                 {adding ? <AddPanel onDone={() => setAdding(false)} /> : current && <Detail e={current} />}

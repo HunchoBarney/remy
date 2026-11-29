@@ -192,15 +192,17 @@ export function Shell({ native }: { native: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.metaKey) return
+      if (!e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented || e.isComposing) return
+      const inDialog = Boolean((e.target as Element | null)?.closest?.("[role=dialog],[role=alertdialog]"))
+      if (e.key === "k" && !e.ctrlKey && (palette || !inDialog)) { e.preventDefault(); setPalette((o) => !o); return }
+      if (inDialog) return
       if (e.ctrlKey && e.code === "KeyS") { e.preventDefault(); sidebar.toggle(); return }
-      if (e.key === "k") { e.preventDefault(); setPalette((o) => !o) }
       const n = Number(e.key)
-      if (n >= 1 && n <= nav.length) { e.preventDefault(); setView(nav[n - 1].view) }
+      if (!e.ctrlKey && n >= 1 && n <= nav.length) { e.preventDefault(); setView(nav[n - 1].view) }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [sidebar])
+  }, [sidebar, palette])
 
   useEffect(() => {
     const onFocus = () => client.refreshFeed()
@@ -258,7 +260,7 @@ export function Shell({ native }: { native: boolean }) {
         <div className="relative min-h-0 flex-1">
             <div
               key={view}
-              className={cn("absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
+              className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <CalendarView />}

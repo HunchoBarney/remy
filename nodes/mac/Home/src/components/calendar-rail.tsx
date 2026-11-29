@@ -106,8 +106,8 @@ export function CalendarRail({ fallback }: { fallback: string }) {
             {free.slice(0, 3).map((f) => (
               <li key={f[0]} className="group flex h-8 items-center gap-2 rounded-row px-3 text-body transition-colors duration-150 hover:bg-muted/70">
                 <span className="flex-1 tabular">{timeOf(f[0])} – {timeOf(f[1])}</span>
-                <span className="text-small text-muted-foreground tabular group-hover:hidden">{span(f[0], f[1])}</span>
-                <Button size="xs" variant="secondary" className="hidden rounded-full px-2.5 group-hover:inline-flex focus-visible:inline-flex" onClick={() => hold(f)}>Hold</Button>
+                <span className="text-small text-muted-foreground tabular group-focus-within:hidden group-hover:hidden">{span(f[0], f[1])}</span>
+                <Button size="xs" variant="secondary" className="sr-only rounded-full px-2.5 group-focus-within:not-sr-only group-hover:not-sr-only" onClick={() => hold(f)}>Hold</Button>
               </li>
             ))}
           </ul>
