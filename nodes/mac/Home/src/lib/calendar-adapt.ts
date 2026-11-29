@@ -30,6 +30,10 @@ export const href = (link: string) => (/^https?:/.test(link) ? link : `https://$
 
 export const canEditEventDescription = (id: string) => !id.startsWith("outlook:")
 
+export function calendarEventKey(event: Pick<CalEvent, "calendar" | "id">): string {
+  return JSON.stringify([event.calendar, event.id])
+}
+
 export function eventDeletion(event: CalEvent): EventDeletion {
   const { id, calendar, title, start, end, all_day } = event
   return id.startsWith("mac:") ? id : { id, calendar, title, start, end, all_day }

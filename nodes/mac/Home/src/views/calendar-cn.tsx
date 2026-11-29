@@ -12,7 +12,7 @@ import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
-import { colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
+import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { useClient } from "@/state"
 import type { ReactNode } from "react"
 
@@ -60,11 +60,11 @@ function Body({ filter }: { filter: ReactNode }) {
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
-  const byId = useMemo(() => new Map(events.map((e) => [e.id, e])), [events])
+  const byId = useMemo(() => new Map(events.map((e) => [calendarEventKey(e), e])), [events])
   const infos: CalendarInfo[] = calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account }))
   const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
   const mapped: DetailedCalendarEvent[] = events.filter((e) => shown.has(e.calendar)).map((e) => ({
-    id: e.id,
+    id: calendarEventKey(e),
     title: e.title,
     start: new Date(e.start),
     end: new Date(e.end),

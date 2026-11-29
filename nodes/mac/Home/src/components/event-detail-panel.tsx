@@ -667,7 +667,7 @@ export function EventDetailPanel<
       <EventDetailGroup name="description" className="min-h-[51px]">
         <EventDetailDescription
           event={event}
-          onEventChange={!isHome || canEditEventDescription(event.id) ? onEventChange : undefined}
+          onEventChange={!isHome || onTitlePreview || canEditEventDescription(event.calendarId ?? "") ? onEventChange : undefined}
         />
       </EventDetailGroup>
 

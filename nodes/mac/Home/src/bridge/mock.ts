@@ -435,7 +435,7 @@ export class MockBrain implements Bridge {
   private drafted = new Set<string>()
   private muted: { app: string; id: string; name: string }[] = []
   private calRange = { from: 0, to: 0 }
-  private calendarDelete?: { confirm: string; event: string }
+  private calendarDelete?: { confirm: string; event: Pick<CalEvent, "id" | "calendar"> }
   private feedItems() {
     return this.data.feed.filter((f) => !this.hidden.has(f.id) && !this.muted.some((m) => m.app === f.app && m.id === (f.from?.id ?? f.from?.name))).map((f) => (this.drafted.has(f.id) || f.kind === "waiting" || f.kind === "promised" ? f : { ...f, draft: undefined }))
   }
@@ -805,22 +805,24 @@ export class MockBrain implements Bridge {
         })
         return this.emitCalendar(message.id)
       case "calendar.delete": {
-        const id = typeof message.event === "string" ? message.event : message.event.id
-        const event = d.events.find((e) => e.id === id)
+        const target = message.event
+        const event = d.events.find((e) => typeof target === "string"
+          ? e.id === target
+          : e.id === target.id && e.calendar === target.calendar)
         if (!event) return this.emit({ type: "error", id: message.id, error: "That event is gone." }, 200)
         const calendar = d.calendars.find((c) => c.id === event.calendar)
         if (!calendar?.writable) return this.emit({ type: "error", id: message.id, error: "That calendar is read-only." }, 200)
-        if (calendar.source === "mac") {
-          d.events = d.events.filter((e) => e.id !== id)
+        if ((typeof target === "string") !== (calendar.source === "mac")) {
+          return this.emit({ type: "error", id: message.id, error: "That event isn't on that calendar." }, 200)
+        }
+        if (typeof target === "string") {
+          d.events = d.events.filter((e) => e.id !== target || e.calendar !== event.calendar)
         } else {
-          if (typeof message.event === "string" || message.event.calendar !== event.calendar) {
-            return this.emit({ type: "error", id: message.id, error: "That event isn't on that calendar." }, 200)
-          }
           if (this.calendarDelete) this.clearConfirm(this.calendarDelete.confirm, "expired")
           const app = calendar.source === "googlecalendar" ? "Google Calendar" : calendar.source === "outlook" ? "Outlook" : "Remy"
           const start = new Date(event.start).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
           const confirm: Confirm = { id: `delete-event-${message.id}`, app, kind: "delete", prompt: `${app}: delete “${event.title}” on ${start}?`, expires_at: clock() + 300_000 }
-          this.calendarDelete = { confirm: confirm.id, event: id }
+          this.calendarDelete = { confirm: confirm.id, event: { id: event.id, calendar: event.calendar } }
           d.confirms = [...d.confirms, confirm]
           this.emit({ type: "confirm", ...confirm }, 120)
           this.later(() => this.clearConfirm(confirm.id, "expired"), 300_000)
@@ -908,7 +910,7 @@ export class MockBrain implements Bridge {
         this.clearConfirm(message.id, message.yes ? "yes" : "no")
         if (event) {
           if (message.yes) {
-            d.events = d.events.filter((e) => e.id !== event)
+            d.events = d.events.filter((e) => e.id !== event.id || e.calendar !== event.calendar)
             this.emitCalendar()
           }
           return
