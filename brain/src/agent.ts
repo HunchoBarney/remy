@@ -443,6 +443,14 @@ const deviceStep = (name: string, args: Record<string, unknown>) => name === "op
 /** A tool report fit to be spoken: no web addresses. */
 const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
 
+function stableSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(stableSchema);
+  if (!schema || typeof schema !== "object") return schema;
+  return Object.fromEntries(Object.keys(schema).sort().map((key) => [key, stableSchema((schema as Record<string, unknown>)[key])]));
+}
+
+const compareToolNames = (a: Tool, b: Tool) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup): Agent {
   const report = (result: NodeResult) => result.ok
     ? untrusted(turn.node.device, turn.text(result))
@@ -605,7 +613,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
     name,
     description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
-    parameters: (node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
+    parameters: stableSchema(node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
     strict: false,
     execute: async (args: any) => {
       const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
@@ -617,7 +625,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
-    parameters: t.input_schema as any,
+    parameters: stableSchema(t.input_schema) as any,
     strict: false,
     execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
   })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
@@ -625,7 +633,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
 
   const phone = turn.node.phone ? phoneTool(turn, report) : undefined;
   const tv = turn.node.tv ? tvTool(turn, direct, report) : undefined;
-  const tools = [
+  const core = [
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
     ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []),
@@ -634,11 +642,11 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
     ...(cleanup ? [inboxTool(cleanup, turn)] : []),
     ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(turn.screens ? [turn.screens] : []),
-    ...passthrough, ...elsewhere,
   ];
+  const tools = [...core, ...passthrough, ...elsewhere];
   const configured = Number(env.RESPONSES_MAX_TOOLS);
   const limit = Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_RESPONSES_MAX_TOOLS;
-  let offeredTools = tools;
+  let keep: Set<Tool> | undefined;
   if (tools.length > limit) {
     const resumingApproval = Boolean(turn.pending) && affirmative(turn.request);
     const unpairedTV = tv && turn.node.tvPaired === false && !resumingApproval
@@ -652,10 +660,10 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       ...tools.filter((t) => t !== phone && t !== tv && !extra.includes(t)),
       ...extra, ...(unpairedTV ? [tv] : []),
     ];
-    const keep = new Set([...new Set(priority)].slice(0, limit));
-    offeredTools = tools.filter((t) => keep.has(t));
-    console.log(JSON.stringify({ event: "responses_tools_trimmed", offered: tools.length, sent: offeredTools.length, limit }));
+    keep = new Set([...new Set(priority)].slice(0, limit));
+    console.log(JSON.stringify({ event: "responses_tools_trimmed", offered: tools.length, sent: keep.size, limit }));
   }
+  const offeredTools = [...core, ...passthrough.sort(compareToolNames), ...elsewhere.sort(compareToolNames)].filter((t) => !keep || keep.has(t));
 
   return new Agent({
     name: "Remy",
