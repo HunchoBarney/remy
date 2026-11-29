@@ -128,9 +128,9 @@ final class NodeTools {
 
     // MARK: dispatch
 
-    func run(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
+    func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
-        var result = await perform(tool, args)
+        var result = await perform(tool, args, onMinimized: onMinimized)
         if result.ok, Self.screenTools.contains(tool) || Self.passthrough.contains(tool),
            result.text?.contains("Mission Control") != true, MissionControl.isOpen {
             result.text = (result.text ?? "Done.") + MissionControl.coveringNote
@@ -142,7 +142,7 @@ final class NodeTools {
     /// Mission Control covers it.
     private static let screenTools: Set<String> = ["computer", "open_app", "open_url", "window", "scroll_page", "scroll_until"]
 
-    private func perform(_ tool: String, _ args: [String: JSONValue]) async -> NodeResult {
+    private func perform(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)?) async -> NodeResult {
         var args = args
         let agent = (args.removeValue(forKey: "agent")?.bool ?? false) || run != nil
         args.removeValue(forKey: "private")
@@ -173,7 +173,7 @@ final class NodeTools {
             case "mission_control": return args["open"]?.bool == false ? await MissionControl.closeReport() : await MissionControl.open()
             case "window":
                 if run != nil, case .success(let app) = Windows.application(named: args["app"]?.string) { try claim(app.processIdentifier) }
-                return Windows.run(args, confirm: confirm)
+                return Windows.run(args, onMinimized: onMinimized, confirm: confirm)
             case "system": return SystemControls.run(args, confirm: confirm)
             case _ where ShortcutsTool.names.contains(tool): return await ShortcutsTool.run(tool, args, confirm: confirm)
             case _ where CalendarTool.names.contains(tool): return await CalendarTool.run(tool, args, confirm: confirm)

@@ -134,7 +134,7 @@ enum PermissionGuide {
 
 /// Whether Screen Recording is on now. macOS answers a process from its first
 /// check onwards, so after the person turns it on Remy asks a fresh copy of
-/// itself (--screen-recording-granted), which needs no restart.
+/// itself (--screen-recording-granted) before offering a restart.
 enum ScreenRecordingGrant {
     static func fresh() async -> Bool {
         guard let executable = Bundle.main.executableURL else { return false }
@@ -147,6 +147,26 @@ enum ScreenRecordingGrant {
             check.terminationHandler = { done.resume(returning: $0.terminationStatus == 0) }
             do { try check.run() } catch { done.resume(returning: false) }
         }
+    }
+
+    @MainActor
+    static func restart() throws {
+        let app = Bundle.main.bundleURL
+        guard app.pathExtension == "app" else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let launch = Process()
+        launch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launch.arguments = ["-c", """
+            i=0
+            while [ "$i" -lt 150 ]; do
+                if ! kill -0 "$1" 2>/dev/null; then exec /usr/bin/open "$2"; fi
+                i=$((i+1))
+                sleep 0.1
+            done
+            """, "remy-restart", String(ProcessInfo.processInfo.processIdentifier), app.path]
+        launch.standardOutput = FileHandle.nullDevice
+        launch.standardError = FileHandle.nullDevice
+        try launch.run()
+        NSApp.terminate(nil)
     }
 }
 
@@ -186,22 +206,43 @@ enum Automation {
 /// same code signs in again on a reinstall or another Mac.
 enum Account {
     /// `moved`: this install re-linked to a new token on another device (a copied token raced this Mac's re-link).
-    enum Status: Equatable { case signedIn, signedOut, moved(Date?), unknown }
+    enum Status: Equatable {
+        case signedIn, signedOut, moved(Date?), invalidated, unknown
+
+        var needsReplacement: Bool {
+            switch self {
+            case .moved, .invalidated: true
+            default: false
+            }
+        }
+
+        var signInMessage: String? {
+            switch self {
+            case .signedOut: "Sign in with your invite code or a code from Remy on another device."
+            case .invalidated: "Your sign-in is no longer valid on this Mac. Enter a new invite code."
+            case .moved(let at):
+                "Your sign-in moved to another device" + (at.map { " at " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "") + ". Enter a new invite code."
+            case .signedIn, .unknown: nil
+            }
+        }
+    }
     enum RelinkResult { case registered, retry, refused }
 
     enum RedeemError: Error {
         case invalid, usedUp, otherAccount, rateLimited, unreachable, replacementExpired, needsKey
+        case installRejected(Status)
 
         /// A link code from another device reads differently when it's spent or wrong.
         func message(link: Bool = false) -> String {
             switch self {
             case .invalid: link ? "That code doesn't work. Check it on your other device." : "That code doesn't work."
-            case .usedUp: link ? "That code was used or ran out. Your other device shows a new one." : "That code is already in use on too many Macs."
+            case .usedUp: link ? "That code was used or expired. Get a new code on your other device." : "That invite was used, expired, or revoked. Ask for a new code."
             case .otherAccount: "This Mac is signed in to another account."
             case .rateLimited: "Too many tries. Wait a while and try again."
             case .unreachable: "Remy can't reach its home. Try again."
             case .replacementExpired: "This sign-in attempt expired. Try again with your new invite."
             case .needsKey: "This Mac needs an update before it can join with a code."
+            case .installRejected(let status): status.signInMessage ?? "Remy can't reach its home. Try again."
             }
         }
     }
@@ -217,14 +258,24 @@ enum Account {
     /// one out of reach, never holds first run up.
     static func status(token: String? = nil) async -> Status {
         guard let (status, reply) = await call("v1/account", method: "GET", token: token) else { return .unknown }
-        if status == 200 { return .signedIn }
-        if status == 410, reply["error"] as? String == "moved" {
-            return .moved((reply["at"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
-        }
-        return status == 404 && reply["error"] as? String == "no_account" ? .signedOut : .unknown
+        return accountStatus(status, reply: reply)
     }
 
-    enum SignOut: Equatable { case signedOut, ownerHome, failed }
+    static func accountStatus(_ status: Int, reply: [String: Any]) -> Status {
+        switch (status, reply["error"] as? String) {
+        case (200, _): .signedIn
+        case (401, "unknown_install"): .invalidated
+        case (404, "no_account"): .signedOut
+        case (410, "moved"): .moved((reply["at"] as? Double).flatMap {
+            $0.isFinite ? Date(timeIntervalSince1970: $0 / 1000) : nil
+        })
+        default: .unknown
+        }
+    }
+
+    /// `unconfirmed`: the revoke may have gone through without a reply (no reply, a 5xx, or a sign-out the brain is still
+    /// finishing), so only the same token trying again can tell.
+    enum SignOut: Equatable { case signedOut, ownerHome, failed, unconfirmed }
 
     /// The account this install is signed in to, as GET /v1/account names it (`{id, name?}`); nil when it isn't or the brain is out of reach.
     static func details() async -> [String: Any]? {
@@ -238,10 +289,18 @@ enum Account {
     static func signOut() async -> SignOut {
         guard let token = try? await Services.installToken() else { return .failed }
         let proof = (try? await DeviceKey.signOutHeaders(token: token)) ?? [:]
-        guard let (status, reply) = await call("v1/account/sign-out", method: "POST", headers: proof, token: token) else { return .failed }
-        switch (status, reply["error"] as? String) {
+        return signOutResult(await call("v1/account/sign-out", method: "POST", headers: proof, token: token))
+    }
+
+    /// A token the brain already refuses, or that's in no home, counts as signed out; a 502 is jarvis-keys refusing the revoke.
+    static func signOutResult(_ reply: (Int, [String: Any])?) -> SignOut {
+        guard let (status, body) = reply else { return .unconfirmed }
+        switch (status, body["error"] as? String) {
         case (200, _), (401, "unknown_install"), (403, "no_account"): return .signedOut
         case (409, "owner_home"): return .ownerHome
+        case (409, "signing_out"): return .unconfirmed
+        case (502, "keys_unavailable"): return .failed
+        case (500..., _): return .unconfirmed
         default: return .failed
         }
     }
@@ -298,6 +357,12 @@ enum Account {
         let headers = (try? await DeviceKey.redeemHeaders()) ?? [:]
         guard !Task.isCancelled else { throw .unreachable }
         guard let (status, reply) = await call("v1/account/redeem", method: "POST", body: body, headers: headers) else { throw .unreachable }
+        return try await redeemResponse(status, reply: reply)
+    }
+
+    static func redeemResponse(_ status: Int, reply: [String: Any]) async throws(RedeemError) -> Redeemed {
+        let account = accountStatus(status, reply: reply)
+        if account.needsReplacement { throw .installRejected(account) }
         switch status {
         case 202:
             guard let expires = reply["expires_at"] as? Double, expires.isFinite else { throw .unreachable }
@@ -341,15 +406,55 @@ enum Account {
     }
 }
 
+/// Home's Settings → Sign Out, kept in defaults from the first try until the brain answers for certain, so a revoke that
+/// went through without a reply still ends with this Mac signed out. Until then Remy holds the microphone, the brain link
+/// and new work closed, and the same token asks again.
+@MainActor
+final class SignOutIntent {
+    static let key = "account.signOutPending"
+    private let defaults: UserDefaults
+    private let retryAfter: Duration
+    private let attempt: @MainActor () async -> Account.SignOut
+
+    init(defaults: UserDefaults = .standard, retryAfter: Duration = .seconds(20), attempt: @escaping @MainActor () async -> Account.SignOut = { await Account.signOut() }) {
+        self.defaults = defaults
+        self.retryAfter = retryAfter
+        self.attempt = attempt
+    }
+
+    var pending: Bool { defaults.bool(forKey: Self.key) }
+
+    /// The first try; an unconfirmed result stays pending for `finish`.
+    func begin() async -> Account.SignOut {
+        defaults.set(true, forKey: Self.key)
+        return settled(await attempt())
+    }
+
+    /// Asks again until the brain answers for certain.
+    func finish() async -> Account.SignOut {
+        while true {
+            let result = settled(await attempt())
+            if result != .unconfirmed { return result }
+            try? await Task.sleep(for: retryAfter)
+        }
+    }
+
+    private func settled(_ result: Account.SignOut) -> Account.SignOut {
+        if result != .unconfirmed { defaults.removeObject(forKey: Self.key) }
+        return result
+    }
+}
+
 /// First run: one window that signs in, then asks for each missing
 /// permission in turn with its live status, then waits to hear “Hey Remy”.
 /// A Mac that has everything never sees it. Screen Recording applies only
-/// in a new process, so Remy relaunches after it and picks up where it was.
+/// in a new process, so Remy can offer to restart and pick up where it was.
 @MainActor
 @Observable
 final class Onboarding {
     enum Step: Hashable {
         case signIn
+        case privacy
         case permission(Permission)
         case apps
         case devices
@@ -359,6 +464,7 @@ final class Onboarding {
         var name: String {
             switch self {
             case .signIn: "Welcome"
+            case .privacy: "Privacy"
             case .permission: "Permissions"
             case .apps: "Connect your apps"
             case .devices: "Your devices"
@@ -370,6 +476,7 @@ final class Onboarding {
         var key: String {
             switch self {
             case .signIn: "signIn"
+            case .privacy: "privacy"
             case .permission(let permission): "permission.\(permission)"
             case .apps: "apps"
             case .devices: "devices"
@@ -378,7 +485,7 @@ final class Onboarding {
         }
 
         init?(key: String) {
-            guard let step = ([.signIn, .apps, .devices, .hello] + Permission.allCases.map(Step.permission)).first(where: { $0.key == key }) else { return nil }
+            guard let step = ([.signIn, .privacy, .apps, .devices, .hello] + Permission.allCases.map(Step.permission)).first(where: { $0.key == key }) else { return nil }
             self = step
         }
 
@@ -409,9 +516,13 @@ final class Onboarding {
     var waitingFingerprint: String?
     var codeError: String?
     var recoveryMessage: String?
+    var recoveryNeedsInvite = true
     /// Permissions first run sent to System Settings this run.
     var asked: Set<Permission> = []
+    var screenNeedsRestart = false
+    var screenRestartError: String?
     var heard = false
+    var wakeEnabled = true
     /// Remy's voice state while the window shows, for the mark.
     var voice: RemyState = .idle
     var level = 0.0
@@ -438,6 +549,8 @@ final class Onboarding {
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     @ObservationIgnored private var closeObserver: NSObjectProtocol?
     @ObservationIgnored private var start: (() -> Void)?
+    @ObservationIgnored var onSignedIn: (() -> Void)?
+    @ObservationIgnored var onInstallRejected: ((Account.Status) -> Void)?
     @ObservationIgnored private var terminateObserver: NSObjectProtocol?
     /// Remy is quitting (its own relaunch, or macOS's Quit & Reopen), so first run picks up again at the next launch.
     @ObservationIgnored private var quitting = false
@@ -461,24 +574,27 @@ final class Onboarding {
     /// a first run that was cut short always ends with it. Sign-in and the
     /// permissions are re-checked live, so a resumed run asks only for what's
     /// still missing, then carries on from the step it was on.
-    static func plan(account: Account.Status, missing: [Permission], resuming: Bool, at saved: Step? = nil) -> [Step] {
+    static func plan(account: Account.Status, missing: [Permission], resuming: Bool, at saved: Step? = nil,
+                     privacyPending: Bool = false) -> [Step] {
         var steps: [Step] = account == .signedOut ? [.signIn] : []
         steps += missing.map(Step.permission)
         guard steps.contains(where: { $0 != .permission(.location) }) || resuming else { return [] }
+        if privacyPending { steps.insert(.privacy, at: account == .signedOut ? 1 : 0) }
         let rest: [Step] = [.apps, .devices, .hello]
         return steps + rest[(saved.flatMap { rest.firstIndex(of: $0) } ?? 0)...]
     }
 
-    static func steps(defaults: UserDefaults = .standard) async -> [Step] {
+    static func steps(account: Account.Status, defaults: UserDefaults = .standard) -> [Step] {
         let saved = defaults.string(forKey: stepKey).flatMap(Step.init(key:))
-        return plan(account: await Account.status(), missing: Permission.allCases.filter(\.missing),
-                    resuming: saved != nil || defaults.bool(forKey: resumeKey), at: saved)
+        let privacyPending = !defaults.bool(forKey: doneKey) && (saved == nil || saved == .signIn || saved == .privacy)
+        return plan(account: account, missing: Permission.allCases.filter(\.missing),
+                    resuming: saved != nil || defaults.bool(forKey: resumeKey), at: saved, privacyPending: privacyPending)
     }
 
     /// Shows the window. The start closure arms the voice and the brain link:
     /// at the hello step, or when the window closes before it.
     func show(_ steps: [Step], start: @escaping () -> Void) {
-        if recoveryMessage != nil, let window {
+        if let window {
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
             return
@@ -486,6 +602,11 @@ final class Onboarding {
         self.steps = steps
         self.start = start
         index = 0
+        asked = []
+        granted = []
+        screenNeedsRestart = false
+        screenRestartError = nil
+        heard = false
         if recoveryMessage == nil { defaults.set(true, forKey: Self.resumeKey) }
         let window = Self.window()
         let host = NSHostingView(rootView: OnboardingView(model: self))
@@ -507,15 +628,32 @@ final class Onboarding {
         poll = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
                 self?.refresh()
             }
         }
         entered()
     }
 
-    func showRecovery(_ message: String, onRecovered: @escaping () -> Void) {
+    func showRecovery(_ message: String, requiresInvite: Bool, onRecovered: @escaping () -> Void) {
         recoveryMessage = message
+        recoveryNeedsInvite = requiresInvite
         show([.signIn], start: onRecovered)
+    }
+
+    func focusSignIn() -> Bool {
+        guard step == .signIn, let window else { return false }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    func suspend() {
+        start = nil
+        let wasQuitting = quitting
+        quitting = true
+        window?.close()
+        quitting = wasQuitting
     }
 
     /// The first-run window: titled with only a close button, so the brand
@@ -542,7 +680,7 @@ final class Onboarding {
         guard !redeeming, !code.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         redeeming = true
         codeError = nil
-        if recoveryMessage != nil {
+        if recoveryMessage != nil, recoveryNeedsInvite {
             defer { redeeming = false }
             do {
                 try await ReplacementSignIn.live.signIn(code)
@@ -566,7 +704,15 @@ final class Onboarding {
                     let redeemed = try await redeemAccount(code)
                     guard !Task.isCancelled else { return }
                     switch redeemed {
-                    case .signedIn, .relink: return advance()
+                    case .signedIn, .relink:
+                        if recoveryMessage != nil {
+                            window?.close()
+                            begin()
+                        } else {
+                            onSignedIn?()
+                            advance()
+                        }
+                        return
                     case .waiting(let until, let fingerprint):
                         let remaining = until.timeIntervalSinceNow
                         guard remaining > 0 else { throw .usedUp }
@@ -577,6 +723,11 @@ final class Onboarding {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
+                if case .installRejected(let status) = error, let onInstallRejected {
+                    self.code = ""
+                    onInstallRejected(status)
+                    return
+                }
                 codeError = error.message(link: Account.isLinkCode(code))
             }
         }
@@ -591,6 +742,18 @@ final class Onboarding {
         asked.insert(permission)
         await permission.ask()
         refresh()
+    }
+
+    func restartRemy(using restart: @MainActor () throws -> Void = ScreenRecordingGrant.restart) {
+        guard step == .permission(.screenRecording), screenNeedsRestart, !check(.screenRecording) else { return }
+        screenRestartError = nil
+        quitting = true
+        do {
+            try restart()
+        } catch {
+            quitting = false
+            screenRestartError = "Remy couldn’t restart. Quit and open Remy again to finish this step."
+        }
     }
 
     func advance() {
@@ -610,10 +773,13 @@ final class Onboarding {
         window?.close()
     }
 
-    /// Remy's voice state, from the app. Hearing the wake phrase passes the last step.
     func voiceChanged(_ state: RemyState) {
         voice = state
-        if step == .hello, state == .listening { heard = true }
+    }
+
+    func confirmedWake() {
+        guard steps.indices.contains(index), step == .hello, wakeEnabled else { return }
+        heard = true
     }
 
     // MARK: private
@@ -640,19 +806,37 @@ final class Onboarding {
     }
 
     /// Ticks off what's allowed, and moves on a beat after the current step's permission is.
-    /// Screen Recording, once asked for, is also checked in a fresh process, since this one can't see the grant.
-    private func refresh() {
+    /// Screen Recording can be granted but not yet usable by this process.
+    func refresh() {
         guard case .permission(let current) = step else { return }
-        if current == .screenRecording, asked.contains(current), !check(current), let fresh, !asking {
+        if check(current) {
+            if current == .screenRecording {
+                screenNeedsRestart = false
+                screenRestartError = nil
+            }
+            allowed(current)
+            return
+        }
+        granted.remove(current)
+        advancing?.cancel()
+        advancing = nil
+        if current == .screenRecording, asked.contains(current), let fresh, !asking, !screenNeedsRestart {
+            let at = index
             asking = true
             Task { [weak self] in
                 let on = await fresh(current)
                 guard let self else { return }
                 self.asking = false
-                if on, self.step == .permission(current) { self.allowed(current) }
+                guard on, self.index == at, self.step == .permission(current), self.asked.contains(current),
+                      !self.check(current) else { return }
+                self.screenNeedsRestart = true
+                if let window = self.window {
+                    PermissionGuide.close()
+                    NSApp.activate()
+                    window.makeKeyAndOrderFront(nil)
+                }
             }
         }
-        if check(current) { allowed(current) } else if !asking { granted.remove(current) }
     }
 
     /// The first tick for a guided permission closes the guide and brings first run back in front.
@@ -682,6 +866,7 @@ final class Onboarding {
     private func closed() {
         poll?.cancel()
         advancing?.cancel()
+        advancing = nil
         cancelWaiting()
         if window != nil { PermissionGuide.close() }
         left()
@@ -695,10 +880,13 @@ final class Onboarding {
             codeError = nil
             return
         }
-        if !quitting {
-            defaults.removeObject(forKey: Self.resumeKey)
-            defaults.removeObject(forKey: Self.stepKey)
+        guard !quitting else { return }
+        if step == .signIn {
+            start = nil
+            return
         }
+        defaults.removeObject(forKey: Self.resumeKey)
+        defaults.removeObject(forKey: Self.stepKey)
         begin()
     }
 }
@@ -707,6 +895,7 @@ struct OnboardingView: View {
     /// The whole window, title bar included: the brand sits in the title bar beside the close button.
     static let size = CGSize(width: 520, height: 410)
     static let titleBar: CGFloat = 32
+    private static let privacyPolicy = URL(string: "https://remy-website.gokayakusa.workers.dev/privacy")!
 
     @Bindable var model: Onboarding
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -746,6 +935,7 @@ struct OnboardingView: View {
 
     private var face: RemyState {
         guard model.step == .hello else { return .idle }
+        if case .error = model.voice { return model.voice }
         return model.heard ? .done : model.voice
     }
 
@@ -761,12 +951,29 @@ struct OnboardingView: View {
                     .disabled(model.waitingForAllow)
                     .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.red) }
             }
+        case .privacy:
+            VStack(alignment: .leading, spacing: 15) {
+                Label("The wake phrase is checked on this Mac.", systemImage: "waveform")
+                Label("Live voice sends audio to the voice service.", systemImage: "mic")
+                Label("You choose which apps to connect.", systemImage: "square.grid.2x2")
+            }
+            .font(.system(size: 13, weight: .medium))
+            .padding(20)
+            .frame(width: 360, alignment: .leading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 12))
         case .permission(let permission):
-            PermissionDemo(permission: permission, prompts: model.prompts(permission), granted: model.granted.contains(permission))
+            PermissionDemo(permission: permission, prompts: model.prompts(permission),
+                           granted: model.granted.contains(permission) || (permission == .screenRecording && model.screenNeedsRestart))
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
         case .apps:
             DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: AppGrid.width + 30, y: 170), to: AppGrid.target, leaves: true)) { frame in
                 AppGrid(apps: model.apps, press: (1 - frame.press) / 0.14)
-                    .overlay(alignment: .topLeading) { CursorLayer(frame: frame, color: AgentColor.blue) }
+                    .overlay(alignment: .topLeading) {
+                        if model.apps.query.isEmpty, model.apps.catalog == .loaded {
+                            CursorLayer(frame: frame, color: AgentColor.blue)
+                        }
+                    }
             }
         case .devices:
             DemoPlayer(timeline: Demo.timeline(from: CGPoint(x: DevicesStage.width + 30, y: 200), to: DevicesStage.target, leaves: true)) { frame in
@@ -785,7 +992,9 @@ struct OnboardingView: View {
             Text(headline).font(.system(size: 22, weight: .semibold))
             Text(line).font(.system(size: 13)).foregroundStyle(lineIsError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
             if case .permission(let permission) = model.step {
-                status(model.granted.contains(permission) ? "Allowed" : waiting(permission), done: model.granted.contains(permission))
+                let allowed = model.granted.contains(permission)
+                let needsRestart = permission == .screenRecording && model.screenNeedsRestart
+                status(allowed ? "Allowed" : needsRestart ? "Restart required" : waiting(permission), done: allowed)
                     .padding(.top, 8)
             }
         }
@@ -795,11 +1004,13 @@ struct OnboardingView: View {
 
     private var headline: String {
         switch model.step {
-        case .signIn: model.recoveryMessage == nil ? "Welcome to Remy" : "Recover your sign-in"
+        case .signIn: model.recoveryMessage == nil ? "Welcome to Remy" : model.recoveryNeedsInvite ? "Recover your sign-in" : "Sign in to Remy"
+        case .privacy: "Privacy on your Mac"
         case .permission(let permission): permission.headline
         case .apps: "Connect your apps"
         case .devices: "Add your devices"
-        case .hello: model.heard ? "You're all set" : "Say “Hey Remy”"
+        case .hello:
+            model.heard ? "Remy heard the wake phrase" : model.wakeEnabled ? "Say “Hey Remy”" : "Wake listening is off"
         }
     }
 
@@ -809,20 +1020,25 @@ struct OnboardingView: View {
             model.waitingForAllow
                 ? model.waitingFingerprint.map { "Check that your other device shows \($0), then tap Allow there." } ?? "Now tap Allow on your other device to add this Mac."
                 : model.codeError ?? model.recoveryMessage ?? "Enter the code from your invite, or from Remy on another device."
+        case .privacy: "You can turn off crash reports in the Remy menu."
+        case .permission(.screenRecording) where model.screenNeedsRestart:
+            model.screenRestartError ?? "Screen Recording is allowed in System Settings. Restart Remy to use it. Setup will pick up here."
         case .permission(let permission): permission.line
         case .apps: model.apps.note ?? "Connect the apps you live in. Remy only touches them when you ask."
         case .devices: "Use Remy on your other devices too. You can add them later in Home."
         case .hello:
-            if model.heard { "Ask for anything, any time." }
-            else if case .error(let why) = model.voice { why ?? "Remy can't hear you." }
-            else { "Try saying “Hey Remy, turn on dark mode.”" }
+            if case .error(let why) = model.voice { why ?? "Remy can't hear you." }
+            else if model.heard { "That checks the wake phrase. It doesn’t test a command." }
+            else if !model.wakeEnabled { "Turn on Listen for “Hey Remy” in the menu to try it, or skip this check." }
+            else { "Say just “Hey Remy” to check the wake phrase." }
         }
     }
 
     private var lineIsError: Bool {
         switch model.step {
         case .signIn: model.codeError != nil
-        case .hello: !model.heard && { if case .error = model.voice { true } else { false } }()
+        case .permission(.screenRecording): model.screenRestartError != nil
+        case .hello: if case .error = model.voice { true } else { false }
         default: false
         }
     }
@@ -849,6 +1065,14 @@ struct OnboardingView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
+            if model.step == .signIn, !model.waitingForAllow {
+                Link(model.recoveryNeedsInvite && model.recoveryMessage != nil ? "Get help with a new invite" : "No code? Get help",
+                     destination: Feedback.support)
+                    .font(.callout)
+            } else if model.step == .privacy {
+                Link("Privacy policy", destination: Self.privacyPolicy)
+                    .font(.callout)
+            }
             Spacer()
             switch model.step {
             case .signIn where model.waitingForAllow:
@@ -874,6 +1098,17 @@ struct OnboardingView: View {
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.code.trimmingCharacters(in: .whitespaces).isEmpty || model.redeeming)
+            case .privacy:
+                Button("Continue") { model.advance() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            case .permission(.screenRecording) where model.screenNeedsRestart:
+                Button("Not now") { model.advance() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                Button("Restart Remy") { model.restartRemy() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             case .permission(let permission):
                 if model.granted.contains(permission) {
                     Button("Continue") { model.advance() }
@@ -972,6 +1207,7 @@ private struct InviteTicket: View {
                 }
                 .frame(height: 12)
                 TextField("REMY-XXXX-XXXX", text: $code)
+                    .accessibilityLabel("Sign-in code")
                     .textFieldStyle(.plain)
                     .font(.system(size: 15, design: .monospaced))
                     .focused(focused)

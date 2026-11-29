@@ -7,7 +7,24 @@ import ApplicationServices
 /// works on a window behind his. Each action reads the frame back.
 @MainActor
 enum Windows {
-    static func run(_ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
+    struct MinimizedWindow {
+        let element: AXUIElement
+        let app: String
+
+        @MainActor func restore() -> NodeResult {
+            var minimized: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &minimized) == .success,
+                  let wasMinimized = minimized as? Bool else { return .failed("I can't find the window I just minimized.") }
+            if !wasMinimized { return NodeResult(text: "\(app)'s window is already restored.") }
+            guard AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, false as CFBoolean) == .success,
+                  AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &minimized) == .success,
+                  (minimized as? Bool) == false else { return .failed("I couldn't confirm that \(app)'s window was restored.") }
+            let note = MissionControl.isOpen ? MissionControl.coveringNote : ""
+            return NodeResult(text: "Restored \(app)." + note)
+        }
+    }
+
+    static func run(_ args: [String: JSONValue], onMinimized: ((MinimizedWindow) -> Void)? = nil, confirm: (String) -> NodeResult?) -> NodeResult {
         let action = (args["action"]?.string ?? "").lowercased()
         if action == "quit_app" { return quit(args["app"]?.string, confirm: confirm) }
         let app: NSRunningApplication
@@ -68,6 +85,7 @@ enum Windows {
             guard AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, on as CFBoolean) == .success else {
                 return .failed("\(name)'s window didn't \(action).")
             }
+            if on { onMinimized?(MinimizedWindow(element: window, app: name)) }
             return NodeResult(text: on ? "Minimized \(name)." : "Restored \(name).")
         case "close":
             var button: CFTypeRef?

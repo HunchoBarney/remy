@@ -72,13 +72,78 @@ struct AppConnectionsTests {
         #expect(brain.sent.last?["cursor"] as? String == "60")
         page(apps, brain, [["slug": "zoom", "name": "Zoom", "auth": "managed"]])
         #expect(apps.rest.last?.slug == "zoom")
-        apps.query = "zo"
-        try await eventually { brain.sent.last?["query"] as? String == "zo" }
-        #expect(brain.sent.last?["query"] as? String == "zo")
+        apps.query = "gmail"
+        #expect(apps.catalog == .loading)
+        #expect(apps.apps.isEmpty)
+        #expect(apps.featured.isEmpty)
+        #expect(apps.total == 0)
+        try await eventually { brain.sent.last?["query"] as? String == "gmail" }
+        #expect(brain.sent.last?["query"] as? String == "gmail")
         #expect(brain.sent.last?["cursor"] == nil)
-        page(apps, brain, [["slug": "zoom", "name": "Zoom", "auth": "managed"]])
-        #expect(apps.rest.map(\.slug) == ["zoom"])
-        #expect(apps.featured.count == 3)
+        page(apps, brain, Array(catalog.prefix(1)))
+        #expect(apps.rest.map(\.slug) == ["gmail"])
+        #expect(apps.featured.isEmpty)
+        #expect(apps.total == 1)
+
+        apps.query = ""
+        #expect(apps.apps.isEmpty)
+        apps.refresh()
+        #expect(brain.sent.last?["query"] == nil)
+        page(apps, brain, catalog)
+        #expect(apps.featured.map(\.slug) == ["gmail", "googlecalendar", "slack"])
+    }
+
+    @Test func staleCatalogRepliesDoNotAffectTheNewQuery() {
+        let (apps, brain) = make()
+        apps.refresh()
+        page(apps, brain, catalog, next: "60")
+        apps.more()
+        let old = brain.id("apps.catalog")
+        let oldPage: [String: Any] = ["type": "apps.catalog", "id": old, "apps": [["slug": "gmail", "auth": "managed"]]]
+        let oldError = ["type": "error", "id": old]
+
+        let requestCount = brain.sent.count
+        apps.query = "slack"
+        apps.more()
+        #expect(brain.sent.count == requestCount)
+        #expect(apps.fromBrain(oldPage))
+        #expect(apps.fromBrain(oldError))
+        #expect(apps.catalog == .loading)
+        #expect(apps.apps.isEmpty)
+        #expect(apps.state("gmail") == .connected)
+
+        apps.refresh()
+        #expect(brain.id("apps.catalog") != old)
+        #expect(apps.fromBrain(oldPage))
+        #expect(apps.fromBrain(oldError))
+        #expect(apps.catalog == .loading)
+        page(apps, brain, [["slug": "slack", "name": "Slack", "auth": "managed"]])
+        #expect(apps.catalog == .loaded)
+        #expect(apps.rest.map(\.slug) == ["slack"])
+    }
+
+    @Test func aFailedSearchCanRetryTheSameQuery() {
+        let (apps, brain) = make()
+        apps.refresh()
+        page(apps, brain, catalog)
+        apps.query = "gmail"
+        brain.reachable = false
+        apps.refresh()
+        #expect(apps.catalog == .failed)
+        #expect(apps.apps.isEmpty)
+
+        brain.reachable = true
+        apps.refresh()
+        #expect(apps.catalog == .loading)
+        #expect(brain.sent.last?["query"] as? String == "gmail")
+        #expect(apps.fromBrain(["type": "error", "id": brain.id("apps.catalog")]))
+        #expect(apps.catalog == .failed)
+
+        apps.refresh()
+        #expect(brain.sent.last?["query"] as? String == "gmail")
+        page(apps, brain, Array(catalog.prefix(1)))
+        #expect(apps.catalog == .loaded)
+        #expect(apps.rest.map(\.slug) == ["gmail"])
     }
 
     @Test func aCatalogThatNeverComesSaysSo() async throws {
