@@ -17,6 +17,7 @@ import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, AgendaItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf, dayLabel } from "@/lib/format"
 import { clock as currentTime, daypart } from "@/lib/clock"
+import { timelineEvents } from "@/lib/calendar-adapt"
 import { agentColors, spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
@@ -144,14 +145,8 @@ function DayTimeline() {
   const start = new Date(now); start.setHours(0, 0, 0, 0)
   const tomorrow = new Date(start); tomorrow.setDate(tomorrow.getDate() + 1)
   const end = tomorrow.getTime()
-  const shown = new Set((calendar?.calendars ?? []).filter((c) => c.shown).map((c) => c.id))
   const colors = new Map((calendar?.calendars ?? []).map((c) => [c.id, c.color]))
-  const hidden = new Set(calendar?.calendars.filter((c) => !c.shown).map((c) => c.id))
-  const coversToday = calendar && !calendar.loading && calendar.from <= start.getTime() && calendar.to >= end
-  const events: CalEvent[] = coversToday
-    ? calendar.events.filter((e) => shown.has(e.calendar) && e.start < end && e.end > start.getTime())
-    : agenda.filter((a) => a.kind === "event" && (!a.calendar || !hidden.has(a.calendar)) && a.at < end && (a.end ?? a.at) >= start.getTime())
-      .map((a) => ({ id: a.id, calendar: a.calendar ?? "", title: a.title, start: a.at, end: a.end ?? a.at + 1_800_000, place: a.place, link: a.link }))
+  const events = timelineEvents(calendar, agenda, start.getTime(), end)
   const allDay = events.filter((e) => e.all_day)
   const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
   const first = 7, last = 23

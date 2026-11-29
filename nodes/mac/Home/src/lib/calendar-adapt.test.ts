@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
-import type { CalEvent } from "@/bridge/types"
+import type { AgendaItem, CalEvent, CalendarSource } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
-import { canEditEventDescription, draftEvent, editEvent } from "./calendar-adapt"
+import { canEditEventDescription, draftEvent, editEvent, timelineEvents } from "./calendar-adapt"
 
 const before: CalEvent = {
   id: "mac:event",
@@ -53,5 +53,26 @@ describe("Calendar writes", () => {
     const draft = { ...changed, id: "draft" }
     expect(canEditEventDescription(draft.id)).toBe(true)
     expect(draftEvent(draft, outlook.calendar).notes).toBe("Replacement")
+  })
+})
+
+describe("Home timeline snapshots", () => {
+  const shown: CalendarSource = { id: before.calendar, name: "Work", source: "mac", color: "#ffffff", writable: true, shown: true }
+  const hidden = { ...shown, id: "mac:hidden", shown: false }
+  const snapshot = { from: 0, to: 4000, loading: true, calendars: [shown, hidden], events: [] as CalEvent[] }
+  const agenda: AgendaItem[] = [
+    { id: "agenda", kind: "event", calendar: shown.id, title: "Visible", at: 1000, end: 2000 },
+    { id: "hidden", kind: "event", calendar: hidden.id, title: "Hidden", at: 1000, end: 2000 },
+  ]
+
+  it("uses native all-day events while the brain calendar is still loading", () => {
+    const allDay = { ...before, all_day: true }
+    expect(timelineEvents({ ...snapshot, events: [allDay] }, agenda, 0, 4000)).toEqual([allDay])
+  })
+
+  it("uses only visible agenda events when the snapshot is incomplete, and trusts a complete empty day", () => {
+    expect(timelineEvents(snapshot, agenda, 0, 4000).map((event) => event.id)).toEqual(["agenda"])
+    expect(timelineEvents({ ...snapshot, loading: false, to: 3000 }, agenda, 0, 4000).map((event) => event.id)).toEqual(["agenda"])
+    expect(timelineEvents({ ...snapshot, loading: false }, agenda, 0, 4000)).toEqual([])
   })
 })

@@ -1,4 +1,4 @@
-import type { CalEvent, NewEvent } from "@/bridge/types"
+import type { AgendaItem, CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
 
 type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
@@ -46,4 +46,20 @@ export function editEvent(event: DetailedCalendarEvent, before: CalEvent): CalEv
     ...(place !== before.place && { place: place ?? "" }),
     ...(notes !== before.notes && { notes: notes ?? "" }),
   }
+}
+
+export function timelineEvents(
+  calendar: { from: number; to: number; loading: boolean; calendars: CalendarSource[]; events: CalEvent[] } | null,
+  agenda: AgendaItem[],
+  start: number,
+  end: number,
+): CalEvent[] {
+  const visibility = new Map(calendar?.calendars.map((source) => [source.id, source.shown]))
+  if (calendar && calendar.from <= start && calendar.to >= end) {
+    const events = calendar.events.filter((event) => visibility.get(event.calendar) && event.start < end && event.end > start)
+    if (!calendar.loading || events.length) return events
+  }
+  return agenda.filter((item) => item.kind === "event" && (!item.calendar || visibility.get(item.calendar) !== false))
+    .map((item) => ({ id: item.id, calendar: item.calendar ?? "", title: item.title, start: item.at, end: item.end ?? item.at + 1_800_000, place: item.place, link: item.link }))
+    .filter((event) => event.start < end && event.end > start)
 }
