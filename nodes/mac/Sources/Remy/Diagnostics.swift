@@ -8,6 +8,11 @@ import UniformTypeIdentifiers
 /// resource reports are kept on disk and, while crash reports are on, sent
 /// through CrashReportUploader. "Export Logs…" saves a local support archive.
 final class Diagnostics: NSObject, MXMetricManagerSubscriber {
+    struct LogEntry {
+        let metadata: String
+        let composedMessage: () -> String
+    }
+
     static let directory = FileManager.default.homeDirectoryForCurrentUser
         .appending(path: "Library/Application Support/Remy/Diagnostics", directoryHint: .isDirectory)
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "diagnostics")
@@ -79,14 +84,15 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
         }
     }
 
-    static func writeArchive(to destination: URL, includeContents: Bool, diagnostics: URL, requests: URL) throws {
+    static func writeArchive(to destination: URL, includeContents: Bool, diagnostics: URL, requests: URL,
+                             logs: () -> [LogEntry]? = recentLogs) throws {
         let manager = FileManager.default
         let staging = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
         defer { try? manager.removeItem(at: staging) }
         try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: staging.path)
         let folder = staging.appending(path: "Remy Logs", directoryHint: .isDirectory)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
-        try report(includeContents: includeContents, reports: storedReports(at: diagnostics))
+        try report(includeContents: includeContents, reports: storedReports(at: diagnostics), entries: logs())
             .write(to: folder.appending(path: "report.txt"), atomically: true, encoding: .utf8)
         if includeContents {
             for name in ["requests.jsonl", "requests.1.jsonl"] {
@@ -114,13 +120,16 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
         }
     }
 
-    private static func report(includeContents: Bool, reports: [URL]) -> String {
+    private static func report(includeContents: Bool, reports: [URL], entries: [LogEntry]?) -> String {
         let info = Bundle.main.infoDictionary ?? [:]
+        let logs = entries?.map { entry in
+            includeContents ? "\(entry.metadata) \(entry.composedMessage())" : entry.metadata
+        }.joined(separator: "\n") ?? "(logs unavailable)"
         var sections = [
             "Remy \(info["CFBundleShortVersionString"] as? String ?? "?") (\(info["CFBundleVersion"] as? String ?? "?")) on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Exported \(Date().formatted(.iso8601))",
             "Crash, hang and resource reports on disk: \(reports.count)",
-            "== Logs (this launch) ==\n" + recentLogs(includeMessages: includeContents).joined(separator: "\n"),
+            "== Logs (this launch) ==\n" + logs,
         ]
         if includeContents {
             for url in reports {
@@ -130,14 +139,15 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
         return sections.joined(separator: "\n\n") + "\n"
     }
 
-    private static func recentLogs(includeMessages: Bool) -> [String] {
+    private static func recentLogs() -> [LogEntry]? {
         guard let store = try? OSLogStore(scope: .currentProcessIdentifier),
               let entries = try? store.getEntries(at: store.position(timeIntervalSinceLatestBoot: 0),
                                                   matching: NSPredicate(format: "subsystem BEGINSWITH %@", "com.karanvirkang."))
-        else { return ["(logs unavailable)"] }
+        else { return nil }
         return entries.compactMap { $0 as? OSLogEntryLog }.suffix(2_000).map {
-            let metadata = "\($0.date.formatted(.iso8601)) [\($0.category)] \($0.level)"
-            return includeMessages ? "\(metadata) \($0.composedMessage)" : metadata
+            let entry = $0
+            return LogEntry(metadata: "\(entry.date.formatted(.iso8601)) [\(entry.category)] \(entry.level)",
+                            composedMessage: { entry.composedMessage })
         }
     }
 }
