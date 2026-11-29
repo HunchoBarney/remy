@@ -169,7 +169,7 @@ export function Shell({ native }: { native: boolean }) {
   const [view, setView] = useState<View>("home")
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
   const openSettings = (section?: SettingsSection) => {
-    setSettingsOpen(({ n }) => ({ section, n: n + 1 }))
+    if (section) setSettingsOpen(({ n }) => ({ section, n: n + 1 }))
     setView("settings")
   }
   useEffect(() => { if (view !== "settings") setSettingsOpen(({ n }) => ({ n })) }, [view])
