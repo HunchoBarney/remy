@@ -261,6 +261,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         home.exportLogs = { [weak self] in self?.diagnostics.exportLogs() }
         home.signOut = { [weak self] in await self?.signOut() ?? .failed }
+        home.held = { [weak self] in self?.held ?? false }
         home.remove = { Uninstaller.remove() }
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
         Task { [weak self] in
@@ -368,6 +369,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func clearSignInProblem() {
         signInProblem = nil
         signedOutHere = false
+        home.accountChanged()
         recoveryItem.isHidden = true
         show(.idle)
     }
@@ -419,6 +421,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Services.forgetInstallToken()
         signedOutHere = true
         signOutIntent.end()
+        home.accountChanged()
         requireSignIn(.signedOut)
     }
 

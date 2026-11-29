@@ -96,8 +96,9 @@ const ROOT_MS = 2 * 60 * 1000;
  * home isn't rooted again by a code, so its key stays pending for his passkey. Each root is announced to the home.
  */
 async function rootApproval(deps: ApiDeps, install: string, home: string, nonce: string, sent: Record<string, unknown>): Promise<"trusted" | "pending" | "invalid"> {
-  const held = await deps.approvals.hold(install, home, nonce, { alg: sent.alg, key: sent.key, signature: sent.signature }, deps.devices.key(install));
-  if (!held) return "invalid";
+  const eligible = () => !deps.accounts.retired(install) && deps.accounts.home(install) === home;
+  const held = await deps.approvals.hold(install, home, nonce, { alg: sent.alg, key: sent.key, signature: sent.signature }, deps.devices.key(install), Date.now(), eligible);
+  if (!held || !eligible()) return "invalid";
   if (deps.approvals.rooted(home) || deps.approvals.locked(home) || !deps.approvals.trust(install, held.keySha, home === OWNER ? "owner_code" : "redeem")) return "pending";
   await notice(deps, home, `A new device can now approve purchases in your home (key ${fingerprint(held.keySha)}). If that wasn't you, remove it in Remy.`);
   return "trusted";
@@ -172,7 +173,7 @@ export function relinkOpen(until: string | undefined, keysRequired = false, now 
 export async function finishSignOut(deps: ApiDeps, install: string, revoked = false): Promise<boolean> {
   const pending = deps.accounts.signingOut(install);
   if (!pending) return true;
-  if (!revoked && (!deps.admission || (await revokeAll(deps.admission, [install])))) return false;
+  if (!revoked && (!deps.admission || (await revokeSigningOut(deps.admission, deps.accounts, install)) !== "revoked")) return false;
   deps.accounts.leave(install);
   deps.devices.forget([install]);
   await dropApprovals(deps, [install]);
@@ -248,6 +249,24 @@ function grantFor(deps: ApiDeps, home: string | null): Grant {
   return { tier, plan, trialEndsAt: plan && account ? deps.trialEndsOf?.(account) ?? null : null, account };
 }
 
+const revoking = new WeakMap<Accounts, Map<string, Promise<"revoked" | "refused" | "unknown">>>();
+
+/**
+ * Revokes a signing-out install's token, one call at a time: its own request and the alarm share a call in flight, so
+ * one can't report a refusal while the other's revoke may still commit. "unknown" when the reply was lost.
+ */
+function revokeSigningOut(admission: InstallAdmin, accounts: Accounts, install: string): Promise<"revoked" | "refused" | "unknown"> {
+  let flights = revoking.get(accounts);
+  if (!flights) revoking.set(accounts, flights = new Map());
+  const flying = flights.get(install);
+  if (flying) return flying;
+  const flight = admission.revoke({ tokenHash: install })
+    .then((state) => (state.ok || state.error === "unknown_install" ? "revoked" as const : "refused" as const), () => "unknown" as const)
+    .finally(() => flights.delete(install));
+  flights.set(install, flight);
+  return flight;
+}
+
 /** Revokes installs at jarvis-keys by their hashes; how many it couldn't. One jarvis-keys never had counts as revoked. */
 export async function revokeAll(admission: InstallAdmin | undefined, installs: string[]): Promise<number> {
   if (!admission) return 0;
@@ -317,6 +336,7 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
     }
     case "POST /v1/account/sign-out": {
       if (!deps.admission || !deps.retrySignOuts) return error(503, "unavailable");
+      if (deps.accounts.signingOut(install)) return error(409, "signing_out");
       const home = deps.accounts.home(install);
       if (!home || !deps.accounts.account(install)) return error(403, "no_account");
       if (home === OWNER) return error(409, "owner_home");
@@ -331,15 +351,12 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
         console.error(JSON.stringify({ event: "sign_out_retry_unscheduled", install: install.slice(0, 12) }));
         return error(503, "unavailable");
       }
-      let revoked: boolean;
-      try {
-        const state = await deps.admission.revoke({ tokenHash: install });
-        revoked = state.ok || state.error === "unknown_install";
-      } catch {
+      const revoked = await revokeSigningOut(deps.admission, deps.accounts, install);
+      if (revoked === "unknown") {
         console.error(JSON.stringify({ event: "sign_out_revoke_unknown", install: install.slice(0, 12) }));
         return error(503, "unavailable");
       }
-      if (!revoked) {
+      if (revoked === "refused") {
         deps.accounts.abandonSignOut(install);
         return error(502, "keys_unavailable");
       }

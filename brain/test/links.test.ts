@@ -225,6 +225,21 @@ test("an install that signed out after claiming a code is never linked: an Allow
   assert.deepEqual(await links.claim(pc, minted.code, undefined, "pc-key"), { status: 410, error: "used_up" });
 });
 
+test("a peer whose link was allowed before the minting device signed out still finishes signing in", async () => {
+  const { accounts, deps, links, sql, asked, redeem } = brain();
+  const mac = await sha256(install(1));
+  const pc = await sha256(install(2));
+  accounts.bind(mac, OWNER);
+  const minted = await links.mint(mac);
+  assert.ok(!("error" in minted));
+  assert.equal((await redeem(install(2), { code: minted.code })).status, 202);
+  assert.equal(links.decide(asked[0].link, mac, asked[0].fingerprint, true)?.install, pc);
+  sql.exec("INSERT INTO sign_outs (install, home, at) VALUES (?, ?, ?)", mac, OWNER, Date.now());
+  const admitted = await redeem(install(2), { code: minted.code });
+  assert.deepEqual([admitted.status, admitted.body.device_key], [200, "registered"]);
+  assert.equal(deps.accounts.home(pc), OWNER);
+});
+
 test("a minting device that signed out can't mint, and its pending join can't be claimed or allowed", async () => {
   const { accounts, deps, links, sql } = brain();
   const mac = await sha256(install(1));

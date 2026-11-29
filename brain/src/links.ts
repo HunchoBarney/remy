@@ -73,7 +73,7 @@ export class Links {
     if (blocked) return blocked;
     const row = this.sql.exec("SELECT home, by_install, expires, claimed_by, decided, device_key FROM link_codes WHERE code = ?", hash).toArray()[0];
     if (!row) return undefined;
-    if (this.accounts.retired(install) || this.accounts.retired(row.by_install as string)) return { status: 410, error: "used_up" };
+    if (this.accounts.retired(install)) return { status: 410, error: "used_up" };
     const home = row.home as string;
     const bound = this.accounts.home(install);
     const registered = this.devices.key(install);
@@ -81,6 +81,7 @@ export class Links {
     if (row.decided === "allowed" && row.claimed_by === install && bound === home) {
       return key && key === registered && key === row.device_key ? { home } : { status: 401, error: "device_proof_invalid" };
     }
+    if (this.accounts.retired(row.by_install as string)) return { status: 410, error: "used_up" };
     if (row.decided !== null || Number(row.expires) < now || this.accounts.home(row.by_install as string) !== home) return { status: 410, error: "used_up" };
     if (bound && !bound.startsWith("install:")) return { status: 409, error: "already_bound" };
     if (!key || !keySha) return { status: 401, error: "device_key_required" };

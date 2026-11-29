@@ -241,6 +241,24 @@ function brain({ ownerGrant = true } = {}) {
   return { deps, redeem, dashboard, notices };
 }
 
+test("an invite redeem whose install is removed or signs out while its approval key is checked leaves no approval row", async () => {
+  for (const leave of ["remove", "sign out"] as const) {
+    const { deps, redeem } = brain();
+    const sam = await deps.accounts.invite({});
+    const me = await hash(1);
+    const hold = deps.approvals.hold.bind(deps.approvals);
+    deps.approvals.hold = (...args: Parameters<ApprovalKeys["hold"]>) => {
+      const held = hold(...args);
+      if (leave === "remove") deps.accounts.unbind(me);
+      else assert.ok(deps.accounts.beginSignOut(me, null));
+      return held;
+    };
+    const reply = await redeem(install(1), sam.code, await approvalKey());
+    assert.equal(reply.body.approval_key, "invalid", leave);
+    assert.deepEqual(deps.approvals.list(), { trusted: [], pending: [] }, leave);
+  }
+});
+
 test("D-1 root for an invited home: the first fresh invite redeem trusts its approval key; a later device's stays pending; a failed redeem stores nothing", async () => {
   const { deps, redeem } = brain();
   const sam = await deps.accounts.invite({});

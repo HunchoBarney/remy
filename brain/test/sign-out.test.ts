@@ -212,6 +212,35 @@ test("a revoke whose reply is lost keeps the sign-out for the alarm to finish, a
   assert.deepEqual(closed, [[sam.account.id, install]]);
 });
 
+test("the request and the alarm share one revoke, so a refusal can't come back while the other's may still commit", async () => {
+  const { deps, redeem, signOut } = brain();
+  const sam = await deps.accounts.invite({});
+  const mac = await enclave();
+  await redeem(token(1), sam.code, mac);
+  const install = await sha256(token(1));
+  let calls = 0;
+  let answer!: (state: { ok: boolean; error?: string }) => void;
+  (deps.admission as { revoke: unknown }).revoke = () => { calls++; return new Promise((resolve) => { answer = resolve; }); };
+  const request = signOut(token(1), mac);
+  while (!answer) await new Promise((resolve) => setTimeout(resolve, 1));
+  const alarm = finishSignOut(deps, install);
+  answer({ ok: false, error: "unavailable" });
+  assert.deepEqual(await request, { status: 502, body: { error: "keys_unavailable" } });
+  assert.equal(await alarm, false);
+  assert.equal(calls, 1, "one revoke in flight, not two");
+  assert.deepEqual(deps.accounts.signOuts(), []);
+  assert.equal(deps.accounts.home(install), sam.account.id);
+});
+
+test("while a sign-out is pending, a retry hears signing_out before any proof is checked", async () => {
+  const { deps, redeem, signOut } = brain();
+  const sam = await deps.accounts.invite({});
+  const mac = await enclave();
+  await redeem(token(1), sam.code, mac);
+  assert.ok(deps.accounts.beginSignOut(await sha256(token(1)), mac.header));
+  assert.deepEqual(await signOut(token(1)), { status: 409, body: { error: "signing_out" } });
+});
+
 test("a sign-out whose retry can't be scheduled revokes nothing and changes nothing", async () => {
   const { deps, redeem, signOut, failSchedule, calls } = brain();
   const sam = await deps.accounts.invite({});

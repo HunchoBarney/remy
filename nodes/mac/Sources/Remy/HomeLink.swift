@@ -49,6 +49,8 @@ final class HomeLink {
     var exportLogs: (() -> Void)?
     /// Signs this Mac out, deletes its token and shows sign-in.
     var signOut: (() async -> Account.SignOut)?
+    /// Signed out or signing out: Home looks up no account.
+    var held: (() -> Bool)?
     var remove: (() -> Void)?
 
     private let brain: BrainLink
@@ -411,9 +413,21 @@ final class HomeLink {
         }
         runOrder.compactMap { runs[$0] }.forEach { window.send($0.merging(["type": "run"]) { $1 }) }
         Task { await sendAgenda() }
+        lookUpAccount()
+    }
+
+    /// The Mac signed out or back in: nothing from the old account shows, and a signed-in one is looked up again.
+    func accountChanged() {
+        forgetHome()
+        settingsChanged()
+        lookUpAccount()
+    }
+
+    private func lookUpAccount() {
+        guard held?() != true else { return }
         let session = homeSession
         Task {
-            guard let account = await Account.details(), session == homeSession,
+            guard let account = await Account.details(), session == homeSession, held?() != true,
                   let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
             signedIn = named
             settingsChanged()

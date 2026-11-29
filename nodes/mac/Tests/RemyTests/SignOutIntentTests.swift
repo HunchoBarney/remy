@@ -28,7 +28,7 @@ struct SignOutIntentTests {
     @Test func aProofThatFailsOnARetryKeepsTheHold() async {
         let defaults = store()
         var replies: [(Int, [String: Any])?] = [(503, ["error": "unavailable"]), (401, ["error": "device_proof_required"]),
-                                                 (409, ["error": "owner_home"]), (401, ["error": "unknown_install"])]
+                                                 (500, [:]), (401, ["error": "unknown_install"])]
         let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst(), retrying: $0) }
         #expect(await intent.begin() == .unconfirmed)
         #expect(await intent.finish() == .signedOut)
@@ -41,6 +41,15 @@ struct SignOutIntentTests {
         let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst(), retrying: $0) }
         #expect(await intent.begin() == .unconfirmed)
         #expect(await intent.finish() == .failed)
+        #expect(!intent.pending)
+    }
+
+    @Test func theOwnersMacIsRefusedForCertainEvenOnARetry() async {
+        let defaults = store()
+        var replies: [(Int, [String: Any])?] = [nil, (409, ["error": "owner_home"])]
+        let intent = SignOutIntent(defaults: defaults, retryAfter: .milliseconds(1)) { Account.signOutResult(replies.removeFirst(), retrying: $0) }
+        #expect(await intent.begin() == .unconfirmed)
+        #expect(await intent.finish() == .ownerHome)
         #expect(!intent.pending)
     }
 

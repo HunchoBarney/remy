@@ -293,15 +293,15 @@ enum Account {
     }
 
     /// A token the brain already refuses, or that's in no home, counts as signed out; a 502 is jarvis-keys refusing the
-    /// revoke. After a try the brain may have taken (\`retrying\`), nothing else is certain: a proof that fails now says
-    /// nothing about the earlier revoke.
+    /// revoke, and the owner's Mac never starts one. After a try the brain may have taken (\`retrying\`), nothing else is
+    /// certain: a proof that fails now says nothing about the earlier revoke.
     static func signOutResult(_ reply: (Int, [String: Any])?, retrying: Bool = false) -> SignOut {
         guard let (status, body) = reply else { return .unconfirmed }
         switch (status, body["error"] as? String) {
         case (200, _), (401, "unknown_install"), (403, "no_account"): return .signedOut
         case (502, "keys_unavailable"): return .failed
-        case _ where retrying: return .unconfirmed
         case (409, "owner_home"): return .ownerHome
+        case _ where retrying: return .unconfirmed
         case (409, "signing_out"), (500..., _): return .unconfirmed
         default: return .failed
         }
