@@ -142,9 +142,13 @@ bundle id in the same release, so people grant them once.
   a team, it keeps tokens as SecItem items (service
   `com.karanvirkang.remy.secrets`, default access list, partition
   `teamid:<TEAM>`, so only Remy reads them and updates never prompt). The
-  first read of each token copies it from the security-tool item (service
-  `com.karanvirkang.remy.node`, readable by any app) and deletes that item.
-  Nothing to do by hand.
+  old service (`com.karanvirkang.remy.node`) remains readable for compatibility.
+  On a Team-ID release only, the signed Info.plist opt-in
+  `RemyMigrateLegacyKeychain` enables a copy, a read-back, and then removal
+  of the old item. Leave it unset until KAR-255 and a two-build migration
+  check confirm that the install token and TV pairing survive without a
+  Keychain prompt. A self-signed build has a per-build partition and does
+  not opt in, even if the flag is present.
 - **Paths.** `make install`'s `~/remy-local` is for the self-signed build;
   the Developer ID build goes to /Applications from the DMG. Quit and trash
   the old copy so two Remys don't listen at once.
