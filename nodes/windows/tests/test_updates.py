@@ -202,9 +202,9 @@ def test_banner_uses_tray_theme_and_keeps_one_sentence(monkeypatch):
     monkeypatch.setattr(theme, "taskbar_dark", lambda: False)
     home = ui.HomeWindow(CURRENT, None, None)
     home.show()
-    home.set_update(NEXT, "More ways to work.\nA second sentence.", lambda: None)
+    home.set_update(NEXT, "Faster.\nA second sentence.", lambda: None)
     qt.processEvents()
-    assert home.update_text.text() == "More ways to work."
+    assert home.update_text.text() == "Remy 0.2.0 is ready. Faster."
     assert not home.update_mark.pixmap().isNull()
     assert "background: #1D1E22; color: #F5F5F7" in home.update_banner.styleSheet()
 
@@ -215,7 +215,8 @@ def test_banner_uses_tray_theme_and_keeps_one_sentence(monkeypatch):
     long_note = " ".join(["A long release note"] * 20) + "."
     home.set_update(NEXT, long_note, lambda: None)
     qt.processEvents()
-    assert home.update_text.accessibleName() == long_note
+    assert home.update_text.accessibleName() == f"Remy 0.2.0 is ready. {long_note}"
+    assert home.update_text.text().startswith("Remy 0.2.0 is ready. ")
     assert home.update_text.text().endswith("…")
     home.set_update(NEXT, "  ")
     assert home.update_text.text() == "Remy 0.2.0 is ready."

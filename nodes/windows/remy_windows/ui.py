@@ -735,7 +735,8 @@ class HomeWindow(QWidget):
         self.update_action.setText("Restart to update" if restart else "Download")
         self.update_action.setEnabled(True)
         first_sentence = re.split(r"(?<=[.!?])\s+", " ".join(notes.split()), maxsplit=1)[0]
-        self.update_text.set_copy(first_sentence or f"Remy {version} is ready.")
+        headline = f"Remy {version} is ready."
+        self.update_text.set_copy(f"{headline} {first_sentence}" if first_sentence else headline)
         self.update_banner.show()
         self.adjustSize()
 
