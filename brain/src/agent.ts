@@ -71,6 +71,7 @@ export interface NodeLink {
   phone?: boolean;
   /** Whether the node drives the owner's Fire TV over adb (his flag on, and his home only). */
   tv?: boolean;
+  tvPaired?: boolean;
   call(tool: string, args: Record<string, unknown>): Promise<NodeResult>;
   status(status: Status): void;
   /** A receipt for the Home window's Activity. */
@@ -413,7 +414,9 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD, or the mail tool's reply), a text gets a text, and his one yes sends it. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
 - Names and times: when a name matches several things, take the exact match ("design" over "design-crit", "Gym" over "Gym 2023") or the one the conversation points to, and ask only when nothing decides it. Apps give times in their own zones (18:00-05:00 is 3 PM Pacific): convert to his time zone before you match "my 3pm" or say a time.`;
 
-export type BrainEnv = SpotifyEnv;
+export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string };
+
+const DEFAULT_RESPONSES_MAX_TOOLS = 32;
 
 /** Marks a direct tool call as the whole request, so its report is the answer. */
 const PANE = { type: "string", description: "Which scroll area: \"left\" (a sidebar or list on the left) or \"right\" (the content beside it). Leave it off for the main content." };
@@ -615,9 +618,43 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
   const elsewhere = turn.others.flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
 
+  const phone = turn.node.phone ? phoneTool(turn, report) : undefined;
+  const tv = turn.node.tv ? tvTool(turn, direct, report) : undefined;
+  const tools = [
+    ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
+    webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
+    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []),
+    ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
+    ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
+    ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
+    ...(cleanup ? [inboxTool(cleanup, turn)] : []),
+    ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(turn.screens ? [turn.screens] : []),
+    ...passthrough, ...elsewhere,
+  ];
+  const configured = Number(env.RESPONSES_MAX_TOOLS);
+  const limit = Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_RESPONSES_MAX_TOOLS;
+  let offeredTools = tools;
+  if (tools.length > limit) {
+    const resumingApproval = Boolean(turn.pending) && affirmative(turn.request);
+    const unpairedTV = tv && turn.node.tvPaired === false && !resumingApproval
+      && !/\b(?:TV|television|Roku|Chromecast|Netflix|YouTube|Hulu|Prime Video)\b|\bDisney\+/i.test(turn.request);
+    const extra = tools.filter((t) => resumingApproval
+      ? t.name === "web_search" || t.name === "recall" : t.name === "run_steps");
+    const priority = [
+      ...fixed.filter((t) => t.name === "confirm_pending"),
+      ...elsewhere, ...(turn.screens ? [turn.screens] : []), ...(phone ? [phone] : []),
+      ...(tv && !unpairedTV ? [tv] : []),
+      ...tools.filter((t) => t !== phone && t !== tv && !extra.includes(t)),
+      ...extra, ...(unpairedTV ? [tv] : []),
+    ];
+    const keep = new Set([...new Set(priority)].slice(0, limit));
+    offeredTools = tools.filter((t) => keep.has(t));
+    console.log(JSON.stringify({ event: "responses_tools_trimmed", offered: tools.length, sent: offeredTools.length, limit }));
+  }
+
   return new Agent({
     name: "Remy",
-    instructions: [instructions(turn.node.screen && !turn.screenless), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.node.phone ? PHONE_GUIDE : "", turn.node.tv ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+    instructions: [instructions(turn.node.screen && !turn.screenless), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
@@ -629,7 +666,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     toolUseBehavior: () => turn.finalText
       ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: turn.finalText }
       : { isFinalOutput: false, isInterrupted: undefined },
-    tools: [...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")), webSearch(timeZone, turn.location), ...memoryTools(memory, turn), ...(mac ? [shortcutTool(direct), calendarTool(direct, turn, timeZone), remindersTool(direct)] : []), ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []), ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []), ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []), ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.node.phone ? [phoneTool(turn, report)] : []), ...(turn.node.tv ? [tvTool(turn, direct, report)] : []), ...(turn.screens ? [turn.screens] : []), ...passthrough, ...elsewhere],
+    tools: offeredTools,
   });
 }
 
