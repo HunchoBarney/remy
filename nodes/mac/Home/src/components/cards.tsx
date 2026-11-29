@@ -95,7 +95,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
           </Dialog>
         </>
       )}
-      <div className="min-w-0 flex-1 self-center">
+      <div className="@container min-w-0 flex-1 self-center">
       <div className="flex items-center gap-2.5">
         <RemyCharacter state={finished ? (run.state === "done" ? "done" : "idle") : stuck ? "error" : running ? "acting" : "confirm"} size={20} className="shrink-0" label={stuck ? "Stuck" : running ? "Working" : run.state} />
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -103,15 +103,15 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
             <CuaCursor color={color} size={14} className="-mt-1.5" />
             {run.label && <span className="agent-tag" style={{ "--c": color } as CSSProperties}>{run.label}</span>}
           </span>
-          <p className="max-w-[55%] shrink-0 truncate text-[13px] font-medium">{run.title}</p>
-          <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
-            {run.app && <><span className="shrink-0">{run.app}</span><span className="text-faint">·</span></>}
+          <p className="max-w-[55%] min-w-[5rem] truncate text-[13px] font-medium">{run.title}</p>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
+            {run.app && <><span className="shrink-0 @max-[460px]:hidden">{run.app}</span><span className="shrink-0 text-faint @max-[460px]:hidden">·</span></>}
             {stuck ? (
-              <span className="truncate text-coral">{run.stuck}</span>
+              <span className="min-w-0 flex-1 truncate text-coral">{run.stuck}</span>
             ) : running && run.step ? (
-              <span className="truncate"><ShimmerText>{run.step}</ShimmerText></span>
+              <span className="min-w-0 flex-1 truncate"><ShimmerText>{run.step}</ShimmerText></span>
             ) : (
-              <span className={cn("truncate", run.state === "waiting" && "text-coral")}>{run.step}</span>
+              <span className={cn("min-w-0 flex-1 truncate", run.state === "waiting" && "text-coral")}>{run.step}</span>
             )}
             {running && run.stage ? <span className="shrink-0 tabular text-faint">· {run.stage.n} of {run.stage.of}</span> : running && minutes !== undefined && <span className="shrink-0 tabular text-faint">· {minutes} min</span>}
           </div>
