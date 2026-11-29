@@ -137,7 +137,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 place.requestPermission()
             }
         }
-        voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) }
+        voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
+        voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
         voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
         voice.onState = { [weak self] state in self?.show(state) }
         voice.onLevel = { [weak self] level in
@@ -567,17 +568,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Words the Mac heard after "Hey Remy" with no session open: one exact
-    /// command runs here and nothing is said, since he sees it happen. True
-    /// when it worked; nil (not one) or false opens Live on the same breath.
+    /// command runs here and nothing is said, since he sees it happen.
     /// A scroll that keeps going goes to Live, which keeps hearing the room
     /// for his "stop". Its id never goes to the brain, so no brain reply
     /// comes back for it.
-    private func runOnMac(id: String, text: String) async -> Bool? {
-        guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else { return nil }
-        if case .keepScrolling = command { return nil }
+    private func runOnMac(id: String, text: String) async -> LocalVoiceResult {
+        guard !paused, let command = LaneCommand.match(text, scrolling: tools.scrolling, canRestoreMinimized: restorableWindow != nil, app: appNamed) else { return .retryInLive }
+        if case .keepScrolling = command { return .retryInLive }
         let (result, said) = await runLane(command, id: id, text: text, window: beginWindowLane(), shown: false)
+        if !result.ok, command == .restoreMinimized {
+            home.requested(id: id, text: text)
+            home.replied(id: id, text: said, state: "error", onMac: true)
+            return .failed(said)
+        }
         home.ranOnMac(id: id, text: text, reply: said, ok: result.ok)
-        return result.ok
+        return result.ok ? .done : .retryInLive
     }
 
     /// The one app on this Mac a spoken name means, else nil.

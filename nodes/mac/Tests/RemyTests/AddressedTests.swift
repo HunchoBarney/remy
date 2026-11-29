@@ -74,6 +74,29 @@ struct AddressedTests {
         #expect(sent == ["hello"])
     }
 
+    @MainActor @Test func aPossibleRestoreWaitsForTheFullLiveTranscript() {
+        let queue = VoiceRequestQueue()
+        let deadline = ContinuousClock.now + .milliseconds(600)
+        for (index, example) in [("Restore it", " on desktop two", false), ("Actually, can you pull it", " back up?", true)].enumerated() {
+            let offset = index * 2000
+            let id = String(index)
+            queue.append(VoiceRequest(id: id, offsetMs: offset + 1000, fragments: heard([(example.0, offset + 100, offset + 300)]),
+                                      spokenThrough: [], readyAt: deadline))
+            queue.dispatchEarly(id, deferIf: LaneCommand.couldRestoreMinimized) { _, _ in Issue.record("Restore was dispatched early") }
+            #expect(queue.consume(heard([(example.1, offset + 350, offset + 500)])[0]))
+            queue.dispatchEarly(id, deferIf: LaneCommand.couldRestoreMinimized) { _, _ in Issue.record("Restore tail was dispatched early") }
+            var final: LaneCommand?
+            var spoke = false
+            queue.dispatch(id, at: deadline) { _, text, _, alreadySent in
+                #expect(!alreadySent)
+                final = LaneCommand.match(text, scrolling: false, canRestoreMinimized: true)
+                spoke = true
+            }
+            #expect(spoke)
+            #expect((final == .restoreMinimized) == example.2)
+        }
+    }
+
     @MainActor @Test func ordinarySpeechDispatchesImmediatelyButApprovalSpeechWaits() {
         let queue = VoiceRequestQueue()
         let now = ContinuousClock.now

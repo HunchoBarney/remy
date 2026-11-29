@@ -61,6 +61,7 @@ enum LaneCommand: Equatable {
     }
 
     private static let openVerbs = ["open up", "open", "launch", "reopen", "bring up", "pull up", "switch to", "go back to", "go to"]
+    private static let restores = ["pull it back up", "bring it back up", "restore it", "unminimize it"]
     private static let windowVerbs = [("minimize", "minimize"), ("minimise", "minimize"), ("hide", "hide_app"), ("close", "close")]
 
     /// How each command can begin, "*" for any word and "#" for a number.
@@ -77,7 +78,8 @@ enum LaneCommand: Equatable {
     /// Whether the words heard so far could still begin one of these
     /// commands. False as soon as the first word or two can't, so the
     /// request goes to Live while it's still being said.
-    static func couldBegin(_ heard: String) -> Bool {
+    static func couldBegin(_ heard: String, canRestoreMinimized: Bool = false) -> Bool {
+        if canRestoreMinimized && couldRestoreMinimized(heard) { return true }
         var words = normalized(heard).split(separator: " ").map(String.init)
         while let first = words.first, leadIns.contains(first) { words.removeFirst() }
         let count = min(words.count, 2)
@@ -102,6 +104,11 @@ enum LaneCommand: Equatable {
         return text.split(separator: " ").joined(separator: " ")
     }
 
+    static func couldRestoreMinimized(_ heard: String) -> Bool {
+        let words = normalized(heard)
+        return restores.contains { $0.hasPrefix(words) || ("actually " + $0).hasPrefix(words) }
+    }
+
     /// `app`: the one app on this Mac a spoken name means, or nil.
     static func match(_ said: String, scrolling: Bool, canRestoreMinimized: Bool = false, app: (String) -> String? = { _ in nil }) -> LaneCommand? {
         var text = " " + normalized(said) + " "
@@ -111,8 +118,7 @@ enum LaneCommand: Equatable {
             text = text.replacingOccurrences(of: said, with: meant)
         }
         let words = text.split(separator: " ").joined(separator: " ")
-        let followup = words.hasPrefix("actually ") ? String(words.dropFirst("actually ".count)) : words
-        if canRestoreMinimized, ["pull it back up", "bring it back up", "restore it", "unminimize it"].contains(followup) { return .restoreMinimized }
+        if canRestoreMinimized, restores.contains(where: { words == $0 || words == "actually " + $0 }) { return .restoreMinimized }
         if let command = phrases[words] ?? (scrolling ? whileScrolling[words] : nil) { return command }
         let parts = words.split(separator: " ").map(String.init)
         if let number = desktop(parts) { return .desktop(number) }

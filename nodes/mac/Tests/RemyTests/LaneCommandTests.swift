@@ -42,6 +42,11 @@ struct LaneCommandTests {
         #expect(LaneCommand.match("Actually, can you pull it back up?", scrolling: false) == nil)
         #expect(LaneCommand.match("What was in it?", scrolling: false, canRestoreMinimized: true) == nil)
         #expect(LaneCommand.match("Pull them back up", scrolling: false, canRestoreMinimized: true) == nil)
+        #expect(LaneCommand.couldBegin("Actually", canRestoreMinimized: true))
+        #expect(LaneCommand.couldBegin("Actually, can you pull it", canRestoreMinimized: true))
+        #expect(!LaneCommand.couldBegin("Actually, can you pull it"))
+        #expect(!LaneCommand.couldBegin("Restore it on desktop two", canRestoreMinimized: true))
+        #expect(!LaneCommand.couldRestoreMinimized("Open Safari"))
     }
 
     @Test func anythingElseGoesToTheBrain() {

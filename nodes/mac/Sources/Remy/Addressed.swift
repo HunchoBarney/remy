@@ -45,6 +45,7 @@ struct VoiceRequest {
     var fragments: [LiveTranscriptDelta]
     let spokenThrough: [Int]
     let readyAt: ContinuousClock.Instant
+    var deferUntilSettled = false
 
     var split: (request: String, aside: String) { Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough) }
 
@@ -62,11 +63,16 @@ final class VoiceRequestQueue {
 
     func append(_ request: VoiceRequest) { pending.append(request) }
 
-    func dispatchEarly(_ id: String, fragments: Int? = nil, _ send: (String, String) -> Void) {
-        guard !cancelled.contains(id), !sentEarly.contains(id), let request = pending.first(where: { $0.id == id }),
-              fragments == nil || fragments == request.fragments.count else { return }
-        let split = request.split
-        guard !split.request.isEmpty, !LocalConsent.couldBeYes(split.request), sentEarly.insert(id).inserted else { return }
+    func dispatchEarly(_ id: String, fragments: Int? = nil, deferIf: (String) -> Bool = { _ in false }, _ send: (String, String) -> Void) {
+        guard !cancelled.contains(id), !sentEarly.contains(id), let index = pending.firstIndex(where: { $0.id == id }),
+              !pending[index].deferUntilSettled, fragments == nil || fragments == pending[index].fragments.count else { return }
+        let split = pending[index].split
+        guard !split.request.isEmpty, !LocalConsent.couldBeYes(split.request) else { return }
+        if deferIf(split.request) {
+            pending[index].deferUntilSettled = true
+            return
+        }
+        sentEarly.insert(id)
         send(split.request, split.aside)
     }
 
